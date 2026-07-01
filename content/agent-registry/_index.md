@@ -13,6 +13,7 @@ It is intentionally generic. Project-specific agents, commands, and skills shoul
 ## Canonical vs Generated
 
 - Canonical skills: `.aw_registry/workspace/skills/`
+- Core shared platform skills: `.aw_registry/platform/core/skills/`
 - Generated mirror: `.agents/skills/`
 
 Edit the canonical skills, then regenerate the mirror with `node scripts/sync-skills.mjs`.
@@ -44,3 +45,18 @@ Edit the canonical skills, then regenerate the mirror with `node scripts/sync-sk
 - PR decomposition
 - Incident postmortem
 - Repository rule generation
+- Architecture design
+- Spec writing
+- Incremental delivery
+- Large PR splitter
+- Stacked PR
+- Incident report
+- AW rules
+- Skills developer
+
+## Restored Core References
+
+- Plan templates
+- Task sizing
+- Incident template
+- Rule writing guidelines

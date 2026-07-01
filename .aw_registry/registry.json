@@ -133,6 +133,78 @@
       "type": "skill",
       "path": "workspace/skills/incident-postmortem/SKILL.md",
       "description": "Incident and postmortem structure for documenting impact, timeline, root cause, and prevention."
+    },
+    {
+      "name": "platform-core:plan-templates",
+      "type": "reference",
+      "path": "platform/core/references/plan-templates.md",
+      "description": "Concise templates for architecture records, specifications, and execution plans."
+    },
+    {
+      "name": "platform-core:task-sizing",
+      "type": "reference",
+      "path": "platform/core/references/task-sizing.md",
+      "description": "Sizing heuristics and decomposition patterns for reviewable implementation slices."
+    },
+    {
+      "name": "platform-core:incident-template",
+      "type": "reference",
+      "path": "platform/core/references/incident-template.md",
+      "description": "Short incident report template covering summary, timeline, root cause, and prevention."
+    },
+    {
+      "name": "platform-core:rule-writing-guidelines",
+      "type": "reference",
+      "path": "platform/core/references/rule-writing-guidelines.md",
+      "description": "Evidence-first guidance for writing narrow, enforceable repository rules."
+    },
+    {
+      "name": "platform-core:architecture-design",
+      "type": "skill",
+      "path": "platform/core/skills/architecture-design/SKILL.md",
+      "description": "Architecture design workflow for decisions, boundaries, and data-flow validation."
+    },
+    {
+      "name": "platform-core:spec-writing",
+      "type": "skill",
+      "path": "platform/core/skills/spec-writing/SKILL.md",
+      "description": "Specification writing workflow for clear, testable behavior and validation criteria."
+    },
+    {
+      "name": "platform-core:incremental-delivery",
+      "type": "skill",
+      "path": "platform/core/skills/incremental-delivery/SKILL.md",
+      "description": "Guidance for breaking broad work into safe, independently verifiable delivery slices."
+    },
+    {
+      "name": "platform-core:large-pr-splitter",
+      "type": "skill",
+      "path": "platform/core/skills/large-pr-splitter/SKILL.md",
+      "description": "Workflow for splitting an oversized existing diff into smaller dependency-ordered review units."
+    },
+    {
+      "name": "platform-core:stacked-pr",
+      "type": "skill",
+      "path": "platform/core/skills/stacked-pr/SKILL.md",
+      "description": "Workflow for building new work as a sequence of small dependent pull requests."
+    },
+    {
+      "name": "platform-core:incident-report",
+      "type": "skill",
+      "path": "platform/core/skills/incident-report/SKILL.md",
+      "description": "Incident reporting workflow for timelines, impact, root cause, and prevention actions."
+    },
+    {
+      "name": "platform-core:aw-rules",
+      "type": "skill",
+      "path": "platform/core/skills/aw-rules/SKILL.md",
+      "description": "Workflow for creating or auditing evidence-based `.aw_rules` guidance."
+    },
+    {
+      "name": "platform-core:skills-developer",
+      "type": "skill",
+      "path": "platform/core/skills/skills-developer/SKILL.md",
+      "description": "Workflow for maintaining canonical registry skills, references, and generated mirrors."
     }
   ]
 }

@@ -12,7 +12,8 @@ This workspace keeps reusable skill content in one canonical location and expose
 
 | Path | Purpose |
 | --- | --- |
-| `.aw_registry/workspace/skills/` | Canonical reusable skill source |
+| `.aw_registry/workspace/skills/` | Canonical workspace skill source |
+| `.aw_registry/platform/core/skills/` | Canonical shared core skill source |
 | `.agents/skills/` | Generated mirror for tool-native discovery |
 
 Regenerate the mirror after editing canonical skills:
@@ -24,7 +25,7 @@ node scripts/sync-skills.mjs --check
 
 ## Codex
 
-- Keep reusable skills in `.aw_registry/workspace/skills/`.
+- Keep reusable skills in the appropriate `.aw_registry/**/skills/` subtree.
 - Use `.agents/skills/` as the tool-facing mirror.
 - Regenerate the mirror after any canonical skill change.
 
@@ -32,12 +33,12 @@ node scripts/sync-skills.mjs --check
 
 - Keep `CLAUDE.md` as the high-level session contract.
 - Point Claude-friendly workflows at `.agents/skills/` when a plain skill directory is needed.
-- Treat `.aw_registry/workspace/skills/` as the editable source.
+- Treat registered `.aw_registry/**/skills/` files as the editable source.
 
 ## Cursor
 
 - Use this repository as a documentation and standards workspace, or copy selected skills into project-local conventions.
-- Prefer canonical edits in `.aw_registry/workspace/skills/` and keep `.agents/skills/` generated.
+- Prefer canonical edits in `.aw_registry/**/skills/` and keep `.agents/skills/` generated.
 - Load `.aw_rules/` for compact repo rules and use the skill catalog for reusable workflows.
 
 ## First-Pass Skill Catalog
@@ -57,3 +58,11 @@ node scripts/sync-skills.mjs --check
 - PR decomposition
 - Incident postmortem
 - Repository rule generation
+- Architecture design
+- Spec writing
+- Incremental delivery
+- Large PR splitter
+- Stacked PR
+- Incident report
+- AW rules
+- Skills developer

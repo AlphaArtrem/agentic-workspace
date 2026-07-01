@@ -45,9 +45,25 @@ const bannedPatterns = [
   /AIza[0-9A-Za-z_-]+/,
 ];
 
-const canonicalSkillsDir = join(root, '.aw_registry', 'workspace', 'skills');
 const generatedSkillsDir = join(root, '.agents', 'skills');
-const minimumSkillCount = 12;
+const registryPath = join(root, '.aw_registry', 'registry.json');
+const minimumSkillCount = 20;
+const phase01SkillSlugs = [
+  'architecture-design',
+  'spec-writing',
+  'incremental-delivery',
+  'large-pr-splitter',
+  'stacked-pr',
+  'incident-report',
+  'aw-rules',
+  'skills-developer',
+];
+const phase01ReferencePaths = [
+  '.aw_registry/platform/core/references/plan-templates.md',
+  '.aw_registry/platform/core/references/task-sizing.md',
+  '.aw_registry/platform/core/references/incident-template.md',
+  '.aw_registry/platform/core/references/rule-writing-guidelines.md',
+];
 
 async function collectTextFiles(dir) {
   const entries = await readdir(dir, { withFileTypes: true });
@@ -98,6 +114,35 @@ async function collectSkillFiles(dir) {
   }
 
   return files.sort();
+}
+
+async function loadRegisteredSkills() {
+  const registry = JSON.parse(await readFile(registryPath, 'utf8'));
+  const seenSlugs = new Set();
+  const skills = [];
+
+  for (const entry of registry.entries) {
+    if (entry.type !== 'skill') continue;
+
+    const slug = entry.path.split('/').at(-2);
+
+    assert.ok(slug, `unable to derive skill slug from ${entry.path}`);
+    assert.equal(
+      seenSlugs.has(slug),
+      false,
+      `duplicate mirrored skill slug detected for ${slug}`,
+    );
+
+    seenSlugs.add(slug);
+    skills.push({
+      slug,
+      path: entry.path,
+      canonicalPath: join(root, '.aw_registry', entry.path),
+      generatedPath: join(root, '.agents', 'skills', slug, 'SKILL.md'),
+    });
+  }
+
+  return skills.sort((left, right) => left.slug.localeCompare(right.slug));
 }
 
 function parseFrontmatter(contents) {
@@ -154,15 +199,15 @@ test('generic workspace documentation entry points exist', async () => {
   }
 });
 
-test('canonical workspace skills exist with required metadata', async () => {
-  const skillFiles = await collectSkillFiles(canonicalSkillsDir);
+test('registered canonical skills exist with required metadata', async () => {
+  const skills = await loadRegisteredSkills();
 
   assert.ok(
-    skillFiles.length >= minimumSkillCount,
-    `expected at least ${minimumSkillCount} canonical skills, found ${skillFiles.length}`,
+    skills.length >= minimumSkillCount,
+    `expected at least ${minimumSkillCount} canonical skills, found ${skills.length}`,
   );
 
-  for (const file of skillFiles) {
+  for (const { canonicalPath: file, path: registrySkillPath } of skills) {
     const contents = await readFile(file, 'utf8');
     const frontmatter = parseFrontmatter(contents);
     const relPath = relative(root, file);
@@ -170,6 +215,10 @@ test('canonical workspace skills exist with required metadata', async () => {
     assert.ok(frontmatter, `${relPath} must have frontmatter`);
     assert.ok(frontmatter.name, `${relPath} must define frontmatter name`);
     assert.ok(frontmatter.description, `${relPath} must define frontmatter description`);
+    assert.ok(
+      registrySkillPath.endsWith('/SKILL.md'),
+      `${registrySkillPath} must point to a canonical SKILL.md file`,
+    );
 
     for (const pattern of bannedPatterns) {
       assert.equal(
@@ -182,10 +231,10 @@ test('canonical workspace skills exist with required metadata', async () => {
 });
 
 test('generated .agents skill mirror matches canonical registry skills', async () => {
-  const canonical = await collectSkillFiles(canonicalSkillsDir);
+  const skills = await loadRegisteredSkills();
   const generated = await collectSkillFiles(generatedSkillsDir);
 
-  const canonicalRelative = canonical.map((file) => relative(canonicalSkillsDir, file));
+  const canonicalRelative = skills.map(({ slug }) => `${slug}/SKILL.md`);
   const generatedRelative = generated.map((file) => relative(generatedSkillsDir, file));
 
   assert.deepEqual(
@@ -194,14 +243,54 @@ test('generated .agents skill mirror matches canonical registry skills', async (
     'generated skill mirror must contain the same skill files as the canonical registry',
   );
 
-  for (let index = 0; index < canonical.length; index += 1) {
-    const canonicalContents = await readFile(canonical[index], 'utf8');
+  for (let index = 0; index < skills.length; index += 1) {
+    const canonicalContents = await readFile(skills[index].canonicalPath, 'utf8');
     const generatedContents = await readFile(generated[index], 'utf8');
 
     assert.equal(
       generatedContents,
       canonicalContents,
       `${generatedRelative[index]} must exactly match the canonical skill source`,
+    );
+  }
+});
+
+test('platform/core phase 01 canonical files are present and registered', async () => {
+  const registry = JSON.parse(await readFile(registryPath, 'utf8'));
+
+  for (const slug of phase01SkillSlugs) {
+    const canonicalPath = join(
+      root,
+      '.aw_registry',
+      'platform',
+      'core',
+      'skills',
+      slug,
+      'SKILL.md',
+    );
+    const mirroredPath = join(root, '.agents', 'skills', slug, 'SKILL.md');
+
+    assert.equal((await stat(canonicalPath)).isFile(), true, `${slug} canonical skill should exist`);
+    assert.equal((await stat(mirroredPath)).isFile(), true, `${slug} generated mirror skill should exist`);
+
+    assert.ok(
+      registry.entries.some(
+        (entry) => entry.type === 'skill'
+          && entry.path === `platform/core/skills/${slug}/SKILL.md`,
+      ),
+      `${slug} should be registered in .aw_registry/registry.json`,
+    );
+  }
+
+  for (const relPath of phase01ReferencePaths) {
+    assert.equal((await stat(join(root, relPath))).isFile(), true, `${relPath} should exist`);
+
+    const registryPath = relPath.replace('.aw_registry/', '');
+    assert.ok(
+      registry.entries.some(
+        (entry) => entry.type === 'reference' && entry.path === registryPath,
+      ),
+      `${registryPath} should be registered in .aw_registry/registry.json`,
     );
   }
 });

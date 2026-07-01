@@ -15,7 +15,7 @@ A reusable documentation and AI-agent workspace for engineering teams. It is des
 
 ```text
 .aw_registry/        Reusable workflow protocol and agent reference material
-.agents/skills/      Generated tool-friendly mirror of canonical workspace skills
+.agents/skills/      Generated tool-friendly mirror of canonical registry skills
 .aw_rules/           Project-agnostic engineering rules by domain
 content/             Hugo documentation content
 docs/                Operational docs and onboarding templates
@@ -43,10 +43,11 @@ hugo --quiet
 
 ## Skill Catalog
 
-Canonical reusable skills live under:
+Canonical reusable skills live under domain subtrees inside `.aw_registry/`, including:
 
 ```text
 .aw_registry/workspace/skills/
+.aw_registry/platform/core/skills/
 ```
 
 Generated tool-facing mirror files live under:
@@ -62,7 +63,7 @@ node scripts/sync-skills.mjs
 node scripts/sync-skills.mjs --check
 ```
 
-The first-pass skill set covers:
+The current skill set covers:
 
 - project onboarding
 - codebase discovery
@@ -75,6 +76,14 @@ The first-pass skill set covers:
 - PR decomposition
 - incident postmortems
 - repository rule generation
+- architecture design
+- spec writing
+- incremental delivery
+- large PR splitting
+- stacked PR planning
+- incident reporting
+- rule authoring
+- skill authoring
 
 ## Customization Checklist
 
@@ -82,7 +91,7 @@ The first-pass skill set covers:
 - Replace `static/images/logo.svg`.
 - Adjust colors and spacing in `static/css/site.css`.
 - Add local rules under `.aw_rules.local/` in consuming projects.
-- Extend `.aw_registry/workspace/skills/` with additional generic skills, then regenerate `.agents/skills/`.
+- Extend the relevant `.aw_registry/**/skills/` subtree with additional generic skills, then regenerate `.agents/skills/`.
 - Add project-specific docs under `content/projects/` or keep this repository as a clean template.
 
 ## Fresh Repository Setup

@@ -1,8 +1,8 @@
-import { cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 
 const root = new URL('..', import.meta.url).pathname;
-const canonicalRoot = join(root, '.aw_registry', 'workspace', 'skills');
+const registryPath = join(root, '.aw_registry', 'registry.json');
 const generatedRoot = join(root, '.agents', 'skills');
 const checkMode = process.argv.includes('--check');
 
@@ -26,18 +26,47 @@ async function collectSkillFiles(dir) {
   return files.sort();
 }
 
+async function loadRegisteredSkills() {
+  const registry = JSON.parse(await readFile(registryPath, 'utf8'));
+  const seenSlugs = new Set();
+  const skills = [];
+
+  for (const entry of registry.entries) {
+    if (entry.type !== 'skill') continue;
+
+    const slug = entry.path.split('/').at(-2);
+
+    if (!slug) {
+      throw new Error(`unable to derive skill slug from ${entry.path}`);
+    }
+
+    if (seenSlugs.has(slug)) {
+      throw new Error(`duplicate mirrored skill slug detected: ${slug}`);
+    }
+
+    seenSlugs.add(slug);
+    skills.push({
+      slug,
+      canonicalPath: join(root, '.aw_registry', entry.path),
+      generatedPath: join(generatedRoot, slug, 'SKILL.md'),
+    });
+  }
+
+  return skills.sort((left, right) => left.slug.localeCompare(right.slug));
+}
+
 async function ensureMirrorMatches() {
-  const canonicalFiles = await collectSkillFiles(canonicalRoot);
+  const registeredSkills = await loadRegisteredSkills();
   const generatedFiles = await collectSkillFiles(generatedRoot);
-  const canonicalRelative = canonicalFiles.map((file) => relative(canonicalRoot, file));
+  const canonicalRelative = registeredSkills.map(({ slug }) => `${slug}/SKILL.md`);
   const generatedRelative = generatedFiles.map((file) => relative(generatedRoot, file));
 
   if (JSON.stringify(canonicalRelative) !== JSON.stringify(generatedRelative)) {
     throw new Error('generated skill paths do not match canonical registry skills');
   }
 
-  for (let index = 0; index < canonicalFiles.length; index += 1) {
-    const canonicalContents = await readFile(canonicalFiles[index], 'utf8');
+  for (let index = 0; index < registeredSkills.length; index += 1) {
+    const canonicalContents = await readFile(registeredSkills[index].canonicalPath, 'utf8');
     const generatedContents = await readFile(generatedFiles[index], 'utf8');
 
     if (canonicalContents !== generatedContents) {
@@ -49,13 +78,19 @@ async function ensureMirrorMatches() {
 async function syncSkills() {
   await mkdir(dirname(generatedRoot), { recursive: true });
   await rm(generatedRoot, { recursive: true, force: true });
-  await cp(canonicalRoot, generatedRoot, { recursive: true });
+  const registeredSkills = await loadRegisteredSkills();
+
+  for (const { canonicalPath, generatedPath } of registeredSkills) {
+    await mkdir(dirname(generatedPath), { recursive: true });
+    const contents = await readFile(canonicalPath, 'utf8');
+    await writeFile(generatedPath, contents, 'utf8');
+  }
 
   const readmePath = join(generatedRoot, 'README.md');
   const readme = [
     '# Generated Skills Mirror',
     '',
-    'This directory is generated from `.aw_registry/workspace/skills/`.',
+    'This directory is generated from registered canonical skills under `.aw_registry/`.',
     'Edit canonical skills there, then run `node scripts/sync-skills.mjs`.',
     '',
   ].join('\n');

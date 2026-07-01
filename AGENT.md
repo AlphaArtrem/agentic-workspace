@@ -8,7 +8,7 @@ This repository is a generic engineering workspace. Keep all changes project-agn
 - Keep documentation concise, actionable, and easy to adapt.
 - Use `.aw_rules/AGENTS.md` as the first stop for coding standards.
 - Load only the domain rule files relevant to the task.
-- Treat `.aw_registry/workspace/skills/` as the canonical reusable skill source.
+- Treat registered skill entries under `.aw_registry/` as the canonical reusable skill source.
 - Treat `.agents/skills/` as generated output; regenerate it after changing canonical skills.
 - Preserve the separation between reusable template content and consuming-project local overrides.
 - Do not commit secrets, internal URLs, private team names, or organization-specific repository names.
