@@ -49,6 +49,7 @@ Canonical reusable skills live under domain subtrees inside `.aw_registry/`, inc
 .aw_registry/workspace/skills/
 .aw_registry/platform/core/skills/
 .aw_registry/platform/services/skills/
+.aw_registry/platform/design/skills/
 ```
 
 Generated tool-facing mirror files live under:
@@ -94,6 +95,11 @@ The current skill set covers:
 - authentication and authorization
 - circuit breaker design
 - API design
+- design system guidance
+- design review
+- branding systems
+- design artifact implementation
+- pixel fidelity review
 
 ## Customization Checklist
 

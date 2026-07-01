@@ -289,6 +289,66 @@
       "type": "skill",
       "path": "platform/services/skills/api-design/SKILL.md",
       "description": "API design workflow for resources, contracts, errors, and version evolution in services."
+    },
+    {
+      "name": "platform-design:design-tokens",
+      "type": "reference",
+      "path": "platform/design/references/design-tokens.md",
+      "description": "Shared token guidance for color, type, spacing, radius, motion, and elevation."
+    },
+    {
+      "name": "platform-design:component-inventory",
+      "type": "reference",
+      "path": "platform/design/references/component-inventory.md",
+      "description": "Inventory guidance for shared components, primitives, and repeated UI patterns."
+    },
+    {
+      "name": "platform-design:accessibility-baseline",
+      "type": "reference",
+      "path": "platform/design/references/accessibility-baseline.md",
+      "description": "Baseline accessibility checks for shared design patterns and components."
+    },
+    {
+      "name": "platform-design:responsive-patterns",
+      "type": "reference",
+      "path": "platform/design/references/responsive-patterns.md",
+      "description": "Responsive design guidance for layout changes, density, and breakpoint behavior."
+    },
+    {
+      "name": "platform-design:design-review-rubric",
+      "type": "reference",
+      "path": "platform/design/references/design-review-rubric.md",
+      "description": "Review rubric for blocking design issues, advisory notes, and visual evidence."
+    },
+    {
+      "name": "platform-design:system",
+      "type": "skill",
+      "path": "platform/design/skills/system/SKILL.md",
+      "description": "Design-system workflow for tokens, components, accessibility, and responsive behavior."
+    },
+    {
+      "name": "platform-design:review",
+      "type": "skill",
+      "path": "platform/design/skills/review/SKILL.md",
+      "description": "Design review workflow for system alignment, accessibility, responsive behavior, and implementation quality."
+    },
+    {
+      "name": "platform-design:branding",
+      "type": "skill",
+      "path": "platform/design/skills/branding/SKILL.md",
+      "description": "Branding workflow for identity systems, palettes, type, and product-safe brand expression."
+    },
+    {
+      "name": "platform-design:figma-implement",
+      "type": "skill",
+      "path": "platform/design/skills/figma-implement/SKILL.md",
+      "description": "Workflow for translating design artifacts into UI with token and component discipline."
+    },
+    {
+      "name": "platform-design:pixel-fidelity-review",
+      "type": "skill",
+      "path": "platform/design/skills/pixel-fidelity-review/SKILL.md",
+      "description": "Visual fidelity review workflow for checking implementation drift against a design source."
     }
   ]
 }
