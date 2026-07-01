@@ -18,7 +18,6 @@ A reusable documentation and AI-agent workspace for engineering teams. It is des
 .agents/skills/      Generated tool-friendly mirror of canonical registry skills
 .aw_rules/           Project-agnostic engineering rules by domain
 content/             Hugo documentation content
-docs/                Operational docs and onboarding templates
 repo/                Optional checkout location for target project repositories
 scripts/             Validation tests and automation
 static/              Static assets for the docs site

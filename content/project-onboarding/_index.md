@@ -16,5 +16,3 @@ Use the onboarding template when adopting this workspace for a new project.
 - Deployment environments.
 - Security and privacy constraints.
 - Required quality gates.
-
-See [Project Onboarding Template](/docs/project-onboarding/) in the repository docs.

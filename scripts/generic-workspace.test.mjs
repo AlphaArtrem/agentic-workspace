@@ -334,7 +334,6 @@ test('generic workspace documentation entry points exist', async () => {
     'content/rules/_index.md',
     'content/project-onboarding/_index.md',
     'content/tooling/_index.md',
-    'docs/project-onboarding.md',
   ];
 
   for (const file of requiredFiles) {
