@@ -167,6 +167,24 @@ const phase08ReferencePaths = [
   '.aw_registry/mobile/core/core/references/retro-template.md',
   '.aw_registry/mobile/core/core/references/sprint-planning-template.md',
 ];
+const phase09SkillSlugs = [
+  'state-management-patterns',
+  'model-pattern',
+  'network-service-pattern',
+  'navigation-args-pattern',
+  'store-integration',
+  'flutter-unit-tests',
+  'flutter-integration-tests',
+  'semantics-audit',
+  'design-system-ui',
+];
+const phase09ReferencePaths = [
+  '.aw_registry/mobile/core/flutter/references/state-management-basics.md',
+  '.aw_registry/mobile/core/flutter/references/model-serialization-basics.md',
+  '.aw_registry/mobile/core/flutter/references/network-client-pattern.md',
+  '.aw_registry/mobile/core/flutter/references/mobile-design-system.md',
+  '.aw_registry/mobile/core/flutter/references/mobile-testing-baseline.md',
+];
 
 async function collectTextFiles(dir) {
   const entries = await readdir(dir, { withFileTypes: true });
@@ -668,6 +686,47 @@ test('mobile/core/core phase 08 canonical files are present and registered', asy
   }
 
   for (const relPath of phase08ReferencePaths) {
+    assert.equal((await stat(join(root, relPath))).isFile(), true, `${relPath} should exist`);
+
+    const registryPath = relPath.replace('.aw_registry/', '');
+    assert.ok(
+      registry.entries.some(
+        (entry) => entry.type === 'reference' && entry.path === registryPath,
+      ),
+      `${registryPath} should be registered in .aw_registry/registry.json`,
+    );
+  }
+});
+
+test('mobile/core/flutter phase 09 canonical files are present and registered', async () => {
+  const registry = JSON.parse(await readFile(registryPath, 'utf8'));
+
+  for (const slug of phase09SkillSlugs) {
+    const canonicalPath = join(
+      root,
+      '.aw_registry',
+      'mobile',
+      'core',
+      'flutter',
+      'skills',
+      slug,
+      'SKILL.md',
+    );
+    const mirroredPath = join(root, '.agents', 'skills', slug, 'SKILL.md');
+
+    assert.equal((await stat(canonicalPath)).isFile(), true, `${slug} canonical skill should exist`);
+    assert.equal((await stat(mirroredPath)).isFile(), true, `${slug} generated mirror skill should exist`);
+
+    assert.ok(
+      registry.entries.some(
+        (entry) => entry.type === 'skill'
+          && entry.path === `mobile/core/flutter/skills/${slug}/SKILL.md`,
+      ),
+      `${slug} should be registered in .aw_registry/registry.json`,
+    );
+  }
+
+  for (const relPath of phase09ReferencePaths) {
     assert.equal((await stat(join(root, relPath))).isFile(), true, `${relPath} should exist`);
 
     const registryPath = relPath.replace('.aw_registry/', '');

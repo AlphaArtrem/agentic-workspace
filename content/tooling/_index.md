@@ -16,6 +16,7 @@ This workspace keeps reusable skill content in one canonical location and expose
 | `.aw_registry/platform/core/skills/` | Canonical shared core skill source |
 | `.aw_registry/platform/services/skills/` | Canonical backend and service skill source |
 | `.aw_registry/platform/design/skills/` | Canonical design-system and design-review skill source |
+| `.aw_registry/mobile/core/flutter/skills/` | Canonical Flutter and mobile-app engineering skill source |
 | `.agents/skills/` | Generated mirror for tool-native discovery |
 
 Regenerate the mirror after editing canonical skills:
@@ -82,3 +83,12 @@ node scripts/sync-skills.mjs --check
 - Branding
 - Design artifact implementation
 - Pixel fidelity review
+- Flutter state management
+- Flutter model pattern
+- Flutter network service pattern
+- Flutter navigation args pattern
+- Flutter store integration
+- Flutter unit tests
+- Flutter integration tests
+- Flutter semantics audit
+- Flutter design-system UI

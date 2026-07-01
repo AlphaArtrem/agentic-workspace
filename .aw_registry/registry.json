@@ -645,6 +645,90 @@
       "type": "skill",
       "path": "mobile/core/core/skills/summarize-meeting/SKILL.md",
       "description": "Workflow for turning meeting notes or transcripts into structured summaries with actions and decisions."
+    },
+    {
+      "name": "mobile-core-flutter:state-management-basics",
+      "type": "reference",
+      "path": "mobile/core/flutter/references/state-management-basics.md",
+      "description": "Baseline guidance for Flutter state ownership, derived state, side effects, and disposal."
+    },
+    {
+      "name": "mobile-core-flutter:model-serialization-basics",
+      "type": "reference",
+      "path": "mobile/core/flutter/references/model-serialization-basics.md",
+      "description": "Baseline guidance for Flutter model fields, serialization rules, and evolution behavior."
+    },
+    {
+      "name": "mobile-core-flutter:network-client-pattern",
+      "type": "reference",
+      "path": "mobile/core/flutter/references/network-client-pattern.md",
+      "description": "Reference for typed Flutter network services and centralized request or error handling."
+    },
+    {
+      "name": "mobile-core-flutter:mobile-design-system",
+      "type": "reference",
+      "path": "mobile/core/flutter/references/mobile-design-system.md",
+      "description": "Reference for shared mobile design-system primitives, tokens, states, and semantics."
+    },
+    {
+      "name": "mobile-core-flutter:mobile-testing-baseline",
+      "type": "reference",
+      "path": "mobile/core/flutter/references/mobile-testing-baseline.md",
+      "description": "Baseline guidance for balancing unit, store, widget, and integration coverage in Flutter apps."
+    },
+    {
+      "name": "mobile-core-flutter:state-management-patterns",
+      "type": "skill",
+      "path": "mobile/core/flutter/skills/state-management-patterns/SKILL.md",
+      "description": "Flutter state-management workflow for observable updates, derived state, side effects, and disposal."
+    },
+    {
+      "name": "mobile-core-flutter:model-pattern",
+      "type": "skill",
+      "path": "mobile/core/flutter/skills/model-pattern/SKILL.md",
+      "description": "Flutter model workflow for immutable shapes, serialization rules, and generated-model discipline."
+    },
+    {
+      "name": "mobile-core-flutter:network-service-pattern",
+      "type": "skill",
+      "path": "mobile/core/flutter/skills/network-service-pattern/SKILL.md",
+      "description": "Flutter service workflow for typed network clients, response mapping, and explicit error outcomes."
+    },
+    {
+      "name": "mobile-core-flutter:navigation-args-pattern",
+      "type": "skill",
+      "path": "mobile/core/flutter/skills/navigation-args-pattern/SKILL.md",
+      "description": "Flutter navigation workflow for typed route arguments, return values, and route-entry clarity."
+    },
+    {
+      "name": "mobile-core-flutter:store-integration",
+      "type": "skill",
+      "path": "mobile/core/flutter/skills/store-integration/SKILL.md",
+      "description": "Flutter store-integration workflow for dependency injection, state transitions, and disposal."
+    },
+    {
+      "name": "mobile-core-flutter:flutter-unit-tests",
+      "type": "skill",
+      "path": "mobile/core/flutter/skills/flutter-unit-tests/SKILL.md",
+      "description": "Flutter unit-testing workflow for services, stores, models, and pure logic."
+    },
+    {
+      "name": "mobile-core-flutter:flutter-integration-tests",
+      "type": "skill",
+      "path": "mobile/core/flutter/skills/flutter-integration-tests/SKILL.md",
+      "description": "Flutter integration-testing workflow for real user journeys, stable hooks, and reusable structure."
+    },
+    {
+      "name": "mobile-core-flutter:semantics-audit",
+      "type": "skill",
+      "path": "mobile/core/flutter/skills/semantics-audit/SKILL.md",
+      "description": "Flutter semantics-audit workflow for accessibility labels and automation-friendly identifiers."
+    },
+    {
+      "name": "mobile-core-flutter:design-system-ui",
+      "type": "skill",
+      "path": "mobile/core/flutter/skills/design-system-ui/SKILL.md",
+      "description": "Flutter UI workflow for shared design-system primitives, theme tokens, and accessible states."
     }
   ]
 }

@@ -55,6 +55,7 @@ Canonical reusable skills live under domain subtrees inside `.aw_registry/`, inc
 .aw_registry/platform/frontend/skills/
 .aw_registry/platform/data/skills/common/
 .aw_registry/mobile/core/core/skills/
+.aw_registry/mobile/core/flutter/skills/
 ```
 
 Generated tool-facing mirror files live under:
@@ -137,10 +138,21 @@ The current skill set covers:
 - retrospectives
 - sprint planning
 - meeting summaries
+- Flutter state management
+- Flutter model patterns
+- Flutter network services
+- Flutter navigation arguments
+- Flutter store integration
+- Flutter unit tests
+- Flutter integration tests
+- Flutter semantics audit
+- Flutter design-system UI
 
 The current `platform/data` restoration is intentionally limited to generic common patterns. Vendor-specific or product-coupled data packs were not restored in this phase.
 
 The current `mobile/core/core` restoration is intentionally limited to reusable workflow skills rather than product strategy or tracker-specific operations.
+
+The current `mobile/core/flutter` restoration is intentionally limited to reusable Flutter engineering patterns rather than product-specific app workflows or private package conventions.
 
 ## Customization Checklist
 

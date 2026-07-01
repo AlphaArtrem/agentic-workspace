@@ -21,6 +21,7 @@ It is intentionally generic. Project-specific agents, commands, and skills shoul
 - Frontend platform skills: `.aw_registry/platform/frontend/skills/`
 - Common data platform skills: `.aw_registry/platform/data/skills/common/`
 - Mobile core workflow skills: `.aw_registry/mobile/core/core/skills/`
+- Mobile Flutter skills: `.aw_registry/mobile/core/flutter/skills/`
 - Generated mirror: `.agents/skills/`
 
 Edit the canonical skills, then regenerate the mirror with `node scripts/sync-skills.mjs`.
@@ -106,6 +107,15 @@ Edit the canonical skills, then regenerate the mirror with `node scripts/sync-sk
 - Retro
 - Sprint plan
 - Summarize meeting
+- Flutter state management
+- Flutter model pattern
+- Flutter network service pattern
+- Flutter navigation args pattern
+- Flutter store integration
+- Flutter unit tests
+- Flutter integration tests
+- Flutter semantics audit
+- Flutter design-system UI
 
 ## Restored Core References
 
@@ -165,3 +175,15 @@ Only the generic and portable portion of `platform/data` was restored in this ph
 ## Mobile Core Scope Note
 
 Only reusable delivery and collaboration skills were restored in this phase. Tracker-bound or product-specific mobile operations remain out of scope here.
+
+## Mobile Flutter References
+
+- State management basics
+- Model serialization basics
+- Network client pattern
+- Mobile design system
+- Mobile testing baseline
+
+## Mobile Flutter Scope Note
+
+Only reusable Flutter engineering patterns were restored in this phase. Product-specific app workflows and private package conventions remain out of scope here.
