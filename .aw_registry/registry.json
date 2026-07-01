@@ -729,6 +729,44 @@
       "type": "skill",
       "path": "mobile/core/flutter/skills/design-system-ui/SKILL.md",
       "description": "Flutter UI workflow for shared design-system primitives, theme tokens, and accessible states."
+    },
+    {
+      "name": "mobile-core-quality:mobile-test-scenario-template",
+      "type": "reference",
+      "path": "mobile/core/quality/references/mobile-test-scenario-template.md",
+      "description": "Template for writing mobile QA scenarios with device assumptions, steps, and observable outcomes."
+    },
+    {
+      "name": "mobile-core-quality:test-data-guidelines",
+      "type": "reference",
+      "path": "mobile/core/quality/references/test-data-guidelines.md",
+      "description": "Guidance for safe, realistic, and reusable mobile QA datasets."
+    },
+    {
+      "name": "mobile-core-quality:mobile-quality-checklist",
+      "type": "reference",
+      "path": "mobile/core/quality/references/mobile-quality-checklist.md",
+      "description": "Checklist for compact mobile validation covering flow, permissions, device state, and readiness."
+    },
+    {
+      "name": "mobile-core-quality:test-scenarios",
+      "type": "skill",
+      "path": "mobile/core/quality/skills/test-scenarios/SKILL.md",
+      "mirrorSlug": "mobile-quality-test-scenarios",
+      "description": "Workflow for turning mobile feature requirements into executable QA scenarios."
+    },
+    {
+      "name": "mobile-core-quality:dummy-dataset",
+      "type": "skill",
+      "path": "mobile/core/quality/skills/dummy-dataset/SKILL.md",
+      "mirrorSlug": "mobile-quality-dummy-dataset",
+      "description": "Workflow for generating realistic and safe mobile QA datasets and sample records."
+    },
+    {
+      "name": "mobile-core-quality:mobile-validation-checklist",
+      "type": "skill",
+      "path": "mobile/core/quality/skills/mobile-validation-checklist/SKILL.md",
+      "description": "Workflow for compact mobile release or feature validation across core flow, device state, and QA gaps."
     }
   ]
 }
