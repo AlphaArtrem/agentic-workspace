@@ -469,6 +469,72 @@
       "type": "skill",
       "path": "platform/sdet/skills/test-data-annotations/SKILL.md",
       "description": "Guidance for recording runtime test data and identifiers in safe, structured annotations."
+    },
+    {
+      "name": "platform-frontend:accessibility-checklist",
+      "type": "reference",
+      "path": "platform/frontend/references/accessibility-checklist.md",
+      "description": "Checklist for semantic structure, keyboard access, focus, contrast, and accessible interaction."
+    },
+    {
+      "name": "platform-frontend:i18n-baseline",
+      "type": "reference",
+      "path": "platform/frontend/references/i18n-baseline.md",
+      "description": "Baseline guidance for localizable strings, formatting, and locale-safe frontend behavior."
+    },
+    {
+      "name": "platform-frontend:frontend-review-checklist",
+      "type": "reference",
+      "path": "platform/frontend/references/frontend-review-checklist.md",
+      "description": "Frontend review checklist spanning architecture, design, accessibility, i18n, testing, and security."
+    },
+    {
+      "name": "platform-frontend:testing-hooks",
+      "type": "reference",
+      "path": "platform/frontend/references/testing-hooks.md",
+      "description": "Guidance for stable frontend testing hooks and selectors that survive UI refactors."
+    },
+    {
+      "name": "platform-frontend:accessibility",
+      "type": "skill",
+      "path": "platform/frontend/skills/accessibility/SKILL.md",
+      "description": "Frontend accessibility workflow for semantics, keyboard behavior, focus, contrast, and verification."
+    },
+    {
+      "name": "platform-frontend:design-review",
+      "type": "skill",
+      "path": "platform/frontend/skills/design-review/SKILL.md",
+      "description": "Frontend design review workflow for system alignment, token usage, states, and implementation drift."
+    },
+    {
+      "name": "platform-frontend:code-reviewer",
+      "type": "skill",
+      "path": "platform/frontend/skills/code-reviewer/SKILL.md",
+      "description": "Coordinated frontend review workflow across architecture, i18n, accessibility, and client-side security."
+    },
+    {
+      "name": "platform-frontend:core-review",
+      "type": "skill",
+      "path": "platform/frontend/skills/core-review/SKILL.md",
+      "description": "Frontend core review workflow for layering, state ownership, lifecycle safety, and runtime assumptions."
+    },
+    {
+      "name": "platform-frontend:bdd-unit-testing",
+      "type": "skill",
+      "path": "platform/frontend/skills/bdd-unit-testing/SKILL.md",
+      "description": "Behavior-focused unit and integration testing workflow for frontend components and stateful UI logic."
+    },
+    {
+      "name": "platform-frontend:frontend-security-audit",
+      "type": "skill",
+      "path": "platform/frontend/skills/frontend-security-audit/SKILL.md",
+      "description": "Frontend security audit workflow for unsafe rendering, storage, redirects, and browser-side trust boundaries."
+    },
+    {
+      "name": "platform-frontend:i18n-review",
+      "type": "skill",
+      "path": "platform/frontend/skills/i18n-review/SKILL.md",
+      "description": "Frontend i18n review workflow for strings, formatting, accessibility copy, and locale-safe layout behavior."
     }
   ]
 }

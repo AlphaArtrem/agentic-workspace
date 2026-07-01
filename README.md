@@ -52,6 +52,7 @@ Canonical reusable skills live under domain subtrees inside `.aw_registry/`, inc
 .aw_registry/platform/design/skills/
 .aw_registry/platform/review/skills/
 .aw_registry/platform/sdet/skills/
+.aw_registry/platform/frontend/skills/
 ```
 
 Generated tool-facing mirror files live under:
@@ -116,6 +117,13 @@ The current skill set covers:
 - SDET verification
 - test management
 - test data annotations
+- frontend accessibility
+- frontend design review
+- frontend code review
+- frontend core review
+- frontend behavior-driven unit testing
+- frontend security audit
+- frontend i18n review
 
 ## Customization Checklist
 

@@ -126,6 +126,21 @@ const phase05ReferencePaths = [
   '.aw_registry/platform/sdet/references/e2e-scope.md',
   '.aw_registry/platform/sdet/references/test-data-guidelines.md',
 ];
+const phase06SkillSlugs = [
+  'accessibility',
+  'design-review',
+  'code-reviewer',
+  'core-review',
+  'bdd-unit-testing',
+  'frontend-security-audit',
+  'i18n-review',
+];
+const phase06ReferencePaths = [
+  '.aw_registry/platform/frontend/references/accessibility-checklist.md',
+  '.aw_registry/platform/frontend/references/i18n-baseline.md',
+  '.aw_registry/platform/frontend/references/frontend-review-checklist.md',
+  '.aw_registry/platform/frontend/references/testing-hooks.md',
+];
 
 async function collectTextFiles(dir) {
   const entries = await readdir(dir, { withFileTypes: true });
@@ -505,6 +520,46 @@ test('platform/sdet phase 05 canonical files are present and registered', async 
   }
 
   for (const relPath of phase05ReferencePaths) {
+    assert.equal((await stat(join(root, relPath))).isFile(), true, `${relPath} should exist`);
+
+    const registryPath = relPath.replace('.aw_registry/', '');
+    assert.ok(
+      registry.entries.some(
+        (entry) => entry.type === 'reference' && entry.path === registryPath,
+      ),
+      `${registryPath} should be registered in .aw_registry/registry.json`,
+    );
+  }
+});
+
+test('platform/frontend phase 06 canonical files are present and registered', async () => {
+  const registry = JSON.parse(await readFile(registryPath, 'utf8'));
+
+  for (const slug of phase06SkillSlugs) {
+    const canonicalPath = join(
+      root,
+      '.aw_registry',
+      'platform',
+      'frontend',
+      'skills',
+      slug,
+      'SKILL.md',
+    );
+    const mirroredPath = join(root, '.agents', 'skills', slug, 'SKILL.md');
+
+    assert.equal((await stat(canonicalPath)).isFile(), true, `${slug} canonical skill should exist`);
+    assert.equal((await stat(mirroredPath)).isFile(), true, `${slug} generated mirror skill should exist`);
+
+    assert.ok(
+      registry.entries.some(
+        (entry) => entry.type === 'skill'
+          && entry.path === `platform/frontend/skills/${slug}/SKILL.md`,
+      ),
+      `${slug} should be registered in .aw_registry/registry.json`,
+    );
+  }
+
+  for (const relPath of phase06ReferencePaths) {
     assert.equal((await stat(join(root, relPath))).isFile(), true, `${relPath} should exist`);
 
     const registryPath = relPath.replace('.aw_registry/', '');

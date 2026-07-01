@@ -18,6 +18,7 @@ It is intentionally generic. Project-specific agents, commands, and skills shoul
 - Design platform skills: `.aw_registry/platform/design/skills/`
 - Review platform skills: `.aw_registry/platform/review/skills/`
 - SDET platform skills: `.aw_registry/platform/sdet/skills/`
+- Frontend platform skills: `.aw_registry/platform/frontend/skills/`
 - Generated mirror: `.agents/skills/`
 
 Edit the canonical skills, then regenerate the mirror with `node scripts/sync-skills.mjs`.
@@ -85,6 +86,13 @@ Edit the canonical skills, then regenerate the mirror with `node scripts/sync-sk
 - SDET verification
 - Test management
 - Test data annotations
+- Frontend accessibility
+- Frontend design review
+- Frontend code reviewer
+- Frontend core review
+- Frontend BDD unit testing
+- Frontend security audit
+- Frontend i18n review
 
 ## Restored Core References
 
@@ -122,3 +130,10 @@ Edit the canonical skills, then regenerate the mirror with `node scripts/sync-sk
 - Quality gate baseline
 - E2E scope
 - Test data guidelines
+
+## Restored Frontend References
+
+- Accessibility checklist
+- I18n baseline
+- Frontend review checklist
+- Testing hooks
