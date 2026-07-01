@@ -16,7 +16,14 @@ This workspace keeps reusable skill content in one canonical location and expose
 | `.aw_registry/platform/core/skills/` | Canonical shared core skill source |
 | `.aw_registry/platform/services/skills/` | Canonical backend and service skill source |
 | `.aw_registry/platform/design/skills/` | Canonical design-system and design-review skill source |
+| `.aw_registry/platform/review/skills/` | Canonical findings-oriented review skill source |
+| `.aw_registry/platform/sdet/skills/` | Canonical testing and verification skill source |
+| `.aw_registry/platform/frontend/skills/` | Canonical frontend engineering skill source |
+| `.aw_registry/platform/data/skills/common/` | Canonical common data-pattern skill source |
+| `.aw_registry/mobile/core/core/skills/` | Canonical reusable mobile workflow skill source |
 | `.aw_registry/mobile/core/flutter/skills/` | Canonical Flutter and mobile-app engineering skill source |
+| `.aw_registry/mobile/core/quality/skills/` | Canonical mobile QA and validation skill source |
+| `.aw_registry/mobile/core/product/skills/` | Canonical selective mobile product-planning skill source |
 | `.agents/skills/` | Generated mirror for tool-native discovery |
 
 Regenerate the mirror after editing canonical skills:
@@ -83,6 +90,19 @@ node scripts/sync-skills.mjs --check
 - Branding
 - Design artifact implementation
 - Pixel fidelity review
+- Architecture review
+- Maintainability review
+- Reliability review
+- Security review
+- PR merge readiness
+- Security finding format
+- Test scenarios
+- Quality gates
+- Performance testing
+- End-to-end testing
+- SDET verification
+- Test management
+- Test data annotations
 - Flutter state management
 - Flutter model pattern
 - Flutter network service pattern
@@ -92,3 +112,22 @@ node scripts/sync-skills.mjs --check
 - Flutter integration tests
 - Flutter semantics audit
 - Flutter design-system UI
+- Common data modeling
+- Query hygiene
+- Indexing basics
+- Data migration planning
+- Data performance review
+- Mobile large PR splitter
+- Mobile stacked PR workflow
+- Release notes
+- Retro
+- Sprint plan
+- Summarize meeting
+- Mobile test scenarios
+- Mobile dummy dataset
+- Mobile validation checklist
+- Create PRD
+- User stories
+- Identify assumptions
+- Prioritize features
+- Pre-mortem
