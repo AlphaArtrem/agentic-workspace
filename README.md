@@ -6,7 +6,8 @@ A reusable documentation and AI-agent workspace for engineering teams. It is des
 
 - A Hugo documentation site for engineering standards and project onboarding.
 - A generic `.aw_rules/` rule system for human developers and AI coding agents.
-- A generic `.aw_registry/` protocol and reference library for reusable workflows.
+- A generic `.aw_registry/` protocol, reference library, and skill catalog for reusable workflows.
+- A generated `.agents/skills/` mirror for tools that expect a plain skill directory.
 - Centralized theming tokens for docs branding.
 - Validation checks that prevent company-specific references, secrets, and stale internal assumptions from entering the template.
 
@@ -14,6 +15,7 @@ A reusable documentation and AI-agent workspace for engineering teams. It is des
 
 ```text
 .aw_registry/        Reusable workflow protocol and agent reference material
+.agents/skills/      Generated tool-friendly mirror of canonical workspace skills
 .aw_rules/           Project-agnostic engineering rules by domain
 content/             Hugo documentation content
 docs/                Operational docs and onboarding templates
@@ -28,6 +30,7 @@ layouts/             Minimal Hugo layouts
 Install Hugo extended and Node.js, then run:
 
 ```bash
+node scripts/sync-skills.mjs
 hugo server -D
 node --test scripts/generic-workspace.test.mjs
 ```
@@ -38,12 +41,48 @@ Build the static site:
 hugo --quiet
 ```
 
+## Skill Catalog
+
+Canonical reusable skills live under:
+
+```text
+.aw_registry/workspace/skills/
+```
+
+Generated tool-facing mirror files live under:
+
+```text
+.agents/skills/
+```
+
+Edit the canonical skill files, then regenerate the mirror:
+
+```bash
+node scripts/sync-skills.mjs
+node scripts/sync-skills.mjs --check
+```
+
+The first-pass skill set covers:
+
+- project onboarding
+- codebase discovery
+- feature and implementation planning
+- debugging triage
+- code, security, frontend, and performance review
+- test planning
+- release readiness
+- documentation updates
+- PR decomposition
+- incident postmortems
+- repository rule generation
+
 ## Customization Checklist
 
 - Set `title`, `baseURL`, and repository links in `hugo.yaml`.
 - Replace `static/images/logo.svg`.
 - Adjust colors and spacing in `static/css/site.css`.
 - Add local rules under `.aw_rules.local/` in consuming projects.
+- Extend `.aw_registry/workspace/skills/` with additional generic skills, then regenerate `.agents/skills/`.
 - Add project-specific docs under `content/projects/` or keep this repository as a clean template.
 
 ## Fresh Repository Setup

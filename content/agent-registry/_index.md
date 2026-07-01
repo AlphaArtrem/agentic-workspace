@@ -6,9 +6,16 @@ draft: false
 
 # Agent Registry
 
-The `.aw_registry/` directory captures reusable workflow protocol and reference material for AI-assisted engineering.
+The `.aw_registry/` directory captures reusable workflow protocol, references, and canonical skills for AI-assisted engineering.
 
 It is intentionally generic. Project-specific agents, commands, and skills should live in the consuming repository or in a private extension package.
+
+## Canonical vs Generated
+
+- Canonical skills: `.aw_registry/workspace/skills/`
+- Generated mirror: `.agents/skills/`
+
+Edit the canonical skills, then regenerate the mirror with `node scripts/sync-skills.mjs`.
 
 ## Included References
 
@@ -19,3 +26,21 @@ It is intentionally generic. Project-specific agents, commands, and skills shoul
 - Performance review
 - Security review
 - Testing patterns
+
+## Included Skills
+
+- Project onboarding
+- Codebase discovery
+- Feature planning
+- Implementation planning
+- Debugging triage
+- Test planning
+- Code review
+- Security review
+- Frontend review
+- Performance review
+- Release readiness
+- Documentation update
+- PR decomposition
+- Incident postmortem
+- Repository rule generation

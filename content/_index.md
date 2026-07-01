@@ -23,5 +23,6 @@ Use it as a template for any project type:
 - [Engineering Principles](/engineering-principles/)
 - [Rules System](/rules/)
 - [Agent Registry](/agent-registry/)
+- [Tooling Integration](/tooling/)
 - [Quality Gates](/quality-gates/)
 - [Project Onboarding](/project-onboarding/)

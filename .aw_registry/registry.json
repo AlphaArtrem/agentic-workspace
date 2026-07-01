@@ -15,6 +15,24 @@
       "description": "A systematic debugging flow for reproducing, isolating, fixing, and verifying defects."
     },
     {
+      "name": "workspace:git-save-points",
+      "type": "reference",
+      "path": "workspace/references/git-save-points.md",
+      "description": "Guidance for creating safe intermediate git checkpoints while a change is in progress."
+    },
+    {
+      "name": "workspace:interface-stability",
+      "type": "reference",
+      "path": "workspace/references/interface-stability.md",
+      "description": "Guidance for protecting public contracts and stable interfaces during engineering changes."
+    },
+    {
+      "name": "workspace:performance-checklist",
+      "type": "reference",
+      "path": "workspace/references/performance-checklist.md",
+      "description": "Baseline performance review checklist for repository-agnostic engineering work."
+    },
+    {
       "name": "workspace:security-checklist",
       "type": "reference",
       "path": "workspace/references/security-checklist.md",
@@ -25,6 +43,96 @@
       "type": "reference",
       "path": "workspace/references/testing-patterns.md",
       "description": "Testing patterns for unit, integration, contract, and end-to-end coverage."
+    },
+    {
+      "name": "workspace:project-onboarding",
+      "type": "skill",
+      "path": "workspace/skills/project-onboarding/SKILL.md",
+      "description": "Fast onboarding workflow for understanding an unfamiliar repository before planning or coding."
+    },
+    {
+      "name": "workspace:codebase-discovery",
+      "type": "skill",
+      "path": "workspace/skills/codebase-discovery/SKILL.md",
+      "description": "Workflow for finding the real implementation surface for a feature, bug, API, or workflow."
+    },
+    {
+      "name": "workspace:feature-planning",
+      "type": "skill",
+      "path": "workspace/skills/feature-planning/SKILL.md",
+      "description": "Feature-scoping skill for defining outcomes, acceptance criteria, risks, and dependencies."
+    },
+    {
+      "name": "workspace:implementation-planning",
+      "type": "skill",
+      "path": "workspace/skills/implementation-planning/SKILL.md",
+      "description": "Execution-ready implementation planning with file scope, validation, and sequencing."
+    },
+    {
+      "name": "workspace:pr-decomposition",
+      "type": "skill",
+      "path": "workspace/skills/pr-decomposition/SKILL.md",
+      "description": "Guidance for splitting large changes into smaller, dependency-ordered pull requests."
+    },
+    {
+      "name": "workspace:repo-rule-generation",
+      "type": "skill",
+      "path": "workspace/skills/repo-rule-generation/SKILL.md",
+      "description": "Workflow for creating or auditing repository rules grounded in real project conventions."
+    },
+    {
+      "name": "workspace:debugging-triage",
+      "type": "skill",
+      "path": "workspace/skills/debugging-triage/SKILL.md",
+      "description": "Evidence-first bug triage workflow for reproduction, narrowing, and next-step definition."
+    },
+    {
+      "name": "workspace:test-planning",
+      "type": "skill",
+      "path": "workspace/skills/test-planning/SKILL.md",
+      "description": "Validation planning workflow across unit, integration, contract, end-to-end, and manual proof layers."
+    },
+    {
+      "name": "workspace:docs-update",
+      "type": "skill",
+      "path": "workspace/skills/docs-update/SKILL.md",
+      "description": "Workflow for updating documentation, onboarding, examples, and operational notes after changes."
+    },
+    {
+      "name": "workspace:code-review",
+      "type": "skill",
+      "path": "workspace/skills/code-review/SKILL.md",
+      "description": "Code review skill focused on actionable findings, risk, and missing validation."
+    },
+    {
+      "name": "workspace:security-review",
+      "type": "skill",
+      "path": "workspace/skills/security-review/SKILL.md",
+      "description": "Security review checklist for access control, input validation, output safety, and secret handling."
+    },
+    {
+      "name": "workspace:frontend-review",
+      "type": "skill",
+      "path": "workspace/skills/frontend-review/SKILL.md",
+      "description": "Frontend review checklist for design-system consistency, accessibility, responsiveness, and polish."
+    },
+    {
+      "name": "workspace:performance-review",
+      "type": "skill",
+      "path": "workspace/skills/performance-review/SKILL.md",
+      "description": "Performance review guidance for latency-sensitive, rendering-heavy, and data-heavy changes."
+    },
+    {
+      "name": "workspace:release-readiness",
+      "type": "skill",
+      "path": "workspace/skills/release-readiness/SKILL.md",
+      "description": "Release-readiness checklist for validation evidence, rollback posture, and operational safety."
+    },
+    {
+      "name": "workspace:incident-postmortem",
+      "type": "skill",
+      "path": "workspace/skills/incident-postmortem/SKILL.md",
+      "description": "Incident and postmortem structure for documenting impact, timeline, root cause, and prevention."
     }
   ]
 }
