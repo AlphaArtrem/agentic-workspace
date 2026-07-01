@@ -205,6 +205,90 @@
       "type": "skill",
       "path": "platform/core/skills/skills-developer/SKILL.md",
       "description": "Workflow for maintaining canonical registry skills, references, and generated mirrors."
+    },
+    {
+      "name": "platform-services:service-module-structure",
+      "type": "reference",
+      "path": "platform/services/references/service-module-structure.md",
+      "description": "Service module layout guidance for transport, domain, persistence, and test boundaries."
+    },
+    {
+      "name": "platform-services:tenant-context",
+      "type": "reference",
+      "path": "platform/services/references/tenant-context.md",
+      "description": "Trusted tenant context guidance for request, cache, event, and worker boundaries."
+    },
+    {
+      "name": "platform-services:internal-client-pattern",
+      "type": "reference",
+      "path": "platform/services/references/internal-client-pattern.md",
+      "description": "Pattern for wrapping outbound service calls in focused internal clients."
+    },
+    {
+      "name": "platform-services:logging-and-observability",
+      "type": "reference",
+      "path": "platform/services/references/logging-and-observability.md",
+      "description": "Service logging, metrics, and tracing guidance for operational visibility."
+    },
+    {
+      "name": "platform-services:reliability-basics",
+      "type": "reference",
+      "path": "platform/services/references/reliability-basics.md",
+      "description": "Baseline reliability guidance for timeouts, retries, circuit breakers, rate limiting, and workers."
+    },
+    {
+      "name": "platform-services:development",
+      "type": "skill",
+      "path": "platform/services/skills/development/SKILL.md",
+      "description": "Backend service development workflow for module structure, validation, data access, and operational concerns."
+    },
+    {
+      "name": "platform-services:multi-tenancy",
+      "type": "skill",
+      "path": "platform/services/skills/multi-tenancy/SKILL.md",
+      "description": "Guidance for tenant isolation across data access, caching, authorization, and async processing."
+    },
+    {
+      "name": "platform-services:inter-service-communication",
+      "type": "skill",
+      "path": "platform/services/skills/inter-service-communication/SKILL.md",
+      "description": "Service-to-service communication workflow for internal clients, context propagation, and failure handling."
+    },
+    {
+      "name": "platform-services:structured-logging",
+      "type": "skill",
+      "path": "platform/services/skills/structured-logging/SKILL.md",
+      "description": "Structured logging workflow for stable fields, trace context, and safe operational detail."
+    },
+    {
+      "name": "platform-services:rate-limiting",
+      "type": "skill",
+      "path": "platform/services/skills/rate-limiting/SKILL.md",
+      "description": "Guidance for endpoint and service rate limiting, fairness, and overload protection."
+    },
+    {
+      "name": "platform-services:worker-patterns",
+      "type": "skill",
+      "path": "platform/services/skills/worker-patterns/SKILL.md",
+      "description": "Background worker guidance for idempotency, retries, shutdown, and async observability."
+    },
+    {
+      "name": "platform-services:authentication-authorization",
+      "type": "skill",
+      "path": "platform/services/skills/authentication-authorization/SKILL.md",
+      "description": "Service auth guidance for identity verification, permission checks, internal auth, and secret handling."
+    },
+    {
+      "name": "platform-services:circuit-breaker",
+      "type": "skill",
+      "path": "platform/services/skills/circuit-breaker/SKILL.md",
+      "description": "Resilience guidance for circuit breakers, degraded mode, and dependency protection."
+    },
+    {
+      "name": "platform-services:api-design",
+      "type": "skill",
+      "path": "platform/services/skills/api-design/SKILL.md",
+      "description": "API design workflow for resources, contracts, errors, and version evolution in services."
     }
   ]
 }

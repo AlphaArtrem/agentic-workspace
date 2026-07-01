@@ -14,6 +14,7 @@ This workspace keeps reusable skill content in one canonical location and expose
 | --- | --- |
 | `.aw_registry/workspace/skills/` | Canonical workspace skill source |
 | `.aw_registry/platform/core/skills/` | Canonical shared core skill source |
+| `.aw_registry/platform/services/skills/` | Canonical backend and service skill source |
 | `.agents/skills/` | Generated mirror for tool-native discovery |
 
 Regenerate the mirror after editing canonical skills:
@@ -66,3 +67,12 @@ node scripts/sync-skills.mjs --check
 - Incident report
 - AW rules
 - Skills developer
+- Service development
+- Multi-tenancy
+- Inter-service communication
+- Structured logging
+- Rate limiting
+- Worker patterns
+- Authentication and authorization
+- Circuit breaker
+- API design

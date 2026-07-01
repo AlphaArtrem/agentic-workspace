@@ -14,6 +14,7 @@ It is intentionally generic. Project-specific agents, commands, and skills shoul
 
 - Canonical skills: `.aw_registry/workspace/skills/`
 - Core shared platform skills: `.aw_registry/platform/core/skills/`
+- Service platform skills: `.aw_registry/platform/services/skills/`
 - Generated mirror: `.agents/skills/`
 
 Edit the canonical skills, then regenerate the mirror with `node scripts/sync-skills.mjs`.
@@ -53,6 +54,15 @@ Edit the canonical skills, then regenerate the mirror with `node scripts/sync-sk
 - Incident report
 - AW rules
 - Skills developer
+- Service development
+- Multi-tenancy
+- Inter-service communication
+- Structured logging
+- Rate limiting
+- Worker patterns
+- Authentication and authorization
+- Circuit breaker
+- API design
 
 ## Restored Core References
 
@@ -60,3 +70,11 @@ Edit the canonical skills, then regenerate the mirror with `node scripts/sync-sk
 - Task sizing
 - Incident template
 - Rule writing guidelines
+
+## Restored Service References
+
+- Service module structure
+- Tenant context
+- Internal client pattern
+- Logging and observability
+- Reliability basics

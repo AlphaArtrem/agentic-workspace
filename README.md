@@ -48,6 +48,7 @@ Canonical reusable skills live under domain subtrees inside `.aw_registry/`, inc
 ```text
 .aw_registry/workspace/skills/
 .aw_registry/platform/core/skills/
+.aw_registry/platform/services/skills/
 ```
 
 Generated tool-facing mirror files live under:
@@ -84,6 +85,15 @@ The current skill set covers:
 - incident reporting
 - rule authoring
 - skill authoring
+- service development
+- multi-tenancy
+- inter-service communication
+- structured logging
+- rate limiting
+- worker patterns
+- authentication and authorization
+- circuit breaker design
+- API design
 
 ## Customization Checklist
 
