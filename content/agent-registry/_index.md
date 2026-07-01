@@ -19,6 +19,7 @@ It is intentionally generic. Project-specific agents, commands, and skills shoul
 - Review platform skills: `.aw_registry/platform/review/skills/`
 - SDET platform skills: `.aw_registry/platform/sdet/skills/`
 - Frontend platform skills: `.aw_registry/platform/frontend/skills/`
+- Common data platform skills: `.aw_registry/platform/data/skills/common/`
 - Generated mirror: `.agents/skills/`
 
 Edit the canonical skills, then regenerate the mirror with `node scripts/sync-skills.mjs`.
@@ -93,6 +94,11 @@ Edit the canonical skills, then regenerate the mirror with `node scripts/sync-sk
 - Frontend BDD unit testing
 - Frontend security audit
 - Frontend i18n review
+- Common data modeling
+- Query hygiene
+- Indexing basics
+- Data migration planning
+- Data performance review
 
 ## Restored Core References
 
@@ -137,3 +143,14 @@ Edit the canonical skills, then regenerate the mirror with `node scripts/sync-sk
 - I18n baseline
 - Frontend review checklist
 - Testing hooks
+
+## Restored Data References
+
+- Modeling checklist
+- Query review checklist
+- Migration safety
+- Data performance baseline
+
+## Data Scope Note
+
+Only the generic and portable portion of `platform/data` was restored in this phase. Vendor-managed or datastore-specific packs remain out of scope here.

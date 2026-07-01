@@ -535,6 +535,60 @@
       "type": "skill",
       "path": "platform/frontend/skills/i18n-review/SKILL.md",
       "description": "Frontend i18n review workflow for strings, formatting, accessibility copy, and locale-safe layout behavior."
+    },
+    {
+      "name": "platform-data:modeling-checklist",
+      "type": "reference",
+      "path": "platform/data/references/modeling-checklist.md",
+      "description": "Checklist for evaluating model shape, source of truth, mutability, and evolution readiness."
+    },
+    {
+      "name": "platform-data:query-review-checklist",
+      "type": "reference",
+      "path": "platform/data/references/query-review-checklist.md",
+      "description": "Checklist for query scope, limits, timeout posture, projections, and scan risk."
+    },
+    {
+      "name": "platform-data:migration-safety",
+      "type": "reference",
+      "path": "platform/data/references/migration-safety.md",
+      "description": "Guidance for migration safety, idempotency, compatibility windows, validation, and rollback."
+    },
+    {
+      "name": "platform-data:data-performance-baseline",
+      "type": "reference",
+      "path": "platform/data/references/data-performance-baseline.md",
+      "description": "Datastore-neutral baseline for reviewing query cost, write amplification, and payload growth."
+    },
+    {
+      "name": "platform-data:modeling",
+      "type": "skill",
+      "path": "platform/data/skills/common/modeling/SKILL.md",
+      "description": "Common data-modeling workflow for schema shape, mutability, access patterns, and evolution."
+    },
+    {
+      "name": "platform-data:query-hygiene",
+      "type": "skill",
+      "path": "platform/data/skills/common/query-hygiene/SKILL.md",
+      "description": "Common query-hygiene workflow for scope, limits, projections, and operational safety."
+    },
+    {
+      "name": "platform-data:indexing-basics",
+      "type": "skill",
+      "path": "platform/data/skills/common/indexing-basics/SKILL.md",
+      "description": "Common indexing workflow for aligning index shape with query patterns and write tradeoffs."
+    },
+    {
+      "name": "platform-data:data-migration-planning",
+      "type": "skill",
+      "path": "platform/data/skills/common/data-migration-planning/SKILL.md",
+      "description": "Common migration-planning workflow for rollout sequence, backfills, validation, and rollback."
+    },
+    {
+      "name": "platform-data:data-performance-review",
+      "type": "skill",
+      "path": "platform/data/skills/common/data-performance-review/SKILL.md",
+      "description": "Common data performance review workflow for query cost, write amplification, and workload impact."
     }
   ]
 }

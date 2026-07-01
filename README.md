@@ -53,6 +53,7 @@ Canonical reusable skills live under domain subtrees inside `.aw_registry/`, inc
 .aw_registry/platform/review/skills/
 .aw_registry/platform/sdet/skills/
 .aw_registry/platform/frontend/skills/
+.aw_registry/platform/data/skills/common/
 ```
 
 Generated tool-facing mirror files live under:
@@ -124,6 +125,13 @@ The current skill set covers:
 - frontend behavior-driven unit testing
 - frontend security audit
 - frontend i18n review
+- common data modeling
+- query hygiene
+- indexing basics
+- data migration planning
+- data performance review
+
+The current `platform/data` restoration is intentionally limited to generic common patterns. Vendor-specific or product-coupled data packs were not restored in this phase.
 
 ## Customization Checklist
 
