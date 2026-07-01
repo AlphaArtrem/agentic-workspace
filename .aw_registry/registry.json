@@ -767,6 +767,60 @@
       "type": "skill",
       "path": "mobile/core/quality/skills/mobile-validation-checklist/SKILL.md",
       "description": "Workflow for compact mobile release or feature validation across core flow, device state, and QA gaps."
+    },
+    {
+      "name": "mobile-core-product:prd-template",
+      "type": "reference",
+      "path": "mobile/core/product/references/prd-template.md",
+      "description": "Template for concise engineering-adjacent PRDs with scope, assumptions, and phased delivery notes."
+    },
+    {
+      "name": "mobile-core-product:user-story-template",
+      "type": "reference",
+      "path": "mobile/core/product/references/user-story-template.md",
+      "description": "Template for small user stories with acceptance criteria and optional design context."
+    },
+    {
+      "name": "mobile-core-product:assumption-mapping",
+      "type": "reference",
+      "path": "mobile/core/product/references/assumption-mapping.md",
+      "description": "Reference for capturing planning assumptions, confidence, risk, and validation methods."
+    },
+    {
+      "name": "mobile-core-product:pre-mortem-template",
+      "type": "reference",
+      "path": "mobile/core/product/references/pre-mortem-template.md",
+      "description": "Template for pre-mortem risk identification, urgency, mitigation, and ownership."
+    },
+    {
+      "name": "mobile-core-product:create-prd",
+      "type": "skill",
+      "path": "mobile/core/product/skills/create-prd/SKILL.md",
+      "description": "Workflow for writing concise PRDs that support engineering planning and phased delivery."
+    },
+    {
+      "name": "mobile-core-product:user-stories",
+      "type": "skill",
+      "path": "mobile/core/product/skills/user-stories/SKILL.md",
+      "description": "Workflow for breaking features into user stories with testable acceptance criteria."
+    },
+    {
+      "name": "mobile-core-product:identify-assumptions",
+      "type": "skill",
+      "path": "mobile/core/product/skills/identify-assumptions/SKILL.md",
+      "description": "Workflow for surfacing risky assumptions and mapping them to validation paths."
+    },
+    {
+      "name": "mobile-core-product:prioritize-features",
+      "type": "skill",
+      "path": "mobile/core/product/skills/prioritize-features/SKILL.md",
+      "description": "Workflow for ranking feature options with impact, effort, risk, and buildability tradeoffs."
+    },
+    {
+      "name": "mobile-core-product:pre-mortem",
+      "type": "skill",
+      "path": "mobile/core/product/skills/pre-mortem/SKILL.md",
+      "description": "Workflow for assuming plan failure early and identifying the most important mitigation targets."
     }
   ]
 }

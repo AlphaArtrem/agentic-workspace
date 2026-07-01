@@ -195,6 +195,19 @@ const phase10ReferencePaths = [
   '.aw_registry/mobile/core/quality/references/test-data-guidelines.md',
   '.aw_registry/mobile/core/quality/references/mobile-quality-checklist.md',
 ];
+const phase11SkillSlugs = [
+  'create-prd',
+  'user-stories',
+  'identify-assumptions',
+  'prioritize-features',
+  'pre-mortem',
+];
+const phase11ReferencePaths = [
+  '.aw_registry/mobile/core/product/references/prd-template.md',
+  '.aw_registry/mobile/core/product/references/user-story-template.md',
+  '.aw_registry/mobile/core/product/references/assumption-mapping.md',
+  '.aw_registry/mobile/core/product/references/pre-mortem-template.md',
+];
 
 async function collectTextFiles(dir) {
   const entries = await readdir(dir, { withFileTypes: true });
@@ -778,6 +791,47 @@ test('mobile/core/quality phase 10 canonical files are present and registered', 
   }
 
   for (const relPath of phase10ReferencePaths) {
+    assert.equal((await stat(join(root, relPath))).isFile(), true, `${relPath} should exist`);
+
+    const registryPath = relPath.replace('.aw_registry/', '');
+    assert.ok(
+      registry.entries.some(
+        (entry) => entry.type === 'reference' && entry.path === registryPath,
+      ),
+      `${registryPath} should be registered in .aw_registry/registry.json`,
+    );
+  }
+});
+
+test('mobile/core/product selective phase 11 canonical files are present and registered', async () => {
+  const registry = JSON.parse(await readFile(registryPath, 'utf8'));
+
+  for (const slug of phase11SkillSlugs) {
+    const canonicalPath = join(
+      root,
+      '.aw_registry',
+      'mobile',
+      'core',
+      'product',
+      'skills',
+      slug,
+      'SKILL.md',
+    );
+    const mirroredPath = join(root, '.agents', 'skills', slug, 'SKILL.md');
+
+    assert.equal((await stat(canonicalPath)).isFile(), true, `${slug} canonical skill should exist`);
+    assert.equal((await stat(mirroredPath)).isFile(), true, `${slug} generated mirror skill should exist`);
+
+    assert.ok(
+      registry.entries.some(
+        (entry) => entry.type === 'skill'
+          && entry.path === `mobile/core/product/skills/${slug}/SKILL.md`,
+      ),
+      `${slug} should be registered in .aw_registry/registry.json`,
+    );
+  }
+
+  for (const relPath of phase11ReferencePaths) {
     assert.equal((await stat(join(root, relPath))).isFile(), true, `${relPath} should exist`);
 
     const registryPath = relPath.replace('.aw_registry/', '');

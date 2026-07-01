@@ -23,6 +23,7 @@ It is intentionally generic. Project-specific agents, commands, and skills shoul
 - Mobile core workflow skills: `.aw_registry/mobile/core/core/skills/`
 - Mobile Flutter skills: `.aw_registry/mobile/core/flutter/skills/`
 - Mobile quality skills: `.aw_registry/mobile/core/quality/skills/`
+- Mobile product-selective skills: `.aw_registry/mobile/core/product/skills/`
 - Generated mirror: `.agents/skills/`
 
 Edit the canonical skills, then regenerate the mirror with `node scripts/sync-skills.mjs`.
@@ -120,6 +121,11 @@ Edit the canonical skills, then regenerate the mirror with `node scripts/sync-sk
 - Mobile test scenarios
 - Mobile dummy dataset
 - Mobile validation checklist
+- Create PRD
+- User stories
+- Identify assumptions
+- Prioritize features
+- Pre-mortem
 
 ## Restored Core References
 
@@ -201,3 +207,14 @@ Only reusable Flutter engineering patterns were restored in this phase. Product-
 ## Mobile Quality Scope Note
 
 Only portable mobile QA guidance was restored in this phase. It complements the broader SDET layer rather than replacing it.
+
+## Mobile Product References
+
+- PRD template
+- User story template
+- Assumption mapping
+- Pre-mortem template
+
+## Mobile Product Scope Note
+
+Only the engineering-adjacent planning subset of `mobile/core/product` was restored in this phase. The broader market-strategy and business-analysis library remains intentionally excluded.

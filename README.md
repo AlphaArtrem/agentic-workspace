@@ -57,6 +57,7 @@ Canonical reusable skills live under domain subtrees inside `.aw_registry/`, inc
 .aw_registry/mobile/core/core/skills/
 .aw_registry/mobile/core/flutter/skills/
 .aw_registry/mobile/core/quality/skills/
+.aw_registry/mobile/core/product/skills/
 ```
 
 Generated tool-facing mirror files live under:
@@ -151,6 +152,11 @@ The current skill set covers:
 - mobile quality scenarios
 - mobile dummy datasets
 - mobile validation checklist
+- selective product PRDs
+- user stories
+- assumption mapping
+- feature prioritization
+- pre-mortems
 
 The current `platform/data` restoration is intentionally limited to generic common patterns. Vendor-specific or product-coupled data packs were not restored in this phase.
 
@@ -159,6 +165,8 @@ The current `mobile/core/core` restoration is intentionally limited to reusable 
 The current `mobile/core/flutter` restoration is intentionally limited to reusable Flutter engineering patterns rather than product-specific app workflows or private package conventions.
 
 The current `mobile/core/quality` restoration is intentionally limited to portable mobile QA guidance that complements the broader SDET layer rather than replacing it.
+
+The current `mobile/core/product` restoration is intentionally selective and limited to engineering-adjacent planning content rather than the broader strategy library from the legacy tree.
 
 ## Customization Checklist
 
