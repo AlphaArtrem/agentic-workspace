@@ -51,6 +51,7 @@ Canonical reusable skills live under domain subtrees inside `.aw_registry/`, inc
 .aw_registry/platform/services/skills/
 .aw_registry/platform/design/skills/
 .aw_registry/platform/review/skills/
+.aw_registry/platform/sdet/skills/
 ```
 
 Generated tool-facing mirror files live under:
@@ -108,6 +109,13 @@ The current skill set covers:
 - performance review
 - merge readiness review
 - security finding formatting
+- test scenario design
+- quality gates
+- performance testing
+- end-to-end testing
+- SDET verification
+- test management
+- test data annotations
 
 ## Customization Checklist
 

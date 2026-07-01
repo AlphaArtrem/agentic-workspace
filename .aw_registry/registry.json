@@ -403,6 +403,72 @@
       "type": "skill",
       "path": "platform/review/skills/security-finding-format/SKILL.md",
       "description": "Normalized format guidance for writing actionable security findings with severity and verification."
+    },
+    {
+      "name": "platform-sdet:test-scenario-template",
+      "type": "reference",
+      "path": "platform/sdet/references/test-scenario-template.md",
+      "description": "Template for writing focused manual or automated test scenarios with observable outcomes."
+    },
+    {
+      "name": "platform-sdet:quality-gate-baseline",
+      "type": "reference",
+      "path": "platform/sdet/references/quality-gate-baseline.md",
+      "description": "Baseline guidance for quality gates, enforcement points, and exception handling."
+    },
+    {
+      "name": "platform-sdet:e2e-scope",
+      "type": "reference",
+      "path": "platform/sdet/references/e2e-scope.md",
+      "description": "Guidance for choosing which journeys should be covered with end-to-end tests."
+    },
+    {
+      "name": "platform-sdet:test-data-guidelines",
+      "type": "reference",
+      "path": "platform/sdet/references/test-data-guidelines.md",
+      "description": "Guidance for safe, reproducible, and debuggable test data and runtime annotations."
+    },
+    {
+      "name": "platform-sdet:test-scenarios",
+      "type": "skill",
+      "path": "platform/sdet/skills/test-scenarios/SKILL.md",
+      "description": "Workflow for turning requirements and acceptance criteria into executable test scenarios."
+    },
+    {
+      "name": "platform-sdet:quality-gates",
+      "type": "skill",
+      "path": "platform/sdet/skills/quality-gates/SKILL.md",
+      "description": "Workflow for defining and reviewing automated or manual quality gates with clear enforcement."
+    },
+    {
+      "name": "platform-sdet:performance-testing",
+      "type": "skill",
+      "path": "platform/sdet/skills/performance-testing/SKILL.md",
+      "description": "Workflow for planning performance tests, thresholds, and load profiles for key paths."
+    },
+    {
+      "name": "platform-sdet:testing-e2e",
+      "type": "skill",
+      "path": "platform/sdet/skills/testing-e2e/SKILL.md",
+      "description": "Workflow for designing end-to-end coverage around critical user journeys and stable environments."
+    },
+    {
+      "name": "platform-sdet:sdet-verification",
+      "type": "skill",
+      "path": "platform/sdet/skills/sdet-verification/SKILL.md",
+      "description": "Verification workflow for scoping changes, discovering coverage, filling gaps, and reporting results."
+    },
+    {
+      "name": "platform-sdet:test-management",
+      "type": "skill",
+      "path": "platform/sdet/skills/test-management/SKILL.md",
+      "description": "Workflow for managing test suite structure, metadata, ownership, and maintainable traceability."
+    },
+    {
+      "name": "platform-sdet:test-data-annotations",
+      "type": "skill",
+      "path": "platform/sdet/skills/test-data-annotations/SKILL.md",
+      "description": "Guidance for recording runtime test data and identifiers in safe, structured annotations."
     }
   ]
 }

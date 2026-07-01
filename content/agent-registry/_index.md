@@ -17,6 +17,7 @@ It is intentionally generic. Project-specific agents, commands, and skills shoul
 - Service platform skills: `.aw_registry/platform/services/skills/`
 - Design platform skills: `.aw_registry/platform/design/skills/`
 - Review platform skills: `.aw_registry/platform/review/skills/`
+- SDET platform skills: `.aw_registry/platform/sdet/skills/`
 - Generated mirror: `.agents/skills/`
 
 Edit the canonical skills, then regenerate the mirror with `node scripts/sync-skills.mjs`.
@@ -77,6 +78,13 @@ Edit the canonical skills, then regenerate the mirror with `node scripts/sync-sk
 - Performance review
 - PR merge readiness
 - Security finding format
+- Test scenarios
+- Quality gates
+- Performance testing
+- End-to-end testing
+- SDET verification
+- Test management
+- Test data annotations
 
 ## Restored Core References
 
@@ -107,3 +115,10 @@ Edit the canonical skills, then regenerate the mirror with `node scripts/sync-sk
 - Review evidence
 - Reliability checklist
 - Merge readiness checklist
+
+## Restored SDET References
+
+- Test scenario template
+- Quality gate baseline
+- E2E scope
+- Test data guidelines
