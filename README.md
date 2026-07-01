@@ -54,6 +54,7 @@ Canonical reusable skills live under domain subtrees inside `.aw_registry/`, inc
 .aw_registry/platform/sdet/skills/
 .aw_registry/platform/frontend/skills/
 .aw_registry/platform/data/skills/common/
+.aw_registry/mobile/core/core/skills/
 ```
 
 Generated tool-facing mirror files live under:
@@ -130,8 +131,16 @@ The current skill set covers:
 - indexing basics
 - data migration planning
 - data performance review
+- large PR splitting for delivery workflows
+- stacked PR workflow planning
+- release notes
+- retrospectives
+- sprint planning
+- meeting summaries
 
 The current `platform/data` restoration is intentionally limited to generic common patterns. Vendor-specific or product-coupled data packs were not restored in this phase.
+
+The current `mobile/core/core` restoration is intentionally limited to reusable workflow skills rather than product strategy or tracker-specific operations.
 
 ## Customization Checklist
 

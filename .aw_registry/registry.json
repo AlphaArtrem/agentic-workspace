@@ -589,6 +589,62 @@
       "type": "skill",
       "path": "platform/data/skills/common/data-performance-review/SKILL.md",
       "description": "Common data performance review workflow for query cost, write amplification, and workload impact."
+    },
+    {
+      "name": "mobile-core:release-notes-template",
+      "type": "reference",
+      "path": "mobile/core/core/references/release-notes-template.md",
+      "description": "Template for organizing release notes by features, improvements, fixes, and required actions."
+    },
+    {
+      "name": "mobile-core:retro-template",
+      "type": "reference",
+      "path": "mobile/core/core/references/retro-template.md",
+      "description": "Template for delivery summary, retrospective themes, and prioritized action items."
+    },
+    {
+      "name": "mobile-core:sprint-planning-template",
+      "type": "reference",
+      "path": "mobile/core/core/references/sprint-planning-template.md",
+      "description": "Template for sprint goals, capacity, dependencies, risks, and buffer planning."
+    },
+    {
+      "name": "mobile-core:large-pr-splitter",
+      "type": "skill",
+      "path": "mobile/core/core/skills/large-pr-splitter/SKILL.md",
+      "mirrorSlug": "mobile-core-large-pr-splitter",
+      "description": "Workflow for splitting an oversized existing diff into smaller dependency-ordered review units."
+    },
+    {
+      "name": "mobile-core:stacked-pr",
+      "type": "skill",
+      "path": "mobile/core/core/skills/stacked-pr/SKILL.md",
+      "mirrorSlug": "mobile-core-stacked-pr",
+      "description": "Workflow for building new work as a sequence of small dependent pull requests."
+    },
+    {
+      "name": "mobile-core:release-notes",
+      "type": "skill",
+      "path": "mobile/core/core/skills/release-notes/SKILL.md",
+      "description": "Workflow for turning shipped work into concise release notes for users or stakeholders."
+    },
+    {
+      "name": "mobile-core:retro",
+      "type": "skill",
+      "path": "mobile/core/core/skills/retro/SKILL.md",
+      "description": "Workflow for facilitating retrospectives and producing a small set of owned improvements."
+    },
+    {
+      "name": "mobile-core:sprint-plan",
+      "type": "skill",
+      "path": "mobile/core/core/skills/sprint-plan/SKILL.md",
+      "description": "Workflow for planning sprint scope, capacity, dependencies, and risk."
+    },
+    {
+      "name": "mobile-core:summarize-meeting",
+      "type": "skill",
+      "path": "mobile/core/core/skills/summarize-meeting/SKILL.md",
+      "description": "Workflow for turning meeting notes or transcripts into structured summaries with actions and decisions."
     }
   ]
 }

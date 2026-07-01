@@ -20,6 +20,7 @@ It is intentionally generic. Project-specific agents, commands, and skills shoul
 - SDET platform skills: `.aw_registry/platform/sdet/skills/`
 - Frontend platform skills: `.aw_registry/platform/frontend/skills/`
 - Common data platform skills: `.aw_registry/platform/data/skills/common/`
+- Mobile core workflow skills: `.aw_registry/mobile/core/core/skills/`
 - Generated mirror: `.agents/skills/`
 
 Edit the canonical skills, then regenerate the mirror with `node scripts/sync-skills.mjs`.
@@ -99,6 +100,12 @@ Edit the canonical skills, then regenerate the mirror with `node scripts/sync-sk
 - Indexing basics
 - Data migration planning
 - Data performance review
+- Mobile large PR splitter
+- Mobile stacked PR workflow
+- Release notes
+- Retro
+- Sprint plan
+- Summarize meeting
 
 ## Restored Core References
 
@@ -154,3 +161,7 @@ Edit the canonical skills, then regenerate the mirror with `node scripts/sync-sk
 ## Data Scope Note
 
 Only the generic and portable portion of `platform/data` was restored in this phase. Vendor-managed or datastore-specific packs remain out of scope here.
+
+## Mobile Core Scope Note
+
+Only reusable delivery and collaboration skills were restored in this phase. Tracker-bound or product-specific mobile operations remain out of scope here.

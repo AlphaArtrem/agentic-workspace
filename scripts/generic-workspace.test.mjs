@@ -154,6 +154,19 @@ const phase07ReferencePaths = [
   '.aw_registry/platform/data/references/migration-safety.md',
   '.aw_registry/platform/data/references/data-performance-baseline.md',
 ];
+const phase08Skills = [
+  { slug: 'large-pr-splitter', mirrorSlug: 'mobile-core-large-pr-splitter' },
+  { slug: 'stacked-pr', mirrorSlug: 'mobile-core-stacked-pr' },
+  { slug: 'release-notes', mirrorSlug: 'release-notes' },
+  { slug: 'retro', mirrorSlug: 'retro' },
+  { slug: 'sprint-plan', mirrorSlug: 'sprint-plan' },
+  { slug: 'summarize-meeting', mirrorSlug: 'summarize-meeting' },
+];
+const phase08ReferencePaths = [
+  '.aw_registry/mobile/core/core/references/release-notes-template.md',
+  '.aw_registry/mobile/core/core/references/retro-template.md',
+  '.aw_registry/mobile/core/core/references/sprint-planning-template.md',
+];
 
 async function collectTextFiles(dir) {
   const entries = await readdir(dir, { withFileTypes: true });
@@ -214,7 +227,7 @@ async function loadRegisteredSkills() {
   for (const entry of registry.entries) {
     if (entry.type !== 'skill') continue;
 
-    const slug = entry.path.split('/').at(-2);
+    const slug = entry.mirrorSlug ?? entry.path.split('/').at(-2);
 
     assert.ok(slug, `unable to derive skill slug from ${entry.path}`);
     assert.equal(
@@ -614,6 +627,47 @@ test('platform/data common phase 07 canonical files are present and registered',
   }
 
   for (const relPath of phase07ReferencePaths) {
+    assert.equal((await stat(join(root, relPath))).isFile(), true, `${relPath} should exist`);
+
+    const registryPath = relPath.replace('.aw_registry/', '');
+    assert.ok(
+      registry.entries.some(
+        (entry) => entry.type === 'reference' && entry.path === registryPath,
+      ),
+      `${registryPath} should be registered in .aw_registry/registry.json`,
+    );
+  }
+});
+
+test('mobile/core/core phase 08 canonical files are present and registered', async () => {
+  const registry = JSON.parse(await readFile(registryPath, 'utf8'));
+
+  for (const { slug, mirrorSlug } of phase08Skills) {
+    const canonicalPath = join(
+      root,
+      '.aw_registry',
+      'mobile',
+      'core',
+      'core',
+      'skills',
+      slug,
+      'SKILL.md',
+    );
+    const mirroredPath = join(root, '.agents', 'skills', mirrorSlug, 'SKILL.md');
+
+    assert.equal((await stat(canonicalPath)).isFile(), true, `${slug} canonical skill should exist`);
+    assert.equal((await stat(mirroredPath)).isFile(), true, `${mirrorSlug} generated mirror skill should exist`);
+
+    assert.ok(
+      registry.entries.some(
+        (entry) => entry.type === 'skill'
+          && entry.path === `mobile/core/core/skills/${slug}/SKILL.md`,
+      ),
+      `${slug} should be registered in .aw_registry/registry.json`,
+    );
+  }
+
+  for (const relPath of phase08ReferencePaths) {
     assert.equal((await stat(join(root, relPath))).isFile(), true, `${relPath} should exist`);
 
     const registryPath = relPath.replace('.aw_registry/', '');

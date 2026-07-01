@@ -34,7 +34,7 @@ async function loadRegisteredSkills() {
   for (const entry of registry.entries) {
     if (entry.type !== 'skill') continue;
 
-    const slug = entry.path.split('/').at(-2);
+    const slug = entry.mirrorSlug ?? entry.path.split('/').at(-2);
 
     if (!slug) {
       throw new Error(`unable to derive skill slug from ${entry.path}`);
