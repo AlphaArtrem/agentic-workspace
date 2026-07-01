@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "generatedAt": "2026-07-02T00:00:00.000Z",
+  "entries": [
+    {
+      "name": "workspace:build-increments",
+      "type": "reference",
+      "path": "workspace/references/build-increments.md",
+      "description": "Guidance for splitting engineering work into small, verifiable increments."
+    },
+    {
+      "name": "workspace:debug-triage",
+      "type": "reference",
+      "path": "workspace/references/debug-triage.md",
+      "description": "A systematic debugging flow for reproducing, isolating, fixing, and verifying defects."
+    },
+    {
+      "name": "workspace:security-checklist",
+      "type": "reference",
+      "path": "workspace/references/security-checklist.md",
+      "description": "Baseline security review checklist for project-agnostic engineering changes."
+    },
+    {
+      "name": "workspace:testing-patterns",
+      "type": "reference",
+      "path": "workspace/references/testing-patterns.md",
+      "description": "Testing patterns for unit, integration, contract, and end-to-end coverage."
+    }
+  ]
+}

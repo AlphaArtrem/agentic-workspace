@@ -1,0 +1,9 @@
+.DS_Store
+.hugo_build.lock
+public/
+resources/
+node_modules/
+.env
+.aw_docs/
+coverage/
+*.log

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-label="Workspace logo">
+  <rect width="128" height="128" rx="24" fill="#1d6fd8"/>
+  <path d="M32 40h64v12H32V40Zm0 24h44v12H32V64Zm0 24h64v12H32V88Z" fill="#fff"/>
+  <circle cx="92" cy="70" r="14" fill="#8fd18f"/>
+</svg>

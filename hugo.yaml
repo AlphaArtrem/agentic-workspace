@@ -1,0 +1,28 @@
+baseURL: "/"
+languageCode: "en-us"
+title: "Agentic Engineering Workspace"
+
+outputs:
+  home:
+    - HTML
+    - RSS
+
+params:
+  description: "Reusable engineering docs, rules, and agent workspace templates."
+  repoURL: "https://example.com/your-org/agentic-engineering-workspace"
+  author: "Engineering Team"
+
+markup:
+  goldmark:
+    renderer:
+      unsafe: true
+  tableOfContents:
+    startLevel: 2
+    endLevel: 4
+  highlight:
+    codeFences: true
+    guessSyntax: true
+    noClasses: false
+
+permalinks:
+  workspace: "/workspace/:slug/"

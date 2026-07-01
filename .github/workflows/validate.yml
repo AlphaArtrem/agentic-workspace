@@ -1,0 +1,38 @@
+name: Validate Workspace
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Hugo
+        uses: peaceiris/actions-hugo@v3
+        with:
+          hugo-version: "0.127.0"
+          extended: true
+
+      - name: Run workspace tests
+        run: node --test scripts/generic-workspace.test.mjs
+
+      - name: Build docs
+        run: hugo --quiet
+
+      - name: Check whitespace
+        run: git diff --check

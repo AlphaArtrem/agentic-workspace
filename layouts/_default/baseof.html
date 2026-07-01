@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="{{ .Site.LanguageCode }}">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="{{ .Site.Params.description }}">
+    <title>{{ if .Title }}{{ .Title }} | {{ end }}{{ .Site.Title }}</title>
+    <link rel="stylesheet" href="/css/site.css">
+  </head>
+  <body>
+    <header class="site-header">
+      <a class="brand" href="/">
+        <img src="/images/logo.svg" alt="" width="32" height="32">
+        <span>{{ .Site.Title }}</span>
+      </a>
+      <nav aria-label="Main navigation">
+        <a href="/workspace/">Workspace</a>
+        <a href="/rules/">Rules</a>
+        <a href="/agent-registry/">Agents</a>
+        <a href="/project-onboarding/">Onboarding</a>
+      </nav>
+    </header>
+    <main class="page">
+      {{ block "main" . }}{{ end }}
+    </main>
+    <footer class="site-footer">
+      <span>Reusable engineering workspace template.</span>
+    </footer>
+  </body>
+</html>

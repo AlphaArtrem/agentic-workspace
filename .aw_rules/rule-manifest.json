@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "id": "universal/behavior-first-testing",
+      "severity": "MUST",
+      "domains": ["universal"],
+      "description": "Behavior changes must include tests that assert observable outcomes and stable contracts."
+    },
+    {
+      "id": "universal/docs-with-contract-change",
+      "severity": "MUST",
+      "domains": ["universal"],
+      "description": "Public APIs, workflows, configuration, and user-visible behavior changes must update documentation or examples."
+    },
+    {
+      "id": "frontend/centralized-theming",
+      "severity": "MUST",
+      "domains": ["frontend", "mobile"],
+      "description": "User interfaces must use centralized design tokens and shared components instead of one-off styling."
+    },
+    {
+      "id": "backend/trusted-tenant-context",
+      "severity": "MUST",
+      "domains": ["backend", "api-design", "data", "security"],
+      "description": "Tenant, account, and user context must come from trusted server-side context and be preserved across boundaries."
+    },
+    {
+      "id": "security/no-secrets",
+      "severity": "MUST",
+      "domains": ["security", "universal"],
+      "description": "No secrets, credentials, keys, or tokens may be committed to source control."
+    },
+    {
+      "id": "infra/release-safety",
+      "severity": "SHOULD",
+      "domains": ["infra"],
+      "description": "Deployments should support health checks, rollback, observability, and least-privilege credentials."
+    }
+  ]
+}

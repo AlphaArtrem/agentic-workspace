@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+echo "Running workspace validation..."
+node --test scripts/generic-workspace.test.mjs
+
+if command -v hugo >/dev/null 2>&1; then
+  hugo --quiet
+else
+  echo "hugo is not installed; skipping local docs build"
+fi
+
+git diff --check
