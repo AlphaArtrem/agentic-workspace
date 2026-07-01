@@ -1,44 +1,46 @@
 ---
-name: workspace:performance-review
-description: Use when reviewing changes for user-facing latency, inefficient rendering, heavy queries, bundle growth, or other performance regressions.
+name: platform-review:performance-review
+description: Use when reviewing changes for rendering cost, query efficiency, bundle growth, latency risk, and expensive dependency behavior.
 ---
 
 # Performance Review
 
 ## Goal
 
-Catch regressions that increase cost, latency, or resource usage in meaningful paths.
+Find changes that are likely to slow down users, overload infrastructure, or make performance harder to manage.
 
-## Checklist
+## Workflow
 
-### Hot Path Awareness
-
-- Identify whether the change affects startup, navigation, render loops, background jobs, or frequently called endpoints.
-
-### Client Performance
-
-- Check for unnecessary rerenders, oversized assets, blocking work on the main thread, and unbounded list rendering.
-- Review code-splitting and lazy-loading when the change increases client weight.
-
-### Server and Data Performance
-
-- Check for N+1 patterns, missing pagination, repeated external calls, or queries lacking obvious selectivity.
-- Review caching, batching, and timeouts where relevant.
-
-### Measurement
-
-- Prefer evidence such as benchmarks, traces, request timings, or before/after comparisons when available.
-- If precise measurement is unavailable, explain the likely cost model instead of asserting certainty.
+1. Identify the performance-sensitive path.
+   Focus on rendering hotspots, repeated queries, high-traffic endpoints, or heavy background work.
+2. Review algorithm and query shape.
+   Look for N+1 access patterns, unbounded scans, repeated transforms, or unnecessary recomputation.
+3. Check payload and bundle impact.
+   Note large dependencies, oversized responses, and work shifted into critical rendering paths.
+4. Review caching and concurrency assumptions.
+   Verify that caches, memoization, batching, and throttling are used safely and deliberately.
+5. Tie findings to user or runtime cost.
+   Explain the latency, throughput, or resource implication rather than just naming a pattern.
+6. Keep severity proportionate.
+   A hard regression on a hot path matters more than a theoretical inefficiency in a low-volume screen.
 
 ## Output
 
-Provide:
+Each finding should capture:
 
-- likely regression risks
-- evidence or reasoning behind them
-- recommended measurement or mitigation
+- performance concern
+- affected path
+- evidence
+- impact
+- severity
 
 ## Guardrails
 
-- Focus on meaningful paths, not theoretical micro-optimizations.
-- Distinguish confirmed regressions from suspicious patterns that need measurement.
+- Do not block on micro-optimizations without meaningful impact.
+- Performance claims need a concrete reason the path is hot, repeated, or costly.
+- A review should distinguish current regressions from longer-term tuning opportunities.
+
+## References
+
+- [findings-severity](../../references/findings-severity.md)
+- [review-evidence](../../references/review-evidence.md)

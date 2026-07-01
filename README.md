@@ -50,6 +50,7 @@ Canonical reusable skills live under domain subtrees inside `.aw_registry/`, inc
 .aw_registry/platform/core/skills/
 .aw_registry/platform/services/skills/
 .aw_registry/platform/design/skills/
+.aw_registry/platform/review/skills/
 ```
 
 Generated tool-facing mirror files live under:
@@ -100,6 +101,13 @@ The current skill set covers:
 - branding systems
 - design artifact implementation
 - pixel fidelity review
+- architecture review
+- maintainability review
+- reliability review
+- security review
+- performance review
+- merge readiness review
+- security finding formatting
 
 ## Customization Checklist
 

@@ -16,6 +16,7 @@ It is intentionally generic. Project-specific agents, commands, and skills shoul
 - Core shared platform skills: `.aw_registry/platform/core/skills/`
 - Service platform skills: `.aw_registry/platform/services/skills/`
 - Design platform skills: `.aw_registry/platform/design/skills/`
+- Review platform skills: `.aw_registry/platform/review/skills/`
 - Generated mirror: `.agents/skills/`
 
 Edit the canonical skills, then regenerate the mirror with `node scripts/sync-skills.mjs`.
@@ -69,6 +70,13 @@ Edit the canonical skills, then regenerate the mirror with `node scripts/sync-sk
 - Branding
 - Design artifact implementation
 - Pixel fidelity review
+- Architecture review
+- Maintainability review
+- Reliability review
+- Security review
+- Performance review
+- PR merge readiness
+- Security finding format
 
 ## Restored Core References
 
@@ -92,3 +100,10 @@ Edit the canonical skills, then regenerate the mirror with `node scripts/sync-sk
 - Accessibility baseline
 - Responsive patterns
 - Design review rubric
+
+## Restored Review References
+
+- Findings severity
+- Review evidence
+- Reliability checklist
+- Merge readiness checklist

@@ -1,54 +1,48 @@
 ---
-name: workspace:security-review
-description: Use when reviewing changes for input validation, access control, secret handling, unsafe output, data exposure, and other common application-security risks.
+name: platform-review:security-review
+description: Use when reviewing changes for access control, input validation, output safety, secret handling, and data isolation risks.
 ---
 
 # Security Review
 
 ## Goal
 
-Find security-relevant defects early and tie them to the actual threat surface.
+Surface security-relevant changes as concrete findings with clear evidence and realistic impact.
 
-## Checklist
+## Workflow
 
-### Inputs and Boundaries
-
-- Validate external input at the boundary.
-- Reject or sanitize unexpected formats, sizes, and states.
-- Prefer allow-lists and typed parsing over ad-hoc checks.
-
-### Authorization and Data Access
-
-- Confirm the caller can perform the action.
-- Ensure tenant, account, or user context comes from trusted server-side state.
-- Check that read and write paths enforce the same access assumptions.
-
-### Output and Rendering
-
-- Avoid unsafe HTML, script execution, or template injection paths.
-- Escape untrusted content when rendering or serializing it.
-- Review redirects, URLs, and file handling for unsafe destinations or names.
-
-### Secrets and Sensitive Data
-
-- No credentials, private keys, or tokens in source.
-- Avoid logging secrets or sensitive payloads.
-- Limit sensitive data exposure in errors and telemetry.
-
-### Dependency and Operational Surface
-
-- Review new external services, packages, and privileged operations.
-- Confirm destructive or high-privilege actions have explicit controls and auditability where needed.
+1. Start from the changed attack surface.
+   Review routes, inputs, storage, secrets, rendering paths, and privileged operations touched by the diff.
+2. Check trust boundaries.
+   Verify authentication, authorization, tenant or account isolation, and internal caller assumptions.
+3. Review validation and output handling.
+   Look for unsanitized rendering, weak input checks, unsafe deserialization, or injection paths.
+4. Check secrets and configuration.
+   Ensure credentials, tokens, and security-sensitive flags are stored and used safely.
+5. Tie findings to exploitability.
+   Explain what an attacker or mistaken caller could actually do with the flaw.
+6. Report in a normalized format.
+   Security findings should be precise enough to patch, verify, and triage later.
 
 ## Output
 
-List:
+Produce:
 
-- critical or high-risk findings
-- medium-risk hardening gaps
-- evidence of good security controls already present
+- finding title
+- severity and confidence
+- affected surface
+- evidence
+- exploit scenario
+- remediation and verification expectation
 
 ## Guardrails
 
-- Prioritize exploitable or likely failures over generic checklist noise.
-- If a risk depends on a deployment assumption, state that assumption explicitly.
+- Avoid vague security speculation without a concrete path or missing control.
+- Do not inflate severity when the impact is minor or well-contained.
+- A security review without evidence is an opinion, not a finding.
+
+## References
+
+- [findings-severity](../../references/findings-severity.md)
+- [review-evidence](../../references/review-evidence.md)
+- [security-finding-format](../security-finding-format/SKILL.md)

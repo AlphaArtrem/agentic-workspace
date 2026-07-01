@@ -105,22 +105,10 @@
       "description": "Code review skill focused on actionable findings, risk, and missing validation."
     },
     {
-      "name": "workspace:security-review",
-      "type": "skill",
-      "path": "workspace/skills/security-review/SKILL.md",
-      "description": "Security review checklist for access control, input validation, output safety, and secret handling."
-    },
-    {
       "name": "workspace:frontend-review",
       "type": "skill",
       "path": "workspace/skills/frontend-review/SKILL.md",
       "description": "Frontend review checklist for design-system consistency, accessibility, responsiveness, and polish."
-    },
-    {
-      "name": "workspace:performance-review",
-      "type": "skill",
-      "path": "workspace/skills/performance-review/SKILL.md",
-      "description": "Performance review guidance for latency-sensitive, rendering-heavy, and data-heavy changes."
     },
     {
       "name": "workspace:release-readiness",
@@ -349,6 +337,72 @@
       "type": "skill",
       "path": "platform/design/skills/pixel-fidelity-review/SKILL.md",
       "description": "Visual fidelity review workflow for checking implementation drift against a design source."
+    },
+    {
+      "name": "platform-review:findings-severity",
+      "type": "reference",
+      "path": "platform/review/references/findings-severity.md",
+      "description": "Severity guidance for review findings based on evidence and user or system impact."
+    },
+    {
+      "name": "platform-review:review-evidence",
+      "type": "reference",
+      "path": "platform/review/references/review-evidence.md",
+      "description": "Guidance for anchoring review findings in concrete, verifiable evidence."
+    },
+    {
+      "name": "platform-review:reliability-checklist",
+      "type": "reference",
+      "path": "platform/review/references/reliability-checklist.md",
+      "description": "Checklist for reviewing timeout posture, retries, fallback behavior, and runtime safety."
+    },
+    {
+      "name": "platform-review:merge-readiness-checklist",
+      "type": "reference",
+      "path": "platform/review/references/merge-readiness-checklist.md",
+      "description": "Checklist for turning review findings and current evidence into a merge decision."
+    },
+    {
+      "name": "platform-review:architecture-review",
+      "type": "skill",
+      "path": "platform/review/skills/architecture-review/SKILL.md",
+      "description": "Review workflow for boundaries, dependency direction, data flow, and contract drift."
+    },
+    {
+      "name": "platform-review:maintainability-review",
+      "type": "skill",
+      "path": "platform/review/skills/maintainability-review/SKILL.md",
+      "description": "Review workflow for duplication, naming drift, locality, structure, and testability."
+    },
+    {
+      "name": "platform-review:reliability-review",
+      "type": "skill",
+      "path": "platform/review/skills/reliability-review/SKILL.md",
+      "description": "Review workflow for failure handling, fallback posture, idempotency, and operational resilience."
+    },
+    {
+      "name": "platform-review:security-review",
+      "type": "skill",
+      "path": "platform/review/skills/security-review/SKILL.md",
+      "description": "Security review workflow for access control, validation, secrets, output safety, and data isolation."
+    },
+    {
+      "name": "platform-review:performance-review",
+      "type": "skill",
+      "path": "platform/review/skills/performance-review/SKILL.md",
+      "description": "Performance review workflow for rendering cost, query efficiency, bundle growth, and latency risk."
+    },
+    {
+      "name": "platform-review:pr-merge-readiness",
+      "type": "skill",
+      "path": "platform/review/skills/pr-merge-readiness/SKILL.md",
+      "description": "Merge-decision workflow for synthesizing findings, evidence freshness, blockers, and conditions."
+    },
+    {
+      "name": "platform-review:security-finding-format",
+      "type": "skill",
+      "path": "platform/review/skills/security-finding-format/SKILL.md",
+      "description": "Normalized format guidance for writing actionable security findings with severity and verification."
     }
   ]
 }
