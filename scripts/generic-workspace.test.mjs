@@ -418,7 +418,7 @@ test('registry entries point to existing files and all canonical registry files 
   const registeredPaths = new Set(registry.entries.map((entry) => entry.path));
   const canonicalFiles = (await collectFiles(registryRoot))
     .map((file) => relative(registryRoot, file))
-    .filter((file) => !['registry.json', 'registry.schema.json', 'AW-PROTOCOL.md'].includes(file))
+    .filter((file) => !['registry.json', 'registry.schema.json', 'fidelity-map.json', 'AW-PROTOCOL.md'].includes(file))
     .filter((file) => !file.startsWith('quality/'))
     .filter((file) => !file.startsWith('evals/'));
 
@@ -462,6 +462,39 @@ test('registry entries include the required fields declared by the schema', asyn
     .map((entry, index) => `entry-${index}: ${JSON.stringify(entry)}`);
 
   assert.deepEqual(invalidEntries, []);
+});
+
+test('registry lifecycle metadata stays complete and internally consistent', async () => {
+  const registry = await loadRegistry();
+  const registryNames = new Set(registry.entries.map((entry) => entry.name));
+  const invalidEntries = registry.entries
+    .filter((entry) => !entry.status || !entry.domain)
+    .map((entry) => entry.name);
+  const invalidDeprecatedEntries = registry.entries
+    .filter((entry) => entry.status === 'deprecated')
+    .filter((entry) => !entry.replacement || !registryNames.has(entry.replacement))
+    .map((entry) => entry.name);
+
+  assert.deepEqual(invalidEntries, []);
+  assert.deepEqual(invalidDeprecatedEntries, []);
+});
+
+test('skills with deterministic eval fixtures are marked stable', async () => {
+  const registry = await loadRegistry();
+  const entriesByName = new Map(registry.entries.map((entry) => [entry.name, entry]));
+  const fixtureFiles = (await collectFiles(join(root, '.aw_registry', 'evals', 'fixtures')))
+    .filter((file) => file.endsWith('.json'));
+  const unstableFixtureTargets = [];
+
+  for (const file of fixtureFiles) {
+    const fixture = JSON.parse(await readFile(file, 'utf8'));
+    const target = entriesByName.get(fixture.skill);
+    if (!target || target.status !== 'stable') {
+      unstableFixtureTargets.push(fixture.skill);
+    }
+  }
+
+  assert.deepEqual(unstableFixtureTargets, []);
 });
 
 test('skill frontmatter names match registry names', async () => {

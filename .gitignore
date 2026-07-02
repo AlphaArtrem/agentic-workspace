@@ -6,5 +6,7 @@ node_modules/
 .env
 .aw_docs/
 .worktrees/
+content/agent-registry/coverage-matrix.md
+content/agent-registry/fidelity-report.md
 coverage/
 *.log

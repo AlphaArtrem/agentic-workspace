@@ -38,6 +38,13 @@ Canonical skill names stay namespaced by domain. The generated mirror is intenti
 - Generated mirror folders are derived from registry entries, using `mirrorSlug` when a flat mirror name would otherwise collide.
 - Validation scripts should compute expectations from the registry rather than maintaining a second hand-written catalog snapshot.
 
+## Lifecycle Metadata
+
+- `status` communicates whether an entry is `stable`, `experimental`, or `deprecated`.
+- `domain` records the namespace family used for coverage and reporting.
+- `reviewedAt` records the last registry review date for the entry.
+- Deprecated entries must declare a `replacement` that resolves to another registered entry.
+
 ## Generated Reports
 
 - `content/agent-registry/coverage-matrix.md`
