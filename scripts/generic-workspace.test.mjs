@@ -694,6 +694,8 @@ test('portable restoration backlog is documented and restored wave skills are re
   );
   const requiredSkills = [
     'platform-frontend:authentication',
+    'platform-frontend:nextjs-development',
+    'platform-frontend:react-component-patterns',
     'platform-frontend:shared-packages',
     'platform-frontend:vue-development',
     'platform-frontend:vitest-setup',
@@ -702,6 +704,7 @@ test('portable restoration backlog is documented and restored wave skills are re
     'platform-design:component-implementation-patterns',
     'platform-design:layout-spacing-guidance',
     'platform-services:async-endpoint-worker-pattern',
+    'platform-services:fastapi-development',
     'platform-services:events-architecture',
     'platform-services:tenant-isolation-audit',
     'platform-frontend:accessibility-semantic-implementation',

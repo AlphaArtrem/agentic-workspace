@@ -781,6 +781,24 @@
       "reviewedAt": "2026-07-02"
     },
     {
+      "name": "platform-frontend:nextjs-development",
+      "type": "skill",
+      "path": "platform/frontend/skills/nextjs-development/SKILL.md",
+      "description": "Use when building or reviewing Next.js applications so App Router boundaries, server and client responsibilities, caching, and route behavior stay explicit.",
+      "status": "stable",
+      "reviewedAt": "2026-07-02",
+      "domain": "platform-frontend"
+    },
+    {
+      "name": "platform-frontend:react-component-patterns",
+      "type": "skill",
+      "path": "platform/frontend/skills/react-component-patterns/SKILL.md",
+      "description": "Use when building or reviewing React components so state ownership, composition, effects, and public APIs stay predictable and testable.",
+      "status": "stable",
+      "reviewedAt": "2026-07-02",
+      "domain": "platform-frontend"
+    },
+    {
       "name": "platform-frontend:shared-packages",
       "type": "skill",
       "path": "platform/frontend/skills/shared-packages/SKILL.md",
@@ -1091,6 +1109,15 @@
       "type": "skill",
       "path": "platform/services/skills/events-architecture/SKILL.md",
       "description": "Use when designing or reviewing event-driven backend flows so producers, consumers, contracts, replay, and fan-out behavior stay deliberate.",
+      "status": "stable",
+      "reviewedAt": "2026-07-02",
+      "domain": "platform-services"
+    },
+    {
+      "name": "platform-services:fastapi-development",
+      "type": "skill",
+      "path": "platform/services/skills/fastapi-development/SKILL.md",
+      "description": "Use when building or reviewing FastAPI services so routers, dependency boundaries, request models, async behavior, and testing stay explicit.",
       "status": "stable",
       "reviewedAt": "2026-07-02",
       "domain": "platform-services"

@@ -51,6 +51,7 @@ These should not be copied into the generic workspace without a substantial rede
 - design: `design-typography`
 - review: selected customer-impact or runtime-evidence workflows after private taxonomy and org-specific tooling are removed
 - design-system implementation: component implementation, layout-spacing guidance, and semantic implementation patterns
+- framework specialization: explicit FastAPI, Next.js, and React component guidance
 
 ## First-Wave Restores
 
@@ -64,7 +65,7 @@ These are the highest-value candidates because they cover common engineering wor
 
 ## Next Candidates
 
-After the fourth wave, the next likely restores are:
+After the framework-support wave, the next likely restores are:
 
 1. review workflows for customer-impact or runtime-evidence gathering
 2. backend or frontend testing-depth restores beyond runner setup
@@ -109,6 +110,16 @@ These are now restored as portable rewrites:
 | `platform-design:component-implementation-patterns` | component API, state, composition, and ownership guidance |
 | `platform-design:layout-spacing-guidance` | layout structure, spacing rhythm, density, and implementation consistency |
 | `platform-frontend:accessibility-semantic-implementation` | semantic structure, labels, focus, and dynamic accessibility behavior in implementation |
+
+## Framework Support Wave
+
+These are now restored as explicit framework-layer skills on top of the generic frontend and backend guidance:
+
+| Skill | Generic purpose |
+| --- | --- |
+| `platform-services:fastapi-development` | FastAPI router, dependency, model, async, and testing guidance |
+| `platform-frontend:nextjs-development` | Next.js App Router, server/client boundaries, caching, and route behavior |
+| `platform-frontend:react-component-patterns` | React state ownership, effects, composition, accessibility, and contract-focused testing |
 
 ## Acceptance Criteria For Restoration
 
