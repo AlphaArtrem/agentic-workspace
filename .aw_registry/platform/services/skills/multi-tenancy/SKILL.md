@@ -24,6 +24,23 @@ Keep tenant data, authorization, and side effects isolated even when services sh
 6. Test leak paths.
    Add proof for missing filters, cache collisions, and worker replay scenarios.
 
+## Isolation Surfaces
+
+- API handlers derive tenant context from trusted authentication or signed internal metadata before invoking domain logic.
+- Data access requires tenant-scoped predicates, partition keys, row-level policies, or equivalent datastore controls on every read, write, update, and delete.
+- Cache keys include tenant and user scope where data visibility differs. Shared caches must not reuse values across tenants by convenience key alone.
+- Search, analytics, exports, files, and object storage paths preserve the same tenant boundary as transactional data.
+- Background jobs, events, retries, and scheduled tasks carry enough trusted tenant context to re-check authorization before side effects.
+- Administrative cross-tenant workflows require an explicit permission model, audit trail, and response-shaping rule.
+
+## Verification Cases
+
+- missing tenant context fails closed
+- tenant A cannot read, update, cache-hit, export, or receive tenant B data
+- worker replay preserves tenant isolation
+- batch jobs and async fan-out do not drop tenant predicates
+- logs and metrics contain identifiers needed for debugging without exposing unrelated tenant data
+
 ## Output
 
 Produce or review:

@@ -24,6 +24,22 @@ Verify a change with the smallest trustworthy set of tests while exposing any me
 6. Summarize the verdict.
    State what passed, what failed, what remains unproven, and what should happen next.
 
+## Evidence Contract
+
+- Link each executed test or manual check to the behavior it proves. Do not list pass counts without coverage meaning.
+- Capture the environment: build, branch or commit, feature flags, browser or device, account or tenant shape, seeded data, and relevant service dependencies.
+- Preserve useful artifacts for risky flows: trace, screenshot, video, logs, request identifiers, job identifiers, or database record identifiers.
+- Distinguish regression coverage from new-logic coverage. Existing tests may prove the old path still works without proving the new branch.
+- Note untested variants explicitly: permissions, locales, devices, network failures, retries, async jobs, data migrations, and rollback behavior where relevant.
+- When failures occur, record the smallest reproduction, failure signature, likely owner, and whether the result blocks release or only blocks a narrower scenario.
+
+## Coverage Gap Analysis
+
+- Identify survived gaps: behavior that could be broken while all executed tests still pass.
+- Prefer adding a focused test when the gap is cheap and close to changed logic.
+- Escalate to broader integration or end-to-end coverage when unit tests cannot prove contract wiring, permissions, or user-visible flow.
+- Call out flaky or quarantined tests separately from product risk. A flaky pass is not strong evidence.
+
 ## Output
 
 Produce:

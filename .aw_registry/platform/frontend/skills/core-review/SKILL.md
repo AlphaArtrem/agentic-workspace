@@ -24,6 +24,23 @@ Catch frontend implementation problems that make the code fragile, hard to test,
 6. Report framework-specific issues as general frontend risks.
    The finding should still make sense outside one single library version.
 
+## Review Depth
+
+- State flow: identify the owner of server state, client state, form state, URL state, and derived state. Flag duplicated or bidirectionally synced state that can drift.
+- Effects and lifecycle: check fetch cancellation, subscription cleanup, interval cleanup, route-change behavior, and stale closure risks.
+- Component boundaries: distinguish reusable components, feature components, data hooks, view models, and API clients. A view should not silently own transport rules.
+- SSR and hydration: guard browser-only APIs, random values, timestamps, locale formatting, and storage reads that can diverge between server and client render.
+- Cross-app communication: review events, broadcast channels, postMessage, local storage listeners, and custom buses for namespacing, cleanup, validation, and versioning.
+- Build and bundle impact: note expensive dependencies, accidental client bundles, tree-shaking breaks, and environment variable exposure when visible in the diff.
+
+## Finding Examples
+
+- stale async response can overwrite newer route state
+- duplicated URL and store state disagree after back navigation
+- event listener is added on every render and never removed
+- browser-only storage access breaks SSR or pre-rendering
+- public component API exposes internal backend shape
+
 ## Output
 
 Each finding should include:

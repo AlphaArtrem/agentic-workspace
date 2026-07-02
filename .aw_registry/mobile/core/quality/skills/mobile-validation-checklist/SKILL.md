@@ -24,6 +24,21 @@ Provide a compact validation pass for mobile releases or feature checks that com
 6. Classify the outcome.
    State what is covered, what remains unproven, and what blocks or conditions remain before release.
 
+## Checklist Areas
+
+- functional: primary flow, alternate flow, validation errors, empty state, loading state, retry path, and destructive actions
+- account and permissions: logged out, expired session, role differences, denied device permission, and account or workspace switch
+- device behavior: small screen, large screen, text scaling, rotation, keyboard overlap, safe area, background and resume
+- connectivity: offline start, offline during save, slow network, retry, duplicate submit, and stale data refresh
+- integration: deep links, push notifications, external browser, share sheet, file picker, camera, location, or payment as applicable
+- release evidence: devices checked, build identifier, flags, data setup, failures, screenshots or logs, and remaining gaps
+
+## Outcome Classification
+
+- `pass`: checked behavior is covered with no release-impacting issue
+- `pass with conditions`: issue or gap exists but has an owner, mitigation, or limited rollout
+- `block`: failing behavior affects a critical path, data integrity, security, install or launch, or required platform behavior
+
 ## Output
 
 Produce:

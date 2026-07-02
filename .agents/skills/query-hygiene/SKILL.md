@@ -24,6 +24,23 @@ Keep queries safe, bounded, and aligned with the actual question being asked.
 6. Explain the hygiene decision.
    A reviewer should understand why the query is safe enough for its intended environment.
 
+## Operational Review
+
+- Confirm the query uses the intended index, partition, clustering key, materialized view, or search field for the leading filters.
+- Bound pagination by cursor or stable keyset when offset pagination would scan or skip large ranges.
+- Avoid unbounded regex, wildcard, negative filters, wide joins, and full-document projections unless the dataset and execution environment are known safe.
+- For write-side queries, define batch size, retry behavior, idempotency, lock or lease behavior, and partial-failure recovery.
+- For production investigations, name the time window, estimated rows, peak-hour risk, abort condition, and read-only or write mode before running.
+- Log or capture query plan evidence when the cost is uncertain or the change introduces a new access pattern.
+
+## Red Flags
+
+- tenant or permission filter applied after fetching records
+- helper hides a missing limit or timeout
+- query returns full payloads when only identifiers are needed
+- migration or backfill query has no checkpoint or resume strategy
+- test data is too small to reveal scan behavior
+
 ## Output
 
 For each important query or query class, define:

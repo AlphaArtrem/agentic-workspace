@@ -24,6 +24,23 @@ Move data through navigation in a way that is explicit, typed, and easy to evolv
 6. Keep navigation code readable.
    Route names, arguments, and pop results should tell the story without needing widget internals.
 
+## Route Contract Rules
+
+- Define argument objects near the receiving screen or route registration so the owner of the data contract is obvious.
+- Use a typed argument class or sealed union once a screen supports multiple entry modes, optional preloaded data, or deep-link defaults.
+- Validate required fields at route entry. Fail loudly in development and surface a controlled fallback in production when external links are malformed.
+- Keep route arguments small. Pass identifiers and initial display hints rather than large mutable domain objects unless offline or draft behavior requires a snapshot.
+- Type pop results as deliberately as push arguments. Callers should handle success, cancel, and failure outcomes explicitly when the route returns data.
+- Deep links, notifications, replacement navigation, and in-app pushes should converge on the same route contract rather than creating separate parsing behavior.
+
+## Verification Cases
+
+- required arguments are accepted and visible to the screen
+- missing or malformed arguments follow the documented fallback
+- optional arguments use defaults consistently
+- deep-link and in-app entry produce equivalent screen state
+- pop result is typed and handled by the caller
+
 ## Output
 
 Document:

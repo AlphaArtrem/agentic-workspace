@@ -24,6 +24,15 @@ Cover the most important user journeys with tests that exercise integrated behav
 6. Pair with lower-level tests.
    Leave deep branching, error matrices, and unit logic to lower layers when possible.
 
+## Structure Guidance
+
+- Use a Page Object or screen-object layer when repeated selectors, navigation helpers, or workflow actions appear across tests.
+- Keep Page Objects thin: expose user-meaningful actions and assertions, not every DOM node or implementation detail.
+- Prefer Playwright-style durable locators based on roles, labels, stable test identifiers, and visible user outcomes.
+- Store setup should be explicit: accounts, roles, tenant or workspace, feature flags, seeded records, mocked dependencies, and cleanup.
+- Capture traces, screenshots, videos, request logs, or console output for flows that are flaky, high-risk, or hard to reproduce.
+- Separate smoke tests, critical-path tests, regression tests, and exploratory helpers so release gates are understandable.
+
 ## Output
 
 For each E2E scenario, provide:
@@ -33,6 +42,7 @@ For each E2E scenario, provide:
 - key steps
 - expected user-visible outcomes
 - environment assumptions
+- Page Object or selector strategy when automation is involved
 
 ## Guardrails
 

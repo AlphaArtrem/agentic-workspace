@@ -24,6 +24,21 @@ Design APIs that are consistent to use, clear to evolve, and safe to version.
 6. Verify consumer impact.
    Document what changes are additive, deprecated, or breaking.
 
+## Contract Detail
+
+- Define resource identifiers, ownership, tenant or account context, and authorization requirements as part of the API, not as implementation notes.
+- Specify request validation, default values, pagination, sorting, filtering, idempotency keys, and conditional update behavior when relevant.
+- Use a stable error envelope with machine-readable code, human-readable message, field-level detail when useful, correlation identifier, and retry guidance if applicable.
+- Keep response shape consumer-oriented. Do not expose persistence fields, internal status names, or partial backend joins unless they are part of the product contract.
+- Version or deprecate breaking changes. Additive fields still need compatibility notes for strict clients, generated SDKs, and cached payloads.
+- Include examples for success, validation failure, authorization failure, not found, conflict, and rate-limited or dependency-failure responses when those paths exist.
+
+## Review Questions
+
+- Can a client implement this contract without reading server internals?
+- What happens when the request is repeated, partially valid, unauthorized, or paginated past the end?
+- Which changes can ship safely to old clients, and which require migration coordination?
+
 ## Output
 
 For each API surface, define:

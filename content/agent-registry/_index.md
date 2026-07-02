@@ -114,6 +114,7 @@ Edit the canonical skills, then regenerate the mirror with `node scripts/sync-sk
 - Flutter network service pattern
 - Flutter navigation args pattern
 - Flutter store integration
+- Flutter MobX patterns
 - Flutter unit tests
 - Flutter integration tests
 - Flutter semantics audit

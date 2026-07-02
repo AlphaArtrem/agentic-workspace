@@ -24,6 +24,31 @@ Synthesize findings and verification evidence into one clear merge decision.
 6. State what must happen next.
    If not safe to merge, provide the smallest concrete path to reach that state.
 
+## Decision Criteria
+
+- **Ready:** no unresolved blocker findings, required checks passed, verification directly covers the changed behavior, rollout and rollback expectations are acceptable.
+- **Ready with conditions:** no known correctness or security blocker remains, but merge depends on explicit follow-up such as running a non-blocking suite, adding release notes, monitoring a flag, or pairing with an already-owned cleanup.
+- **Blocked:** known defect, failed required gate, missing authorization or data-isolation proof, unresolved high-severity review finding, unreviewed risky surface, or verification that does not exercise the core change.
+
+## Evidence To Review
+
+- automated checks and whether they are fresh for the current diff
+- manual proof and artifacts for user-visible or operational behavior
+- unresolved review comments by severity and confidence
+- migrations, feature flags, rollout plan, rollback plan, and observability
+- dependency or schema compatibility for old clients, workers, and queued data
+- test gaps that remain after targeted verification
+
+## Output Language
+
+Use direct decision wording:
+
+- `Decision: ready to merge`
+- `Decision: ready with conditions`
+- `Decision: blocked`
+
+Then list the evidence and the smallest remaining action. Avoid vague approval language when the risk posture is conditional.
+
 ## Output
 
 Produce a decision summary with:

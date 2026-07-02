@@ -24,6 +24,24 @@ Wrap network access behind typed service classes that isolate transport concerns
 6. Verify from the outside in.
    Unit tests should prove the mapping and error behavior without requiring a full app boot.
 
+## Service Contract Rules
+
+- Services own endpoint paths, request construction, response decoding, and error mapping. Stores and widgets should not parse raw transport responses.
+- Return typed results such as `Result<Failure, T>` or an equivalent sealed outcome. Callers should not infer success from nullable data or inspect low-level HTTP exceptions.
+- Map low-level errors into caller-meaningful categories: no network, timeout, cancellation, validation failure, authentication failure, authorization failure, not found, conflict, and server failure.
+- Keep request models and response mappers close to the service boundary. A mapper should make field renames, default values, and unknown enum handling visible.
+- Support cancellation, stale-response checks, retries, or timeouts when the UI can trigger repeated requests or leave the screen while a request is in flight.
+- Avoid storing user or tenant context inside long-lived service state unless the lifecycle and invalidation behavior are explicit.
+
+## Test Cases
+
+- successful response maps to the expected model
+- malformed payload returns a typed failure
+- known status codes map to distinct failures where behavior differs
+- network timeout or cancellation does not update stale state
+- request includes required identifiers, headers, and query parameters
+- service does not expose raw client responses to callers
+
 ## Output
 
 Describe:

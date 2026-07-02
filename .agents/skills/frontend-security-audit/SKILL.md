@@ -24,6 +24,23 @@ Find browser-side security weaknesses before they ship as XSS, unsafe redirects,
 6. Keep the frontend lens distinct.
    Focus on client-visible attack surface while linking broader security review only when needed.
 
+## Browser-Side Surfaces
+
+- Rendering sinks: raw HTML, markdown, template interpolation, SVG injection, style injection, rich text editors, and third-party embeds.
+- URL and navigation: redirect parameters, `window.open`, deep links, iframe sources, image sources, download links, and router guards.
+- Storage and credentials: local storage, session storage, cookies visible to JavaScript, in-memory tokens, logs, analytics payloads, crash reports, and query strings.
+- Cross-window messaging: `postMessage`, broadcast channels, service workers, shared workers, extensions, and embedded app boundaries.
+- File and clipboard flows: upload previews, generated downloads, paste handling, drag and drop, and client-side MIME assumptions.
+- Feature flags and environment variables: client bundles must not contain secrets or privileged internal configuration.
+
+## Verification Expectations
+
+- identify the source, transformation, and sink for user-controlled data
+- prove sanitization or encoding happens at the correct boundary
+- restrict redirects and external links to allowed targets or protocols
+- keep privileged authorization decisions server-side
+- add tests or security notes for high-risk rendering and redirect paths
+
 ## Output
 
 Produce:

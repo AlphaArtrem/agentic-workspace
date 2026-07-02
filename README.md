@@ -144,6 +144,7 @@ The current skill set covers:
 - Flutter network services
 - Flutter navigation arguments
 - Flutter store integration
+- Flutter MobX patterns
 - Flutter unit tests
 - Flutter integration tests
 - Flutter semantics audit

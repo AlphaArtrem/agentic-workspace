@@ -24,6 +24,28 @@ Turn a feature or PRD into small, understandable stories that support implementa
 6. Make them testable.
    A story without a clear proof path is not ready yet.
 
+## Acceptance Criteria Pattern
+
+- Given a clear starting state
+- When the actor performs one meaningful action
+- Then the user-visible or system-visible outcome occurs
+- And important edge behavior is named, including errors, permissions, empty states, and analytics or side effects when relevant
+
+## Splitting Guidance
+
+- Split by workflow step when each step creates independently reviewable value.
+- Split by platform or surface only when implementation, release risk, or validation differs meaningfully.
+- Split permission, migration, notification, or offline behavior into separate stories when they need separate owners or proof.
+- Keep technical-enabler stories tied to a visible product story or operational requirement.
+
+## Story Readiness
+
+- actor and benefit are concrete
+- acceptance criteria are observable
+- dependencies and assumptions are listed
+- design or API references are linked when they control behavior
+- QA can write scenarios without inventing product decisions
+
 ## Output
 
 For each story, provide:

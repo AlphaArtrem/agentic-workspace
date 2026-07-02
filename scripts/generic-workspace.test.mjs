@@ -173,6 +173,7 @@ const phase09SkillSlugs = [
   'network-service-pattern',
   'navigation-args-pattern',
   'store-integration',
+  'mobx-patterns',
   'flutter-unit-tests',
   'flutter-integration-tests',
   'semantics-audit',
@@ -840,5 +841,54 @@ test('mobile/core/product selective phase 11 canonical files are present and reg
       ),
       `${registryPath} should be registered in .aw_registry/registry.json`,
     );
+  }
+});
+
+test('restored fidelity concepts remain present in canonical skills', async () => {
+  const conceptChecks = [
+    {
+      file: '.aw_registry/mobile/core/flutter/skills/mobx-patterns/SKILL.md',
+      terms: ['Observable<T>', 'Computed<T>', 'runInAction', '.g.dart', '.freezed.dart'],
+    },
+    {
+      file: '.aw_registry/mobile/core/flutter/skills/model-pattern/SKILL.md',
+      terms: ['Freezed', 'copyWith', 'unknown enum', 'custom converters', 'json_serializable'],
+    },
+    {
+      file: '.aw_registry/mobile/core/flutter/skills/network-service-pattern/SKILL.md',
+      terms: ['typed results', 'cancellation', 'stale-response', 'raw transport responses'],
+    },
+    {
+      file: '.aw_registry/platform/services/skills/multi-tenancy/SKILL.md',
+      terms: ['Cache keys', 'Background jobs', 'tenant A'],
+    },
+    {
+      file: '.aw_registry/platform/services/skills/rate-limiting/SKILL.md',
+      terms: ['burst allowance', 'concurrency cap', 'tenant fairness'],
+    },
+    {
+      file: '.aw_registry/platform/frontend/skills/core-review/SKILL.md',
+      terms: ['SSR and hydration', 'Cross-app communication', 'bundle impact'],
+    },
+    {
+      file: '.aw_registry/platform/sdet/skills/sdet-verification/SKILL.md',
+      terms: ['Evidence Contract', 'Coverage Gap Analysis', 'trace', 'screenshot'],
+    },
+    {
+      file: '.aw_registry/platform/sdet/skills/testing-e2e/SKILL.md',
+      terms: ['Page Object', 'Playwright', 'durable locators', 'trace'],
+    },
+    {
+      file: '.aw_registry/platform/review/skills/pr-merge-readiness/SKILL.md',
+      terms: ['Decision: ready to merge', 'Decision: blocked', 'rollback plan'],
+    },
+  ];
+
+  for (const { file, terms } of conceptChecks) {
+    const contents = await readFile(join(root, file), 'utf8');
+
+    for (const term of terms) {
+      assert.match(contents, new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'), `${file} should mention ${term}`);
+    }
   }
 });

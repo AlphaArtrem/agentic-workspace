@@ -24,6 +24,22 @@ Ensure Flutter screens expose enough semantic information for accessibility tool
 6. Keep automation and accessibility aligned.
    A testing hook that breaks spoken meaning is not a good trade.
 
+## Audit Depth
+
+- Interactive controls expose role, name, enabled or disabled state, selected state, checked state, expanded state, and loading state when those concepts apply.
+- Lists, grids, tabs, navigation bars, dialogs, sheets, snackbars, and overlays preserve traversal order and do not trap assistive technologies in hidden content.
+- Dynamic values such as counts, validation errors, progress, timers, and empty states are announced or otherwise discoverable when they change user decisions.
+- Custom painted, icon-only, gesture-only, and composed widgets provide semantic labels and tap targets equivalent to native controls.
+- Automation identifiers are stable across copy edits and localization, while accessibility labels remain human-readable and localized.
+- Tests or manual checks inspect the semantics tree for the live state being shipped, including loading, error, empty, and selected variants.
+
+## Findings Format
+
+- element or screen area
+- missing or incorrect role, label, state, order, or identifier
+- user impact for screen readers, keyboard or switch access, or automation
+- concrete remediation using `Semantics`, labels, keys, focus handling, or design-system component changes
+
 ## Output
 
 Produce:
