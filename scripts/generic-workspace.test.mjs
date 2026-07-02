@@ -23,9 +23,11 @@ const execFile = promisify(execFileCallback);
 
 const ignoredDirs = new Set([
   '.git',
+  '.worktrees',
   'node_modules',
   'public',
   'resources',
+  'worktrees',
 ]);
 
 const ignoredFiles = new Set([
