@@ -8,6 +8,24 @@
       "description": "Behavior changes must include tests that assert observable outcomes and stable contracts."
     },
     {
+      "id": "universal/clarity-over-cleverness",
+      "severity": "MUST",
+      "domains": ["universal"],
+      "description": "Code should favor simple, predictable control flow and readable naming over dense or clever logic, with explanatory comments for non-obvious behavior."
+    },
+    {
+      "id": "universal/single-responsibility",
+      "severity": "MUST",
+      "domains": ["universal"],
+      "description": "Functions, classes, and modules must stay focused on one clear responsibility instead of mixing orchestration, transformation, I/O, and policy." 
+    },
+    {
+      "id": "universal/dry-abstractions",
+      "severity": "SHOULD",
+      "domains": ["universal"],
+      "description": "Repeated behavior should be extracted into shared helpers once duplication is real, while avoiding premature abstraction that hides simple code."
+    },
+    {
       "id": "universal/docs-with-contract-change",
       "severity": "MUST",
       "domains": ["universal"],

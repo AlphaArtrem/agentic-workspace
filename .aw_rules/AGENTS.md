@@ -5,6 +5,9 @@ Use this as the first rules file for any project that adopts this workspace.
 ## Always
 
 - Keep changes small, reviewed, tested, and reversible.
+- Prefer clarity over cleverness. Choose simple, predictable control flow and readable naming over dense or "smart" shortcuts.
+- Follow Single Responsibility. Keep functions, classes, and modules focused on one responsibility at a time.
+- Follow DRY. Eliminate real duplication by extracting shared logic instead of copying and pasting behavior.
 - Validate external input at system boundaries.
 - Use structured logging through the project-approved logger.
 - Keep tenant, account, and user context from trusted authentication/session sources.
@@ -12,6 +15,12 @@ Use this as the first rules file for any project that adopts this workspace.
 - Test observable behavior and stable contracts.
 - Update docs or examples when public contracts change.
 - Use centralized design tokens and shared components for user interfaces.
+
+## Authoring Guidance
+
+- When code would be difficult for a human reviewer to audit quickly, add explanatory comments that clarify intent, invariants, or non-obvious control flow.
+- Prefer explicit helper functions over repeated inline condition chains once a pattern appears more than once.
+- Split orchestration, transformation, I/O, and policy logic when combining them would make the unit harder to explain in one sentence.
 
 ## Never
 

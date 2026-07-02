@@ -659,6 +659,33 @@ test('registry docs describe the source-of-truth contract instead of a hardcoded
   assert.doesNotMatch(docs.readme, /The current skill set covers:/);
 });
 
+test('universal authoring rules encode clarity, single responsibility, and DRY guidance', async () => {
+  const rootRules = await readFile(join(root, '.aw_rules', 'AGENTS.md'), 'utf8');
+  const universalRules = await readFile(join(root, '.aw_rules', 'domains', 'universal', 'AGENTS.md'), 'utf8');
+  const engineeringPrinciples = await readFile(
+    join(root, '.aw_rules', 'domains', 'universal', 'references', 'software-engineering-principles.md'),
+    'utf8',
+  );
+  const manifest = JSON.parse(await readFile(join(root, '.aw_rules', 'rule-manifest.json'), 'utf8'));
+  const ruleIds = new Set(manifest.rules.map((rule) => rule.id));
+
+  assert.match(rootRules, /clarity over cleverness/i);
+  assert.match(rootRules, /single responsibility/i);
+  assert.match(rootRules, /\bDRY\b/i);
+
+  assert.match(universalRules, /clarity over cleverness/i);
+  assert.match(universalRules, /single responsibility/i);
+  assert.match(universalRules, /\bDRY\b/i);
+
+  assert.match(engineeringPrinciples, /clarity over cleverness/i);
+  assert.match(engineeringPrinciples, /single responsibility/i);
+  assert.match(engineeringPrinciples, /\bDRY\b/i);
+
+  assert.equal(ruleIds.has('universal/clarity-over-cleverness'), true);
+  assert.equal(ruleIds.has('universal/single-responsibility'), true);
+  assert.equal(ruleIds.has('universal/dry-abstractions'), true);
+});
+
 test('portable restoration backlog is documented and restored wave skills are registered', async () => {
   const backlogPath = join(root, 'content', 'agent-registry', 'portable-restoration-backlog.md');
   const registry = await loadRegistry();
