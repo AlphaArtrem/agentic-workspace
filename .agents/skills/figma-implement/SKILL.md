@@ -24,6 +24,23 @@ Translate a design source into production-ready UI without losing structure, sta
 6. Run a fidelity pass.
    Compare the result to the design source and note any intentional deviations.
 
+## Extraction Checklist
+
+- hierarchy: frames, groups, repeated components, landmarks, and content order
+- layout: constraints, grids, auto-layout direction, gaps, padding, alignment, min and max sizes, and overflow behavior
+- typography: family, size, weight, line height, casing, truncation, and responsive scale
+- visual tokens: color roles, surfaces, borders, shadows, radius, icons, imagery, and opacity
+- interaction states: default, hover, focus, pressed, disabled, selected, loading, empty, and error
+- responsive rules: mobile, tablet, desktop, density, safe areas, and text scaling
+- accessibility: reading order, contrast, semantic labels, focus behavior, and reduced-motion considerations
+
+## Implementation Discipline
+
+- Convert repeated design elements to existing components or a reusable component only when repetition and ownership justify it.
+- Use design tokens where available and record any token gaps rather than hardcoding a near match silently.
+- Verify with screenshots at target breakpoints and state variants before claiming fidelity.
+- Preserve content hierarchy even when responsive layout changes the visual arrangement.
+
 ## Output
 
 For a design-to-code handoff, provide:

@@ -24,6 +24,21 @@ Determine whether a built interface matches the intended design closely enough t
 6. Record exact drift.
    Note what differs, how much it differs, and whether the change is intentional or a defect.
 
+## Comparison Method
+
+- Use the same content, viewport, density, theme, and state as the source artifact where possible.
+- Compare first-viewport structure before measurement detail. Missing blocks, wrong ordering, and broken alignment are higher severity than small deltas.
+- Measure visible drift in spacing, typography, radius, border, color, elevation, icon size, and image crop when it affects perceived quality or usability.
+- Check state fidelity for hover, focus, active, disabled, selected, loading, empty, error, and validation messages.
+- Review responsive transitions at the breakpoints the product supports, including the smallest supported width and large desktop.
+- Separate intentional design-system substitutions from implementation misses and state whether the substitution is acceptable.
+
+## Report Severity
+
+- Blocker: missing content, broken layout, unreadable text, inaccessible contrast, or state that prevents task completion.
+- Major: visible hierarchy, spacing, typography, or responsive drift that makes the implementation feel unlike the source.
+- Minor: small token or spacing differences that do not change comprehension or interaction quality.
+
 ## Output
 
 Produce a fidelity report with:

@@ -24,6 +24,21 @@ Prevent one failing dependency from turning into a broader service outage.
 6. Review recovery paths.
    Half-open and reset behavior should allow safe re-entry without causing another surge.
 
+## Rollout And Threshold Guidance
+
+- Start in observe-only mode when dependency behavior, traffic volume, or baseline latency is unknown.
+- Define thresholds from meaningful windows: minimum request volume, failure rate, timeout rate, latency percentile, and consecutive failure count.
+- Keep timeout, retry, and circuit-breaker policy coherent. Retrying too aggressively can trip or sustain an open circuit.
+- Design the open-circuit response before enforcement: cached data, partial response, queued work, explicit unavailable error, or skipped optional feature.
+- Half-open probes should be limited and observable so recovery does not create a surge.
+- Alert on breaker state changes, fallback volume, probe failures, and user-visible degradation.
+
+## Review Questions
+
+- What customer or upstream behavior changes while the circuit is open?
+- Is the dependency optional, required, or required only for a subset of operations?
+- Can operators tell the difference between downstream failure, caller misuse, and circuit misconfiguration?
+
 ## Output
 
 Document:

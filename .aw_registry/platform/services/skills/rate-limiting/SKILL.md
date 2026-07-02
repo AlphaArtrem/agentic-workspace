@@ -24,6 +24,23 @@ Constrain request volume in ways that protect availability without breaking legi
 6. Verify both protection and false-positive risk.
    Test burst traffic, retries, internal callers, and tenant fairness.
 
+## Configuration Shape
+
+- Name the protected operation and whether the limit is per route, method, tenant, user, API key, source service, queue, or global pool.
+- Define the algorithm, window, capacity, refill rate, burst allowance, and concurrency cap where relevant.
+- Choose a storage backend that matches consistency needs. Local in-memory counters are not equivalent to distributed enforcement.
+- Specify failure behavior: status code, retry metadata, backoff guidance, queue deferral, or graceful degradation.
+- Exemptions, internal callers, and elevated tiers need explicit rules and monitoring, not scattered bypasses.
+- Add metrics for allowed, blocked, delayed, and over-capacity traffic by key and endpoint.
+
+## Abuse And Fairness Checks
+
+- one tenant or user cannot exhaust a shared pool for others
+- retry storms are dampened rather than amplified
+- authentication failures and expensive validation paths have limits before heavy work
+- background triggers have concurrency or queue-depth controls
+- limits can be adjusted or disabled safely during incident response
+
 ## Output
 
 Document:

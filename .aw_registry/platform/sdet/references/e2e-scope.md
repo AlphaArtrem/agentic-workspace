@@ -18,3 +18,9 @@ End-to-end tests should protect the critical paths that matter most to users and
 ## Scope Rule
 
 Use E2E to prove integrated behavior, not to carry the entire testing pyramid alone.
+
+## Automation Structure
+
+- Use Page Object or screen-object helpers for repeated workflows and selectors.
+- Keep helpers behavior-oriented so tests still read like user journeys.
+- Capture trace, screenshot, and log evidence for critical release paths.

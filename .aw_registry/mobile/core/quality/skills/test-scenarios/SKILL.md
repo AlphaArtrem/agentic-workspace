@@ -24,6 +24,27 @@ Create executable mobile test scenarios that cover the main user flows, setup ne
 6. Keep the scenario tied to one main behavior.
    Separate major branches into separate scenarios instead of overloading one flow.
 
+## Scenario Detail
+
+- Name device family, OS range, app build, feature flags, account type, permissions, and seeded data when those assumptions affect the outcome.
+- Include setup and cleanup for local data, remote records, notifications, push permissions, deep links, and backend side effects.
+- Make expected results observable through UI text, state changes, navigation, persisted records, outbound events, logs, or notifications.
+- Split edge cases by risk: offline and reconnection, background and resume, permission denied, stale session, low storage, orientation change, text scaling, and interrupted flows.
+- Mark release blockers separately from nice-to-have coverage so triage can act on the scenario set.
+
+## Template
+
+- Title
+- Objective
+- Preconditions
+- Test data
+- Device or environment
+- Steps
+- Expected results
+- Edge variants
+- Evidence to capture
+- Release impact if failing
+
 ## Output
 
 Produce:

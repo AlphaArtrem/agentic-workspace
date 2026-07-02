@@ -24,6 +24,22 @@ Choose a model shape that fits the actual access patterns, consistency needs, an
 6. Review the model against performance and query cost.
    A clean schema that cannot serve the main queries efficiently is incomplete.
 
+## Modeling Detail
+
+- Start with access patterns, not entity names alone: lookup by id, list by owner, filter by status or time, aggregation, search, audit, and deletion.
+- Define ownership and tenancy fields explicitly. Shared or cross-tenant records need an authorization and lifecycle story.
+- Decide which fields are canonical, derived, denormalized, cached, or projected. Each duplicated value needs an update or reconciliation path.
+- Capture cardinality and growth expectations. One-to-many and many-to-many relationships have different query and migration costs across datastores.
+- Model deletion and retention early: soft delete, hard delete, archive, legal hold, anonymization, and restore behavior.
+- Plan compatibility for backfills, nullable fields, old readers, old writers, queued messages, and historical analytics.
+
+## Review Questions
+
+- Which query becomes expensive first as the dataset grows?
+- What breaks if an old writer omits the new field?
+- How is drift detected and repaired for duplicated or projected data?
+- Can permissions be enforced from the model shape without ad hoc joins everywhere?
+
 ## Output
 
 Document:

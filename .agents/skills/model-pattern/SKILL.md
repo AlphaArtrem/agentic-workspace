@@ -24,6 +24,25 @@ Define application models that are easy to serialize, validate, evolve, and reus
 6. Keep generated code bounded.
    Use generation where it removes real boilerplate, but do not let the codegen contract become guesswork.
 
+## Serialization And Generation Rules
+
+- Prefer immutable models for data crossing service, store, and UI boundaries. Use `copyWith` or explicit transformation functions instead of mutating shared instances.
+- Use generated serialization only from source models that reviewers can understand. `json_serializable`, `.g.dart`, and `.freezed.dart` outputs should be regenerated, not edited by hand.
+- Treat Freezed unions or sealed classes as state and result contracts when the domain has mutually exclusive cases such as `loading`, `data`, `empty`, and `error`.
+- Define custom converters for dates, money, identifiers, nested payloads, or backend-specific encodings instead of sprinkling parsing logic through services and widgets.
+- Handle unknown enum values and legacy payloads intentionally. Prefer an `unknown` or fallback variant when the source can add values independently of the app release.
+- Keep transport DTOs separate from domain models when API naming, optionality, or backward-compatibility concerns would otherwise leak into business logic.
+- Document required fields, defaults, nullable fields, and derived values in the source model through constructors, annotations, or comments where ambiguity remains.
+
+## Evolution Checklist
+
+- new optional field has a default or null behavior
+- renamed field has a compatibility window or migration
+- removed field does not break old cached or persisted payloads
+- enum expansion has an unknown-value strategy
+- date and timezone conversion is deterministic
+- tests cover serialization, deserialization, `copyWith`, equality, and representative legacy payloads
+
 ## Output
 
 For each model, define:

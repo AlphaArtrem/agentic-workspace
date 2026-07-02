@@ -24,6 +24,22 @@ Build background processing that handles retries, idempotency, and shutdown safe
 6. Emit worker-specific telemetry.
    Track throughput, retries, age, lag, and poison-message patterns.
 
+## Processing Contract
+
+- Record the message schema, version, required identifiers, tenant or account scope, and idempotency key.
+- Validate before side effects. Reject or quarantine malformed messages instead of letting partial work proceed.
+- Make each external side effect idempotent through natural keys, dedupe tables, leases, compare-and-set updates, or reconciliation-safe writes.
+- Separate retryable failures from terminal failures. Backoff and max-attempt policy should be explicit and tied to dead-letter handling.
+- Handle poison messages with evidence: payload identifier, failure reason, attempts, timestamps, and replay instructions.
+- Graceful shutdown should stop intake, finish or checkpoint in-flight work, release locks, and report unfinished jobs.
+
+## Operational Checks
+
+- queue depth, lag, age, throughput, retry count, and dead-letter count are observable
+- worker can resume after crash without duplicating non-idempotent side effects
+- per-tenant or per-key ordering assumptions are documented
+- replay tools preserve validation, authorization, and idempotency behavior
+
 ## Output
 
 For each worker, define:

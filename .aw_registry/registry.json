@@ -707,6 +707,12 @@
       "description": "Flutter store-integration workflow for dependency injection, state transitions, and disposal."
     },
     {
+      "name": "mobile-core-flutter:mobx-patterns",
+      "type": "skill",
+      "path": "mobile/core/flutter/skills/mobx-patterns/SKILL.md",
+      "description": "Flutter MobX workflow for direct observables, computed values, actions, reactions, disposal, and generated-file discipline."
+    },
+    {
       "name": "mobile-core-flutter:flutter-unit-tests",
       "type": "skill",
       "path": "mobile/core/flutter/skills/flutter-unit-tests/SKILL.md",
