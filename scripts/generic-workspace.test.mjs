@@ -1,9 +1,10 @@
 import { readdir, readFile, stat } from 'node:fs/promises';
-import { join, relative } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-const root = new URL('..', import.meta.url).pathname;
+const root = fileURLToPath(new URL('..', import.meta.url));
 
 const ignoredDirs = new Set([
   '.git',
@@ -47,6 +48,7 @@ const bannedPatterns = [
 
 const generatedSkillsDir = join(root, '.agents', 'skills');
 const registryPath = join(root, '.aw_registry', 'registry.json');
+const registryRoot = join(root, '.aw_registry');
 const minimumSkillCount = 20;
 const phase01SkillSlugs = [
   'architecture-design',
@@ -261,15 +263,55 @@ async function collectSkillFiles(dir) {
   return files.sort();
 }
 
+async function collectFiles(dir) {
+  const entries = await readdir(dir, { withFileTypes: true });
+  const files = [];
+
+  for (const entry of entries) {
+    if (entry.name === '.DS_Store') continue;
+
+    const fullPath = join(dir, entry.name);
+
+    if (entry.isDirectory()) {
+      files.push(...await collectFiles(fullPath));
+      continue;
+    }
+
+    if (entry.isFile()) {
+      files.push(fullPath);
+    }
+  }
+
+  return files.sort();
+}
+
+async function pathExists(file) {
+  try {
+    await stat(file);
+    return true;
+  } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+async function loadRegistry() {
+  return JSON.parse(await readFile(registryPath, 'utf8'));
+}
+
+function deriveMirrorSlug(entry) {
+  return entry.mirrorSlug ?? entry.path.split('/').at(-2);
+}
+
 async function loadRegisteredSkills() {
-  const registry = JSON.parse(await readFile(registryPath, 'utf8'));
+  const registry = await loadRegistry();
   const seenSlugs = new Set();
   const skills = [];
 
   for (const entry of registry.entries) {
     if (entry.type !== 'skill') continue;
 
-    const slug = entry.mirrorSlug ?? entry.path.split('/').at(-2);
+    const slug = deriveMirrorSlug(entry);
 
     assert.ok(slug, `unable to derive skill slug from ${entry.path}`);
     assert.equal(
@@ -307,6 +349,40 @@ function parseFrontmatter(contents) {
   return data;
 }
 
+function humanizeSkillName(name) {
+  const [, localName = name] = name.split(':');
+
+  return localName
+    .split('-')
+    .map((part) => {
+      if (part === 'api') return 'API';
+      if (part === 'aw') return 'AW';
+      if (part === 'bdd') return 'BDD';
+      if (part === 'e2e') return 'E2E';
+      if (part === 'i18n') return 'i18n';
+      if (part === 'prd') return 'PRD';
+      if (part === 'sdet') return 'SDET';
+      return part[0].toUpperCase() + part.slice(1);
+    })
+    .join(' ');
+}
+
+function uniqueValues(entries, field) {
+  const seen = new Map();
+
+  for (const entry of entries) {
+    const value = field(entry);
+    if (!value) continue;
+    const matches = seen.get(value) ?? [];
+    matches.push(entry);
+    seen.set(value, matches);
+  }
+
+  return [...seen.entries()]
+    .filter(([, matches]) => matches.length > 1)
+    .map(([value, matches]) => `${value}: ${matches.map((entry) => entry.path).join(', ')}`);
+}
+
 test('workspace text files do not contain company-specific or secret-like placeholders', async () => {
   const files = await collectTextFiles(root);
   const matches = [];
@@ -341,6 +417,64 @@ test('generic workspace documentation entry points exist', async () => {
     const fileStat = await stat(join(root, file));
     assert.equal(fileStat.isFile(), true, `${file} should exist`);
   }
+});
+
+test('registry entries point to existing files and all canonical registry files are registered', async () => {
+  const registry = await loadRegistry();
+  const registeredPaths = new Set(registry.entries.map((entry) => entry.path));
+  const canonicalFiles = (await collectFiles(registryRoot))
+    .map((file) => relative(registryRoot, file))
+    .filter((file) => !['registry.json', 'AW-PROTOCOL.md'].includes(file));
+
+  const missingRegisteredFiles = [];
+  for (const entry of registry.entries) {
+    const entryPath = join(registryRoot, entry.path);
+
+    if (!(await pathExists(entryPath))) {
+      missingRegisteredFiles.push(`${entry.name}: ${entry.path}`);
+    }
+  }
+
+  const unregisteredCanonicalFiles = canonicalFiles.filter((file) => !registeredPaths.has(file));
+
+  assert.deepEqual(missingRegisteredFiles, []);
+  assert.deepEqual(unregisteredCanonicalFiles, []);
+});
+
+test('registry names, paths, and mirror slugs stay unique and well formed', async () => {
+  const registry = await loadRegistry();
+  const skills = registry.entries.filter((entry) => entry.type === 'skill');
+  const invalidTypes = registry.entries
+    .filter((entry) => !['reference', 'skill'].includes(entry.type))
+    .map((entry) => `${entry.name}: ${entry.type}`);
+  const invalidMirrorSlugs = skills
+    .map((entry) => ({ entry, slug: deriveMirrorSlug(entry) }))
+    .filter(({ slug }) => !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug))
+    .map(({ entry, slug }) => `${entry.name}: ${slug}`);
+
+  assert.deepEqual(invalidTypes, []);
+  assert.deepEqual(uniqueValues(registry.entries, (entry) => entry.name), []);
+  assert.deepEqual(uniqueValues(registry.entries, (entry) => entry.path), []);
+  assert.deepEqual(uniqueValues(skills, deriveMirrorSlug), []);
+  assert.deepEqual(invalidMirrorSlugs, []);
+});
+
+test('skill frontmatter names match registry names', async () => {
+  const registry = await loadRegistry();
+  const mismatches = [];
+
+  for (const entry of registry.entries) {
+    if (entry.type !== 'skill') continue;
+
+    const contents = await readFile(join(registryRoot, entry.path), 'utf8');
+    const frontmatter = parseFrontmatter(contents);
+
+    if (frontmatter?.name !== entry.name) {
+      mismatches.push(`${entry.path}: registry=${entry.name} frontmatter=${frontmatter?.name}`);
+    }
+  }
+
+  assert.deepEqual(mismatches, []);
 });
 
 test('registered canonical skills exist with required metadata', async () => {
@@ -397,6 +531,87 @@ test('generated .agents skill mirror matches canonical registry skills', async (
       `${generatedRelative[index]} must exactly match the canonical skill source`,
     );
   }
+});
+
+test('markdown links resolve for registry and workspace docs', async () => {
+  const markdownFiles = [
+    ...(await collectFiles(registryRoot)),
+    ...(await collectFiles(join(root, 'content'))),
+    join(root, 'README.md'),
+    join(root, 'AGENT.md'),
+    join(root, 'CLAUDE.md'),
+  ].filter((file) => file.endsWith('.md'));
+  const contentRoutes = new Set(
+    (await collectFiles(join(root, 'content')))
+      .filter((file) => file.endsWith('_index.md'))
+      .map((file) => {
+        const route = relative(join(root, 'content'), dirname(file));
+        return `/${route === '' ? '' : `${route}/`}`;
+      }),
+  );
+  const brokenLinks = [];
+  const markdownLinkPattern = /!?\[[^\]]+\]\(([^)]+)\)/g;
+
+  for (const file of markdownFiles) {
+    const contents = await readFile(file, 'utf8');
+    let match;
+
+    while ((match = markdownLinkPattern.exec(contents)) !== null) {
+      const target = match[1].trim();
+      const [href] = target.split('#');
+
+      if (
+        href === ''
+        || /^[a-z][a-z0-9+.-]*:/i.test(href)
+        || href.startsWith('mailto:')
+      ) {
+        continue;
+      }
+
+      if (href.startsWith('/')) {
+        if (!contentRoutes.has(href)) {
+          brokenLinks.push(`${relative(root, file)} -> ${target}`);
+        }
+        continue;
+      }
+
+      const resolvedTarget = resolve(dirname(file), href);
+      if (!(await pathExists(resolvedTarget))) {
+        brokenLinks.push(`${relative(root, file)} -> ${target}`);
+      }
+    }
+  }
+
+  assert.deepEqual(brokenLinks, []);
+});
+
+test('registry docs list canonical skill subtrees and platform frontend skill catalog entries', async () => {
+  const registry = await loadRegistry();
+  const docs = {
+    agentRegistry: await readFile(join(root, 'content', 'agent-registry', '_index.md'), 'utf8'),
+    tooling: await readFile(join(root, 'content', 'tooling', '_index.md'), 'utf8'),
+    readme: await readFile(join(root, 'README.md'), 'utf8'),
+  };
+  const allDocs = Object.values(docs).join('\n');
+  const skillSubtrees = [...new Set(
+    registry.entries
+      .filter((entry) => entry.type === 'skill')
+      .map((entry) => entry.path.replace(/\/[^/]+\/SKILL\.md$/, '/')),
+  )].sort();
+  const missingSubtrees = skillSubtrees.filter((subtree) => !allDocs.includes(`.aw_registry/${subtree}`));
+  const frontendSkillLabels = registry.entries
+    .filter((entry) => entry.type === 'skill' && entry.name.startsWith('platform-frontend:'))
+    .map((entry) => {
+      const localName = entry.name.split(':').at(-1);
+      const label = humanizeSkillName(entry.name);
+      return localName.startsWith('frontend-') ? label : `Frontend ${label}`;
+    });
+  const normalizedTooling = docs.tooling.toLowerCase();
+  const missingToolingFrontendSkills = frontendSkillLabels
+    .filter((label) => !normalizedTooling.includes(label.toLowerCase()));
+
+  assert.deepEqual(missingSubtrees, []);
+  assert.deepEqual(missingToolingFrontendSkills, []);
 });
 
 test('platform/core phase 01 canonical files are present and registered', async () => {

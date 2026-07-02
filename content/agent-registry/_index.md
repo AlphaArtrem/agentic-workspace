@@ -28,6 +28,8 @@ It is intentionally generic. Project-specific agents, commands, and skills shoul
 
 Edit the canonical skills, then regenerate the mirror with `node scripts/sync-skills.mjs`.
 
+Canonical skill names stay namespaced by domain. The generated mirror is intentionally flat for tool compatibility, and registry entries use `mirrorSlug` when two canonical skills would otherwise map to the same mirror folder.
+
 ## Included References
 
 - Build increments
@@ -128,14 +130,14 @@ Edit the canonical skills, then regenerate the mirror with `node scripts/sync-sk
 - Prioritize features
 - Pre-mortem
 
-## Restored Core References
+## Core References
 
 - Plan templates
 - Task sizing
 - Incident template
 - Rule writing guidelines
 
-## Restored Service References
+## Service References
 
 - Service module structure
 - Tenant context
@@ -143,7 +145,7 @@ Edit the canonical skills, then regenerate the mirror with `node scripts/sync-sk
 - Logging and observability
 - Reliability basics
 
-## Restored Design References
+## Design References
 
 - Design tokens
 - Component inventory
@@ -151,28 +153,28 @@ Edit the canonical skills, then regenerate the mirror with `node scripts/sync-sk
 - Responsive patterns
 - Design review rubric
 
-## Restored Review References
+## Review References
 
 - Findings severity
 - Review evidence
 - Reliability checklist
 - Merge readiness checklist
 
-## Restored SDET References
+## SDET References
 
 - Test scenario template
 - Quality gate baseline
 - E2E scope
 - Test data guidelines
 
-## Restored Frontend References
+## Frontend References
 
 - Accessibility checklist
 - I18n baseline
 - Frontend review checklist
 - Testing hooks
 
-## Restored Data References
+## Data References
 
 - Modeling checklist
 - Query review checklist
@@ -181,11 +183,11 @@ Edit the canonical skills, then regenerate the mirror with `node scripts/sync-sk
 
 ## Data Scope Note
 
-Only the generic and portable portion of `platform/data` was restored in this phase. Vendor-managed or datastore-specific packs remain out of scope here.
+The `platform/data` catalog includes generic and portable data guidance. Vendor-managed or datastore-specific packs remain out of scope here.
 
 ## Mobile Core Scope Note
 
-Only reusable delivery and collaboration skills were restored in this phase. Tracker-bound or product-specific mobile operations remain out of scope here.
+The `mobile/core/core` catalog includes reusable delivery and collaboration skills. Tracker-bound or product-specific mobile operations remain out of scope here.
 
 ## Mobile Flutter References
 
@@ -197,7 +199,7 @@ Only reusable delivery and collaboration skills were restored in this phase. Tra
 
 ## Mobile Flutter Scope Note
 
-Only reusable Flutter engineering patterns were restored in this phase. Product-specific app workflows and private package conventions remain out of scope here.
+The `mobile/core/flutter` catalog includes reusable Flutter engineering patterns. Product-specific app workflows and private package conventions remain out of scope here.
 
 ## Mobile Quality References
 
@@ -207,7 +209,7 @@ Only reusable Flutter engineering patterns were restored in this phase. Product-
 
 ## Mobile Quality Scope Note
 
-Only portable mobile QA guidance was restored in this phase. It complements the broader SDET layer rather than replacing it.
+The `mobile/core/quality` catalog includes portable mobile QA guidance. It complements the broader SDET layer rather than replacing it.
 
 ## Mobile Product References
 
@@ -218,4 +220,4 @@ Only portable mobile QA guidance was restored in this phase. It complements the 
 
 ## Mobile Product Scope Note
 
-Only the engineering-adjacent planning subset of `mobile/core/product` was restored in this phase. The broader market-strategy and business-analysis library remains intentionally excluded.
+The `mobile/core/product` catalog includes engineering-adjacent planning content. Broader market-strategy and business-analysis material remains intentionally excluded.

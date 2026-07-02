@@ -158,15 +158,15 @@ The current skill set covers:
 - feature prioritization
 - pre-mortems
 
-The current `platform/data` restoration is intentionally limited to generic common patterns. Vendor-specific or product-coupled data packs were not restored in this phase.
+The `platform/data` catalog is intentionally limited to generic common patterns. Vendor-specific or product-coupled data packs are out of scope for this template.
 
-The current `mobile/core/core` restoration is intentionally limited to reusable workflow skills rather than product strategy or tracker-specific operations.
+The `mobile/core/core` catalog is intentionally limited to reusable workflow skills rather than product strategy or tracker-specific operations.
 
-The current `mobile/core/flutter` restoration is intentionally limited to reusable Flutter engineering patterns rather than product-specific app workflows or private package conventions.
+The `mobile/core/flutter` catalog is intentionally limited to reusable Flutter engineering patterns rather than product-specific app workflows or private package conventions.
 
-The current `mobile/core/quality` restoration is intentionally limited to portable mobile QA guidance that complements the broader SDET layer rather than replacing it.
+The `mobile/core/quality` catalog is intentionally limited to portable mobile QA guidance that complements the broader SDET layer rather than replacing it.
 
-The current `mobile/core/product` restoration is intentionally selective and limited to engineering-adjacent planning content rather than the broader strategy library from the legacy tree.
+The `mobile/core/product` catalog is intentionally selective and limited to engineering-adjacent planning content rather than broader market-strategy or business-analysis material.
 
 ## Customization Checklist
 

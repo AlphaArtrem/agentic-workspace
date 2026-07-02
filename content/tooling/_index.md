@@ -33,6 +33,8 @@ node scripts/sync-skills.mjs
 node scripts/sync-skills.mjs --check
 ```
 
+The canonical registry keeps skill names namespaced by domain. The generated mirror is a flat directory, so registry entries may define `mirrorSlug` when two canonical skills would otherwise produce the same mirror folder name.
+
 ## Codex
 
 - Keep reusable skills in the appropriate `.aw_registry/**/skills/` subtree.
@@ -51,7 +53,7 @@ node scripts/sync-skills.mjs --check
 - Prefer canonical edits in `.aw_registry/**/skills/` and keep `.agents/skills/` generated.
 - Load `.aw_rules/` for compact repo rules and use the skill catalog for reusable workflows.
 
-## First-Pass Skill Catalog
+## Skill Catalog
 
 - Project onboarding
 - Codebase discovery
@@ -103,6 +105,13 @@ node scripts/sync-skills.mjs --check
 - SDET verification
 - Test management
 - Test data annotations
+- Frontend accessibility
+- Frontend design review
+- Frontend code reviewer
+- Frontend core review
+- Frontend BDD unit testing
+- Frontend security audit
+- Frontend i18n review
 - Flutter state management
 - Flutter model pattern
 - Flutter network service pattern

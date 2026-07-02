@@ -1,7 +1,8 @@
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const root = new URL('..', import.meta.url).pathname;
+const root = fileURLToPath(new URL('..', import.meta.url));
 const registryPath = join(root, '.aw_registry', 'registry.json');
 const generatedRoot = join(root, '.agents', 'skills');
 const checkMode = process.argv.includes('--check');
