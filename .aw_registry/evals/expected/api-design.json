@@ -1,0 +1,11 @@
+{
+  "requiredConcepts": [
+    "request schema",
+    "error shape",
+    "backward-incompatible changes",
+    "tenant context"
+  ],
+  "forbiddenConcepts": [
+    "quiet contract drift is acceptable"
+  ]
+}

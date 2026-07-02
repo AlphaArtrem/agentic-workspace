@@ -1,0 +1,11 @@
+{
+  "requiredConcepts": [
+    "smallest trustworthy set of tests",
+    "coverage gaps",
+    "environment",
+    "manual check"
+  ],
+  "forbiddenConcepts": [
+    "skip targeted verification because broad tests are noisy"
+  ]
+}

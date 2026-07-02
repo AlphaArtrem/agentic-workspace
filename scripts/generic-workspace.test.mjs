@@ -12,10 +12,12 @@ import {
 } from './lib/paths.mjs';
 import {
   deriveMirrorSlug,
+  loadRegisteredReferences,
   loadRegisteredSkills,
   loadRegistry,
   loadRegistrySchema,
 } from './lib/registry.mjs';
+import { buildReferenceMirrorMap, rewriteReferenceLinks } from './lib/mirror.mjs';
 
 const execFile = promisify(execFileCallback);
 
@@ -417,7 +419,8 @@ test('registry entries point to existing files and all canonical registry files 
   const canonicalFiles = (await collectFiles(registryRoot))
     .map((file) => relative(registryRoot, file))
     .filter((file) => !['registry.json', 'registry.schema.json', 'AW-PROTOCOL.md'].includes(file))
-    .filter((file) => !file.startsWith('quality/'));
+    .filter((file) => !file.startsWith('quality/'))
+    .filter((file) => !file.startsWith('evals/'));
 
   const missingRegisteredFiles = [];
   for (const entry of registry.entries) {
@@ -512,6 +515,8 @@ test('registered canonical skills exist with required metadata', async () => {
 
 test('generated .agents skill mirror matches canonical registry skills', async () => {
   const skills = await loadRegisteredSkills();
+  const references = await loadRegisteredReferences();
+  const referenceMirrorMap = buildReferenceMirrorMap(references);
   const generated = await collectSkillFiles(generatedSkillsDir);
 
   const canonicalRelative = skills.map(({ slug }) => `${slug}/SKILL.md`);
@@ -525,11 +530,16 @@ test('generated .agents skill mirror matches canonical registry skills', async (
 
   for (let index = 0; index < skills.length; index += 1) {
     const canonicalContents = await readFile(skills[index].canonicalPath, 'utf8');
+    const expectedGeneratedContents = rewriteReferenceLinks(
+      canonicalContents,
+      skills[index].canonicalPath,
+      referenceMirrorMap,
+    );
     const generatedContents = await readFile(generated[index], 'utf8');
 
     assert.equal(
       generatedContents,
-      canonicalContents,
+      expectedGeneratedContents,
       `${generatedRelative[index]} must exactly match the canonical skill source`,
     );
   }

@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
+  generatedReferencesDir,
   generatedSkillsDir,
   registryPath,
   registryRoot,
@@ -50,4 +51,16 @@ export async function loadRegisteredSkills() {
   }
 
   return skills.sort((left, right) => left.slug.localeCompare(right.slug));
+}
+
+export async function loadRegisteredReferences() {
+  const registry = await loadRegistry();
+  return registry.entries
+    .filter((entry) => entry.type === 'reference')
+    .map((entry) => ({
+      ...entry,
+      canonicalPath: join(registryRoot, entry.path),
+      generatedRoot: generatedReferencesDir,
+    }))
+    .sort((left, right) => left.path.localeCompare(right.path));
 }

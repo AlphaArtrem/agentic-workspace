@@ -42,5 +42,5 @@ Document:
 
 ## References
 
-- [test-data-guidelines](../../references/test-data-guidelines.md)
+- [test-data-guidelines](../../references/platform-sdet-test-data-guidelines.md)
 - [quality-gate-baseline](../../references/quality-gate-baseline.md)

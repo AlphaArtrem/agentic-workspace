@@ -1,0 +1,4 @@
+{
+  "skill": "mobile-core-flutter:store-integration",
+  "prompt": "Review a Flutter store that translates service results into observable state and cleans up reactions on disposal."
+}

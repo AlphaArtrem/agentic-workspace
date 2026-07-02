@@ -1,0 +1,11 @@
+{
+  "requiredConcepts": [
+    "tenant context",
+    "cache keys",
+    "worker replay",
+    "cross-tenant workflows"
+  ],
+  "forbiddenConcepts": [
+    "reuse tenant context without verification"
+  ]
+}

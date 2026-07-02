@@ -58,5 +58,5 @@ Document:
 
 ## References
 
-- [modeling-checklist](../../../references/modeling-checklist.md)
-- [data-performance-baseline](../../../references/data-performance-baseline.md)
+- [modeling-checklist](../../references/modeling-checklist.md)
+- [data-performance-baseline](../../references/data-performance-baseline.md)

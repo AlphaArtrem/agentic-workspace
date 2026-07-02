@@ -1,0 +1,4 @@
+{
+  "skill": "platform-services:multi-tenancy",
+  "prompt": "Review a tenant-scoped service for data isolation, cache keys, async context propagation, and leak prevention."
+}

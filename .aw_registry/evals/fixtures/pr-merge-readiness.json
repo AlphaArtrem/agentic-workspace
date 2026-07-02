@@ -1,0 +1,4 @@
+{
+  "skill": "platform-review:pr-merge-readiness",
+  "prompt": "Decide whether a change is ready to merge, ready with conditions, or blocked based on current evidence."
+}

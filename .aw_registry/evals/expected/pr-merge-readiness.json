@@ -1,0 +1,11 @@
+{
+  "requiredConcepts": [
+    "ready with conditions",
+    "blocked",
+    "evidence freshness",
+    "rollback plan"
+  ],
+  "forbiddenConcepts": [
+    "auto-approve despite missing evidence"
+  ]
+}

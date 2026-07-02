@@ -59,5 +59,5 @@ For each important query or query class, define:
 
 ## References
 
-- [query-review-checklist](../../../references/query-review-checklist.md)
-- [data-performance-baseline](../../../references/data-performance-baseline.md)
+- [query-review-checklist](../../references/query-review-checklist.md)
+- [data-performance-baseline](../../references/data-performance-baseline.md)

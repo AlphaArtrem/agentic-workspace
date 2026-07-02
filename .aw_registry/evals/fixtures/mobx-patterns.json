@@ -1,0 +1,4 @@
+{
+  "skill": "mobile-core-flutter:mobx-patterns",
+  "prompt": "Check whether a MobX store uses explicit observables, computed values, actions, reactions, and disposal."
+}

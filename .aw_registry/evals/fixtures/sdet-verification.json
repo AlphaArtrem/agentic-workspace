@@ -1,0 +1,4 @@
+{
+  "skill": "platform-sdet:sdet-verification",
+  "prompt": "Verify a change with the smallest trustworthy test set while calling out coverage gaps and evidence quality."
+}

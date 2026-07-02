@@ -1,0 +1,11 @@
+{
+  "requiredConcepts": [
+    "Observable<T>",
+    "Computed<T>",
+    "runInAction",
+    ".g.dart"
+  ],
+  "forbiddenConcepts": [
+    "mobx hides unclear ownership"
+  ]
+}

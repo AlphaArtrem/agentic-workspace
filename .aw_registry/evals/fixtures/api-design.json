@@ -1,0 +1,4 @@
+{
+  "skill": "platform-services:api-design",
+  "prompt": "Review an API contract for resource naming, error shape, versioning, and consumer impact."
+}

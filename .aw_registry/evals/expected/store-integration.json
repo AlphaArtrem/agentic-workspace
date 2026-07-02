@@ -1,0 +1,10 @@
+{
+  "requiredConcepts": [
+    "constructor injection",
+    "runInAction",
+    "loading, success, error, and empty-state behavior"
+  ],
+  "forbiddenConcepts": [
+    "service locator as the default"
+  ]
+}

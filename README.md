@@ -81,6 +81,12 @@ Validation and reporting are also registry-driven. Local and CI runs may generat
 
 These files are optional build artifacts, not committed source files.
 
+Deterministic skill eval fixtures can be checked with:
+
+```bash
+node scripts/run-skill-evals.mjs
+```
+
 The `platform/data` catalog is intentionally limited to generic common patterns. Vendor-specific or product-coupled data packs are out of scope for this template.
 
 The `mobile/core/core` catalog is intentionally limited to reusable workflow skills rather than product strategy or tracker-specific operations.

@@ -42,5 +42,5 @@ Produce:
 
 ## References
 
-- [migration-safety](../../../references/migration-safety.md)
-- [modeling-checklist](../../../references/modeling-checklist.md)
+- [migration-safety](../../references/migration-safety.md)
+- [modeling-checklist](../../references/modeling-checklist.md)

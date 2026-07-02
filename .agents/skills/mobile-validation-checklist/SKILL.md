@@ -58,4 +58,4 @@ Produce:
 ## References
 
 - [mobile-quality-checklist](../../references/mobile-quality-checklist.md)
-- [test-data-guidelines](../../references/test-data-guidelines.md)
+- [test-data-guidelines](../../references/mobile-core-quality-test-data-guidelines.md)

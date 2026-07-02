@@ -1,0 +1,4 @@
+{
+  "skill": "platform-frontend:frontend-security-audit",
+  "prompt": "Audit a frontend diff for unsafe rendering, token exposure, redirects, storage risks, and browser-side sinks."
+}

@@ -1,0 +1,128 @@
+import { cp, mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join, relative, resolve } from 'node:path';
+import { generatedSkillsDir, repoRoot } from './lib/paths.mjs';
+
+async function pathExists(file) {
+  try {
+    await stat(file);
+    return true;
+  } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+async function collectFiles(dir) {
+  const entries = await readdir(dir, { withFileTypes: true });
+  const files = [];
+
+  for (const entry of entries) {
+    const fullPath = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...await collectFiles(fullPath));
+    } else if (entry.isFile()) {
+      files.push(fullPath);
+    }
+  }
+
+  return files.sort();
+}
+
+async function validateMarkdownLinks(files) {
+  const markdownLinkPattern = /!?\[[^\]]+\]\(([^)]+)\)/g;
+  const brokenLinks = [];
+
+  for (const file of files.filter((candidate) => candidate.endsWith('.md'))) {
+    const contents = await readFile(file, 'utf8');
+    let match;
+
+    while ((match = markdownLinkPattern.exec(contents)) !== null) {
+      const target = match[1].trim();
+      const [href] = target.split('#');
+
+      if (
+        href === ''
+        || href.startsWith('/')
+        || href.startsWith('mailto:')
+        || /^[a-z][a-z0-9+.-]*:/i.test(href)
+      ) {
+        continue;
+      }
+
+      const resolved = resolve(dirname(file), href);
+      if (!(await pathExists(resolved))) {
+        brokenLinks.push(`${relative(repoRoot, file)} -> ${href}`);
+      }
+    }
+  }
+
+  return brokenLinks;
+}
+
+async function main() {
+  const tempRoot = await mkdtemp(join(tmpdir(), 'aw-installability-'));
+  const targetRoot = join(tempRoot, 'target-repo');
+  const sourceAgentsRoot = dirname(generatedSkillsDir);
+  const qualityRubric = JSON.parse(
+    await readFile(join(repoRoot, '.aw_registry', 'quality', 'skill-rubric.json'), 'utf8'),
+  );
+  const bannedTerms = qualityRubric.bannedTerms ?? [];
+
+  try {
+    await cp(sourceAgentsRoot, join(targetRoot, '.agents'), { recursive: true });
+    const copiedFiles = await collectFiles(join(targetRoot, '.agents'));
+    const duplicateSkillDirs = new Set();
+    const skillDirNames = new Set();
+    const bannedMatches = [];
+    const absolutePathMatches = [];
+
+    for (const file of copiedFiles) {
+      const contents = await readFile(file, 'utf8');
+      const relPath = relative(targetRoot, file);
+
+      if (contents.includes('/Users/alphaartrem/')) {
+        absolutePathMatches.push(relPath);
+      }
+
+      for (const term of bannedTerms) {
+        if (contents.toLowerCase().includes(term.toLowerCase())) {
+          bannedMatches.push(`${relPath}: ${term}`);
+        }
+      }
+    }
+
+    for (const skillFile of copiedFiles.filter((file) => file.endsWith('/SKILL.md'))) {
+      const skillDirName = relative(join(targetRoot, '.agents', 'skills'), dirname(skillFile));
+      if (skillDirNames.has(skillDirName)) {
+        duplicateSkillDirs.add(skillDirName);
+      }
+      skillDirNames.add(skillDirName);
+    }
+
+    const brokenLinks = await validateMarkdownLinks(copiedFiles);
+
+    const failures = [
+      ...absolutePathMatches.map((match) => `absolute workspace path leaked into ${match}`),
+      ...bannedMatches.map((match) => `banned term leaked into ${match}`),
+      ...brokenLinks.map((match) => `broken relative link: ${match}`),
+      ...[...duplicateSkillDirs].map((match) => `duplicate skill folder: ${match}`),
+    ];
+
+    if (failures.length > 0) {
+      for (const failure of failures) {
+        process.stderr.write(`${failure}\n`);
+      }
+      process.exitCode = 1;
+      return;
+    }
+
+    process.stdout.write(
+      `Installability smoke test passed for ${relative(targetRoot, join(targetRoot, '.agents', 'skills'))} and ${relative(targetRoot, join(targetRoot, '.agents', 'references'))}.\n`,
+    );
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+}
+
+await main();

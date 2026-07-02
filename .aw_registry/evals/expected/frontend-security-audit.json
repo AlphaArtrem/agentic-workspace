@@ -1,0 +1,11 @@
+{
+  "requiredConcepts": [
+    "raw HTML injection",
+    "redirect",
+    "local storage",
+    "exploit scenario"
+  ],
+  "forbiddenConcepts": [
+    "every dynamic string is a vulnerability"
+  ]
+}

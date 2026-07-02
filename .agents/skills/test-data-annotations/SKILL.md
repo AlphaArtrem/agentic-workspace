@@ -41,4 +41,4 @@ For each annotated test, capture:
 
 ## References
 
-- [test-data-guidelines](../../references/test-data-guidelines.md)
+- [test-data-guidelines](../../references/platform-sdet-test-data-guidelines.md)
