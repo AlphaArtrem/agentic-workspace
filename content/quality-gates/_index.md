@@ -23,5 +23,8 @@ Run:
 
 ```bash
 node --test scripts/generic-workspace.test.mjs
+node scripts/validate-skill-quality.mjs
 hugo --quiet
 ```
+
+Reusable canonical skills are expected to keep frontmatter, actionable trigger language, required structural sections, and resolvable relative references. Exceptions should be recorded explicitly in `.aw_registry/quality/skill-exceptions.json` rather than silently bypassed in scripts.

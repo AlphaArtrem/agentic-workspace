@@ -40,6 +40,7 @@ export async function loadRegisteredSkills() {
 
     seenSlugs.add(slug);
     skills.push({
+      name: entry.name,
       slug,
       path: entry.path,
       canonicalPath: join(registryRoot, entry.path),

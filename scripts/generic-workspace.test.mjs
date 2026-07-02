@@ -1,5 +1,7 @@
 import { readdir, readFile, stat } from 'node:fs/promises';
+import { execFile as execFileCallback } from 'node:child_process';
 import { dirname, join, relative, resolve } from 'node:path';
+import { promisify } from 'node:util';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -15,6 +17,8 @@ import {
   loadRegistrySchema,
 } from './lib/registry.mjs';
 
+const execFile = promisify(execFileCallback);
+
 const ignoredDirs = new Set([
   '.git',
   'node_modules',
@@ -25,6 +29,9 @@ const ignoredDirs = new Set([
 const ignoredFiles = new Set([
   'scripts/generic-workspace.test.mjs',
 ]);
+const ignoredPathPrefixes = [
+  '.aw_registry/quality/',
+];
 
 const textExtensions = new Set([
   '.css',
@@ -235,7 +242,11 @@ async function collectTextFiles(dir) {
       continue;
     }
 
-    if (!entry.isFile() || ignoredFiles.has(relPath)) continue;
+    if (
+      !entry.isFile()
+      || ignoredFiles.has(relPath)
+      || ignoredPathPrefixes.some((prefix) => relPath.startsWith(prefix))
+    ) continue;
 
     const extension = entry.name.includes('.')
       ? entry.name.slice(entry.name.lastIndexOf('.'))
@@ -405,7 +416,8 @@ test('registry entries point to existing files and all canonical registry files 
   const registeredPaths = new Set(registry.entries.map((entry) => entry.path));
   const canonicalFiles = (await collectFiles(registryRoot))
     .map((file) => relative(registryRoot, file))
-    .filter((file) => !['registry.json', 'registry.schema.json', 'AW-PROTOCOL.md'].includes(file));
+    .filter((file) => !['registry.json', 'registry.schema.json', 'AW-PROTOCOL.md'].includes(file))
+    .filter((file) => !file.startsWith('quality/'));
 
   const missingRegisteredFiles = [];
   for (const entry of registry.entries) {
@@ -598,6 +610,12 @@ test('registry docs describe the source-of-truth contract instead of a hardcoded
   assert.match(docs.readme, /mirrorSlug/);
   assert.doesNotMatch(docs.agentRegistry, /## Included Skills/);
   assert.doesNotMatch(docs.readme, /The current skill set covers:/);
+});
+
+test('canonical skill quality validation passes for the registered skill set', async () => {
+  await assert.doesNotReject(
+    execFile('node', ['scripts/validate-skill-quality.mjs'], { cwd: root }),
+  );
 });
 
 test('restored fidelity concepts remain present in canonical skills', async () => {

@@ -1,0 +1,16 @@
+{
+  "skills": {
+    "platform-review:security-finding-format": {
+      "allowMissingSections": ["Workflow", "Output"]
+    },
+    "workspace:frontend-review": {
+      "allowMissingSections": ["Workflow"]
+    },
+    "workspace:incident-postmortem": {
+      "allowMissingSections": ["Workflow", "Output"]
+    },
+    "workspace:release-readiness": {
+      "allowMissingSections": ["Workflow"]
+    }
+  }
+}

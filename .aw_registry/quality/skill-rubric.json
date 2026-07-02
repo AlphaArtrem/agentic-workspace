@@ -1,0 +1,12 @@
+{
+  "requiredSections": ["Goal", "Workflow", "Output", "Guardrails"],
+  "descriptionPrefixes": ["Use when", "Use at", "Trigger when", "Apply when"],
+  "bannedTerms": [
+    "GoHighLevel",
+    "LeadConnector",
+    "lcmsgsndr",
+    "highrise",
+    "high_rise",
+    "platform-docs"
+  ]
+}
