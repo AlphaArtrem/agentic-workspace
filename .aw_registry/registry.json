@@ -565,6 +565,15 @@
       "reviewedAt": "2026-07-02"
     },
     {
+      "name": "platform-design:component-implementation-patterns",
+      "type": "skill",
+      "path": "platform/design/skills/component-implementation-patterns/SKILL.md",
+      "description": "Use when implementing or reviewing design-system components so API shape, states, composition, and ownership boundaries stay consistent.",
+      "status": "stable",
+      "reviewedAt": "2026-07-02",
+      "domain": "platform-design"
+    },
+    {
       "name": "platform-design:component-inventory",
       "type": "reference",
       "path": "platform/design/references/component-inventory.md",
@@ -608,6 +617,15 @@
       "status": "stable",
       "domain": "platform-design",
       "reviewedAt": "2026-07-02"
+    },
+    {
+      "name": "platform-design:layout-spacing-guidance",
+      "type": "skill",
+      "path": "platform/design/skills/layout-spacing-guidance/SKILL.md",
+      "description": "Use when defining or reviewing layout and spacing implementation so structure, density, alignment, and responsive rhythm stay consistent across screens.",
+      "status": "stable",
+      "reviewedAt": "2026-07-02",
+      "domain": "platform-design"
     },
     {
       "name": "platform-design:pixel-fidelity-review",
@@ -662,6 +680,15 @@
       "status": "stable",
       "domain": "platform-frontend",
       "reviewedAt": "2026-07-02"
+    },
+    {
+      "name": "platform-frontend:accessibility-semantic-implementation",
+      "type": "skill",
+      "path": "platform/frontend/skills/accessibility-semantic-implementation/SKILL.md",
+      "description": "Use when implementing frontend UI so semantic structure, labels, roles, focus behavior, and assistive relationships are built in rather than patched later.",
+      "status": "stable",
+      "reviewedAt": "2026-07-02",
+      "domain": "platform-frontend"
     },
     {
       "name": "platform-frontend:authentication",

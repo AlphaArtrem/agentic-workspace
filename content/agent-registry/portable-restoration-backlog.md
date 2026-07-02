@@ -50,6 +50,7 @@ These should not be copied into the generic workspace without a substantial rede
 - services: `async-pubsub-interceptor`
 - design: `design-typography`
 - review: selected customer-impact or runtime-evidence workflows after private taxonomy and org-specific tooling are removed
+- design-system implementation: component implementation, layout-spacing guidance, and semantic implementation patterns
 
 ## First-Wave Restores
 
@@ -63,7 +64,7 @@ These are the highest-value candidates because they cover common engineering wor
 
 ## Next Candidates
 
-After the third wave, the next likely restores are:
+After the fourth wave, the next likely restores are:
 
 1. review workflows for customer-impact or runtime-evidence gathering
 2. backend or frontend testing-depth restores beyond runner setup
@@ -98,6 +99,16 @@ These are now restored as portable rewrites:
 | `platform-review:pr-diff-intake` | intake of PR metadata, changed files, diff shape, and evidence gaps |
 | `platform-review:pr-scope-analysis` | changed-surface classification, boundary analysis, likely consumers, and unknowns |
 | `platform-review:multi-reviewer-code-review` | coordinated multi-lens review synthesis into one decision-ready output |
+
+## Fifth-Wave Restores
+
+These are now restored as portable rewrites:
+
+| Skill | Generic purpose |
+| --- | --- |
+| `platform-design:component-implementation-patterns` | component API, state, composition, and ownership guidance |
+| `platform-design:layout-spacing-guidance` | layout structure, spacing rhythm, density, and implementation consistency |
+| `platform-frontend:accessibility-semantic-implementation` | semantic structure, labels, focus, and dynamic accessibility behavior in implementation |
 
 ## Acceptance Criteria For Restoration
 
