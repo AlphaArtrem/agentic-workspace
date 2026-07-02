@@ -1,10 +1,8 @@
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { generatedSkillsDir as generatedRoot } from './lib/paths.mjs';
+import { loadRegisteredSkills } from './lib/registry.mjs';
 
-const root = fileURLToPath(new URL('..', import.meta.url));
-const registryPath = join(root, '.aw_registry', 'registry.json');
-const generatedRoot = join(root, '.agents', 'skills');
 const checkMode = process.argv.includes('--check');
 
 async function collectSkillFiles(dir) {
@@ -25,35 +23,6 @@ async function collectSkillFiles(dir) {
   }
 
   return files.sort();
-}
-
-async function loadRegisteredSkills() {
-  const registry = JSON.parse(await readFile(registryPath, 'utf8'));
-  const seenSlugs = new Set();
-  const skills = [];
-
-  for (const entry of registry.entries) {
-    if (entry.type !== 'skill') continue;
-
-    const slug = entry.mirrorSlug ?? entry.path.split('/').at(-2);
-
-    if (!slug) {
-      throw new Error(`unable to derive skill slug from ${entry.path}`);
-    }
-
-    if (seenSlugs.has(slug)) {
-      throw new Error(`duplicate mirrored skill slug detected: ${slug}`);
-    }
-
-    seenSlugs.add(slug);
-    skills.push({
-      slug,
-      canonicalPath: join(root, '.aw_registry', entry.path),
-      generatedPath: join(generatedRoot, slug, 'SKILL.md'),
-    });
-  }
-
-  return skills.sort((left, right) => left.slug.localeCompare(right.slug));
 }
 
 async function ensureMirrorMatches() {

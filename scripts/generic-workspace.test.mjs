@@ -1,10 +1,19 @@
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-
-const root = fileURLToPath(new URL('..', import.meta.url));
+import {
+  generatedSkillsDir,
+  registryPath,
+  registryRoot,
+  repoRoot as root,
+} from './lib/paths.mjs';
+import {
+  deriveMirrorSlug,
+  loadRegisteredSkills,
+  loadRegistry,
+  loadRegistrySchema,
+} from './lib/registry.mjs';
 
 const ignoredDirs = new Set([
   '.git',
@@ -46,9 +55,6 @@ const bannedPatterns = [
   /AIza[0-9A-Za-z_-]+/,
 ];
 
-const generatedSkillsDir = join(root, '.agents', 'skills');
-const registryPath = join(root, '.aw_registry', 'registry.json');
-const registryRoot = join(root, '.aw_registry');
 const minimumSkillCount = 20;
 const phase01SkillSlugs = [
   'architecture-design',
@@ -295,43 +301,6 @@ async function pathExists(file) {
   }
 }
 
-async function loadRegistry() {
-  return JSON.parse(await readFile(registryPath, 'utf8'));
-}
-
-function deriveMirrorSlug(entry) {
-  return entry.mirrorSlug ?? entry.path.split('/').at(-2);
-}
-
-async function loadRegisteredSkills() {
-  const registry = await loadRegistry();
-  const seenSlugs = new Set();
-  const skills = [];
-
-  for (const entry of registry.entries) {
-    if (entry.type !== 'skill') continue;
-
-    const slug = deriveMirrorSlug(entry);
-
-    assert.ok(slug, `unable to derive skill slug from ${entry.path}`);
-    assert.equal(
-      seenSlugs.has(slug),
-      false,
-      `duplicate mirrored skill slug detected for ${slug}`,
-    );
-
-    seenSlugs.add(slug);
-    skills.push({
-      slug,
-      path: entry.path,
-      canonicalPath: join(root, '.aw_registry', entry.path),
-      generatedPath: join(root, '.agents', 'skills', slug, 'SKILL.md'),
-    });
-  }
-
-  return skills.sort((left, right) => left.slug.localeCompare(right.slug));
-}
-
 function parseFrontmatter(contents) {
   const match = contents.match(/^---\n([\s\S]*?)\n---\n/);
   if (!match) return null;
@@ -419,12 +388,24 @@ test('generic workspace documentation entry points exist', async () => {
   }
 });
 
+test('registry schema exists and declares the required registry contract', async () => {
+  const schema = await loadRegistrySchema();
+
+  assert.equal(schema.type, 'object');
+  assert.deepEqual(schema.required, ['version', 'generatedAt', 'entries']);
+  assert.equal(schema.properties.entries.type, 'array');
+  assert.deepEqual(
+    schema.properties.entries.items.required,
+    ['name', 'type', 'path', 'description'],
+  );
+});
+
 test('registry entries point to existing files and all canonical registry files are registered', async () => {
   const registry = await loadRegistry();
   const registeredPaths = new Set(registry.entries.map((entry) => entry.path));
   const canonicalFiles = (await collectFiles(registryRoot))
     .map((file) => relative(registryRoot, file))
-    .filter((file) => !['registry.json', 'AW-PROTOCOL.md'].includes(file));
+    .filter((file) => !['registry.json', 'registry.schema.json', 'AW-PROTOCOL.md'].includes(file));
 
   const missingRegisteredFiles = [];
   for (const entry of registry.entries) {
@@ -457,6 +438,15 @@ test('registry names, paths, and mirror slugs stay unique and well formed', asyn
   assert.deepEqual(uniqueValues(registry.entries, (entry) => entry.path), []);
   assert.deepEqual(uniqueValues(skills, deriveMirrorSlug), []);
   assert.deepEqual(invalidMirrorSlugs, []);
+});
+
+test('registry entries include the required fields declared by the schema', async () => {
+  const registry = await loadRegistry();
+  const invalidEntries = registry.entries
+    .filter((entry) => !entry.name || !entry.type || !entry.path || !entry.description)
+    .map((entry, index) => `entry-${index}: ${JSON.stringify(entry)}`);
+
+  assert.deepEqual(invalidEntries, []);
 });
 
 test('skill frontmatter names match registry names', async () => {

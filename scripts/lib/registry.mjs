@@ -1,0 +1,52 @@
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import {
+  generatedSkillsDir,
+  registryPath,
+  registryRoot,
+  registrySchemaPath,
+  repoRoot,
+} from './paths.mjs';
+
+export function deriveMirrorSlug(entry) {
+  return entry.mirrorSlug ?? entry.path.split('/').at(-2);
+}
+
+export async function loadRegistry() {
+  return JSON.parse(await readFile(registryPath, 'utf8'));
+}
+
+export async function loadRegistrySchema() {
+  return JSON.parse(await readFile(registrySchemaPath, 'utf8'));
+}
+
+export async function loadRegisteredSkills() {
+  const registry = await loadRegistry();
+  const seenSlugs = new Set();
+  const skills = [];
+
+  for (const entry of registry.entries) {
+    if (entry.type !== 'skill') continue;
+
+    const slug = deriveMirrorSlug(entry);
+
+    if (!slug) {
+      throw new Error(`unable to derive skill slug from ${entry.path}`);
+    }
+
+    if (seenSlugs.has(slug)) {
+      throw new Error(`duplicate mirrored skill slug detected: ${slug}`);
+    }
+
+    seenSlugs.add(slug);
+    skills.push({
+      slug,
+      path: entry.path,
+      canonicalPath: join(registryRoot, entry.path),
+      generatedPath: join(generatedSkillsDir, slug, 'SKILL.md'),
+      root: repoRoot,
+    });
+  }
+
+  return skills.sort((left, right) => left.slug.localeCompare(right.slug));
+}
