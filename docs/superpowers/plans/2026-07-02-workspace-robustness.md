@@ -170,7 +170,7 @@ Create `.aw_registry/quality/skill-rubric.json` with checks like:
 {
   "requiredSections": ["Goal", "Workflow", "Output", "Guardrails"],
   "descriptionPrefixes": ["Use when", "Trigger when", "Apply when"],
-  "bannedTerms": ["GoHighLevel", "LeadConnector", "platform-docs"]
+  "bannedTerms": ["InternalBrandName", "InternalConnectorName", "LegacyWorkspaceName"]
 }
 ```
 
