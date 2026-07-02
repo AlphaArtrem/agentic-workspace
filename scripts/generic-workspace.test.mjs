@@ -675,6 +675,9 @@ test('portable restoration backlog is documented and restored wave skills are re
     'platform-services:async-endpoint-worker-pattern',
     'platform-services:events-architecture',
     'platform-services:tenant-isolation-audit',
+    'platform-review:pr-diff-intake',
+    'platform-review:pr-scope-analysis',
+    'platform-review:multi-reviewer-code-review',
   ];
 
   assert.equal((await stat(backlogPath)).isFile(), true, 'portable restoration backlog doc should exist');

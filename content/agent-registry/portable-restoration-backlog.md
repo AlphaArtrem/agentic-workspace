@@ -49,7 +49,7 @@ These should not be copied into the generic workspace without a substantial rede
 - frontend: `build-tooling`, `vitest-setup`
 - services: `async-pubsub-interceptor`
 - design: `design-typography`
-- review: selected PR-analysis or security-surface audit workflows after private taxonomy and platform coupling are removed
+- review: selected customer-impact or runtime-evidence workflows after private taxonomy and org-specific tooling are removed
 
 ## First-Wave Restores
 
@@ -63,9 +63,9 @@ These are the highest-value candidates because they cover common engineering wor
 
 ## Next Candidates
 
-After the second wave, the next likely restores are:
+After the third wave, the next likely restores are:
 
-1. selected generic review-surface expansion
+1. review workflows for customer-impact or runtime-evidence gathering
 2. backend or frontend testing-depth restores beyond runner setup
 3. additional design-system implementation guidance where the backup contains portable signal
 
@@ -88,6 +88,16 @@ These are now restored as portable rewrites:
 | `platform-frontend:vitest-setup` | test environment, setup-file boundaries, shared helpers, and mocking discipline |
 | `platform-design:design-typography` | typography hierarchy, readability, tokens, and implementation review |
 | `platform-frontend:build-tooling` | build pipeline boundaries, environment handling, output policy, and verification |
+
+## Fourth-Wave Restores
+
+These are now restored as portable rewrites:
+
+| Skill | Generic purpose |
+| --- | --- |
+| `platform-review:pr-diff-intake` | intake of PR metadata, changed files, diff shape, and evidence gaps |
+| `platform-review:pr-scope-analysis` | changed-surface classification, boundary analysis, likely consumers, and unknowns |
+| `platform-review:multi-reviewer-code-review` | coordinated multi-lens review synthesis into one decision-ready output |
 
 ## Acceptance Criteria For Restoration
 

@@ -826,6 +826,15 @@
       "reviewedAt": "2026-07-02"
     },
     {
+      "name": "platform-review:multi-reviewer-code-review",
+      "type": "skill",
+      "path": "platform/review/skills/multi-reviewer-code-review/SKILL.md",
+      "description": "Use when a change needs coordinated review across multiple lenses so security, performance, architecture, reliability, and maintainability findings are synthesized into one decision-ready result.",
+      "status": "stable",
+      "reviewedAt": "2026-07-02",
+      "domain": "platform-review"
+    },
+    {
       "name": "platform-review:performance-review",
       "type": "skill",
       "path": "platform/review/skills/performance-review/SKILL.md",
@@ -835,6 +844,15 @@
       "reviewedAt": "2026-07-02"
     },
     {
+      "name": "platform-review:pr-diff-intake",
+      "type": "skill",
+      "path": "platform/review/skills/pr-diff-intake/SKILL.md",
+      "description": "Use when starting a pull request review so metadata, changed files, diff shape, and review inputs are gathered consistently before deeper analysis.",
+      "status": "stable",
+      "reviewedAt": "2026-07-02",
+      "domain": "platform-review"
+    },
+    {
       "name": "platform-review:pr-merge-readiness",
       "type": "skill",
       "path": "platform/review/skills/pr-merge-readiness/SKILL.md",
@@ -842,6 +860,15 @@
       "status": "stable",
       "domain": "platform-review",
       "reviewedAt": "2026-07-02"
+    },
+    {
+      "name": "platform-review:pr-scope-analysis",
+      "type": "skill",
+      "path": "platform/review/skills/pr-scope-analysis/SKILL.md",
+      "description": "Use when a pull request needs boundary and blast-radius analysis so changed symbols, affected consumers, and unresolved unknowns are surfaced before review conclusions.",
+      "status": "stable",
+      "reviewedAt": "2026-07-02",
+      "domain": "platform-review"
     },
     {
       "name": "platform-review:reliability-checklist",
