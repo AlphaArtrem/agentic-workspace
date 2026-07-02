@@ -41,6 +41,8 @@ Produce scenarios with:
 - One scenario should prove one main behavior.
 - If the expected outcome is not observable, the scenario is incomplete.
 
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../../../workspace/references/ponytail-simplification-ladder.md).
+
 ## References
 
 - [test-scenario-template](../../references/test-scenario-template.md)

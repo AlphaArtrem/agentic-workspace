@@ -57,6 +57,8 @@ Each finding should include:
 - A reviewer should explain how the pattern harms correctness, locality, or testability.
 - Duplicate state or unsafe lifecycle behavior matters more than minor syntax style.
 
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../../../workspace/references/ponytail-simplification-ladder.md).
+
 ## References
 
 - [frontend-review-checklist](../../references/frontend-review-checklist.md)

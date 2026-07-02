@@ -26,6 +26,12 @@
       "description": "Repeated behavior should be extracted into shared helpers once duplication is real, while avoiding premature abstraction that hides simple code."
     },
     {
+      "id": "universal/ponytail-simplification",
+      "severity": "SHOULD",
+      "domains": ["universal"],
+      "description": "Default to the simplest correct implementation by checking reuse, standard library, native platform features, and existing dependencies before adding new code or abstraction."
+    },
+    {
       "id": "universal/docs-with-contract-change",
       "severity": "MUST",
       "domains": ["universal"],

@@ -39,3 +39,5 @@ Summarize:
 - Do not apply repeated speculative patches without new evidence.
 - If the issue stays unclear after one probe round, deepen the reproduction loop instead of widening the patch.
 - Treat "cannot reproduce" as a result that still needs evidence and containment guidance.
+
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../references/ponytail-simplification-ladder.md).

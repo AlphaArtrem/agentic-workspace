@@ -48,3 +48,5 @@ Produce:
 - Do not hide critical build behavior inside shared wrappers that no consumer can reason about.
 - A build config change is incomplete if its output shape is not verified.
 - Public bundle configuration must never assume secret build inputs can safely leak to clients.
+
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../references/ponytail-simplification-ladder.md).

@@ -40,6 +40,8 @@ Provide:
 - Performance review should name the cost surface clearly enough to verify later.
 - A green query plan in isolation may still be risky at production volume.
 
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../references/ponytail-simplification-ladder.md).
+
 ## References
 
 - [data-performance-baseline](../../references/data-performance-baseline.md)

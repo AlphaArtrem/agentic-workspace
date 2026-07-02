@@ -39,6 +39,8 @@ For each unit-tested area, provide:
 - One expectation can be enough, but only if it actually proves the behavior.
 - If the test name sounds like implementation detail, the abstraction level is probably wrong.
 
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../references/ponytail-simplification-ladder.md).
+
 ## References
 
 - [mobile-testing-baseline](../../references/mobile-testing-baseline.md)

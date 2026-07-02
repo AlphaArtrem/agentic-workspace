@@ -40,6 +40,8 @@ Produce:
 - A migration without restart and rollback thinking is not ready.
 - Cross-store copy is a last resort unless simpler patterns were already ruled out.
 
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../../../../workspace/references/ponytail-simplification-ladder.md).
+
 ## References
 
 - [migration-safety](../../../references/migration-safety.md)

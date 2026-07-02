@@ -49,3 +49,5 @@ Produce:
 - Do not overstate blast radius when you only have a local diff and no confirmed consumer evidence.
 - Unknowns should stay visible; they are part of scope, not an inconvenience to hide.
 - Prior art should guide review, not override direct evidence from the current change.
+
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../references/ponytail-simplification-ladder.md).

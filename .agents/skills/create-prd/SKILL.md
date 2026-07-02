@@ -59,6 +59,8 @@ Produce a PRD with:
 - A PRD should support engineering clarity, not replace technical planning.
 - If success cannot be recognized, the objective is still too vague.
 
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../references/ponytail-simplification-ladder.md).
+
 ## References
 
 - [prd-template](../../references/prd-template.md)

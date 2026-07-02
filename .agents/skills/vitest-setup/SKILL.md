@@ -49,3 +49,5 @@ Document:
 - Do not mix unrelated framework or runner assumptions in the same default setup.
 - A shared helper library should reduce duplication, not hide test meaning.
 - If the first test only passes because every dependency is mocked away, the setup is too artificial.
+
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../references/ponytail-simplification-ladder.md).

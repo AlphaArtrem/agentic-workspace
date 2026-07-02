@@ -62,6 +62,8 @@ For each story, provide:
 - If a story has more than one main behavior, split it.
 - Avoid acceptance criteria that merely restate the story without adding proof.
 
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../../../../workspace/references/ponytail-simplification-ladder.md).
+
 ## References
 
 - [user-story-template](../../references/user-story-template.md)

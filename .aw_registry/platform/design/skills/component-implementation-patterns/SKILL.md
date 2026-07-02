@@ -48,3 +48,5 @@ Produce:
 - Do not expose implementation detail as public API without a stable product reason.
 - A shared component should not require consumers to know its internals to use it safely.
 - If every consuming team needs a special-case prop, the abstraction boundary is probably wrong.
+
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../../../workspace/references/ponytail-simplification-ladder.md).

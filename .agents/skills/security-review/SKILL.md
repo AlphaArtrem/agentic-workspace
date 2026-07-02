@@ -41,6 +41,8 @@ Produce:
 - Do not inflate severity when the impact is minor or well-contained.
 - A security review without evidence is an opinion, not a finding.
 
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../references/ponytail-simplification-ladder.md).
+
 ## References
 
 - [findings-severity](../../references/findings-severity.md)

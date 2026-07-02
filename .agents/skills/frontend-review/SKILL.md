@@ -51,3 +51,5 @@ Report:
 
 - Preserve the existing product language unless the task explicitly changes it.
 - Do not enforce a specific UI library unless the repo already uses one.
+
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../references/ponytail-simplification-ladder.md).

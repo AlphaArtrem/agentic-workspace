@@ -59,6 +59,8 @@ For each model, define:
 - If unknown or legacy values can appear, handle them intentionally.
 - Generated files are outputs, not the place to reason about the model.
 
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../references/ponytail-simplification-ladder.md).
+
 ## References
 
 - [model-serialization-basics](../../references/model-serialization-basics.md)

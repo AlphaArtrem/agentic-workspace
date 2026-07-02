@@ -37,3 +37,5 @@ Include:
 - Do not hide unresolved design questions inside task lists.
 - Do not produce tasks so vague that implementation must re-plan the change.
 - Prefer independently verifiable increments.
+
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../references/ponytail-simplification-ladder.md).

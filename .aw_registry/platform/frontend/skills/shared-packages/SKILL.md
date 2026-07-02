@@ -49,3 +49,5 @@ Document:
 - Do not extract a package just to move code out of sight.
 - A shared package should not depend on one app’s routing, state, or branding assumptions by default.
 - If a runtime singleton matters, document and verify it explicitly.
+
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../../../workspace/references/ponytail-simplification-ladder.md).

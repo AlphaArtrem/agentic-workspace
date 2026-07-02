@@ -63,6 +63,8 @@ Produce:
 - If the outcome is not observable, the scenario is incomplete.
 - Mobile scenarios should include device or permission context when it matters to the flow.
 
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../../../../workspace/references/ponytail-simplification-ladder.md).
+
 ## References
 
 - [mobile-test-scenario-template](../../references/mobile-test-scenario-template.md)

@@ -55,6 +55,8 @@ For each API surface, define:
 - Do not leak internal storage shape directly into public API contracts.
 - If a contract change would surprise consumers, it needs explicit versioning or deprecation handling.
 
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../../../workspace/references/ponytail-simplification-ladder.md).
+
 ## References
 
 - [service-module-structure](../../references/service-module-structure.md)

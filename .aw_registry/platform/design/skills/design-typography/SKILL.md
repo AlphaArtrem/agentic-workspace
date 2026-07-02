@@ -48,3 +48,5 @@ Produce:
 - Do not create visual hierarchy with arbitrary font sizes that lack semantic meaning.
 - A typography system should optimize for reading, not just brand distinctiveness.
 - If two text roles are used differently but styled the same, the system is underspecified.
+
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../../../workspace/references/ponytail-simplification-ladder.md).

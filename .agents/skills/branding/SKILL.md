@@ -40,6 +40,8 @@ Produce:
 - Avoid identity choices that only work on one background or one layout.
 - Product branding should support usability, not compete with it.
 
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../references/ponytail-simplification-ladder.md).
+
 ## References
 
 - [design-tokens](../../references/design-tokens.md)

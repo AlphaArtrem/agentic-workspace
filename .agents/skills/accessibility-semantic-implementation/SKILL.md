@@ -48,3 +48,5 @@ Produce:
 - Do not use ARIA to simulate semantics that native structure already provides.
 - If a control’s label or role would confuse a screen-reader user, the implementation is incomplete even if it looks correct.
 - Dynamic UI needs semantic state transitions, not just visual ones.
+
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../references/ponytail-simplification-ladder.md).

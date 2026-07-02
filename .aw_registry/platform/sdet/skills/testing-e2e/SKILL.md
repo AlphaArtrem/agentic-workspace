@@ -50,6 +50,8 @@ For each E2E scenario, provide:
 - If a scenario is flaky because setup is unclear, fix the setup before adding more assertions.
 - End-to-end coverage should complement, not replace, API and lower-level tests.
 
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../../../workspace/references/ponytail-simplification-ladder.md).
+
 ## References
 
 - [e2e-scope](../../references/e2e-scope.md)

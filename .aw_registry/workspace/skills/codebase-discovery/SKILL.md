@@ -38,3 +38,5 @@ Return a concise discovery map with:
 - Prefer exact searches over broad guessing.
 - Distinguish evidence from inference.
 - Stop broadening the search once the fault or feature surface is concrete enough to act on.
+
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../references/ponytail-simplification-ladder.md).

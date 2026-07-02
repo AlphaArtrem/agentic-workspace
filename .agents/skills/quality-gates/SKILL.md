@@ -40,6 +40,8 @@ For each gate, define:
 - Do not rely on undocumented tribal knowledge to interpret a failing gate.
 - Exceptions should be time-bounded and visible.
 
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../references/ponytail-simplification-ladder.md).
+
 ## References
 
 - [quality-gate-baseline](../../references/quality-gate-baseline.md)

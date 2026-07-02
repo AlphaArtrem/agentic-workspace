@@ -40,6 +40,8 @@ Produce findings with:
 - Keep review scope tied to the actual changed surfaces and directly affected consumers.
 - A suggested future cleanup is not a blocker unless the current diff breaks a real invariant.
 
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../../../workspace/references/ponytail-simplification-ladder.md).
+
 ## References
 
 - [findings-severity](../../references/findings-severity.md)

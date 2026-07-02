@@ -57,6 +57,8 @@ For each important query or query class, define:
 - Do not hide dangerous production query behavior behind convenience helpers.
 - Ad hoc investigation still needs the same discipline as product code.
 
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../references/ponytail-simplification-ladder.md).
+
 ## References
 
 - [query-review-checklist](../../references/query-review-checklist.md)

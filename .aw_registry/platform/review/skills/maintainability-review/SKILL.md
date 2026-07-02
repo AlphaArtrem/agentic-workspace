@@ -40,6 +40,8 @@ For each finding, provide:
 - Style-only comments are lower priority than structure and testability regressions.
 - A review should explain why a pattern is costly, not just that it is unfamiliar.
 
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../../../workspace/references/ponytail-simplification-ladder.md).
+
 ## References
 
 - [findings-severity](../../references/findings-severity.md)

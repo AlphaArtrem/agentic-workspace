@@ -57,6 +57,8 @@ Produce or review:
 - Do not hide tenant scoping inside helper defaults that reviewers cannot see.
 - Shared caches and batch jobs need the same isolation rigor as HTTP handlers.
 
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../references/ponytail-simplification-ladder.md).
+
 ## References
 
 - [tenant-context](../../references/tenant-context.md)

@@ -13,6 +13,15 @@ This repository is a generic engineering workspace. Keep all changes project-agn
 - Preserve the separation between reusable template content and consuming-project local overrides.
 - Do not commit secrets, internal URLs, private team names, or organization-specific repository names.
 
+## Ponytail Default
+
+- Prefer the simplest correct implementation that satisfies the requirement.
+- Reuse an existing project pattern, helper, or module before adding a new one.
+- Prefer standard library, runtime, and native platform features before adding custom code or new dependencies.
+- Add abstraction only when repeated behavior, a real second use, or a volatile boundary justifies it.
+- Do not simplify away trust-boundary validation, security controls, accessibility basics, required behavior checks, or the code-path tracing needed to understand the real change.
+- Use `.aw_rules/domains/universal/references/ponytail-simplification-ladder.md` for the full ladder and boundaries.
+
 ## Validation
 
 Run these checks before considering a change ready:

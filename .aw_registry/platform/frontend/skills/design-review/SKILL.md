@@ -39,6 +39,8 @@ For each review, include:
 - A design review should explain why the implementation is inconsistent, not just that it looks off.
 - System and accessibility regressions outrank minor visual polish tweaks.
 
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../../../workspace/references/ponytail-simplification-ladder.md).
+
 ## References
 
 - [frontend-review-checklist](../../references/frontend-review-checklist.md)

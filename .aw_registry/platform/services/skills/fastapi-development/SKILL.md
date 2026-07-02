@@ -48,3 +48,5 @@ Produce:
 - Do not let route handlers become the home for business rules or direct persistence logic.
 - Dependency injection should make lifecycle and ownership clearer, not more magical.
 - Async handlers should not silently wrap blocking work without an explicit boundary.
+
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../../../workspace/references/ponytail-simplification-ladder.md).

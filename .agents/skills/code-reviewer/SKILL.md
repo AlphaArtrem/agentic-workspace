@@ -39,6 +39,8 @@ Provide:
 - Keep the report findings-oriented, not checklist-dump oriented.
 - Only escalate a theme when the code actually shows it.
 
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../references/ponytail-simplification-ladder.md).
+
 ## References
 
 - [frontend-review-checklist](../../references/frontend-review-checklist.md)

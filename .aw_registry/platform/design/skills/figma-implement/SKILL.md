@@ -57,6 +57,8 @@ For a design-to-code handoff, provide:
 - Avoid hardcoded visual values when an existing token or component should own them.
 - If the design source conflicts with system constraints, document the tradeoff explicitly.
 
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../../../workspace/references/ponytail-simplification-ladder.md).
+
 ## References
 
 - [design-tokens](../../references/design-tokens.md)

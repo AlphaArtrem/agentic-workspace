@@ -1330,6 +1330,42 @@
       "reviewedAt": "2026-07-02"
     },
     {
+      "name": "workspace:ponytail",
+      "type": "skill",
+      "path": "workspace/skills/ponytail/SKILL.md",
+      "description": "Simplification-first workflow for choosing the smallest correct implementation without dropping required rigor.",
+      "status": "stable",
+      "domain": "workspace",
+      "reviewedAt": "2026-07-03"
+    },
+    {
+      "name": "workspace:ponytail-audit",
+      "type": "skill",
+      "path": "workspace/skills/ponytail-audit/SKILL.md",
+      "description": "Audit workflow for spotting over-engineering, abstraction bloat, and simplification opportunities across a code area.",
+      "status": "stable",
+      "domain": "workspace",
+      "reviewedAt": "2026-07-03"
+    },
+    {
+      "name": "workspace:ponytail-review",
+      "type": "skill",
+      "path": "workspace/skills/ponytail-review/SKILL.md",
+      "description": "Review workflow focused on unnecessary complexity, avoidable dependencies, and simpler correct alternatives.",
+      "status": "stable",
+      "domain": "workspace",
+      "reviewedAt": "2026-07-03"
+    },
+    {
+      "name": "workspace:ponytail-simplification-ladder",
+      "type": "reference",
+      "path": "workspace/references/ponytail-simplification-ladder.md",
+      "description": "Reference for a simplification-first ladder that favors reuse, standard capabilities, and minimal correct implementation.",
+      "status": "stable",
+      "domain": "workspace",
+      "reviewedAt": "2026-07-03"
+    },
+    {
       "name": "workspace:performance-checklist",
       "type": "reference",
       "path": "workspace/references/performance-checklist.md",

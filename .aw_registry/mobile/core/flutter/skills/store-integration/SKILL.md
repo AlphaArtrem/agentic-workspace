@@ -59,6 +59,8 @@ Document:
 - If the same transition logic appears in several stores, the abstraction boundary is missing.
 - Error state should be part of the model, not just a print statement.
 
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../../../../workspace/references/ponytail-simplification-ladder.md).
+
 ## References
 
 - [state-management-basics](../../references/state-management-basics.md)

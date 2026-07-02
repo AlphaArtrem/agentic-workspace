@@ -48,3 +48,5 @@ Produce:
 - Do not let components accumulate service, routing, and business logic without an explicit reason.
 - Avoid duplicating server-derived state in client stores when a narrower boundary would be clearer.
 - If a watcher or side effect is hard to explain, the boundary is probably wrong.
+
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../references/ponytail-simplification-ladder.md).

@@ -50,6 +50,8 @@ Produce:
 - A hidden default that applies tenant scope implicitly is weaker than explicit reviewable code.
 - Shared infrastructure needs the same isolation scrutiny as request handlers.
 
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../../../workspace/references/ponytail-simplification-ladder.md).
+
 ## References
 
 - [tenant-context](../../references/tenant-context.md)

@@ -46,3 +46,5 @@ Document what happened clearly enough to support remediation and future preventi
 - Focus on facts and system behavior, not blame.
 - Separate confirmed causes from plausible contributors.
 - Prefer specific follow-up actions over vague “be more careful” conclusions.
+
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../references/ponytail-simplification-ladder.md).

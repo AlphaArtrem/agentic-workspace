@@ -27,6 +27,11 @@
 3. Load the active domain file under `.aw_rules/domains/<domain>/AGENTS.md`.
 4. Load detailed references only when needed.
 
+The default simplification policy lives in `.aw_rules/AGENTS.md`. Use
+`.aw_rules/domains/universal/references/ponytail-simplification-ladder.md`
+when a task benefits from a fuller YAGNI/reuse/stdlib/native-first ladder and
+its guardrails.
+
 ## Severity
 
 - `MUST`: required for merge or release readiness.

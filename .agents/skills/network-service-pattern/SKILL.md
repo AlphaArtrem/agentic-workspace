@@ -58,6 +58,8 @@ Describe:
 - Do not return ambiguous loosely typed maps when a model exists.
 - Service methods should tell callers what happened, not force them to guess from low-level exceptions.
 
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../references/ponytail-simplification-ladder.md).
+
 ## References
 
 - [network-client-pattern](../../references/network-client-pattern.md)

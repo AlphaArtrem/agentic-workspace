@@ -40,6 +40,8 @@ For each review, provide:
 - Accessibility failures outrank stylistic polish concerns.
 - If the design source is ambiguous, say that explicitly instead of guessing.
 
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../references/ponytail-simplification-ladder.md).
+
 ## References
 
 - [accessibility-baseline](../../references/accessibility-baseline.md)

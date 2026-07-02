@@ -48,3 +48,5 @@ Produce:
 - Do not multiply noise by reporting the same issue independently without synthesis.
 - A multi-lens review still needs one clear merge posture at the end.
 - Advisory architecture concerns should stay separate from concrete blockers unless the boundary failure is proven.
+
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../references/ponytail-simplification-ladder.md).

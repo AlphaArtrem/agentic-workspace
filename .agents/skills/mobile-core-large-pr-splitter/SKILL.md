@@ -40,6 +40,8 @@ Produce a split plan with:
 - Circular dependencies should stay together unless the code is refactored first.
 - If a resulting group is still too large to review, split again before asking for approval.
 
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../references/ponytail-simplification-ladder.md).
+
 ## References
 
 - [sprint-planning-template](../../references/sprint-planning-template.md)

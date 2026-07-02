@@ -40,6 +40,8 @@ For each test area, define:
 - One test should prove one behavioral idea.
 - If a selector is too fragile for review confidence, improve the testing hook first.
 
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../references/ponytail-simplification-ladder.md).
+
 ## References
 
 - [testing-hooks](../../references/testing-hooks.md)

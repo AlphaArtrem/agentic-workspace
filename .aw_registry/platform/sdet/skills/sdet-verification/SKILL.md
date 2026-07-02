@@ -56,6 +56,8 @@ Produce:
 - A green run is not enough if the changed behavior was never actually exercised.
 - Missing coverage should be surfaced explicitly, not hidden behind pass counts.
 
+- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../../../workspace/references/ponytail-simplification-ladder.md).
+
 ## References
 
 - [test-scenario-template](../../references/test-scenario-template.md)
