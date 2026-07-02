@@ -46,8 +46,8 @@ These should not be copied into the generic workspace without a substantial rede
 
 ### Missing but likely portable
 
-- frontend: `authentication`, `shared-packages`, `vue-development`, `build-tooling`, `design-typography`, `vitest-setup`
-- services: `events-architecture`, `async-pubsub-interceptor`, `tenant-isolation-audit`
+- frontend: `shared-packages`, `vue-development`, `build-tooling`, `design-typography`, `vitest-setup`
+- services: `async-pubsub-interceptor`
 - review: selected PR-analysis or security-surface audit workflows after private taxonomy and platform coupling are removed
 
 ## First-Wave Restores
@@ -64,11 +64,20 @@ These are the highest-value candidates because they cover common engineering wor
 
 After the first wave, the next likely restores are:
 
-1. `platform-frontend:shared-packages`
-2. `platform-frontend:vue-development`
-3. `platform-services:async-endpoint-worker-pattern` as a generic rewrite of the old async Pub/Sub interceptor flow
-4. `platform-frontend:vitest-setup`
-5. `platform-design:design-typography`
+1. `platform-frontend:vitest-setup`
+2. `platform-design:design-typography`
+3. `platform-frontend:build-tooling`
+4. selected generic review-surface expansion
+
+## Second-Wave Restores
+
+These are now restored as portable rewrites:
+
+| Skill | Generic purpose |
+| --- | --- |
+| `platform-frontend:shared-packages` | shared package boundaries, versioning, runtime-sharing, and consumer safety |
+| `platform-frontend:vue-development` | Vue 3 component/composable/store/service boundaries and state placement |
+| `platform-services:async-endpoint-worker-pattern` | long-running request handoff, status model, retries, callbacks, and operator visibility |
 
 ## Acceptance Criteria For Restoration
 

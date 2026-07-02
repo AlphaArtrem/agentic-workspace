@@ -736,6 +736,15 @@
       "reviewedAt": "2026-07-02"
     },
     {
+      "name": "platform-frontend:shared-packages",
+      "type": "skill",
+      "path": "platform/frontend/skills/shared-packages/SKILL.md",
+      "description": "Use when creating, reviewing, or consuming shared frontend packages so boundaries, versioning, and runtime-sharing behavior stay explicit.",
+      "status": "stable",
+      "reviewedAt": "2026-07-02",
+      "domain": "platform-frontend"
+    },
+    {
       "name": "platform-frontend:testing-hooks",
       "type": "reference",
       "path": "platform/frontend/references/testing-hooks.md",
@@ -743,6 +752,15 @@
       "status": "stable",
       "domain": "platform-frontend",
       "reviewedAt": "2026-07-02"
+    },
+    {
+      "name": "platform-frontend:vue-development",
+      "type": "skill",
+      "path": "platform/frontend/skills/vue-development/SKILL.md",
+      "description": "Use when building or reviewing Vue 3 frontend code so component boundaries, composables, state flow, and framework conventions stay consistent.",
+      "status": "stable",
+      "reviewedAt": "2026-07-02",
+      "domain": "platform-frontend"
     },
     {
       "name": "platform-review:architecture-review",
@@ -950,6 +968,15 @@
       "status": "stable",
       "domain": "platform-services",
       "reviewedAt": "2026-07-02"
+    },
+    {
+      "name": "platform-services:async-endpoint-worker-pattern",
+      "type": "skill",
+      "path": "platform/services/skills/async-endpoint-worker-pattern/SKILL.md",
+      "description": "Use when synchronous HTTP work should hand off to background processing so request contracts, status tracking, retries, and callbacks stay explicit.",
+      "status": "stable",
+      "reviewedAt": "2026-07-02",
+      "domain": "platform-services"
     },
     {
       "name": "platform-services:authentication-authorization",
