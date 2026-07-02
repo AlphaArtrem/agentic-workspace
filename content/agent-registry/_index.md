@@ -52,6 +52,10 @@ Canonical skill names stay namespaced by domain. The generated mirror is intenti
 
 These files are generated during validation or CI runs when requested. They are optional artifacts, excluded from git, and Hugo must still build successfully when they are absent.
 
+## Restoration Backlog
+
+Portable restoration candidates from the local backup are tracked in [portable-restoration-backlog](portable-restoration-backlog.md). The goal is to recover reusable capability, not to reproduce every private or product-coupled original skill.
+
 ## Core References
 
 - Plan templates

@@ -1,0 +1,86 @@
+---
+title: "Portable Restoration Backlog"
+weight: 45
+draft: false
+---
+
+# Portable Restoration Backlog
+
+This backlog tracks skills that existed in the backup workspace but were either removed during genericization or not yet rewritten into portable form.
+
+## Evidence Summary
+
+- Current generic registry:
+  - `platform-frontend`: 7 skills
+  - `platform-services`: 9 skills
+  - `platform-review`: 7 skills
+  - `platform-design`: 5 skills
+- Backup registry:
+  - `platform/frontend`: 33 skills
+  - `platform/services`: 17 skills
+  - `platform/review`: 39 skills
+  - `platform/design`: 8 skills
+
+The gap is not only in count. The original non-mobile skills were also much longer and more operationally specific, so the generic workspace is still under-restored outside the mobile domains.
+
+## Classification
+
+### Already restored generically
+
+- `platform-frontend:accessibility`
+- `platform-frontend:design-review`
+- `platform-frontend:code-reviewer`
+- `platform-services:api-design`
+- `platform-services:multi-tenancy`
+- `platform-review:security-review`
+
+### Clearly private or product-coupled
+
+- private monorepo scaffolding skills
+- design-system-specific layout and copy governance skills
+- private CLI adoption and bootstrap skills
+- `iam-v2-rbac-audit`
+- screenshot-driven local environment setup skills tied to private product layouts
+
+These should not be copied into the generic workspace without a substantial redesign.
+
+### Missing but likely portable
+
+- frontend: `authentication`, `shared-packages`, `vue-development`, `build-tooling`, `design-typography`, `vitest-setup`
+- services: `events-architecture`, `async-pubsub-interceptor`, `tenant-isolation-audit`
+- review: selected PR-analysis or security-surface audit workflows after private taxonomy and platform coupling are removed
+
+## First-Wave Restores
+
+These are the highest-value candidates because they cover common engineering work that is currently underrepresented in the generic workspace:
+
+| Priority | Skill | Why it matters | Rewrite risk |
+| --- | --- | --- | --- |
+| 1 | `platform-frontend:authentication` | Frontend auth/session flows are common across SPAs and are currently missing from the generic set. | Medium |
+| 2 | `platform-services:events-architecture` | Event-driven backend design is broadly reusable and complements workers, rate limiting, and inter-service communication. | Medium |
+| 3 | `platform-services:tenant-isolation-audit` | The current workspace has design guidance for multi-tenancy but no focused audit workflow for tenant-boundary review. | Low |
+
+## Next Candidates
+
+After the first wave, the next likely restores are:
+
+1. `platform-frontend:shared-packages`
+2. `platform-frontend:vue-development`
+3. `platform-services:async-endpoint-worker-pattern` as a generic rewrite of the old async Pub/Sub interceptor flow
+4. `platform-frontend:vitest-setup`
+5. `platform-design:design-typography`
+
+## Acceptance Criteria For Restoration
+
+A backup-derived skill should only be restored when it:
+
+- is portable across companies and products
+- avoids private package names, tokens, and infrastructure assumptions
+- uses the canonical skill structure required by the quality rubric
+- references only portable docs and references
+- adds meaningful capability instead of duplicating an existing generic skill
+
+## Notes
+
+- Restoration should favor rewrite over literal restoration. The backup often contains valuable patterns mixed with product-specific naming, packages, and operational details.
+- The goal is not to match the original skill count. The goal is to recover the portable capability surface.

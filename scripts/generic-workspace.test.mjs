@@ -554,8 +554,8 @@ test('generated .agents skill mirror matches canonical registry skills', async (
   const referenceMirrorMap = buildReferenceMirrorMap(references);
   const generated = await collectSkillFiles(generatedSkillsDir);
 
-  const canonicalRelative = skills.map(({ slug }) => `${slug}/SKILL.md`);
-  const generatedRelative = generated.map((file) => relative(generatedSkillsDir, file));
+  const canonicalRelative = skills.map(({ slug }) => `${slug}/SKILL.md`).sort();
+  const generatedRelative = generated.map((file) => relative(generatedSkillsDir, file)).sort();
 
   assert.deepEqual(
     generatedRelative,
@@ -564,18 +564,20 @@ test('generated .agents skill mirror matches canonical registry skills', async (
   );
 
   for (let index = 0; index < skills.length; index += 1) {
-    const canonicalContents = await readFile(skills[index].canonicalPath, 'utf8');
+    const relativeSkillPath = canonicalRelative[index];
+    const matchingSkill = skills.find(({ slug }) => `${slug}/SKILL.md` === relativeSkillPath);
+    const canonicalContents = await readFile(matchingSkill.canonicalPath, 'utf8');
     const expectedGeneratedContents = rewriteReferenceLinks(
       canonicalContents,
-      skills[index].canonicalPath,
+      matchingSkill.canonicalPath,
       referenceMirrorMap,
     );
-    const generatedContents = await readFile(generated[index], 'utf8');
+    const generatedContents = await readFile(join(generatedSkillsDir, relativeSkillPath), 'utf8');
 
     assert.equal(
       generatedContents,
       expectedGeneratedContents,
-      `${generatedRelative[index]} must exactly match the canonical skill source`,
+      `${relativeSkillPath} must exactly match the canonical skill source`,
     );
   }
 });
@@ -655,6 +657,25 @@ test('registry docs describe the source-of-truth contract instead of a hardcoded
   assert.match(docs.readme, /mirrorSlug/);
   assert.doesNotMatch(docs.agentRegistry, /## Included Skills/);
   assert.doesNotMatch(docs.readme, /The current skill set covers:/);
+});
+
+test('portable restoration backlog is documented and first-wave restored skills are registered', async () => {
+  const backlogPath = join(root, 'content', 'agent-registry', 'portable-restoration-backlog.md');
+  const registry = await loadRegistry();
+  const registeredSkillNames = new Set(
+    registry.entries.filter((entry) => entry.type === 'skill').map((entry) => entry.name),
+  );
+  const requiredSkills = [
+    'platform-frontend:authentication',
+    'platform-services:events-architecture',
+    'platform-services:tenant-isolation-audit',
+  ];
+
+  assert.equal((await stat(backlogPath)).isFile(), true, 'portable restoration backlog doc should exist');
+
+  for (const skillName of requiredSkills) {
+    assert.equal(registeredSkillNames.has(skillName), true, `${skillName} should be registered`);
+  }
 });
 
 test('canonical skill quality validation passes for the registered skill set', async () => {

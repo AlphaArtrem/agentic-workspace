@@ -55,8 +55,8 @@ async function ensureMirrorMatches() {
   const referenceMirrorMap = buildReferenceMirrorMap(registeredReferences);
   const generatedFiles = await collectSkillFiles(generatedRoot);
   const generatedReferenceFiles = await collectReferenceFiles(generatedReferencesDir);
-  const canonicalRelative = registeredSkills.map(({ slug }) => `${slug}/SKILL.md`);
-  const generatedRelative = generatedFiles.map((file) => relative(generatedRoot, file));
+  const canonicalRelative = registeredSkills.map(({ slug }) => `${slug}/SKILL.md`).sort();
+  const generatedRelative = generatedFiles.map((file) => relative(generatedRoot, file)).sort();
   const expectedReferenceRelative = [...referenceMirrorMap.values()]
     .map(({ generatedName }) => generatedName)
     .sort();
@@ -71,16 +71,19 @@ async function ensureMirrorMatches() {
   }
 
   for (let index = 0; index < registeredSkills.length; index += 1) {
-    const canonicalContents = await readFile(registeredSkills[index].canonicalPath, 'utf8');
+    const relativeSkillPath = canonicalRelative[index];
+    const matchingSkill = registeredSkills.find(({ slug }) => `${slug}/SKILL.md` === relativeSkillPath);
+    const generatedFile = join(generatedRoot, relativeSkillPath);
+    const canonicalContents = await readFile(matchingSkill.canonicalPath, 'utf8');
     const expectedContents = rewriteReferenceLinks(
       canonicalContents,
-      registeredSkills[index].canonicalPath,
+      matchingSkill.canonicalPath,
       referenceMirrorMap,
     );
-    const generatedContents = await readFile(generatedFiles[index], 'utf8');
+    const generatedContents = await readFile(generatedFile, 'utf8');
 
     if (expectedContents !== generatedContents) {
-      throw new Error(`generated skill content mismatch for ${generatedRelative[index]}`);
+      throw new Error(`generated skill content mismatch for ${relativeSkillPath}`);
     }
   }
 

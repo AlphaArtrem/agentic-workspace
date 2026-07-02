@@ -50,7 +50,10 @@ export async function loadRegisteredSkills() {
     });
   }
 
-  return skills.sort((left, right) => left.slug.localeCompare(right.slug));
+  return skills.sort((left, right) => {
+    if (left.slug === right.slug) return 0;
+    return left.slug < right.slug ? -1 : 1;
+  });
 }
 
 export async function loadRegisteredReferences() {
