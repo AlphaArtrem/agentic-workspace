@@ -30,8 +30,11 @@ Install Hugo extended and Node.js, then run:
 
 ```bash
 node scripts/sync-skills.mjs
-hugo server -D
 node --test scripts/generic-workspace.test.mjs
+node scripts/validate-skill-quality.mjs
+node scripts/run-skill-evals.mjs
+node scripts/installability-smoke-test.mjs
+hugo server -D
 ```
 
 Build the static site:
@@ -39,6 +42,22 @@ Build the static site:
 ```bash
 hugo --quiet
 ```
+
+The full local validation stack is:
+
+```bash
+node scripts/sync-skills.mjs --check
+node --test scripts/generic-workspace.test.mjs
+node scripts/validate-skill-quality.mjs
+node scripts/run-skill-evals.mjs
+node scripts/installability-smoke-test.mjs
+node scripts/generate-coverage-matrix.mjs
+node scripts/generate-fidelity-report.mjs
+hugo --quiet
+git diff --check
+```
+
+The pre-commit hook intentionally stays lighter and runs only the sync check plus generic workspace tests.
 
 ## Skill Catalog
 

@@ -28,8 +28,26 @@ jobs:
           hugo-version: "0.127.0"
           extended: true
 
+      - name: Check generated mirror
+        run: node scripts/sync-skills.mjs --check
+
       - name: Run workspace tests
         run: node --test scripts/generic-workspace.test.mjs
+
+      - name: Validate canonical skill quality
+        run: node scripts/validate-skill-quality.mjs
+
+      - name: Run deterministic skill evals
+        run: node scripts/run-skill-evals.mjs
+
+      - name: Run installability smoke test
+        run: node scripts/installability-smoke-test.mjs
+
+      - name: Generate coverage matrix
+        run: node scripts/generate-coverage-matrix.mjs
+
+      - name: Generate fidelity report when available
+        run: node scripts/generate-fidelity-report.mjs
 
       - name: Build docs
         run: hugo --quiet
