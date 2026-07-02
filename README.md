@@ -65,98 +65,21 @@ Generated tool-facing mirror files live under:
 .agents/skills/
 ```
 
-Edit the canonical skill files, then regenerate the mirror:
+`.aw_registry/registry.json` is the source of truth for registered skills and references. Edit the canonical files referenced there, then regenerate the mirror:
 
 ```bash
 node scripts/sync-skills.mjs
 node scripts/sync-skills.mjs --check
 ```
 
-The current skill set covers:
+Canonical entries stay namespaced by domain, while the generated mirror is intentionally flat for tool compatibility. Use `mirrorSlug` in `registry.json` when two canonical skills would otherwise collide in `.agents/skills/`.
 
-- project onboarding
-- codebase discovery
-- feature and implementation planning
-- debugging triage
-- code, security, frontend, and performance review
-- test planning
-- release readiness
-- documentation updates
-- PR decomposition
-- incident postmortems
-- repository rule generation
-- architecture design
-- spec writing
-- incremental delivery
-- large PR splitting
-- stacked PR planning
-- incident reporting
-- rule authoring
-- skill authoring
-- service development
-- multi-tenancy
-- inter-service communication
-- structured logging
-- rate limiting
-- worker patterns
-- authentication and authorization
-- circuit breaker design
-- API design
-- design system guidance
-- design review
-- branding systems
-- design artifact implementation
-- pixel fidelity review
-- architecture review
-- maintainability review
-- reliability review
-- security review
-- performance review
-- merge readiness review
-- security finding formatting
-- test scenario design
-- quality gates
-- performance testing
-- end-to-end testing
-- SDET verification
-- test management
-- test data annotations
-- frontend accessibility
-- frontend design review
-- frontend code review
-- frontend core review
-- frontend behavior-driven unit testing
-- frontend security audit
-- frontend i18n review
-- common data modeling
-- query hygiene
-- indexing basics
-- data migration planning
-- data performance review
-- large PR splitting for delivery workflows
-- stacked PR workflow planning
-- release notes
-- retrospectives
-- sprint planning
-- meeting summaries
-- Flutter state management
-- Flutter model patterns
-- Flutter network services
-- Flutter navigation arguments
-- Flutter store integration
-- Flutter MobX patterns
-- Flutter unit tests
-- Flutter integration tests
-- Flutter semantics audit
-- Flutter design-system UI
-- mobile quality scenarios
-- mobile dummy datasets
-- mobile validation checklist
-- selective product PRDs
-- user stories
-- assumption mapping
-- feature prioritization
-- pre-mortems
+Validation and reporting are also registry-driven. Local and CI runs may generate:
+
+- `content/agent-registry/coverage-matrix.md`
+- `content/agent-registry/fidelity-report.md`
+
+These files are optional build artifacts, not committed source files.
 
 The `platform/data` catalog is intentionally limited to generic common patterns. Vendor-specific or product-coupled data packs are out of scope for this template.
 

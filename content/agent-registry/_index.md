@@ -26,109 +26,24 @@ It is intentionally generic. Project-specific agents, commands, and skills shoul
 - Mobile product-selective skills: `.aw_registry/mobile/core/product/skills/`
 - Generated mirror: `.agents/skills/`
 
-Edit the canonical skills, then regenerate the mirror with `node scripts/sync-skills.mjs`.
+`.aw_registry/registry.json` is the source of truth for registered skills and references. Edit the canonical files referenced there, then regenerate the mirror with `node scripts/sync-skills.mjs`.
 
 Canonical skill names stay namespaced by domain. The generated mirror is intentionally flat for tool compatibility, and registry entries use `mirrorSlug` when two canonical skills would otherwise map to the same mirror folder.
 
-## Included References
+## Registry Contract
 
-- Build increments
-- Debug triage
-- Git save points
-- Interface stability
-- Performance review
-- Security review
-- Testing patterns
+- `registry.json` is the source of truth for the catalog.
+- `registry.schema.json` defines the required entry shape and optional lifecycle metadata.
+- Every registered path must resolve to a canonical file under `.aw_registry/`.
+- Generated mirror folders are derived from registry entries, using `mirrorSlug` when a flat mirror name would otherwise collide.
+- Validation scripts should compute expectations from the registry rather than maintaining a second hand-written catalog snapshot.
 
-## Included Skills
+## Generated Reports
 
-- Project onboarding
-- Codebase discovery
-- Feature planning
-- Implementation planning
-- Debugging triage
-- Test planning
-- Code review
-- Security review
-- Frontend review
-- Performance review
-- Release readiness
-- Documentation update
-- PR decomposition
-- Incident postmortem
-- Repository rule generation
-- Architecture design
-- Spec writing
-- Incremental delivery
-- Large PR splitter
-- Stacked PR
-- Incident report
-- AW rules
-- Skills developer
-- Service development
-- Multi-tenancy
-- Inter-service communication
-- Structured logging
-- Rate limiting
-- Worker patterns
-- Authentication and authorization
-- Circuit breaker
-- API design
-- Design system
-- Design review
-- Branding
-- Design artifact implementation
-- Pixel fidelity review
-- Architecture review
-- Maintainability review
-- Reliability review
-- Security review
-- Performance review
-- PR merge readiness
-- Security finding format
-- Test scenarios
-- Quality gates
-- Performance testing
-- End-to-end testing
-- SDET verification
-- Test management
-- Test data annotations
-- Frontend accessibility
-- Frontend design review
-- Frontend code reviewer
-- Frontend core review
-- Frontend BDD unit testing
-- Frontend security audit
-- Frontend i18n review
-- Common data modeling
-- Query hygiene
-- Indexing basics
-- Data migration planning
-- Data performance review
-- Mobile large PR splitter
-- Mobile stacked PR workflow
-- Release notes
-- Retro
-- Sprint plan
-- Summarize meeting
-- Flutter state management
-- Flutter model pattern
-- Flutter network service pattern
-- Flutter navigation args pattern
-- Flutter store integration
-- Flutter MobX patterns
-- Flutter unit tests
-- Flutter integration tests
-- Flutter semantics audit
-- Flutter design-system UI
-- Mobile test scenarios
-- Mobile dummy dataset
-- Mobile validation checklist
-- Create PRD
-- User stories
-- Identify assumptions
-- Prioritize features
-- Pre-mortem
+- `content/agent-registry/coverage-matrix.md`
+- `content/agent-registry/fidelity-report.md`
+
+These files are generated during validation or CI runs when requested. They are optional artifacts, excluded from git, and Hugo must still build successfully when they are absent.
 
 ## Core References
 
