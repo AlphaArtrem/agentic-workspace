@@ -46,8 +46,9 @@ These should not be copied into the generic workspace without a substantial rede
 
 ### Missing but likely portable
 
-- frontend: `shared-packages`, `vue-development`, `build-tooling`, `design-typography`, `vitest-setup`
+- frontend: `build-tooling`, `vitest-setup`
 - services: `async-pubsub-interceptor`
+- design: `design-typography`
 - review: selected PR-analysis or security-surface audit workflows after private taxonomy and platform coupling are removed
 
 ## First-Wave Restores
@@ -62,12 +63,11 @@ These are the highest-value candidates because they cover common engineering wor
 
 ## Next Candidates
 
-After the first wave, the next likely restores are:
+After the second wave, the next likely restores are:
 
-1. `platform-frontend:vitest-setup`
-2. `platform-design:design-typography`
-3. `platform-frontend:build-tooling`
-4. selected generic review-surface expansion
+1. selected generic review-surface expansion
+2. backend or frontend testing-depth restores beyond runner setup
+3. additional design-system implementation guidance where the backup contains portable signal
 
 ## Second-Wave Restores
 
@@ -78,6 +78,16 @@ These are now restored as portable rewrites:
 | `platform-frontend:shared-packages` | shared package boundaries, versioning, runtime-sharing, and consumer safety |
 | `platform-frontend:vue-development` | Vue 3 component/composable/store/service boundaries and state placement |
 | `platform-services:async-endpoint-worker-pattern` | long-running request handoff, status model, retries, callbacks, and operator visibility |
+
+## Third-Wave Restores
+
+These are now restored as portable rewrites:
+
+| Skill | Generic purpose |
+| --- | --- |
+| `platform-frontend:vitest-setup` | test environment, setup-file boundaries, shared helpers, and mocking discipline |
+| `platform-design:design-typography` | typography hierarchy, readability, tokens, and implementation review |
+| `platform-frontend:build-tooling` | build pipeline boundaries, environment handling, output policy, and verification |
 
 ## Acceptance Criteria For Restoration
 

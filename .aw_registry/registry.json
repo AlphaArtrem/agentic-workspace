@@ -592,6 +592,15 @@
       "reviewedAt": "2026-07-02"
     },
     {
+      "name": "platform-design:design-typography",
+      "type": "skill",
+      "path": "platform/design/skills/design-typography/SKILL.md",
+      "description": "Use when defining or reviewing typography systems so hierarchy, readability, and semantic use of text styles stay deliberate across product surfaces.",
+      "status": "stable",
+      "reviewedAt": "2026-07-02",
+      "domain": "platform-design"
+    },
+    {
       "name": "platform-design:figma-implement",
       "type": "skill",
       "path": "platform/design/skills/figma-implement/SKILL.md",
@@ -673,6 +682,15 @@
       "reviewedAt": "2026-07-02"
     },
     {
+      "name": "platform-frontend:build-tooling",
+      "type": "skill",
+      "path": "platform/frontend/skills/build-tooling/SKILL.md",
+      "description": "Use when configuring or reviewing frontend build tooling so bundler boundaries, environment handling, code splitting, and build verification stay explicit.",
+      "status": "stable",
+      "reviewedAt": "2026-07-02",
+      "domain": "platform-frontend"
+    },
+    {
       "name": "platform-frontend:code-reviewer",
       "type": "skill",
       "path": "platform/frontend/skills/code-reviewer/SKILL.md",
@@ -752,6 +770,15 @@
       "status": "stable",
       "domain": "platform-frontend",
       "reviewedAt": "2026-07-02"
+    },
+    {
+      "name": "platform-frontend:vitest-setup",
+      "type": "skill",
+      "path": "platform/frontend/skills/vitest-setup/SKILL.md",
+      "description": "Use when setting up or reviewing Vitest infrastructure so test environment, mocks, helpers, and execution boundaries stay consistent.",
+      "status": "stable",
+      "reviewedAt": "2026-07-02",
+      "domain": "platform-frontend"
     },
     {
       "name": "platform-frontend:vue-development",

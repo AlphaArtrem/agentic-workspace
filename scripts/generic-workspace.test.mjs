@@ -659,7 +659,7 @@ test('registry docs describe the source-of-truth contract instead of a hardcoded
   assert.doesNotMatch(docs.readme, /The current skill set covers:/);
 });
 
-test('portable restoration backlog is documented and first-wave restored skills are registered', async () => {
+test('portable restoration backlog is documented and restored wave skills are registered', async () => {
   const backlogPath = join(root, 'content', 'agent-registry', 'portable-restoration-backlog.md');
   const registry = await loadRegistry();
   const registeredSkillNames = new Set(
@@ -667,6 +667,12 @@ test('portable restoration backlog is documented and first-wave restored skills 
   );
   const requiredSkills = [
     'platform-frontend:authentication',
+    'platform-frontend:shared-packages',
+    'platform-frontend:vue-development',
+    'platform-frontend:vitest-setup',
+    'platform-frontend:build-tooling',
+    'platform-design:design-typography',
+    'platform-services:async-endpoint-worker-pattern',
     'platform-services:events-architecture',
     'platform-services:tenant-isolation-audit',
   ];
