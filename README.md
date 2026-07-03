@@ -8,6 +8,7 @@ A reusable documentation and AI-agent workspace for engineering teams. It is des
 - A generic `.aw_rules/` rule system for human developers and AI coding agents.
 - A generic `.aw_registry/` protocol, reference library, and skill catalog for reusable workflows.
 - A generated `.agents/skills/` mirror for tools that expect a plain skill directory.
+- Generated cross-tool instruction files from one canonical workspace instruction source.
 - Centralized theming tokens for docs branding.
 - Validation checks that prevent company-specific references, secrets, and stale internal assumptions from entering the template.
 
@@ -17,6 +18,7 @@ A reusable documentation and AI-agent workspace for engineering teams. It is des
 .aw_registry/        Reusable workflow protocol and agent reference material
 .agents/skills/      Generated tool-friendly mirror of canonical registry skills
 .aw_rules/           Project-agnostic engineering rules by domain
+.cursor/rules/       Generated Cursor rule output from the canonical instruction source
 content/             Hugo documentation content
 repo/                Optional checkout location for target project repositories
 scripts/             Validation tests and automation
@@ -26,11 +28,55 @@ layouts/             Minimal Hugo layouts
 
 ## Getting Started
 
-Install Hugo extended and Node.js, then run:
+Install Node.js and run the platform installer from the cloned repository root:
+
+macOS and Linux:
 
 ```bash
+bash scripts/install-aw-unix.sh
+```
+
+Windows PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\install-aw-windows.ps1
+```
+
+To remove the generated repo-local outputs and the user-level links later:
+
+macOS and Linux:
+
+```bash
+bash scripts/uninstall-aw-unix.sh
+```
+
+Windows PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\uninstall-aw-windows.ps1
+```
+
+The installers:
+
+- regenerate `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, and `.cursor/rules/agentic-workspace.mdc` from the canonical instruction source
+- regenerate `.agents/skills/` and `.agents/references/`
+- replace user-level links at `~/.agents/skills`, `~/.agents/references`, `~/.claude/skills`, `~/.claude/references`, `~/.codex/AGENTS.md`, and `~/.claude/CLAUDE.md`
+- let Claude use the same generated mirror without any extra manual setup
+
+The uninstallers:
+
+- remove the same user-level links under `~/.agents`, `~/.claude`, and `~/.codex`
+- delete repo-local generated outputs: `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/agentic-workspace.mdc`, `.agents/skills/`, and `.agents/references/`
+
+Generated tool-facing outputs are intentionally not committed to git. Run the installer, or run the sync scripts locally, whenever you need them in your working copy.
+
+After installer setup, install Hugo extended if you want to run the docs site locally, then use:
+
+```bash
+node scripts/sync-instructions.mjs
 node scripts/sync-skills.mjs
 node --test scripts/generic-workspace.test.mjs
+node --test scripts/installer-setup.test.mjs
 node scripts/validate-skill-quality.mjs
 node scripts/run-skill-evals.mjs
 node scripts/installability-smoke-test.mjs
@@ -46,8 +92,11 @@ hugo --quiet
 The full local validation stack is:
 
 ```bash
+node scripts/sync-instructions.mjs
+node scripts/sync-skills.mjs
 node scripts/sync-skills.mjs --check
 node --test scripts/generic-workspace.test.mjs
+node --test scripts/installer-setup.test.mjs
 node scripts/validate-skill-quality.mjs
 node scripts/run-skill-evals.mjs
 node scripts/installability-smoke-test.mjs
@@ -93,6 +142,27 @@ node scripts/sync-skills.mjs --check
 
 Canonical entries stay namespaced by domain, while the generated mirror is intentionally flat for tool compatibility. Use `mirrorSlug` in `registry.json` when two canonical skills would otherwise collide in `.agents/skills/`.
 
+Canonical cross-tool instructions live under:
+
+```text
+.aw_registry/workspace/instructions/agent-workspace.md
+```
+
+Tool-facing instruction outputs are generated with:
+
+```bash
+node scripts/sync-instructions.mjs
+```
+
+That script refreshes:
+
+- `AGENTS.md`
+- `CLAUDE.md`
+- `AGENT.md`
+- `.cursor/rules/agentic-workspace.mdc`
+
+These generated instruction files are not committed.
+
 Validation and reporting are also registry-driven. Local and CI runs may generate:
 
 - `content/agent-registry/coverage-matrix.md`
@@ -122,6 +192,9 @@ The `mobile/core/product` catalog is intentionally selective and limited to engi
 - Replace `static/images/logo.svg`.
 - Adjust colors and spacing in `static/css/site.css`.
 - Add local rules under `.aw_rules.local/` in consuming projects.
+- Update `.aw_registry/workspace/instructions/agent-workspace.md`, then run `node scripts/sync-instructions.mjs`.
+- Re-run `bash scripts/install-aw-unix.sh` or `powershell -ExecutionPolicy Bypass -File .\scripts\install-aw-windows.ps1` after changing canonical skills if you want user-level symlinks refreshed automatically.
+- Use `bash scripts/uninstall-aw-unix.sh` or `powershell -ExecutionPolicy Bypass -File .\scripts\uninstall-aw-windows.ps1` to remove the generated repo-local outputs and global links.
 - Extend the relevant `.aw_registry/**/skills/` subtree with additional generic skills, then regenerate `.agents/skills/`.
 - Add project-specific docs under `content/projects/` or keep this repository as a clean template.
 

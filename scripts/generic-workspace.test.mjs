@@ -388,7 +388,7 @@ test('workspace text files do not contain company-specific or secret-like placeh
 test('generic workspace documentation entry points exist', async () => {
   const requiredFiles = [
     'README.md',
-    'AGENT.md',
+    '.aw_registry/workspace/instructions/agent-workspace.md',
     'content/_index.md',
     'content/workspace/_index.md',
     'content/engineering-principles/_index.md',
@@ -587,8 +587,7 @@ test('markdown links resolve for registry and workspace docs', async () => {
     ...(await collectFiles(registryRoot)),
     ...(await collectFiles(join(root, 'content'))),
     join(root, 'README.md'),
-    join(root, 'AGENT.md'),
-    join(root, 'CLAUDE.md'),
+    join(root, '.aw_registry', 'workspace', 'instructions', 'agent-workspace.md'),
   ].filter((file) => file.endsWith('.md'));
   const contentRoutes = new Set(
     (await collectFiles(join(root, 'content')))

@@ -6,7 +6,59 @@ draft: false
 
 # Tooling Integration
 
-This workspace keeps reusable skill content in one canonical location and exposes a generated mirror for tools that expect a plain skill directory.
+This workspace keeps reusable skill and instruction content in canonical locations and exposes generated tool-facing outputs for the agents that need them.
+
+## Installer Scripts
+
+After cloning this repository, run the platform installer once so generated skills are refreshed and user-level links are created automatically.
+
+macOS and Linux:
+
+```bash
+bash scripts/install-aw-unix.sh
+```
+
+Windows PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\install-aw-windows.ps1
+```
+
+To remove the generated repo-local outputs and the user-level links:
+
+macOS and Linux:
+
+```bash
+bash scripts/uninstall-aw-unix.sh
+```
+
+Windows PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\uninstall-aw-windows.ps1
+```
+
+These installers regenerate `.agents/skills/`, `.agents/references/`, `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, and `.cursor/rules/agentic-workspace.mdc`, then replace the user-level symlinks at `~/.agents/skills`, `~/.agents/references`, `~/.claude/skills`, `~/.claude/references`, `~/.codex/AGENTS.md`, and `~/.claude/CLAUDE.md`.
+
+The uninstallers remove those same user-level links and delete the generated repo-local outputs in the cloned workspace.
+
+These generated outputs are intentionally not committed to git.
+
+## Instruction Paths
+
+| Path | Purpose |
+| --- | --- |
+| `.aw_registry/workspace/instructions/agent-workspace.md` | Canonical shared instruction source |
+| `AGENTS.md` | Generated Codex-friendly repo instruction file |
+| `CLAUDE.md` | Generated Claude-friendly repo instruction file |
+| `AGENT.md` | Generated compatibility instruction file for environments that still look for `AGENT.md` |
+| `.cursor/rules/agentic-workspace.mdc` | Generated Cursor project rule |
+
+Regenerate instruction outputs after editing the canonical instruction source:
+
+```bash
+node scripts/sync-instructions.mjs
+```
 
 ## Skill Paths
 
@@ -38,20 +90,23 @@ The canonical registry keeps skill names namespaced by domain. The generated mir
 ## Codex
 
 - Keep reusable skills in the appropriate `.aw_registry/**/skills/` subtree.
+- Keep reusable shared instructions in `.aw_registry/workspace/instructions/agent-workspace.md`.
 - Use `.agents/skills/` as the tool-facing mirror.
+- Use generated `AGENTS.md` as the repo instruction surface.
 - Regenerate the mirror after any canonical skill change.
 
 ## Claude Code
 
-- Keep `CLAUDE.md` as the high-level session contract.
+- Keep the canonical instruction source in `.aw_registry/workspace/instructions/agent-workspace.md`.
+- Use generated `CLAUDE.md` as the high-level session contract.
 - Point Claude-friendly workflows at `.agents/skills/` when a plain skill directory is needed.
-- Treat registered `.aw_registry/**/skills/` files as the editable source.
+- Treat registered `.aw_registry/**/skills/` files as the editable skill source.
 
 ## Cursor
 
 - Use this repository as a documentation and standards workspace, or copy selected skills into project-local conventions.
 - Prefer canonical edits in `.aw_registry/**/skills/` and keep `.agents/skills/` generated.
-- Load `.aw_rules/` for compact repo rules and use the skill catalog for reusable workflows.
+- Load generated `.cursor/rules/agentic-workspace.mdc` plus `.aw_rules/` for compact repo rules and use the skill catalog for reusable workflows.
 
 ## Skill Catalog
 

@@ -8,6 +8,10 @@ node_modules/
 .worktrees/
 .agents/references/
 .agents/skills/
+.cursor/rules/agentic-workspace.mdc
+AGENT.md
+AGENTS.md
+CLAUDE.md
 content/agent-registry/coverage-matrix.md
 content/agent-registry/fidelity-report.md
 coverage/
