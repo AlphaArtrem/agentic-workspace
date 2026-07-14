@@ -43,6 +43,7 @@ Produce:
 
 ## References
 
+- [security-checklist](../../../../workspace/references/security-checklist.md)
 - [findings-severity](../../references/findings-severity.md)
 - [review-evidence](../../references/review-evidence.md)
 - [security-finding-format](../security-finding-format/SKILL.md)

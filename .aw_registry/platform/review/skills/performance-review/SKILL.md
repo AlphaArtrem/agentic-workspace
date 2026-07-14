@@ -42,5 +42,6 @@ Each finding should capture:
 
 ## References
 
+- [performance-checklist](../../../../workspace/references/performance-checklist.md)
 - [findings-severity](../../references/findings-severity.md)
 - [review-evidence](../../references/review-evidence.md)
