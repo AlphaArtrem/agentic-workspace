@@ -42,4 +42,4 @@ Produce:
 
 ## References
 
-- [test-data-guidelines](../../references/test-data-guidelines.md)
+- [test-data-guidelines](../../../../../platform/sdet/references/test-data-guidelines.md)

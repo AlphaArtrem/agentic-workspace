@@ -1,6 +1,6 @@
 ---
 name: platform-sdet:test-scenarios
-description: Use when turning requirements or acceptance criteria into clear executable test scenarios.
+description: Use when turning requirements or acceptance criteria into clear executable test scenarios, for web, service, or mobile features.
 ---
 
 # Test Scenarios
@@ -35,6 +35,14 @@ Produce scenarios with:
 - expected outcomes
 - edge or error coverage where relevant
 
+## Mobile Specifics
+
+When the scenario targets a mobile app:
+
+- Record device family, OS range, app build, feature flags, and permission state in the starting conditions when they affect the outcome.
+- Cover mobile edge variants by risk: offline and reconnection, background and resume, permission denied, stale session, orientation change, text scaling, and interrupted flows.
+- Make outcomes observable through the app UI, backend effects, notifications, or supporting logs, and name the evidence to capture.
+
 ## Guardrails
 
 - Do not write vague steps like "verify it works."
@@ -44,3 +52,4 @@ Produce scenarios with:
 ## References
 
 - [test-scenario-template](../../references/test-scenario-template.md)
+- [mobile-test-scenario-template](../../../../mobile/core/quality/references/mobile-test-scenario-template.md)

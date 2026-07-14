@@ -9,6 +9,8 @@ Test data should make execution reproducible without hiding dependencies or leak
 - label created resources so cleanup is straightforward
 - avoid production secrets, real user data, and ambiguous fixture names
 - capture key identifiers in safe annotations or logs when they help debugging
+- include enough variation for filtering, search, empty states, and long text
+- give records platform-meaningful statuses and relationships so flows behave realistically
 
 ## Review Questions
 

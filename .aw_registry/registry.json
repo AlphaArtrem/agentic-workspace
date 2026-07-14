@@ -256,25 +256,6 @@
       "reviewedAt": "2026-07-02"
     },
     {
-      "name": "mobile-core-quality:test-data-guidelines",
-      "type": "reference",
-      "path": "mobile/core/quality/references/test-data-guidelines.md",
-      "description": "Guidance for safe, realistic, and reusable mobile QA datasets.",
-      "status": "stable",
-      "domain": "mobile-core-quality",
-      "reviewedAt": "2026-07-02"
-    },
-    {
-      "name": "mobile-core-quality:test-scenarios",
-      "type": "skill",
-      "path": "mobile/core/quality/skills/test-scenarios/SKILL.md",
-      "mirrorSlug": "mobile-quality-test-scenarios",
-      "description": "Workflow for turning mobile feature requirements into executable QA scenarios.",
-      "status": "stable",
-      "domain": "mobile-core-quality",
-      "reviewedAt": "2026-07-02"
-    },
-    {
       "name": "mobile-core:release-notes",
       "type": "skill",
       "path": "mobile/core/core/skills/release-notes/SKILL.md",
@@ -980,10 +961,10 @@
       "name": "platform-sdet:test-data-guidelines",
       "type": "reference",
       "path": "platform/sdet/references/test-data-guidelines.md",
-      "description": "Guidance for safe, reproducible, and debuggable test data and runtime annotations.",
+      "description": "Guidance for safe, reproducible, realistic test data and runtime annotations across web and mobile suites.",
       "status": "stable",
       "domain": "platform-sdet",
-      "reviewedAt": "2026-07-02"
+      "reviewedAt": "2026-07-14"
     },
     {
       "name": "platform-sdet:test-management",
@@ -1007,10 +988,10 @@
       "name": "platform-sdet:test-scenarios",
       "type": "skill",
       "path": "platform/sdet/skills/test-scenarios/SKILL.md",
-      "description": "Workflow for turning requirements and acceptance criteria into executable test scenarios.",
+      "description": "Workflow for turning requirements into executable test scenarios, including mobile-specific setup and edge coverage.",
       "status": "stable",
       "domain": "platform-sdet",
-      "reviewedAt": "2026-07-02"
+      "reviewedAt": "2026-07-14"
     },
     {
       "name": "platform-sdet:testing-e2e",
