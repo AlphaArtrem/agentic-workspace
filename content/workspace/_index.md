@@ -10,7 +10,7 @@ This repository separates reusable engineering guidance from project-specific im
 
 | Path | Purpose |
 | --- | --- |
-| `.aw_rules/` | Concise domain rules for developers and AI agents |
+| `.aw_rules/` | Rule manifest (single source) compiled into generated instruction files |
 | `.aw_registry/` | Shared workflow protocol and reference material |
 | `content/` | Hugo documentation pages |
 | `repo/` | Optional location for target project checkouts |

@@ -106,7 +106,7 @@ The canonical registry keeps skill names namespaced by domain. The generated mir
 
 - Use this repository as a documentation and standards workspace, or copy selected skills into project-local conventions.
 - Prefer canonical edits in `.aw_registry/**/skills/` and keep `.agents/skills/` generated.
-- Load generated `.cursor/rules/agentic-workspace.mdc` plus `.aw_rules/` for compact repo rules and use the skill catalog for reusable workflows.
+- Load generated `.cursor/rules/agentic-workspace.mdc` (which already includes the compiled engineering rules) and use the skill catalog for reusable workflows.
 
 ## Skill Catalog
 

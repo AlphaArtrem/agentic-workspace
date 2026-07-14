@@ -5,7 +5,7 @@ A reusable documentation and AI-agent workspace for engineering teams. It is des
 ## What This Repository Provides
 
 - A Hugo documentation site for engineering standards and project onboarding.
-- A generic `.aw_rules/` rule system for human developers and AI coding agents.
+- A generic rule manifest (`.aw_rules/rule-manifest.json`) compiled into every generated instruction file, so agents follow the rules without loading them explicitly.
 - A generic `.aw_registry/` protocol, reference library, and skill catalog for reusable workflows.
 - A generated `.agents/skills/` mirror for tools that expect a plain skill directory.
 - Generated cross-tool instruction files from one canonical workspace instruction source.
@@ -17,7 +17,7 @@ A reusable documentation and AI-agent workspace for engineering teams. It is des
 ```text
 .aw_registry/        Reusable workflow protocol and agent reference material
 .agents/skills/      Generated tool-friendly mirror of canonical registry skills
-.aw_rules/           Project-agnostic engineering rules by domain
+.aw_rules/           Rule manifest compiled into the generated instruction files
 .cursor/rules/       Generated Cursor rule output from the canonical instruction source
 content/             Hugo documentation content
 repo/                Optional checkout location for target project repositories
