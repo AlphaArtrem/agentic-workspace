@@ -328,15 +328,6 @@
       "reviewedAt": "2026-07-02"
     },
     {
-      "name": "platform-core:aw-rules",
-      "type": "skill",
-      "path": "platform/core/skills/aw-rules/SKILL.md",
-      "description": "Workflow for creating or auditing evidence-based `.aw_rules` guidance.",
-      "status": "stable",
-      "domain": "platform-core",
-      "reviewedAt": "2026-07-02"
-    },
-    {
       "name": "platform-core:incident-report",
       "type": "skill",
       "path": "platform/core/skills/incident-report/SKILL.md",
@@ -1357,10 +1348,10 @@
       "name": "workspace:repo-rule-generation",
       "type": "skill",
       "path": "workspace/skills/repo-rule-generation/SKILL.md",
-      "description": "Workflow for creating or auditing repository rules grounded in real project conventions.",
+      "description": "Workflow for authoring evidence-based, enforceable repository rules, including rule-manifest.json entries.",
       "status": "stable",
       "domain": "workspace",
-      "reviewedAt": "2026-07-02"
+      "reviewedAt": "2026-07-14"
     },
     {
       "name": "workspace:security-checklist",
