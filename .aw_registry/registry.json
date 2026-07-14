@@ -275,16 +275,6 @@
       "reviewedAt": "2026-07-02"
     },
     {
-      "name": "mobile-core:large-pr-splitter",
-      "type": "skill",
-      "path": "mobile/core/core/skills/large-pr-splitter/SKILL.md",
-      "mirrorSlug": "mobile-core-large-pr-splitter",
-      "description": "Workflow for splitting an oversized existing diff into smaller dependency-ordered review units.",
-      "status": "stable",
-      "domain": "mobile-core",
-      "reviewedAt": "2026-07-02"
-    },
-    {
       "name": "mobile-core:release-notes",
       "type": "skill",
       "path": "mobile/core/core/skills/release-notes/SKILL.md",
@@ -334,16 +324,6 @@
       "type": "reference",
       "path": "mobile/core/core/references/sprint-planning-template.md",
       "description": "Template for sprint goals, capacity, dependencies, risks, and buffer planning.",
-      "status": "stable",
-      "domain": "mobile-core",
-      "reviewedAt": "2026-07-02"
-    },
-    {
-      "name": "mobile-core:stacked-pr",
-      "type": "skill",
-      "path": "mobile/core/core/skills/stacked-pr/SKILL.md",
-      "mirrorSlug": "mobile-core-stacked-pr",
-      "description": "Workflow for building new work as a sequence of small dependent pull requests.",
       "status": "stable",
       "domain": "mobile-core",
       "reviewedAt": "2026-07-02"
@@ -403,15 +383,6 @@
       "reviewedAt": "2026-07-02"
     },
     {
-      "name": "platform-core:large-pr-splitter",
-      "type": "skill",
-      "path": "platform/core/skills/large-pr-splitter/SKILL.md",
-      "description": "Workflow for splitting an oversized existing diff into smaller dependency-ordered review units.",
-      "status": "stable",
-      "domain": "platform-core",
-      "reviewedAt": "2026-07-02"
-    },
-    {
       "name": "platform-core:plan-templates",
       "type": "reference",
       "path": "platform/core/references/plan-templates.md",
@@ -443,15 +414,6 @@
       "type": "skill",
       "path": "platform/core/skills/spec-writing/SKILL.md",
       "description": "Specification writing workflow for clear, testable behavior and validation criteria.",
-      "status": "stable",
-      "domain": "platform-core",
-      "reviewedAt": "2026-07-02"
-    },
-    {
-      "name": "platform-core:stacked-pr",
-      "type": "skill",
-      "path": "platform/core/skills/stacked-pr/SKILL.md",
-      "description": "Workflow for building new work as a sequence of small dependent pull requests.",
       "status": "stable",
       "domain": "platform-core",
       "reviewedAt": "2026-07-02"
@@ -1445,6 +1407,24 @@
       "status": "stable",
       "domain": "workspace",
       "reviewedAt": "2026-07-02"
+    },
+    {
+      "name": "workspace:large-pr-splitter",
+      "type": "skill",
+      "path": "workspace/skills/large-pr-splitter/SKILL.md",
+      "description": "Workflow for splitting an oversized diff into smaller dependency-ordered review units, for web and mobile repos alike.",
+      "status": "stable",
+      "domain": "workspace",
+      "reviewedAt": "2026-07-14"
+    },
+    {
+      "name": "workspace:stacked-pr",
+      "type": "skill",
+      "path": "workspace/skills/stacked-pr/SKILL.md",
+      "description": "Workflow for building new work as a sequence of small dependent pull requests, for web and mobile repos alike.",
+      "status": "stable",
+      "domain": "workspace",
+      "reviewedAt": "2026-07-14"
     },
     {
       "name": "workspace:testing-patterns",

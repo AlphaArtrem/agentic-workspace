@@ -1,5 +1,5 @@
 ---
-name: platform-core:stacked-pr
+name: workspace:stacked-pr
 description: Use when new work should be developed as a sequence of small dependent pull requests instead of one broad branch diff.
 ---
 
@@ -41,4 +41,4 @@ Produce a stack plan with:
 
 ## References
 
-- [task-sizing](../../references/task-sizing.md)
+- [task-sizing](../../../platform/core/references/task-sizing.md)

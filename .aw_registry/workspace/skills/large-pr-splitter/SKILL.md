@@ -1,5 +1,5 @@
 ---
-name: platform-core:large-pr-splitter
+name: workspace:large-pr-splitter
 description: Use when an existing oversized diff or pull request must be split into smaller dependency-ordered review units.
 ---
 
@@ -42,4 +42,4 @@ Produce a split plan with:
 
 ## References
 
-- [task-sizing](../../references/task-sizing.md)
+- [task-sizing](../../../platform/core/references/task-sizing.md)
