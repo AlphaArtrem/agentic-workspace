@@ -26,6 +26,7 @@ force_symlink_path() {
 require_command node
 
 cd "${REPO_ROOT}"
+node scripts/sync-rules.mjs
 node scripts/sync-instructions.mjs
 node scripts/sync-skills.mjs
 

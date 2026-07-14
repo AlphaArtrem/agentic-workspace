@@ -74,7 +74,7 @@ test('canonical instruction source exists for generated Codex, Claude, and Curso
   const canonicalContents = await readFile(canonicalInstructions, 'utf8');
 
   assert.match(canonicalContents, /Workspace Contract/);
-  assert.match(canonicalContents, /\.aw_rules\/AGENTS\.md/);
+  assert.match(canonicalContents, /\.aw_rules\/rule-manifest\.json/);
   assert.match(canonicalContents, /sync-instructions\.mjs/);
 });
 

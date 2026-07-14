@@ -1,65 +1,285 @@
 {
-  "version": 1,
+  "version": 2,
+  "severities": {
+    "MUST": "Required for merge or release readiness.",
+    "SHOULD": "Recommended default; exceptions need a stated reason."
+  },
   "rules": [
     {
-      "id": "universal/behavior-first-testing",
-      "severity": "MUST",
+      "id": "universal/small-reviewable-changes",
+      "severity": "SHOULD",
       "domains": ["universal"],
-      "description": "Behavior changes must include tests that assert observable outcomes and stable contracts."
+      "statement": "Keep changes small, reviewable, and reversible."
     },
     {
       "id": "universal/clarity-over-cleverness",
       "severity": "MUST",
       "domains": ["universal"],
-      "description": "Code should favor simple, predictable control flow and readable naming over dense or clever logic, with explanatory comments for non-obvious behavior."
+      "statement": "Favor simple, predictable control flow and readable naming over dense or clever logic; comment intent, invariants, and non-obvious decisions directly.",
+      "reference": "workspace:software-engineering-principles"
     },
     {
       "id": "universal/single-responsibility",
       "severity": "MUST",
       "domains": ["universal"],
-      "description": "Functions, classes, and modules must stay focused on one clear responsibility instead of mixing orchestration, transformation, I/O, and policy." 
+      "statement": "Keep each function, class, and module focused on one responsibility; split units that mix orchestration, transformation, I/O, and policy.",
+      "reference": "workspace:software-engineering-principles"
     },
     {
       "id": "universal/dry-abstractions",
       "severity": "SHOULD",
       "domains": ["universal"],
-      "description": "Repeated behavior should be extracted into shared helpers once duplication is real, while avoiding premature abstraction that hides simple code."
+      "statement": "Extract shared helpers once duplication is real; avoid premature abstraction that hides simple code.",
+      "reference": "workspace:software-engineering-principles"
     },
     {
       "id": "universal/ponytail-simplification",
       "severity": "SHOULD",
       "domains": ["universal"],
-      "description": "Default to the simplest correct implementation by checking reuse, standard library, native platform features, and existing dependencies before adding new code or abstraction."
+      "statement": "Default to the simplest correct implementation: reuse an existing repo pattern, then standard library or runtime capabilities, then native platform features, then an already-installed dependency, before writing new code or adding abstraction.",
+      "reference": "workspace:ponytail-simplification-ladder"
+    },
+    {
+      "id": "universal/behavior-first-testing",
+      "severity": "MUST",
+      "domains": ["universal", "qa"],
+      "statement": "Add or update tests for behavior changes, asserting observable outcomes and stable contracts rather than private implementation details.",
+      "reference": "workspace:testing-patterns"
+    },
+    {
+      "id": "universal/explicit-error-handling",
+      "severity": "MUST",
+      "domains": ["universal"],
+      "statement": "Handle errors explicitly — handle, wrap, log with context, or rethrow; never leave a catch block empty."
+    },
+    {
+      "id": "universal/no-type-suppressions",
+      "severity": "MUST",
+      "domains": ["universal"],
+      "statement": "Do not hide type errors behind broad suppressions or unbounded dynamic types."
     },
     {
       "id": "universal/docs-with-contract-change",
       "severity": "MUST",
       "domains": ["universal"],
-      "description": "Public APIs, workflows, configuration, and user-visible behavior changes must update documentation or examples."
+      "statement": "Update documentation or examples when public APIs, workflows, configuration, or user-visible behavior change."
     },
     {
-      "id": "frontend/centralized-theming",
+      "id": "universal/validate-untrusted-input",
       "severity": "MUST",
-      "domains": ["frontend", "mobile"],
-      "description": "User interfaces must use centralized design tokens and shared components instead of one-off styling."
+      "domains": ["universal", "security", "backend"],
+      "statement": "Validate untrusted input — request bodies, query parameters, events, job payloads — at system boundaries, and encode output for its destination."
     },
     {
-      "id": "backend/trusted-tenant-context",
+      "id": "universal/structured-logging",
+      "severity": "SHOULD",
+      "domains": ["universal", "backend"],
+      "statement": "Log through the project-approved structured logger instead of ad-hoc print or console output."
+    },
+    {
+      "id": "universal/no-failing-checks",
       "severity": "MUST",
-      "domains": ["backend", "api-design", "data", "security"],
-      "description": "Tenant, account, and user context must come from trusted server-side context and be preserved across boundaries."
+      "domains": ["universal"],
+      "never": true,
+      "statement": "Never merge with failing required checks."
+    },
+    {
+      "id": "universal/no-simplification-of-safety",
+      "severity": "MUST",
+      "domains": ["universal"],
+      "never": true,
+      "statement": "Never use simplification as a reason to remove trust-boundary validation, authorization, safe error handling, accessibility basics, or required behavior checks.",
+      "reference": "workspace:ponytail-simplification-ladder"
     },
     {
       "id": "security/no-secrets",
       "severity": "MUST",
       "domains": ["security", "universal"],
-      "description": "No secrets, credentials, keys, or tokens may be committed to source control."
+      "never": true,
+      "statement": "Never commit secrets, credentials, private keys, or tokens to source control.",
+      "reference": "workspace:security-checklist"
+    },
+    {
+      "id": "security/server-side-authorization",
+      "severity": "MUST",
+      "domains": ["security"],
+      "statement": "Enforce authorization at server-side boundaries; never rely on client-side checks alone."
+    },
+    {
+      "id": "security/redact-sensitive-data",
+      "severity": "MUST",
+      "domains": ["security"],
+      "statement": "Redact sensitive data from logs, analytics, and traces."
+    },
+    {
+      "id": "security/verify-webhook-signatures",
+      "severity": "MUST",
+      "domains": ["security"],
+      "statement": "Verify webhook and callback signatures before performing side effects."
+    },
+    {
+      "id": "security/least-privilege",
+      "severity": "MUST",
+      "domains": ["security", "data", "infra"],
+      "statement": "Grant tools, dependencies, credentials, and data-store access the least privilege they need."
+    },
+    {
+      "id": "backend/trusted-tenant-context",
+      "severity": "MUST",
+      "domains": ["backend", "api-design", "data", "security"],
+      "statement": "Derive tenant, account, and user context from trusted server-side auth or verified internal identity; preserve it across services, workers, jobs, and cache keys; never trust identifiers from client payloads.",
+      "reference": "platform-services:tenant-context"
+    },
+    {
+      "id": "backend/typed-service-interfaces",
+      "severity": "SHOULD",
+      "domains": ["backend", "api-design"],
+      "statement": "Use typed interfaces and explicit error mapping for service and internal client calls, and keep them observable."
+    },
+    {
+      "id": "backend/external-integration-resilience",
+      "severity": "SHOULD",
+      "domains": ["backend"],
+      "statement": "Wrap external integrations with timeouts, retry limits, and redacted logging."
+    },
+    {
+      "id": "api-design/explicit-schemas",
+      "severity": "MUST",
+      "domains": ["api-design"],
+      "statement": "Define explicit request and response schemas for every endpoint."
+    },
+    {
+      "id": "api-design/paginate-lists",
+      "severity": "SHOULD",
+      "domains": ["api-design"],
+      "statement": "Provide pagination for list endpoints."
+    },
+    {
+      "id": "api-design/versioned-breaking-changes",
+      "severity": "MUST",
+      "domains": ["api-design"],
+      "statement": "Version or document breaking contract changes."
+    },
+    {
+      "id": "api-design/stable-error-codes",
+      "severity": "SHOULD",
+      "domains": ["api-design"],
+      "statement": "Return stable error codes with safe messages that do not leak internals."
+    },
+    {
+      "id": "frontend/centralized-theming",
+      "severity": "MUST",
+      "domains": ["frontend", "mobile"],
+      "statement": "Build UI from centralized design tokens — color, spacing, typography, radius, elevation — and shared components instead of one-off styling.",
+      "reference": "platform-design:design-tokens"
+    },
+    {
+      "id": "frontend/localization-ready",
+      "severity": "SHOULD",
+      "domains": ["frontend", "mobile"],
+      "statement": "Keep user-facing strings out of component literals and ready for localization."
+    },
+    {
+      "id": "frontend/state-separation",
+      "severity": "SHOULD",
+      "domains": ["frontend"],
+      "statement": "Keep server state, local UI state, and form state separated."
+    },
+    {
+      "id": "frontend/sanitize-rich-content",
+      "severity": "MUST",
+      "domains": ["frontend"],
+      "statement": "Sanitize rich or user-generated content before rendering."
+    },
+    {
+      "id": "frontend/responsive-verification",
+      "severity": "SHOULD",
+      "domains": ["frontend", "mobile"],
+      "statement": "Verify changed screens across representative viewport and device sizes."
+    },
+    {
+      "id": "mobile/secure-storage",
+      "severity": "MUST",
+      "domains": ["mobile"],
+      "statement": "Store secrets and tokens only in approved secure storage, never in code, preferences, or plain files."
+    },
+    {
+      "id": "mobile/offline-first-states",
+      "severity": "SHOULD",
+      "domains": ["mobile"],
+      "statement": "Treat offline, retry, and partial-sync states as first-class UX states."
+    },
+    {
+      "id": "data/scoped-bounded-queries",
+      "severity": "MUST",
+      "domains": ["data"],
+      "statement": "Design queries with tenant or account filters, bounds, indexes, and projections."
+    },
+    {
+      "id": "data/migrations-before-code",
+      "severity": "MUST",
+      "domains": ["data"],
+      "statement": "Deploy schema and index changes before the code that depends on them."
+    },
+    {
+      "id": "data/lifecycle-defined",
+      "severity": "SHOULD",
+      "domains": ["data"],
+      "statement": "Define retention, deletion, and cache invalidation behavior for stored data."
+    },
+    {
+      "id": "data/migration-rollback-plans",
+      "severity": "MUST",
+      "domains": ["data"],
+      "statement": "Document migration and rollback plans for risky data changes."
+    },
+    {
+      "id": "infra/resources-as-code",
+      "severity": "MUST",
+      "domains": ["infra"],
+      "statement": "Define infrastructure resources as code."
+    },
+    {
+      "id": "infra/managed-secrets",
+      "severity": "MUST",
+      "domains": ["infra"],
+      "statement": "Keep runtime secrets in managed secret stores, not config files."
+    },
+    {
+      "id": "infra/repeatable-pipelines",
+      "severity": "SHOULD",
+      "domains": ["infra"],
+      "statement": "Deploy through repeatable pipelines rather than manual operations."
     },
     {
       "id": "infra/release-safety",
       "severity": "SHOULD",
       "domains": ["infra"],
-      "description": "Deployments should support health checks, rollback, observability, and least-privilege credentials."
+      "statement": "Support health checks, readiness checks, rollback, and observability in deployments and release plans."
+    },
+    {
+      "id": "qa/isolated-test-data",
+      "severity": "SHOULD",
+      "domains": ["qa"],
+      "statement": "Keep test data isolated and repeatable."
+    },
+    {
+      "id": "qa/stable-selectors",
+      "severity": "SHOULD",
+      "domains": ["qa"],
+      "statement": "Prefer stable selectors and public APIs over implementation details in tests."
+    },
+    {
+      "id": "qa/actionable-failures",
+      "severity": "SHOULD",
+      "domains": ["qa"],
+      "statement": "Make test failures actionable with clear names and diagnostics."
+    },
+    {
+      "id": "qa/e2e-critical-paths",
+      "severity": "SHOULD",
+      "domains": ["qa"],
+      "statement": "Keep end-to-end tests focused on critical user journeys."
     }
   ]
 }

@@ -18,6 +18,7 @@ import {
   loadRegistrySchema,
 } from './lib/registry.mjs';
 import { buildReferenceMirrorMap, rewriteReferenceLinks } from './lib/mirror.mjs';
+import { compileRulesDigest, loadRuleManifest } from './lib/rules.mjs';
 
 const execFile = promisify(execFileCallback);
 
@@ -659,22 +660,12 @@ test('registry docs describe the source-of-truth contract instead of a hardcoded
 });
 
 test('universal authoring rules encode clarity, single responsibility, and DRY guidance', async () => {
-  const rootRules = await readFile(join(root, '.aw_rules', 'AGENTS.md'), 'utf8');
-  const universalRules = await readFile(join(root, '.aw_rules', 'domains', 'universal', 'AGENTS.md'), 'utf8');
+  const manifest = await loadRuleManifest();
   const engineeringPrinciples = await readFile(
-    join(root, '.aw_rules', 'domains', 'universal', 'references', 'software-engineering-principles.md'),
+    join(registryRoot, 'workspace', 'references', 'software-engineering-principles.md'),
     'utf8',
   );
-  const manifest = JSON.parse(await readFile(join(root, '.aw_rules', 'rule-manifest.json'), 'utf8'));
   const ruleIds = new Set(manifest.rules.map((rule) => rule.id));
-
-  assert.match(rootRules, /clarity over cleverness/i);
-  assert.match(rootRules, /single responsibility/i);
-  assert.match(rootRules, /\bDRY\b/i);
-
-  assert.match(universalRules, /clarity over cleverness/i);
-  assert.match(universalRules, /single responsibility/i);
-  assert.match(universalRules, /\bDRY\b/i);
 
   assert.match(engineeringPrinciples, /clarity over cleverness/i);
   assert.match(engineeringPrinciples, /single responsibility/i);
@@ -683,6 +674,30 @@ test('universal authoring rules encode clarity, single responsibility, and DRY g
   assert.equal(ruleIds.has('universal/clarity-over-cleverness'), true);
   assert.equal(ruleIds.has('universal/single-responsibility'), true);
   assert.equal(ruleIds.has('universal/dry-abstractions'), true);
+  assert.equal(ruleIds.has('universal/ponytail-simplification'), true);
+});
+
+test('compiled rules digest reaches every generated instruction surface', async () => {
+  const manifest = await loadRuleManifest();
+  const registry = await loadRegistry();
+  const digest = compileRulesDigest(manifest, registry);
+
+  assert.match(digest, /## Engineering Rules/);
+  assert.match(digest, /### Always/);
+  assert.match(digest, /### Never/);
+  assert.match(digest, /- MUST: /);
+  assert.doesNotMatch(digest, /\.aw_rules\//, 'digest must not point at repo-relative rule paths');
+
+  const generatedRules = await readFile(join(root, '.aw_rules', 'AGENTS.md'), 'utf8');
+  assert.equal(generatedRules.includes(digest.trim()), true, '.aw_rules/AGENTS.md must embed the compiled digest');
+
+  for (const rule of manifest.rules) {
+    if (!rule.reference) continue;
+    const entry = registry.entries.find(
+      (candidate) => candidate.type === 'reference' && candidate.name === rule.reference,
+    );
+    assert.ok(entry, `${rule.id} must point at a registered reference`);
+  }
 });
 
 test('portable restoration backlog is documented and restored wave skills are registered', async () => {

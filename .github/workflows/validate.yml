@@ -28,6 +28,9 @@ jobs:
           hugo-version: "0.127.0"
           extended: true
 
+      - name: Check generated rules digest
+        run: node scripts/sync-rules.mjs --check
+
       - name: Check generated mirror
         run: node scripts/sync-skills.mjs --check
 

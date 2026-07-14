@@ -8,7 +8,7 @@
 
 - Treat `.aw_registry/` as the canonical reusable source for skills, references, and shared workflow guidance.
 - Treat `.agents/skills/` and `.agents/references/` as generated tool-facing outputs.
-- Start with `.aw_rules/AGENTS.md`, then load only the domain rule files relevant to the active task.
+- The Engineering Rules section below is compiled from `.aw_rules/rule-manifest.json`; edit the manifest, not the generated files.
 
 ## Skill Usage
 
@@ -24,7 +24,7 @@
 
 ## Validation
 
-- Run `node scripts/sync-instructions.mjs` after changing this canonical instruction source.
+- Run `node scripts/sync-rules.mjs` and `node scripts/sync-instructions.mjs` after changing `.aw_rules/rule-manifest.json` or this canonical instruction source.
 - Run `node scripts/sync-skills.mjs --check` after changing canonical skills.
 - Before considering workspace changes ready, run:
   - `node --test scripts/generic-workspace.test.mjs`

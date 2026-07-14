@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-07-02T00:00:00.000Z",
+  "generatedAt": "2026-07-14T00:00:00.000Z",
   "entries": [
     {
       "name": "mobile-core-flutter:design-system-ui",
@@ -1363,7 +1363,16 @@
       "description": "Reference for a simplification-first ladder that favors reuse, standard capabilities, and minimal correct implementation.",
       "status": "stable",
       "domain": "workspace",
-      "reviewedAt": "2026-07-03"
+      "reviewedAt": "2026-07-14"
+    },
+    {
+      "name": "workspace:software-engineering-principles",
+      "type": "reference",
+      "path": "workspace/references/software-engineering-principles.md",
+      "description": "Reference for clarity over cleverness, single responsibility, DRY, and abstraction judgment.",
+      "status": "stable",
+      "domain": "workspace",
+      "reviewedAt": "2026-07-14"
     },
     {
       "name": "workspace:performance-checklist",
@@ -1444,7 +1453,7 @@
       "description": "Testing patterns for unit, integration, contract, and end-to-end coverage.",
       "status": "stable",
       "domain": "workspace",
-      "reviewedAt": "2026-07-02"
+      "reviewedAt": "2026-07-14"
     }
   ]
 }

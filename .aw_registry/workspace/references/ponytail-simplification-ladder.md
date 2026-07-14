@@ -1,7 +1,7 @@
 # Ponytail Simplification Ladder
 
-Use this reference when a task benefits from a stronger simplification lens but
-must still preserve domain rigor.
+This is the default engineering lens for the workspace: apply it unless the task
+explicitly demands more structure, and always preserve domain rigor.
 
 ## Ladder
 
@@ -40,6 +40,8 @@ Never simplify away:
 - migration, backfill, retention, or rollback safety
 - explicit contracts and compatibility handling
 - observability required for risky systems
+- redaction and safe logging of sensitive data
+- error handling that prevents data loss or unsafe states
 - accessibility basics
 - behavior validation for non-trivial logic
 - reading the actual code path before changing it

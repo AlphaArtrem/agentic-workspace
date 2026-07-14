@@ -43,6 +43,7 @@ Require-Command -Name 'node'
 
 Push-Location $repoRoot
 try {
+  & node 'scripts/sync-rules.mjs'
   & node 'scripts/sync-instructions.mjs'
   & node 'scripts/sync-skills.mjs'
 } finally {

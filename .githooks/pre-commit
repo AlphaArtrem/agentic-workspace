@@ -3,6 +3,7 @@
 set -euo pipefail
 
 echo "Running workspace validation..."
+node scripts/sync-rules.mjs --check
 node scripts/sync-skills.mjs --check
 node --test scripts/generic-workspace.test.mjs
 
