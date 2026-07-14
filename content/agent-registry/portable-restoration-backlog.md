@@ -28,8 +28,8 @@ The gap is not only in count. The original non-mobile skills were also much long
 ### Already restored generically
 
 - `platform-frontend:accessibility`
-- `platform-frontend:design-review`
-- `platform-frontend:code-reviewer`
+- `platform-design:review` (absorbed `platform-frontend:design-review`)
+- `platform-review:multi-reviewer-code-review` (absorbed `platform-frontend:code-reviewer`)
 - `platform-services:api-design`
 - `platform-services:multi-tenancy`
 - `platform-review:security-review`

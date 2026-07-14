@@ -583,10 +583,10 @@
       "name": "platform-design:review",
       "type": "skill",
       "path": "platform/design/skills/review/SKILL.md",
-      "description": "Design review workflow for system alignment, accessibility, responsive behavior, and implementation quality.",
+      "description": "Workflow for reviewing UI changes for design-system alignment, accessibility, responsive behavior, and validation proof.",
       "status": "stable",
       "domain": "platform-design",
-      "reviewedAt": "2026-07-02"
+      "reviewedAt": "2026-07-14"
     },
     {
       "name": "platform-design:system",
@@ -652,28 +652,10 @@
       "domain": "platform-frontend"
     },
     {
-      "name": "platform-frontend:code-reviewer",
-      "type": "skill",
-      "path": "platform/frontend/skills/code-reviewer/SKILL.md",
-      "description": "Coordinated frontend review workflow across architecture, i18n, accessibility, and client-side security.",
-      "status": "stable",
-      "domain": "platform-frontend",
-      "reviewedAt": "2026-07-02"
-    },
-    {
       "name": "platform-frontend:core-review",
       "type": "skill",
       "path": "platform/frontend/skills/core-review/SKILL.md",
       "description": "Frontend core review workflow for layering, state ownership, lifecycle safety, and runtime assumptions.",
-      "status": "stable",
-      "domain": "platform-frontend",
-      "reviewedAt": "2026-07-02"
-    },
-    {
-      "name": "platform-frontend:design-review",
-      "type": "skill",
-      "path": "platform/frontend/skills/design-review/SKILL.md",
-      "description": "Frontend design review workflow for system alignment, token usage, states, and implementation drift.",
       "status": "stable",
       "domain": "platform-frontend",
       "reviewedAt": "2026-07-02"
@@ -1168,10 +1150,10 @@
       "name": "workspace:code-review",
       "type": "skill",
       "path": "workspace/skills/code-review/SKILL.md",
-      "description": "Code review skill focused on actionable findings, risk, and missing validation.",
+      "description": "Workflow for a lightweight single-pass code review prioritized by severity; use multi-reviewer-code-review for coordinated multi-lens reviews.",
       "status": "stable",
       "domain": "workspace",
-      "reviewedAt": "2026-07-02"
+      "reviewedAt": "2026-07-14"
     },
     {
       "name": "workspace:codebase-discovery",
@@ -1214,15 +1196,6 @@
       "type": "skill",
       "path": "workspace/skills/feature-planning/SKILL.md",
       "description": "Feature-scoping skill for defining outcomes, acceptance criteria, risks, and dependencies.",
-      "status": "stable",
-      "domain": "workspace",
-      "reviewedAt": "2026-07-02"
-    },
-    {
-      "name": "workspace:frontend-review",
-      "type": "skill",
-      "path": "workspace/skills/frontend-review/SKILL.md",
-      "description": "Frontend review checklist for design-system consistency, accessibility, responsiveness, and polish.",
       "status": "stable",
       "domain": "workspace",
       "reviewedAt": "2026-07-02"
