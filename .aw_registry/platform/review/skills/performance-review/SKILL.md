@@ -40,8 +40,6 @@ Each finding should capture:
 - Performance claims need a concrete reason the path is hot, repeated, or costly.
 - A review should distinguish current regressions from longer-term tuning opportunities.
 
-- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../../../workspace/references/ponytail-simplification-ladder.md).
-
 ## References
 
 - [findings-severity](../../references/findings-severity.md)

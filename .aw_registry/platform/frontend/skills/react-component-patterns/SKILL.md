@@ -48,5 +48,3 @@ Produce:
 - Do not use effects to orchestrate logic that should be handled by clearer state transitions or event handlers.
 - A reusable component should not require consumers to understand its internals to use it safely.
 - If state exists in more than one place, the ownership rule should be explicit.
-
-- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../../../workspace/references/ponytail-simplification-ladder.md).

@@ -40,8 +40,6 @@ For each internal dependency, define:
 - Avoid silent retries on non-idempotent operations.
 - If a dependency boundary is important, give it a first-class client abstraction.
 
-- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../../../workspace/references/ponytail-simplification-ladder.md).
-
 ## References
 
 - [internal-client-pattern](../../references/internal-client-pattern.md)

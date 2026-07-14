@@ -7,34 +7,25 @@ description: Use when reviewing code primarily for over-engineering, unnecessary
 
 ## Goal
 
-Find where code can become smaller, simpler, or more direct without weakening correctness or safety.
+Find where a change can become smaller, simpler, or more direct, judged against the [ponytail-simplification-ladder](../../references/ponytail-simplification-ladder.md).
 
 ## Workflow
 
-1. Read the change in context.
-   Understand the affected behavior and the real code path before judging complexity.
-2. Look for avoidable scope.
-   Find speculative abstractions, wrappers, config layers, or extension points with no present need.
-3. Check reuse and native options.
-   Prefer existing repo helpers, standard library features, platform primitives, and already-installed dependencies over new code.
-4. Separate over-engineering from legitimate rigor.
-   Keep structure that exists for validation, contracts, migrations, isolation, observability, accessibility, or safety.
-5. Prioritize the biggest simplifications first.
-   Lead with the cuts that remove the most complexity or dependency surface.
-6. End with the smaller path.
-   Recommend the simplest correct replacement, not just a complaint that the code is too large.
+1. Read the change in context: understand the affected behavior and the real code path before judging complexity.
+2. Flag avoidable scope using the ladder's Avoid list: speculative abstractions, forwarding wrappers, config for values that do not vary, extension points with no present need.
+3. For each flag, name the simpler replacement from the ladder: an existing repo helper, a standard library or platform capability, or a smaller direct implementation.
+4. Drop flags that fall under the ladder's Hard Boundaries; that structure is justified.
+5. Order findings by how much complexity or dependency surface they remove.
 
 ## Output
 
 Provide:
 
-- over-engineered areas
-- what can be removed, inlined, reused, or replaced
+- over-engineered areas, each paired with its simpler replacement
 - why the simpler path is sufficient
-- any domain constraints that justify keeping the current structure
+- which flagged structure stays, and the hard boundary that justifies it
 
 ## Guardrails
 
-- Do not flag security, validation, rollback, compatibility, accessibility, or required behavior checks as waste.
-- Prefer actionable simplification guidance over vague style commentary.
-- Use the full simplification ladder and boundaries in [ponytail-simplification-ladder](../../references/ponytail-simplification-ladder.md).
+- Every finding must name its replacement; "too complex" alone is not a finding.
+- Do not flag structure covered by the ladder's Hard Boundaries as waste.

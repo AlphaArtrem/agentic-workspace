@@ -39,8 +39,6 @@ Produce a stack plan with:
 - Each PR should remain understandable without reading future layers first.
 - If one PR still contains most of the complexity, the stack is not decomposed enough.
 
-- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../../../../workspace/references/ponytail-simplification-ladder.md).
-
 ## References
 
 - [sprint-planning-template](../../references/sprint-planning-template.md)

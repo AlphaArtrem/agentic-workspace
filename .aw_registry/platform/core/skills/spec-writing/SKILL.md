@@ -42,8 +42,6 @@ Produce a spec covering:
 - Keep implementation ideas separate from required behavior.
 - If a requirement cannot be verified, it is not specific enough yet.
 
-- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../../../workspace/references/ponytail-simplification-ladder.md).
-
 ## References
 
 - [plan-templates](../../references/plan-templates.md)

@@ -53,8 +53,6 @@ Verification: add a denial test proving cross-tenant access returns no data.
 - Avoid remediation that is so generic it cannot guide the next change.
 - If confidence is low, say why instead of overstating the finding.
 
-- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../../../workspace/references/ponytail-simplification-ladder.md).
-
 ## References
 
 - [findings-severity](../../references/findings-severity.md)

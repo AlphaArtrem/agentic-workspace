@@ -40,8 +40,6 @@ For each skill change, provide:
 - Keep skill instructions actionable and repository-neutral.
 - If a skill depends on unavailable private tools, rewrite or remove that dependency.
 
-- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../../../workspace/references/ponytail-simplification-ladder.md).
-
 ## References
 
 - [plan-templates](../../references/plan-templates.md)

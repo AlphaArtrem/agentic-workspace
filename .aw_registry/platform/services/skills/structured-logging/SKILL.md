@@ -40,8 +40,6 @@ Define:
 - Do not rely on free-form strings when a stable field would be better.
 - Logging every internal step is not observability; log the decision points and state transitions that matter.
 
-- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../../../workspace/references/ponytail-simplification-ladder.md).
-
 ## References
 
 - [logging-and-observability](../../references/logging-and-observability.md)

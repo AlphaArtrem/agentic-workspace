@@ -39,8 +39,6 @@ For each annotated test, capture:
 - Avoid generic labels like `data` or `id` when a more precise name exists.
 - More annotations are not better if they do not improve diagnosis.
 
-- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../../../workspace/references/ponytail-simplification-ladder.md).
-
 ## References
 
 - [test-data-guidelines](../../references/test-data-guidelines.md)

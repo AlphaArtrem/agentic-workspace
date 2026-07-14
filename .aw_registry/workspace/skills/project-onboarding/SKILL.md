@@ -39,5 +39,3 @@ Provide a short onboarding summary covering:
 - Do not assume the README is complete.
 - Prefer repository evidence over guesswork.
 - Record uncertainty explicitly when the project structure is ambiguous.
-
-- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../references/ponytail-simplification-ladder.md).

@@ -40,8 +40,6 @@ Produce or review:
 - Avoid component sprawl when one flexible primitive would do.
 - A design system is incomplete if it only defines happy-path visuals.
 
-- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../../../workspace/references/ponytail-simplification-ladder.md).
-
 ## References
 
 - [design-tokens](../../references/design-tokens.md)

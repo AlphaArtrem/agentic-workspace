@@ -50,8 +50,6 @@ Produce:
 - A consumer that cannot tolerate duplicates or replay is not ready for asynchronous delivery.
 - If an event is operationally critical, its observability and recovery path must be explicit.
 
-- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../../../workspace/references/ponytail-simplification-ladder.md).
-
 ## References
 
 - [logging-and-observability](../../references/logging-and-observability.md)

@@ -39,5 +39,3 @@ Provide:
 - Do not confuse coverage with confidence.
 - Do not rely on manual testing alone when an automated regression check is feasible.
 - Avoid testing implementation details when stable observable behavior is available.
-
-- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../references/ponytail-simplification-ladder.md).

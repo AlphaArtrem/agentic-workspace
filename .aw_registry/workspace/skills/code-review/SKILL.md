@@ -39,5 +39,3 @@ For each finding, include:
 - Do not bury blockers under advisory feedback.
 - Avoid hypothetical nitpicks that do not affect correctness, safety, readability, or cost of change.
 - If no findings exist, say that explicitly and note any residual risk from limited validation.
-
-- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../references/ponytail-simplification-ladder.md).

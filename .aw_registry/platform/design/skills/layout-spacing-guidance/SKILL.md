@@ -48,5 +48,3 @@ Produce:
 - Do not solve layout inconsistency with one-off padding adjustments unless the system rule is updated too.
 - Good spacing is about structure and readability, not just adding more white space.
 - If nested containers all carry their own unrelated gap logic, the layout model is underspecified.
-
-- Apply a Ponytail lens by preferring reuse, standard library or runtime capabilities, native platform features, and the smallest correct implementation before adding new code or abstraction. When security, contracts, migrations, observability, accessibility, isolation, or other domain rigor require more structure, keep that structure. See [ponytail-simplification-ladder](../../../../workspace/references/ponytail-simplification-ladder.md).
