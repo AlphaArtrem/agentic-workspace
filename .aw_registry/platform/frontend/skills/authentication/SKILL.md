@@ -1,6 +1,6 @@
 ---
 name: platform-frontend:authentication
-description: Use when building or reviewing frontend login, session, token, refresh, logout, or route-protection flows so trust boundaries and session behavior stay explicit.
+description: Use when building or reviewing frontend login, session, token refresh, logout, or route-protection flows.
 ---
 
 # Frontend Authentication

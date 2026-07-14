@@ -1,6 +1,6 @@
 ---
 name: platform-data:modeling
-description: Use when designing or reviewing data models so schema shape, mutability, and access patterns stay explicit and maintainable.
+description: Use when designing or reviewing data models: schema shape, mutability, relationships, and access patterns.
 ---
 
 # Data Modeling

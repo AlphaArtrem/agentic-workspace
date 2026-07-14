@@ -1,6 +1,6 @@
 ---
 name: platform-frontend:build-tooling
-description: Use when configuring or reviewing frontend build tooling so bundler boundaries, environment handling, code splitting, and build verification stay explicit.
+description: Use when configuring or reviewing frontend build tooling: bundler boundaries, environment handling, code splitting, and build verification.
 ---
 
 # Frontend Build Tooling

@@ -1,6 +1,6 @@
 ---
 name: mobile-core-flutter:design-system-ui
-description: Use when building Flutter UI with a shared design system so components, theming, semantics, and layout tokens remain consistent.
+description: Use when building Flutter UI with the shared design system: themed components, layout tokens, and semantics.
 ---
 
 # Mobile Design System UI

@@ -1,6 +1,6 @@
 ---
 name: platform-services:fastapi-development
-description: Use when building or reviewing FastAPI services so routers, dependency boundaries, request models, async behavior, and testing stay explicit.
+description: Use when building or reviewing FastAPI services: routers, dependency boundaries, request models, async behavior, and testing.
 ---
 
 # FastAPI Development
@@ -46,5 +46,5 @@ Produce:
 ## Guardrails
 
 - Do not let route handlers become the home for business rules or direct persistence logic.
-- Dependency injection should make lifecycle and ownership clearer, not more magical.
+- Use dependency injection for resources with a lifecycle (sessions, clients, settings); do not chain Depends around plain values.
 - Async handlers should not silently wrap blocking work without an explicit boundary.

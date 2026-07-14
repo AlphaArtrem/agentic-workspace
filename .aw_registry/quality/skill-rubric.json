@@ -1,6 +1,7 @@
 {
   "requiredSections": ["Goal", "Workflow", "Output", "Guardrails"],
   "descriptionPrefixes": ["Use when", "Use at", "Trigger when", "Apply when"],
+  "maxDescriptionLength": 200,
   "bannedTerms": [
     "GoHighLevel",
     "LeadConnector",
@@ -8,5 +9,10 @@
     "highrise",
     "high_rise",
     "platform-docs"
+  ],
+  "bannedPhrases": [
+    "Apply a Ponytail lens by preferring reuse",
+    "so [^.\\n]{0,120}(stay|stays|remain|remains) (explicit|consistent|predictable|maintainable)\\b",
+    "\\b(stay|stays|remain|remains) (explicit and consistent|consistent and explicit)\\b"
   ]
 }

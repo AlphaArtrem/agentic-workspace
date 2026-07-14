@@ -1,6 +1,6 @@
 ---
 name: platform-frontend:vue-development
-description: Use when building or reviewing Vue 3 frontend code so component boundaries, composables, state flow, and framework conventions stay consistent.
+description: Use when building or reviewing Vue 3 code: component boundaries, composables, state flow, and framework conventions.
 ---
 
 # Vue Development
@@ -20,7 +20,7 @@ Build Vue applications with clear boundaries between components, composables, st
 4. Keep SFC structure readable.
    Use a predictable component shape so imports, reactive state, computed values, methods, watchers, and lifecycle hooks are easy to scan.
 5. Treat routing and i18n as first-class concerns.
-   Navigation should be explicit and strings should be prepared for localization rather than buried in templates.
+   Route through named router definitions instead of hardcoded paths, and keep user-facing strings in localization files rather than templates.
 6. Verify behavior at the right layer.
    Prefer unit tests for composables and component logic, and broader tests only where integration behavior actually matters.
 

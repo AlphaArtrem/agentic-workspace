@@ -1,6 +1,6 @@
 ---
 name: platform-design:component-implementation-patterns
-description: Use when implementing or reviewing design-system components so API shape, states, composition, and ownership boundaries stay consistent.
+description: Use when implementing or reviewing design-system components: API shape, interaction states, composition, and ownership boundaries.
 ---
 
 # Component Implementation Patterns

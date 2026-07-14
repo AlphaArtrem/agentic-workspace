@@ -20,7 +20,7 @@ Catch frontend implementation problems that make the code fragile, hard to test,
 4. Check runtime-safety patterns.
    Note unsafe browser-only access, hydration hazards, or environment assumptions.
 5. Review type and contract clarity.
-   State shapes, props, events, and public module boundaries should be explicit and maintainable.
+   Check that state shapes, props, events, and public module boundaries are typed, and flag any consumer that must read internals to use them.
 6. Report framework-specific issues as general frontend risks.
    The finding should still make sense outside one single library version.
 

@@ -1,6 +1,6 @@
 ---
 name: platform-frontend:vitest-setup
-description: Use when setting up or reviewing Vitest infrastructure so test environment, mocks, helpers, and execution boundaries stay consistent.
+description: Use when setting up or reviewing Vitest infrastructure: test environment, mocks, helpers, and execution boundaries.
 ---
 
 # Vitest Setup

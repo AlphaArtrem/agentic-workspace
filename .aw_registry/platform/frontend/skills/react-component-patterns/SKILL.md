@@ -1,6 +1,6 @@
 ---
 name: platform-frontend:react-component-patterns
-description: Use when building or reviewing React components so state ownership, composition, effects, and public APIs stay predictable and testable.
+description: Use when building or reviewing React components: state ownership, composition, effects, and public APIs.
 ---
 
 # React Component Patterns
@@ -47,4 +47,4 @@ Produce:
 
 - Do not use effects to orchestrate logic that should be handled by clearer state transitions or event handlers.
 - A reusable component should not require consumers to understand its internals to use it safely.
-- If state exists in more than one place, the ownership rule should be explicit.
+- If the same state lives in two places, name which one is the source of truth and derive the other from it.

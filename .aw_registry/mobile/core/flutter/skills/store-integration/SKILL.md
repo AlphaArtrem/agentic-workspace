@@ -32,7 +32,7 @@ Connect stores to services and models in a way that keeps state transitions unde
 - Model loading and error state deliberately. Separate observables are fine for simple lists; use a sealed state object when the UI has mutually exclusive modes or step-based flows.
 - Keep reactions small. A reaction should name one source signal, one effect, whether it fires immediately, and how it is disposed.
 - Dispose every reaction, stream subscription, controller, timer, and listener when the store is released. Stores that are user-scoped should be cleaned up on logout or account switch.
-- Do not require widget context for ordinary domain actions. Navigation, dialogs, and presentation effects should remain explicit boundaries.
+- Do not require widget context for ordinary domain actions; keep navigation, dialogs, and presentation effects in the widget layer.
 
 ## Store Shape Checklist
 

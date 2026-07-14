@@ -1,6 +1,6 @@
 ---
 name: platform-frontend:nextjs-development
-description: Use when building or reviewing Next.js applications so App Router boundaries, server and client responsibilities, caching, and route behavior stay explicit.
+description: Use when building or reviewing Next.js applications: App Router boundaries, server and client responsibilities, caching, and route behavior.
 ---
 
 # Next.js Development

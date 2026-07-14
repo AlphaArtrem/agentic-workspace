@@ -1,6 +1,6 @@
 ---
 name: platform-design:system
-description: Use when defining or reviewing a shared design system so tokens, components, accessibility, and responsive behavior stay consistent.
+description: Use when defining or reviewing a shared design system: tokens, components, accessibility, and responsive behavior.
 ---
 
 # Design System

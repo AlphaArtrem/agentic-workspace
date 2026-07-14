@@ -1,6 +1,6 @@
 ---
 name: mobile-core-flutter:state-management-patterns
-description: Use when designing or reviewing Flutter state so observable updates, derived state, and lifecycle cleanup stay predictable.
+description: Use when designing or reviewing Flutter state management: observable updates, derived state, and lifecycle cleanup.
 ---
 
 # Flutter State Management Patterns

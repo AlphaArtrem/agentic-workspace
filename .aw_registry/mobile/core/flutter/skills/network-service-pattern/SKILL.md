@@ -1,6 +1,6 @@
 ---
 name: mobile-core-flutter:network-service-pattern
-description: Use when building Flutter service clients so requests, typed results, error mapping, and client ownership stay consistent.
+description: Use when building Flutter service clients: request shaping, typed results, error mapping, and client ownership.
 ---
 
 # Flutter Network Service Pattern

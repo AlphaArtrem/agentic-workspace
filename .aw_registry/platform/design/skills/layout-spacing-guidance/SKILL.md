@@ -1,6 +1,6 @@
 ---
 name: platform-design:layout-spacing-guidance
-description: Use when defining or reviewing layout and spacing implementation so structure, density, alignment, and responsive rhythm stay consistent across screens.
+description: Use when defining or reviewing layout and spacing: structure, density, alignment, and responsive rhythm.
 ---
 
 # Layout Spacing Guidance

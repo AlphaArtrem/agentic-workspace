@@ -1,6 +1,6 @@
 ---
 name: mobile-core-flutter:mobx-patterns
-description: Use when creating, refactoring, or reviewing Flutter MobX stores so observable state, computed values, actions, reactions, and disposal remain explicit without relying on generated store magic.
+description: Use when creating, refactoring, or reviewing Flutter MobX stores: observables, computed values, actions, reactions, and disposal.
 ---
 
 # MobX Patterns

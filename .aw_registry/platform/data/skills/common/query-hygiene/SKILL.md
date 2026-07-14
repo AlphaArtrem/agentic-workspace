@@ -1,6 +1,6 @@
 ---
 name: platform-data:query-hygiene
-description: Use when reviewing or writing queries so scope, limits, filters, and operational safety stay explicit across datastores.
+description: Use when writing or reviewing datastore queries: scope filters, limits, indexes, and operational safety.
 ---
 
 # Query Hygiene

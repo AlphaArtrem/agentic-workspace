@@ -2,7 +2,11 @@ import { readFile } from 'node:fs/promises';
 import { relative } from 'node:path';
 import { loadRegisteredSkills } from './lib/registry.mjs';
 import { fromRepoRoot, repoRoot } from './lib/paths.mjs';
-import { validateSkillFile } from './lib/quality.mjs';
+import {
+  detectDuplicateDescriptions,
+  detectSharedLineClusters,
+  validateSkillFile,
+} from './lib/quality.mjs';
 
 async function loadJson(relativePath) {
   return JSON.parse(await readFile(fromRepoRoot(relativePath), 'utf8'));
@@ -13,9 +17,11 @@ async function main() {
   const exceptions = await loadJson('.aw_registry/quality/skill-exceptions.json');
   const skills = await loadRegisteredSkills();
   const failures = [];
+  const skillContents = [];
 
   for (const skill of skills) {
     const contents = await readFile(skill.canonicalPath, 'utf8');
+    skillContents.push({ name: skill.name, contents });
     const issues = await validateSkillFile({
       entry: skill,
       file: skill.canonicalPath,
@@ -30,6 +36,16 @@ async function main() {
         issues,
       });
     }
+  }
+
+  const corpusIssues = [
+    ...detectSharedLineClusters(skillContents, {
+      allowSharedLines: exceptions.allowSharedLines ?? [],
+    }),
+    ...detectDuplicateDescriptions(skillContents),
+  ];
+  if (corpusIssues.length > 0) {
+    failures.push({ file: 'canonical skill corpus', issues: corpusIssues });
   }
 
   if (failures.length > 0) {

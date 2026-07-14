@@ -1,6 +1,6 @@
 ---
 name: platform-services:async-endpoint-worker-pattern
-description: Use when synchronous HTTP work should hand off to background processing so request contracts, status tracking, retries, and callbacks stay explicit.
+description: Use when synchronous HTTP work should hand off to background processing: request contracts, status tracking, retries, and callbacks.
 ---
 
 # Async Endpoint Worker Pattern

@@ -1,6 +1,6 @@
 ---
 name: platform-services:inter-service-communication
-description: Use when one service calls another so internal clients, timeouts, auth context, and failure handling stay consistent.
+description: Use when one service calls another: internal clients, timeouts, auth context, and failure handling.
 ---
 
 # Inter-Service Communication

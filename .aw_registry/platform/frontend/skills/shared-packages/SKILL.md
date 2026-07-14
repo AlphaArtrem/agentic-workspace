@@ -1,6 +1,6 @@
 ---
 name: platform-frontend:shared-packages
-description: Use when creating, reviewing, or consuming shared frontend packages so boundaries, versioning, and runtime-sharing behavior stay explicit.
+description: Use when creating, reviewing, or consuming shared frontend packages: boundaries, versioning, and runtime sharing.
 ---
 
 # Shared Frontend Packages
