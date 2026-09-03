@@ -1300,6 +1300,15 @@
       "reviewedAt": "2026-07-02"
     },
     {
+      "name": "workspace:project-docs-scaffold",
+      "type": "skill",
+      "path": "workspace/skills/project-docs-scaffold/SKILL.md",
+      "description": "Workflow for scaffolding a new project document set: state tracker, phased plan, dated external-fact reference, and hazards.",
+      "status": "stable",
+      "domain": "workspace",
+      "reviewedAt": "2026-08-28"
+    },
+    {
       "name": "workspace:project-onboarding",
       "type": "skill",
       "path": "workspace/skills/project-onboarding/SKILL.md",
