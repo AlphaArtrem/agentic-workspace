@@ -24,6 +24,8 @@ function Remove-PathIfPresent {
 
 Remove-PathIfPresent (Join-Path $awHome '.agents/skills')
 Remove-PathIfPresent (Join-Path $awHome '.agents/references')
+Remove-PathIfPresent (Join-Path $awHome '.cursor/skills')
+Remove-PathIfPresent (Join-Path $awHome '.cursor/references')
 Remove-PathIfPresent (Join-Path $awHome '.claude/skills')
 Remove-PathIfPresent (Join-Path $awHome '.claude/references')
 Remove-PathIfPresent (Join-Path $awHome '.codex/AGENTS.md')

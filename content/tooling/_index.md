@@ -38,7 +38,7 @@ Windows PowerShell:
 powershell -ExecutionPolicy Bypass -File .\scripts\uninstall-aw-windows.ps1
 ```
 
-These installers regenerate `.agents/skills/`, `.agents/references/`, `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, and `.cursor/rules/agentic-workspace.mdc`, then replace the user-level symlinks at `~/.agents/skills`, `~/.agents/references`, `~/.claude/skills`, `~/.claude/references`, `~/.codex/AGENTS.md`, and `~/.claude/CLAUDE.md`.
+These installers regenerate `.agents/skills/`, `.agents/references/`, `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, and `.cursor/rules/agentic-workspace.mdc`, then replace the user-level symlinks at `~/.agents/skills`, `~/.agents/references`, `~/.cursor/skills`, `~/.cursor/references`, `~/.claude/skills`, `~/.claude/references`, `~/.codex/AGENTS.md`, and `~/.claude/CLAUDE.md`.
 
 The uninstallers remove those same user-level links and delete the generated repo-local outputs in the cloned workspace.
 

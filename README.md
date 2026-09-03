@@ -60,12 +60,12 @@ The installers:
 
 - regenerate `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, and `.cursor/rules/agentic-workspace.mdc` from the canonical instruction source
 - regenerate `.agents/skills/` and `.agents/references/`
-- replace user-level links at `~/.agents/skills`, `~/.agents/references`, `~/.claude/skills`, `~/.claude/references`, `~/.codex/AGENTS.md`, and `~/.claude/CLAUDE.md`
+- replace user-level links at `~/.agents/skills`, `~/.agents/references`, `~/.cursor/skills`, `~/.cursor/references`, `~/.claude/skills`, `~/.claude/references`, `~/.codex/AGENTS.md`, and `~/.claude/CLAUDE.md`
 - let Claude use the same generated mirror without any extra manual setup
 
 The uninstallers:
 
-- remove the same user-level links under `~/.agents`, `~/.claude`, and `~/.codex`
+- remove the same user-level links under `~/.agents`, `~/.cursor`, `~/.claude`, and `~/.codex`
 - delete repo-local generated outputs: `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/agentic-workspace.mdc`, `.agents/skills/`, and `.agents/references/`
 
 Generated tool-facing outputs are intentionally not committed to git. Run the installer, or run the sync scripts locally, whenever you need them in your working copy.

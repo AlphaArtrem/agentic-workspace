@@ -40,6 +40,8 @@ test('installer scripts exist for Unix and Windows users', async () => {
     assert.match(contents, /scripts\/sync-skills\.mjs/);
     assert.match(contents, /\.agents[\\/]+skills/);
     assert.match(contents, /\.agents[\\/]+references/);
+    assert.match(contents, /\.cursor[\\/]+skills/);
+    assert.match(contents, /\.cursor[\\/]+references/);
     assert.match(contents, /\.claude[\\/]+skills/);
     assert.match(contents, /\.claude[\\/]+references/);
     assert.match(contents, /\.codex[\\/]+AGENTS\.md/);
@@ -49,6 +51,8 @@ test('installer scripts exist for Unix and Windows users', async () => {
   for (const contents of [unixUninstallContents, windowsUninstallContents]) {
     assert.match(contents, /\.agents[\\/]+skills/);
     assert.match(contents, /\.agents[\\/]+references/);
+    assert.match(contents, /\.cursor[\\/]+skills/);
+    assert.match(contents, /\.cursor[\\/]+references/);
     assert.match(contents, /\.claude[\\/]+skills/);
     assert.match(contents, /\.claude[\\/]+references/);
     assert.match(contents, /\.codex[\\/]+AGENTS\.md/);
@@ -87,6 +91,8 @@ test('README documents clone-and-run installer usage for both platforms', async 
   assert.match(readme, /uninstall-aw-windows\.ps1/);
   assert.match(readme, /not committed/i);
   assert.match(readme, /~\/\.codex\/AGENTS\.md/);
+  assert.match(readme, /~\/\.cursor\/skills/);
+  assert.match(readme, /~\/\.cursor\/references/);
   assert.match(readme, /~\/\.claude\/CLAUDE\.md/);
   assert.match(readme, /~\/\.claude\/skills/);
   assert.match(readme, /~\/\.claude\/references/);

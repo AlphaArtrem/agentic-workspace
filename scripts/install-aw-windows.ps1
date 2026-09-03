@@ -56,6 +56,8 @@ $codexInstructionsSource = Join-Path $repoRoot 'AGENTS.md'
 $claudeInstructionsSource = Join-Path $repoRoot 'CLAUDE.md'
 $agentsSkillsTarget = Join-Path $awHome '.agents/skills'
 $agentsReferencesTarget = Join-Path $awHome '.agents/references'
+$cursorSkillsTarget = Join-Path $awHome '.cursor/skills'
+$cursorReferencesTarget = Join-Path $awHome '.cursor/references'
 $claudeSkillsTarget = Join-Path $awHome '.claude/skills'
 $claudeReferencesTarget = Join-Path $awHome '.claude/references'
 $codexInstructionsTarget = Join-Path $awHome '.codex/AGENTS.md'
@@ -63,6 +65,8 @@ $claudeInstructionsTarget = Join-Path $awHome '.claude/CLAUDE.md'
 
 New-ForcedSymlink -SourcePath $agentsSkillsSource -TargetPath $agentsSkillsTarget
 New-ForcedSymlink -SourcePath $agentsReferencesSource -TargetPath $agentsReferencesTarget
+New-ForcedSymlink -SourcePath $agentsSkillsSource -TargetPath $cursorSkillsTarget
+New-ForcedSymlink -SourcePath $agentsReferencesSource -TargetPath $cursorReferencesTarget
 New-ForcedSymlink -SourcePath $agentsSkillsSource -TargetPath $claudeSkillsTarget
 New-ForcedSymlink -SourcePath $agentsReferencesSource -TargetPath $claudeReferencesTarget
 New-ForcedSymlink -SourcePath $codexInstructionsSource -TargetPath $codexInstructionsTarget
@@ -71,6 +75,8 @@ New-ForcedSymlink -SourcePath $claudeInstructionsSource -TargetPath $claudeInstr
 Write-Host 'Installed Agentic Workspace links:'
 Write-Host "  $agentsSkillsTarget -> $agentsSkillsSource"
 Write-Host "  $agentsReferencesTarget -> $agentsReferencesSource"
+Write-Host "  $cursorSkillsTarget -> $agentsSkillsSource"
+Write-Host "  $cursorReferencesTarget -> $agentsReferencesSource"
 Write-Host "  $claudeSkillsTarget -> $agentsSkillsSource"
 Write-Host "  $claudeReferencesTarget -> $agentsReferencesSource"
 Write-Host "  $codexInstructionsTarget -> $codexInstructionsSource"

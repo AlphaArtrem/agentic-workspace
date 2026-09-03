@@ -16,6 +16,8 @@ remove_path_if_present() {
 
 remove_path_if_present "${AW_HOME}/.agents/skills"
 remove_path_if_present "${AW_HOME}/.agents/references"
+remove_path_if_present "${AW_HOME}/.cursor/skills"
+remove_path_if_present "${AW_HOME}/.cursor/references"
 remove_path_if_present "${AW_HOME}/.claude/skills"
 remove_path_if_present "${AW_HOME}/.claude/references"
 remove_path_if_present "${AW_HOME}/.codex/AGENTS.md"
