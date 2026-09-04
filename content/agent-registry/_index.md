@@ -28,20 +28,21 @@ It is intentionally generic. Project-specific agents, commands, and skills shoul
 
 `.aw_registry/registry.json` is the source of truth for registered skills and references. Edit the canonical files referenced there, then regenerate the mirror with `node scripts/sync-skills.mjs`.
 
-Canonical skill names stay namespaced by domain. The generated mirror is intentionally flat for tool compatibility, and registry entries use `mirrorSlug` when two canonical skills would otherwise map to the same mirror folder.
+Canonical skill names stay namespaced by domain. The generated mirror is flat, and every folder in it is named `aw-<category>-<slug>` so one prefix selects the whole workspace in a tool's skill picker and a category prefix narrows it to one area. Categories are derived from the entry's `domain`; `mirrorSlug` overrides only the segment after the category prefix, which is how stuttering names are shortened and same-domain collisions are broken. `.agents/skills/README.md` is a generated catalog of every skill, grouped by category and by task phase.
 
 ## Registry Contract
 
 - `registry.json` is the source of truth for the catalog.
 - `registry.schema.json` defines the required entry shape and optional lifecycle metadata.
 - Every registered path must resolve to a canonical file under `.aw_registry/`.
-- Generated mirror folders are derived from registry entries, using `mirrorSlug` when a flat mirror name would otherwise collide.
+- Generated mirror folders are derived from registry entries as `aw-<category>-<slug>`, using `mirrorSlug` to override the segment after the category prefix.
 - Validation scripts should compute expectations from the registry rather than maintaining a second hand-written catalog snapshot.
 
 ## Lifecycle Metadata
 
 - `status` communicates whether an entry is `stable`, `experimental`, or `deprecated`.
-- `domain` records the namespace family used for coverage and reporting.
+- `domain` records the namespace family used for coverage, reporting, and the mirror category prefix.
+- `phases` records which task phases a skill serves: `plan`, `build`, `review`, `ship`, or `operate`. A skill may serve several.
 - `reviewedAt` records the last registry review date for the entry.
 - Deprecated entries must declare a `replacement` that resolves to another registered entry.
 

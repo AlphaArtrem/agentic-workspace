@@ -13,6 +13,7 @@
 ## Skill Usage
 
 - Use the generated skill catalog when a relevant workflow or domain skill applies.
+- Mirrored skills are named `aw-<category>-<slug>`; `.agents/skills/README.md` lists them all by category and task phase.
 - Prefer narrow, relevant skills over broad “do everything” behavior.
 - Regenerate generated outputs after changing canonical skills or canonical instruction sources.
 

@@ -85,7 +85,7 @@ node scripts/sync-skills.mjs
 node scripts/sync-skills.mjs --check
 ```
 
-The canonical registry keeps skill names namespaced by domain. The generated mirror is a flat directory, so registry entries may define `mirrorSlug` when two canonical skills would otherwise produce the same mirror folder name.
+Canonical skill names stay namespaced by domain. The generated mirror is flat, and every folder in it is named `aw-<category>-<slug>` so one prefix selects the whole workspace in a tool's skill picker and a category prefix narrows it to one area. Categories are derived from the entry's `domain`; `mirrorSlug` overrides only the segment after the category prefix, which is how stuttering names are shortened and same-domain collisions are broken. `.agents/skills/README.md` is a generated catalog of every skill, grouped by category and by task phase.
 
 ## Codex
 

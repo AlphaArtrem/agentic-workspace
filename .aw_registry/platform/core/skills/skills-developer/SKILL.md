@@ -18,9 +18,11 @@ Maintain reusable skills as clean canonical assets instead of ad hoc prompt file
 3. Keep the main file concise.
    Put durable supporting detail in shared references when the body starts to sprawl.
 4. Register the skill.
-   Add the canonical path and description to `.aw_registry/registry.json`.
+   Add the canonical path and description to `.aw_registry/registry.json`, along with the `domain` that
+   selects its mirror category and the `phases` it serves.
 5. Regenerate the mirror.
-   Run the sync script so `.agents/skills/` reflects canonical registry content.
+   Run the sync script so `.agents/skills/` reflects canonical registry content. The mirror folder is
+   derived as `aw-<category>-<directory>`; set `mirrorSlug` to shorten a name that repeats its own category.
 6. Validate the whole path.
    Check banned-token hygiene, mirror sync, docs build, and diff cleanliness before finishing.
 
