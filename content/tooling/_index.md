@@ -72,7 +72,6 @@ node scripts/sync-instructions.mjs
 | `.aw_registry/platform/sdet/skills/` | Canonical testing and verification skill source |
 | `.aw_registry/platform/frontend/skills/` | Canonical frontend engineering skill source |
 | `.aw_registry/platform/data/skills/common/` | Canonical common data-pattern skill source |
-| `.aw_registry/mobile/core/core/skills/` | Canonical reusable mobile workflow skill source |
 | `.aw_registry/mobile/core/flutter/skills/` | Canonical Flutter and mobile-app engineering skill source |
 | `.aw_registry/mobile/core/quality/skills/` | Canonical mobile QA and validation skill source |
 | `.aw_registry/mobile/core/product/skills/` | Canonical selective mobile product-planning skill source |

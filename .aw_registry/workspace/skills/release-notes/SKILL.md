@@ -1,5 +1,5 @@
 ---
-name: mobile-core:release-notes
+name: workspace:release-notes
 description: Use when turning shipped work into clear user-facing or stakeholder-facing release notes.
 ---
 

@@ -20,7 +20,6 @@ It is intentionally generic. Project-specific agents, commands, and skills shoul
 - SDET platform skills: `.aw_registry/platform/sdet/skills/`
 - Frontend platform skills: `.aw_registry/platform/frontend/skills/`
 - Common data platform skills: `.aw_registry/platform/data/skills/common/`
-- Mobile core workflow skills: `.aw_registry/mobile/core/core/skills/`
 - Mobile Flutter skills: `.aw_registry/mobile/core/flutter/skills/`
 - Mobile quality skills: `.aw_registry/mobile/core/quality/skills/`
 - Mobile product-selective skills: `.aw_registry/mobile/core/product/skills/`
@@ -111,10 +110,6 @@ Portable restoration candidates from the local backup are tracked in [portable-r
 ## Data Scope Note
 
 The `platform/data` catalog includes generic and portable data guidance. Vendor-managed or datastore-specific packs remain out of scope here.
-
-## Mobile Core Scope Note
-
-The `mobile/core/core` catalog includes reusable delivery and collaboration skills. Tracker-bound or product-specific mobile operations remain out of scope here.
 
 ## Mobile Flutter References
 

@@ -121,7 +121,6 @@ Canonical reusable skills live under domain subtrees inside `.aw_registry/`, inc
 .aw_registry/platform/sdet/skills/
 .aw_registry/platform/frontend/skills/
 .aw_registry/platform/data/skills/common/
-.aw_registry/mobile/core/core/skills/
 .aw_registry/mobile/core/flutter/skills/
 .aw_registry/mobile/core/quality/skills/
 .aw_registry/mobile/core/product/skills/
@@ -177,8 +176,6 @@ node scripts/run-skill-evals.mjs
 ```
 
 The `platform/data` catalog is intentionally limited to generic common patterns. Vendor-specific or product-coupled data packs are out of scope for this template.
-
-The `mobile/core/core` catalog is intentionally limited to reusable workflow skills rather than product strategy or tracker-specific operations.
 
 The `mobile/core/flutter` catalog is intentionally limited to reusable Flutter engineering patterns rather than product-specific app workflows or private package conventions.
 

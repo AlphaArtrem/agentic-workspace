@@ -22,7 +22,6 @@ export const MIRROR_CATEGORIES = Object.freeze({
   'platform-design': 'design',
   'platform-sdet': 'sdet',
   'platform-data': 'data',
-  'mobile-core': 'mobile',
   'mobile-core-flutter': 'flutter',
   'mobile-core-quality': 'mobile-quality',
   'mobile-core-product': 'product',

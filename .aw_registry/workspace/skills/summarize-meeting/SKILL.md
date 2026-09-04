@@ -1,5 +1,5 @@
 ---
-name: mobile-core:summarize-meeting
+name: workspace:summarize-meeting
 description: Use when turning meeting transcripts or notes into clear summaries with decisions, action items, and open questions.
 ---
 

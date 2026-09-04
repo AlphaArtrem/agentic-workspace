@@ -1,5 +1,5 @@
 ---
-name: mobile-core:retro
+name: workspace:retro
 description: Use when facilitating a retrospective that turns team observations into a small set of actionable improvements.
 ---
 

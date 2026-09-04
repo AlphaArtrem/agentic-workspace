@@ -310,81 +310,6 @@
       "reviewedAt": "2026-07-02"
     },
     {
-      "name": "mobile-core:release-notes",
-      "type": "skill",
-      "path": "mobile/core/core/skills/release-notes/SKILL.md",
-      "description": "Workflow for turning shipped work into concise release notes for users or stakeholders.",
-      "phases": [
-        "ship"
-      ],
-      "status": "stable",
-      "domain": "mobile-core",
-      "reviewedAt": "2026-07-02"
-    },
-    {
-      "name": "mobile-core:release-notes-template",
-      "type": "reference",
-      "path": "mobile/core/core/references/release-notes-template.md",
-      "description": "Template for organizing release notes by features, improvements, fixes, and required actions.",
-      "status": "stable",
-      "domain": "mobile-core",
-      "reviewedAt": "2026-07-02"
-    },
-    {
-      "name": "mobile-core:retro",
-      "type": "skill",
-      "path": "mobile/core/core/skills/retro/SKILL.md",
-      "description": "Workflow for facilitating retrospectives and producing a small set of owned improvements.",
-      "phases": [
-        "operate"
-      ],
-      "status": "stable",
-      "domain": "mobile-core",
-      "reviewedAt": "2026-07-02"
-    },
-    {
-      "name": "mobile-core:retro-template",
-      "type": "reference",
-      "path": "mobile/core/core/references/retro-template.md",
-      "description": "Template for delivery summary, retrospective themes, and prioritized action items.",
-      "status": "stable",
-      "domain": "mobile-core",
-      "reviewedAt": "2026-07-02"
-    },
-    {
-      "name": "mobile-core:sprint-plan",
-      "type": "skill",
-      "path": "mobile/core/core/skills/sprint-plan/SKILL.md",
-      "description": "Workflow for planning sprint scope, capacity, dependencies, and risk.",
-      "phases": [
-        "plan"
-      ],
-      "status": "stable",
-      "domain": "mobile-core",
-      "reviewedAt": "2026-07-02"
-    },
-    {
-      "name": "mobile-core:sprint-planning-template",
-      "type": "reference",
-      "path": "mobile/core/core/references/sprint-planning-template.md",
-      "description": "Template for sprint goals, capacity, dependencies, risks, and buffer planning.",
-      "status": "stable",
-      "domain": "mobile-core",
-      "reviewedAt": "2026-07-02"
-    },
-    {
-      "name": "mobile-core:summarize-meeting",
-      "type": "skill",
-      "path": "mobile/core/core/skills/summarize-meeting/SKILL.md",
-      "description": "Workflow for turning meeting notes or transcripts into structured summaries with actions and decisions.",
-      "phases": [
-        "plan"
-      ],
-      "status": "stable",
-      "domain": "mobile-core",
-      "reviewedAt": "2026-07-02"
-    },
-    {
       "name": "platform-core:architecture-design",
       "type": "skill",
       "path": "platform/core/skills/architecture-design/SKILL.md",
@@ -1716,6 +1641,81 @@
       "status": "stable",
       "domain": "workspace",
       "reviewedAt": "2026-07-14"
+    },
+    {
+      "name": "workspace:release-notes",
+      "type": "skill",
+      "path": "workspace/skills/release-notes/SKILL.md",
+      "description": "Workflow for turning shipped work into concise release notes for users or stakeholders.",
+      "phases": [
+        "ship"
+      ],
+      "status": "stable",
+      "domain": "workspace",
+      "reviewedAt": "2026-07-02"
+    },
+    {
+      "name": "workspace:release-notes-template",
+      "type": "reference",
+      "path": "workspace/references/release-notes-template.md",
+      "description": "Template for organizing release notes by features, improvements, fixes, and required actions.",
+      "status": "stable",
+      "domain": "workspace",
+      "reviewedAt": "2026-07-02"
+    },
+    {
+      "name": "workspace:retro",
+      "type": "skill",
+      "path": "workspace/skills/retro/SKILL.md",
+      "description": "Workflow for facilitating retrospectives and producing a small set of owned improvements.",
+      "phases": [
+        "operate"
+      ],
+      "status": "stable",
+      "domain": "workspace",
+      "reviewedAt": "2026-07-02"
+    },
+    {
+      "name": "workspace:retro-template",
+      "type": "reference",
+      "path": "workspace/references/retro-template.md",
+      "description": "Template for delivery summary, retrospective themes, and prioritized action items.",
+      "status": "stable",
+      "domain": "workspace",
+      "reviewedAt": "2026-07-02"
+    },
+    {
+      "name": "workspace:sprint-plan",
+      "type": "skill",
+      "path": "workspace/skills/sprint-plan/SKILL.md",
+      "description": "Workflow for planning sprint scope, capacity, dependencies, and risk.",
+      "phases": [
+        "plan"
+      ],
+      "status": "stable",
+      "domain": "workspace",
+      "reviewedAt": "2026-07-02"
+    },
+    {
+      "name": "workspace:sprint-planning-template",
+      "type": "reference",
+      "path": "workspace/references/sprint-planning-template.md",
+      "description": "Template for sprint goals, capacity, dependencies, risks, and buffer planning.",
+      "status": "stable",
+      "domain": "workspace",
+      "reviewedAt": "2026-07-02"
+    },
+    {
+      "name": "workspace:summarize-meeting",
+      "type": "skill",
+      "path": "workspace/skills/summarize-meeting/SKILL.md",
+      "description": "Workflow for turning meeting notes or transcripts into structured summaries with actions and decisions.",
+      "phases": [
+        "plan"
+      ],
+      "status": "stable",
+      "domain": "workspace",
+      "reviewedAt": "2026-07-02"
     }
   ]
 }

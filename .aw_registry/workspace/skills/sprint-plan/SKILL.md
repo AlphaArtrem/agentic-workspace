@@ -1,5 +1,5 @@
 ---
-name: mobile-core:sprint-plan
+name: workspace:sprint-plan
 description: Use when planning a sprint or delivery cycle with capacity, sequencing, dependencies, and risk in view.
 ---
 
