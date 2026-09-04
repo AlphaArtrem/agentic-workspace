@@ -9,8 +9,50 @@ import {
   repoRoot,
 } from './paths.mjs';
 
+// Every mirrored skill folder is named `aw-<category>-<base>` so a single prefix
+// selects the whole workspace in a tool's skill picker and a category prefix
+// narrows it. Keyed on the entry's declared domain rather than its path, because
+// domain is the semantic field and subtree depth varies between domains.
+export const MIRROR_CATEGORIES = Object.freeze({
+  'workspace': 'workspace',
+  'platform-core': 'core',
+  'platform-frontend': 'frontend',
+  'platform-services': 'services',
+  'platform-review': 'review',
+  'platform-design': 'design',
+  'platform-sdet': 'sdet',
+  'platform-data': 'data',
+  'mobile-core': 'mobile',
+  'mobile-core-flutter': 'flutter',
+  'mobile-core-quality': 'mobile-quality',
+  'mobile-core-product': 'product',
+});
+
+export const MIRROR_SLUG_PREFIX = 'aw';
+
+// Distinct categories are what make cross-domain slug collisions impossible, so
+// a duplicate here would silently reintroduce them.
+if (new Set(Object.values(MIRROR_CATEGORIES)).size !== Object.keys(MIRROR_CATEGORIES).length) {
+  throw new Error('MIRROR_CATEGORIES must map every domain to a distinct category');
+}
+
+// `mirrorSlug` overrides only the segment after the category prefix; it exists to
+// de-stutter names like `aw-flutter-flutter-unit-tests` and to break same-domain
+// collisions.
 export function deriveMirrorSlug(entry) {
-  return entry.mirrorSlug ?? entry.path.split('/').at(-2);
+  const category = MIRROR_CATEGORIES[entry.domain];
+
+  if (!category) {
+    throw new Error(`no mirror category registered for domain: ${entry.domain}`);
+  }
+
+  const base = entry.mirrorSlug ?? entry.path.split('/').at(-2);
+
+  if (!base) {
+    return undefined;
+  }
+
+  return `${MIRROR_SLUG_PREFIX}-${category}-${base}`;
 }
 
 export async function loadRegistry() {
@@ -44,6 +86,10 @@ export async function loadRegisteredSkills() {
       name: entry.name,
       slug,
       path: entry.path,
+      description: entry.description,
+      domain: entry.domain,
+      category: MIRROR_CATEGORIES[entry.domain],
+      phases: entry.phases ?? [],
       canonicalPath: join(registryRoot, entry.path),
       generatedPath: join(generatedSkillsDir, slug, 'SKILL.md'),
       root: repoRoot,

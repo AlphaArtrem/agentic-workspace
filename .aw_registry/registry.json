@@ -7,6 +7,9 @@
       "type": "skill",
       "path": "mobile/core/flutter/skills/design-system-ui/SKILL.md",
       "description": "Flutter UI workflow for shared design-system primitives, theme tokens, and accessible states.",
+      "phases": [
+        "build"
+      ],
       "status": "stable",
       "domain": "mobile-core-flutter",
       "reviewedAt": "2026-07-02"
@@ -15,7 +18,11 @@
       "name": "mobile-core-flutter:flutter-integration-tests",
       "type": "skill",
       "path": "mobile/core/flutter/skills/flutter-integration-tests/SKILL.md",
+      "mirrorSlug": "integration-tests",
       "description": "Flutter integration-testing workflow for real user journeys, stable hooks, and reusable structure.",
+      "phases": [
+        "build"
+      ],
       "status": "stable",
       "domain": "mobile-core-flutter",
       "reviewedAt": "2026-07-02"
@@ -24,7 +31,11 @@
       "name": "mobile-core-flutter:flutter-unit-tests",
       "type": "skill",
       "path": "mobile/core/flutter/skills/flutter-unit-tests/SKILL.md",
+      "mirrorSlug": "unit-tests",
       "description": "Flutter unit-testing workflow for services, stores, models, and pure logic.",
+      "phases": [
+        "build"
+      ],
       "status": "stable",
       "domain": "mobile-core-flutter",
       "reviewedAt": "2026-07-02"
@@ -52,6 +63,9 @@
       "type": "skill",
       "path": "mobile/core/flutter/skills/mobx-patterns/SKILL.md",
       "description": "Flutter MobX workflow for direct observables, computed values, actions, reactions, disposal, and generated-file discipline.",
+      "phases": [
+        "build"
+      ],
       "status": "stable",
       "domain": "mobile-core-flutter",
       "reviewedAt": "2026-07-02"
@@ -61,6 +75,9 @@
       "type": "skill",
       "path": "mobile/core/flutter/skills/model-pattern/SKILL.md",
       "description": "Flutter model workflow for immutable shapes, serialization rules, and generated-model discipline.",
+      "phases": [
+        "build"
+      ],
       "status": "stable",
       "domain": "mobile-core-flutter",
       "reviewedAt": "2026-07-02"
@@ -79,6 +96,9 @@
       "type": "skill",
       "path": "mobile/core/flutter/skills/navigation-args-pattern/SKILL.md",
       "description": "Flutter navigation workflow for typed route arguments, return values, and route-entry clarity.",
+      "phases": [
+        "build"
+      ],
       "status": "stable",
       "domain": "mobile-core-flutter",
       "reviewedAt": "2026-07-02"
@@ -97,6 +117,9 @@
       "type": "skill",
       "path": "mobile/core/flutter/skills/network-service-pattern/SKILL.md",
       "description": "Flutter service workflow for typed network clients, response mapping, and explicit error outcomes.",
+      "phases": [
+        "build"
+      ],
       "status": "stable",
       "domain": "mobile-core-flutter",
       "reviewedAt": "2026-07-02"
@@ -106,6 +129,9 @@
       "type": "skill",
       "path": "mobile/core/flutter/skills/semantics-audit/SKILL.md",
       "description": "Flutter semantics-audit workflow for accessibility labels and automation-friendly identifiers.",
+      "phases": [
+        "review"
+      ],
       "status": "stable",
       "domain": "mobile-core-flutter",
       "reviewedAt": "2026-07-02"
@@ -124,6 +150,9 @@
       "type": "skill",
       "path": "mobile/core/flutter/skills/state-management-patterns/SKILL.md",
       "description": "Flutter state-management workflow for observable updates, derived state, side effects, and disposal.",
+      "phases": [
+        "build"
+      ],
       "status": "stable",
       "domain": "mobile-core-flutter",
       "reviewedAt": "2026-07-02"
@@ -133,6 +162,9 @@
       "type": "skill",
       "path": "mobile/core/flutter/skills/store-integration/SKILL.md",
       "description": "Flutter store-integration workflow for dependency injection, state transitions, and disposal.",
+      "phases": [
+        "build"
+      ],
       "status": "stable",
       "domain": "mobile-core-flutter",
       "reviewedAt": "2026-07-02"
@@ -151,6 +183,9 @@
       "type": "skill",
       "path": "mobile/core/product/skills/create-prd/SKILL.md",
       "description": "Workflow for writing concise PRDs that support engineering planning and phased delivery.",
+      "phases": [
+        "plan"
+      ],
       "status": "stable",
       "domain": "mobile-core-product",
       "reviewedAt": "2026-07-02"
@@ -160,6 +195,9 @@
       "type": "skill",
       "path": "mobile/core/product/skills/identify-assumptions/SKILL.md",
       "description": "Workflow for surfacing risky assumptions and mapping them to validation paths.",
+      "phases": [
+        "plan"
+      ],
       "status": "stable",
       "domain": "mobile-core-product",
       "reviewedAt": "2026-07-02"
@@ -178,6 +216,9 @@
       "type": "skill",
       "path": "mobile/core/product/skills/pre-mortem/SKILL.md",
       "description": "Workflow for assuming plan failure early and identifying the most important mitigation targets.",
+      "phases": [
+        "plan"
+      ],
       "status": "stable",
       "domain": "mobile-core-product",
       "reviewedAt": "2026-07-02"
@@ -196,6 +237,9 @@
       "type": "skill",
       "path": "mobile/core/product/skills/prioritize-features/SKILL.md",
       "description": "Workflow for ranking feature options with impact, effort, risk, and buildability tradeoffs.",
+      "phases": [
+        "plan"
+      ],
       "status": "stable",
       "domain": "mobile-core-product",
       "reviewedAt": "2026-07-02"
@@ -205,6 +249,9 @@
       "type": "skill",
       "path": "mobile/core/product/skills/user-stories/SKILL.md",
       "description": "Workflow for breaking features into user stories with testable acceptance criteria.",
+      "phases": [
+        "plan"
+      ],
       "status": "stable",
       "domain": "mobile-core-product",
       "reviewedAt": "2026-07-02"
@@ -222,8 +269,10 @@
       "name": "mobile-core-quality:dummy-dataset",
       "type": "skill",
       "path": "mobile/core/quality/skills/dummy-dataset/SKILL.md",
-      "mirrorSlug": "mobile-quality-dummy-dataset",
       "description": "Workflow for generating realistic and safe mobile QA datasets and sample records.",
+      "phases": [
+        "build"
+      ],
       "status": "stable",
       "domain": "mobile-core-quality",
       "reviewedAt": "2026-07-02"
@@ -250,7 +299,12 @@
       "name": "mobile-core-quality:mobile-validation-checklist",
       "type": "skill",
       "path": "mobile/core/quality/skills/mobile-validation-checklist/SKILL.md",
+      "mirrorSlug": "validation-checklist",
       "description": "Workflow for compact mobile release or feature validation across core flow, device state, and QA gaps.",
+      "phases": [
+        "review",
+        "ship"
+      ],
       "status": "stable",
       "domain": "mobile-core-quality",
       "reviewedAt": "2026-07-02"
@@ -260,6 +314,9 @@
       "type": "skill",
       "path": "mobile/core/core/skills/release-notes/SKILL.md",
       "description": "Workflow for turning shipped work into concise release notes for users or stakeholders.",
+      "phases": [
+        "ship"
+      ],
       "status": "stable",
       "domain": "mobile-core",
       "reviewedAt": "2026-07-02"
@@ -278,6 +335,9 @@
       "type": "skill",
       "path": "mobile/core/core/skills/retro/SKILL.md",
       "description": "Workflow for facilitating retrospectives and producing a small set of owned improvements.",
+      "phases": [
+        "operate"
+      ],
       "status": "stable",
       "domain": "mobile-core",
       "reviewedAt": "2026-07-02"
@@ -296,6 +356,9 @@
       "type": "skill",
       "path": "mobile/core/core/skills/sprint-plan/SKILL.md",
       "description": "Workflow for planning sprint scope, capacity, dependencies, and risk.",
+      "phases": [
+        "plan"
+      ],
       "status": "stable",
       "domain": "mobile-core",
       "reviewedAt": "2026-07-02"
@@ -314,6 +377,9 @@
       "type": "skill",
       "path": "mobile/core/core/skills/summarize-meeting/SKILL.md",
       "description": "Workflow for turning meeting notes or transcripts into structured summaries with actions and decisions.",
+      "phases": [
+        "plan"
+      ],
       "status": "stable",
       "domain": "mobile-core",
       "reviewedAt": "2026-07-02"
@@ -323,6 +389,9 @@
       "type": "skill",
       "path": "platform/core/skills/architecture-design/SKILL.md",
       "description": "Architecture design workflow for decisions, boundaries, and data-flow validation.",
+      "phases": [
+        "plan"
+      ],
       "status": "stable",
       "domain": "platform-core",
       "reviewedAt": "2026-07-02"
@@ -332,6 +401,9 @@
       "type": "skill",
       "path": "platform/core/skills/incident-report/SKILL.md",
       "description": "Incident reporting workflow for timelines, impact, root cause, and prevention actions.",
+      "phases": [
+        "operate"
+      ],
       "status": "stable",
       "domain": "platform-core",
       "reviewedAt": "2026-07-02"
@@ -350,6 +422,9 @@
       "type": "skill",
       "path": "platform/core/skills/incremental-delivery/SKILL.md",
       "description": "Guidance for breaking broad work into safe, independently verifiable delivery slices.",
+      "phases": [
+        "plan"
+      ],
       "status": "stable",
       "domain": "platform-core",
       "reviewedAt": "2026-07-02"
@@ -377,6 +452,9 @@
       "type": "skill",
       "path": "platform/core/skills/skills-developer/SKILL.md",
       "description": "Workflow for maintaining canonical registry skills, references, and generated mirrors.",
+      "phases": [
+        "build"
+      ],
       "status": "stable",
       "domain": "platform-core",
       "reviewedAt": "2026-07-02"
@@ -386,6 +464,9 @@
       "type": "skill",
       "path": "platform/core/skills/spec-writing/SKILL.md",
       "description": "Specification writing workflow for clear, testable behavior and validation criteria.",
+      "phases": [
+        "plan"
+      ],
       "status": "stable",
       "domain": "platform-core",
       "reviewedAt": "2026-07-02"
@@ -403,7 +484,12 @@
       "name": "platform-data:data-migration-planning",
       "type": "skill",
       "path": "platform/data/skills/common/data-migration-planning/SKILL.md",
+      "mirrorSlug": "migration-planning",
       "description": "Common migration-planning workflow for rollout sequence, backfills, validation, and rollback.",
+      "phases": [
+        "plan",
+        "ship"
+      ],
       "status": "stable",
       "domain": "platform-data",
       "reviewedAt": "2026-07-02"
@@ -421,7 +507,11 @@
       "name": "platform-data:data-performance-review",
       "type": "skill",
       "path": "platform/data/skills/common/data-performance-review/SKILL.md",
+      "mirrorSlug": "performance-review",
       "description": "Common data performance review workflow for query cost, write amplification, and workload impact.",
+      "phases": [
+        "review"
+      ],
       "status": "stable",
       "domain": "platform-data",
       "reviewedAt": "2026-07-02"
@@ -431,6 +521,9 @@
       "type": "skill",
       "path": "platform/data/skills/common/indexing-basics/SKILL.md",
       "description": "Common indexing workflow for aligning index shape with query patterns and write tradeoffs.",
+      "phases": [
+        "build"
+      ],
       "status": "stable",
       "domain": "platform-data",
       "reviewedAt": "2026-07-02"
@@ -449,6 +542,10 @@
       "type": "skill",
       "path": "platform/data/skills/common/modeling/SKILL.md",
       "description": "Common data-modeling workflow for schema shape, mutability, access patterns, and evolution.",
+      "phases": [
+        "plan",
+        "build"
+      ],
       "status": "stable",
       "domain": "platform-data",
       "reviewedAt": "2026-07-02"
@@ -467,6 +564,10 @@
       "type": "skill",
       "path": "platform/data/skills/common/query-hygiene/SKILL.md",
       "description": "Common query-hygiene workflow for scope, limits, projections, and operational safety.",
+      "phases": [
+        "build",
+        "review"
+      ],
       "status": "stable",
       "domain": "platform-data",
       "reviewedAt": "2026-07-02"
@@ -494,6 +595,9 @@
       "type": "skill",
       "path": "platform/design/skills/branding/SKILL.md",
       "description": "Branding workflow for identity systems, palettes, type, and product-safe brand expression.",
+      "phases": [
+        "plan"
+      ],
       "status": "stable",
       "domain": "platform-design",
       "reviewedAt": "2026-07-02"
@@ -503,6 +607,9 @@
       "type": "skill",
       "path": "platform/design/skills/component-implementation-patterns/SKILL.md",
       "description": "Use when implementing or reviewing design-system components so API shape, states, composition, and ownership boundaries stay consistent.",
+      "phases": [
+        "build"
+      ],
       "status": "stable",
       "reviewedAt": "2026-07-02",
       "domain": "platform-design"
@@ -538,7 +645,11 @@
       "name": "platform-design:design-typography",
       "type": "skill",
       "path": "platform/design/skills/design-typography/SKILL.md",
+      "mirrorSlug": "typography",
       "description": "Use when defining or reviewing typography systems so hierarchy, readability, and semantic use of text styles stay deliberate across product surfaces.",
+      "phases": [
+        "plan"
+      ],
       "status": "stable",
       "reviewedAt": "2026-07-02",
       "domain": "platform-design"
@@ -548,6 +659,9 @@
       "type": "skill",
       "path": "platform/design/skills/figma-implement/SKILL.md",
       "description": "Workflow for translating design artifacts into UI with token and component discipline.",
+      "phases": [
+        "build"
+      ],
       "status": "stable",
       "domain": "platform-design",
       "reviewedAt": "2026-07-02"
@@ -557,6 +671,9 @@
       "type": "skill",
       "path": "platform/design/skills/layout-spacing-guidance/SKILL.md",
       "description": "Use when defining or reviewing layout and spacing implementation so structure, density, alignment, and responsive rhythm stay consistent across screens.",
+      "phases": [
+        "build"
+      ],
       "status": "stable",
       "reviewedAt": "2026-07-02",
       "domain": "platform-design"
@@ -566,6 +683,9 @@
       "type": "skill",
       "path": "platform/design/skills/pixel-fidelity-review/SKILL.md",
       "description": "Visual fidelity review workflow for checking implementation drift against a design source.",
+      "phases": [
+        "review"
+      ],
       "status": "stable",
       "domain": "platform-design",
       "reviewedAt": "2026-07-02"
@@ -584,6 +704,9 @@
       "type": "skill",
       "path": "platform/design/skills/review/SKILL.md",
       "description": "Workflow for reviewing UI changes for design-system alignment, accessibility, responsive behavior, and validation proof.",
+      "phases": [
+        "review"
+      ],
       "status": "stable",
       "domain": "platform-design",
       "reviewedAt": "2026-07-14"
@@ -593,6 +716,9 @@
       "type": "skill",
       "path": "platform/design/skills/system/SKILL.md",
       "description": "Design-system workflow for tokens, components, accessibility, and responsive behavior.",
+      "phases": [
+        "plan"
+      ],
       "status": "stable",
       "domain": "platform-design",
       "reviewedAt": "2026-07-02"
@@ -602,6 +728,10 @@
       "type": "skill",
       "path": "platform/frontend/skills/accessibility/SKILL.md",
       "description": "Frontend accessibility workflow for semantics, keyboard behavior, focus, contrast, and verification.",
+      "phases": [
+        "build",
+        "review"
+      ],
       "status": "stable",
       "domain": "platform-frontend",
       "reviewedAt": "2026-07-02"
@@ -620,6 +750,9 @@
       "type": "skill",
       "path": "platform/frontend/skills/accessibility-semantic-implementation/SKILL.md",
       "description": "Use when implementing frontend UI so semantic structure, labels, roles, focus behavior, and assistive relationships are built in rather than patched later.",
+      "phases": [
+        "build"
+      ],
       "status": "stable",
       "reviewedAt": "2026-07-02",
       "domain": "platform-frontend"
@@ -629,6 +762,9 @@
       "type": "skill",
       "path": "platform/frontend/skills/authentication/SKILL.md",
       "description": "Use when building or reviewing frontend login, session, token, refresh, logout, or route-protection flows so trust boundaries and session behavior stay explicit.",
+      "phases": [
+        "build"
+      ],
       "status": "stable",
       "reviewedAt": "2026-07-02",
       "domain": "platform-frontend"
@@ -638,6 +774,9 @@
       "type": "skill",
       "path": "platform/frontend/skills/bdd-unit-testing/SKILL.md",
       "description": "Behavior-focused unit and integration testing workflow for frontend components and stateful UI logic.",
+      "phases": [
+        "build"
+      ],
       "status": "stable",
       "domain": "platform-frontend",
       "reviewedAt": "2026-07-02"
@@ -647,6 +786,9 @@
       "type": "skill",
       "path": "platform/frontend/skills/build-tooling/SKILL.md",
       "description": "Use when configuring or reviewing frontend build tooling so bundler boundaries, environment handling, code splitting, and build verification stay explicit.",
+      "phases": [
+        "build"
+      ],
       "status": "stable",
       "reviewedAt": "2026-07-02",
       "domain": "platform-frontend"
@@ -656,6 +798,9 @@
       "type": "skill",
       "path": "platform/frontend/skills/core-review/SKILL.md",
       "description": "Frontend core review workflow for layering, state ownership, lifecycle safety, and runtime assumptions.",
+      "phases": [
+        "review"
+      ],
       "status": "stable",
       "domain": "platform-frontend",
       "reviewedAt": "2026-07-02"
@@ -673,7 +818,11 @@
       "name": "platform-frontend:frontend-security-audit",
       "type": "skill",
       "path": "platform/frontend/skills/frontend-security-audit/SKILL.md",
+      "mirrorSlug": "security-audit",
       "description": "Frontend security audit workflow for unsafe rendering, storage, redirects, and browser-side trust boundaries.",
+      "phases": [
+        "review"
+      ],
       "status": "stable",
       "domain": "platform-frontend",
       "reviewedAt": "2026-07-02"
@@ -692,6 +841,9 @@
       "type": "skill",
       "path": "platform/frontend/skills/i18n-review/SKILL.md",
       "description": "Frontend i18n review workflow for strings, formatting, accessibility copy, and locale-safe layout behavior.",
+      "phases": [
+        "review"
+      ],
       "status": "stable",
       "domain": "platform-frontend",
       "reviewedAt": "2026-07-02"
@@ -701,6 +853,9 @@
       "type": "skill",
       "path": "platform/frontend/skills/nextjs-development/SKILL.md",
       "description": "Use when building or reviewing Next.js applications so App Router boundaries, server and client responsibilities, caching, and route behavior stay explicit.",
+      "phases": [
+        "build"
+      ],
       "status": "stable",
       "reviewedAt": "2026-07-02",
       "domain": "platform-frontend"
@@ -710,6 +865,9 @@
       "type": "skill",
       "path": "platform/frontend/skills/react-component-patterns/SKILL.md",
       "description": "Use when building or reviewing React components so state ownership, composition, effects, and public APIs stay predictable and testable.",
+      "phases": [
+        "build"
+      ],
       "status": "stable",
       "reviewedAt": "2026-07-02",
       "domain": "platform-frontend"
@@ -719,6 +877,9 @@
       "type": "skill",
       "path": "platform/frontend/skills/shared-packages/SKILL.md",
       "description": "Use when creating, reviewing, or consuming shared frontend packages so boundaries, versioning, and runtime-sharing behavior stay explicit.",
+      "phases": [
+        "build"
+      ],
       "status": "stable",
       "reviewedAt": "2026-07-02",
       "domain": "platform-frontend"
@@ -737,6 +898,9 @@
       "type": "skill",
       "path": "platform/frontend/skills/vitest-setup/SKILL.md",
       "description": "Use when setting up or reviewing Vitest infrastructure so test environment, mocks, helpers, and execution boundaries stay consistent.",
+      "phases": [
+        "build"
+      ],
       "status": "stable",
       "reviewedAt": "2026-07-02",
       "domain": "platform-frontend"
@@ -746,6 +910,9 @@
       "type": "skill",
       "path": "platform/frontend/skills/vue-development/SKILL.md",
       "description": "Use when building or reviewing Vue 3 frontend code so component boundaries, composables, state flow, and framework conventions stay consistent.",
+      "phases": [
+        "build"
+      ],
       "status": "stable",
       "reviewedAt": "2026-07-02",
       "domain": "platform-frontend"
@@ -755,6 +922,9 @@
       "type": "skill",
       "path": "platform/review/skills/architecture-review/SKILL.md",
       "description": "Review workflow for boundaries, dependency direction, data flow, and contract drift.",
+      "phases": [
+        "review"
+      ],
       "status": "stable",
       "domain": "platform-review",
       "reviewedAt": "2026-07-02"
@@ -773,6 +943,9 @@
       "type": "skill",
       "path": "platform/review/skills/maintainability-review/SKILL.md",
       "description": "Review workflow for duplication, naming drift, locality, structure, and testability.",
+      "phases": [
+        "review"
+      ],
       "status": "stable",
       "domain": "platform-review",
       "reviewedAt": "2026-07-02"
@@ -791,6 +964,9 @@
       "type": "skill",
       "path": "platform/review/skills/multi-reviewer-code-review/SKILL.md",
       "description": "Use when a change needs coordinated review across multiple lenses so security, performance, architecture, reliability, and maintainability findings are synthesized into one decision-ready result.",
+      "phases": [
+        "review"
+      ],
       "status": "stable",
       "reviewedAt": "2026-07-02",
       "domain": "platform-review"
@@ -800,6 +976,9 @@
       "type": "skill",
       "path": "platform/review/skills/performance-review/SKILL.md",
       "description": "Performance review workflow for rendering cost, query efficiency, bundle growth, and latency risk.",
+      "phases": [
+        "review"
+      ],
       "status": "stable",
       "domain": "platform-review",
       "reviewedAt": "2026-07-02"
@@ -809,6 +988,9 @@
       "type": "skill",
       "path": "platform/review/skills/pr-diff-intake/SKILL.md",
       "description": "Use when starting a pull request review so metadata, changed files, diff shape, and review inputs are gathered consistently before deeper analysis.",
+      "phases": [
+        "review"
+      ],
       "status": "stable",
       "reviewedAt": "2026-07-02",
       "domain": "platform-review"
@@ -818,6 +1000,10 @@
       "type": "skill",
       "path": "platform/review/skills/pr-merge-readiness/SKILL.md",
       "description": "Merge-decision workflow for synthesizing findings, evidence freshness, blockers, and conditions.",
+      "phases": [
+        "review",
+        "ship"
+      ],
       "status": "stable",
       "domain": "platform-review",
       "reviewedAt": "2026-07-02"
@@ -827,6 +1013,9 @@
       "type": "skill",
       "path": "platform/review/skills/pr-scope-analysis/SKILL.md",
       "description": "Use when a pull request needs boundary and blast-radius analysis so changed symbols, affected consumers, and unresolved unknowns are surfaced before review conclusions.",
+      "phases": [
+        "review"
+      ],
       "status": "stable",
       "reviewedAt": "2026-07-02",
       "domain": "platform-review"
@@ -845,6 +1034,9 @@
       "type": "skill",
       "path": "platform/review/skills/reliability-review/SKILL.md",
       "description": "Review workflow for failure handling, fallback posture, idempotency, and operational resilience.",
+      "phases": [
+        "review"
+      ],
       "status": "stable",
       "domain": "platform-review",
       "reviewedAt": "2026-07-02"
@@ -863,6 +1055,9 @@
       "type": "skill",
       "path": "platform/review/skills/security-finding-format/SKILL.md",
       "description": "Normalized format guidance for writing actionable security findings with severity and verification.",
+      "phases": [
+        "review"
+      ],
       "status": "stable",
       "domain": "platform-review",
       "reviewedAt": "2026-07-02"
@@ -872,6 +1067,9 @@
       "type": "skill",
       "path": "platform/review/skills/security-review/SKILL.md",
       "description": "Security review workflow for access control, validation, secrets, output safety, and data isolation.",
+      "phases": [
+        "review"
+      ],
       "status": "stable",
       "domain": "platform-review",
       "reviewedAt": "2026-07-02"
@@ -890,6 +1088,10 @@
       "type": "skill",
       "path": "platform/sdet/skills/performance-testing/SKILL.md",
       "description": "Workflow for planning performance tests, thresholds, and load profiles for key paths.",
+      "phases": [
+        "plan",
+        "review"
+      ],
       "status": "stable",
       "domain": "platform-sdet",
       "reviewedAt": "2026-07-02"
@@ -908,6 +1110,10 @@
       "type": "skill",
       "path": "platform/sdet/skills/quality-gates/SKILL.md",
       "description": "Workflow for defining and reviewing automated or manual quality gates with clear enforcement.",
+      "phases": [
+        "plan",
+        "ship"
+      ],
       "status": "stable",
       "domain": "platform-sdet",
       "reviewedAt": "2026-07-02"
@@ -916,7 +1122,11 @@
       "name": "platform-sdet:sdet-verification",
       "type": "skill",
       "path": "platform/sdet/skills/sdet-verification/SKILL.md",
+      "mirrorSlug": "verification",
       "description": "Verification workflow for scoping changes, discovering coverage, filling gaps, and reporting results.",
+      "phases": [
+        "review"
+      ],
       "status": "stable",
       "domain": "platform-sdet",
       "reviewedAt": "2026-07-02"
@@ -926,6 +1136,9 @@
       "type": "skill",
       "path": "platform/sdet/skills/test-data-annotations/SKILL.md",
       "description": "Guidance for recording runtime test data and identifiers in safe, structured annotations.",
+      "phases": [
+        "build"
+      ],
       "status": "stable",
       "domain": "platform-sdet",
       "reviewedAt": "2026-07-02"
@@ -944,6 +1157,9 @@
       "type": "skill",
       "path": "platform/sdet/skills/test-management/SKILL.md",
       "description": "Workflow for managing test suite structure, metadata, ownership, and maintainable traceability.",
+      "phases": [
+        "build"
+      ],
       "status": "stable",
       "domain": "platform-sdet",
       "reviewedAt": "2026-07-02"
@@ -962,6 +1178,10 @@
       "type": "skill",
       "path": "platform/sdet/skills/test-scenarios/SKILL.md",
       "description": "Workflow for turning requirements into executable test scenarios, including mobile-specific setup and edge coverage.",
+      "phases": [
+        "plan",
+        "build"
+      ],
       "status": "stable",
       "domain": "platform-sdet",
       "reviewedAt": "2026-07-14"
@@ -971,6 +1191,10 @@
       "type": "skill",
       "path": "platform/sdet/skills/testing-e2e/SKILL.md",
       "description": "Workflow for designing end-to-end coverage around critical user journeys and stable environments.",
+      "phases": [
+        "plan",
+        "build"
+      ],
       "status": "stable",
       "domain": "platform-sdet",
       "reviewedAt": "2026-07-02"
@@ -980,6 +1204,10 @@
       "type": "skill",
       "path": "platform/services/skills/api-design/SKILL.md",
       "description": "API design workflow for resources, contracts, errors, and version evolution in services.",
+      "phases": [
+        "plan",
+        "build"
+      ],
       "status": "stable",
       "domain": "platform-services",
       "reviewedAt": "2026-07-02"
@@ -989,6 +1217,9 @@
       "type": "skill",
       "path": "platform/services/skills/async-endpoint-worker-pattern/SKILL.md",
       "description": "Use when synchronous HTTP work should hand off to background processing so request contracts, status tracking, retries, and callbacks stay explicit.",
+      "phases": [
+        "build"
+      ],
       "status": "stable",
       "reviewedAt": "2026-07-02",
       "domain": "platform-services"
@@ -998,6 +1229,9 @@
       "type": "skill",
       "path": "platform/services/skills/authentication-authorization/SKILL.md",
       "description": "Service auth guidance for identity verification, permission checks, internal auth, and secret handling.",
+      "phases": [
+        "build"
+      ],
       "status": "stable",
       "domain": "platform-services",
       "reviewedAt": "2026-07-02"
@@ -1007,6 +1241,10 @@
       "type": "skill",
       "path": "platform/services/skills/circuit-breaker/SKILL.md",
       "description": "Resilience guidance for circuit breakers, degraded mode, and dependency protection.",
+      "phases": [
+        "build",
+        "operate"
+      ],
       "status": "stable",
       "domain": "platform-services",
       "reviewedAt": "2026-07-02"
@@ -1016,6 +1254,9 @@
       "type": "skill",
       "path": "platform/services/skills/development/SKILL.md",
       "description": "Backend service development workflow for module structure, validation, data access, and operational concerns.",
+      "phases": [
+        "build"
+      ],
       "status": "stable",
       "domain": "platform-services",
       "reviewedAt": "2026-07-02"
@@ -1025,6 +1266,10 @@
       "type": "skill",
       "path": "platform/services/skills/events-architecture/SKILL.md",
       "description": "Use when designing or reviewing event-driven backend flows so producers, consumers, contracts, replay, and fan-out behavior stay deliberate.",
+      "phases": [
+        "plan",
+        "build"
+      ],
       "status": "stable",
       "reviewedAt": "2026-07-02",
       "domain": "platform-services"
@@ -1034,6 +1279,9 @@
       "type": "skill",
       "path": "platform/services/skills/fastapi-development/SKILL.md",
       "description": "Use when building or reviewing FastAPI services so routers, dependency boundaries, request models, async behavior, and testing stay explicit.",
+      "phases": [
+        "build"
+      ],
       "status": "stable",
       "reviewedAt": "2026-07-02",
       "domain": "platform-services"
@@ -1043,6 +1291,9 @@
       "type": "skill",
       "path": "platform/services/skills/inter-service-communication/SKILL.md",
       "description": "Service-to-service communication workflow for internal clients, context propagation, and failure handling.",
+      "phases": [
+        "build"
+      ],
       "status": "stable",
       "domain": "platform-services",
       "reviewedAt": "2026-07-02"
@@ -1070,6 +1321,9 @@
       "type": "skill",
       "path": "platform/services/skills/multi-tenancy/SKILL.md",
       "description": "Guidance for tenant isolation across data access, caching, authorization, and async processing.",
+      "phases": [
+        "build"
+      ],
       "status": "stable",
       "domain": "platform-services",
       "reviewedAt": "2026-07-02"
@@ -1079,6 +1333,10 @@
       "type": "skill",
       "path": "platform/services/skills/rate-limiting/SKILL.md",
       "description": "Guidance for endpoint and service rate limiting, fairness, and overload protection.",
+      "phases": [
+        "build",
+        "operate"
+      ],
       "status": "stable",
       "domain": "platform-services",
       "reviewedAt": "2026-07-02"
@@ -1106,6 +1364,10 @@
       "type": "skill",
       "path": "platform/services/skills/structured-logging/SKILL.md",
       "description": "Structured logging workflow for stable fields, trace context, and safe operational detail.",
+      "phases": [
+        "build",
+        "operate"
+      ],
       "status": "stable",
       "domain": "platform-services",
       "reviewedAt": "2026-07-02"
@@ -1124,6 +1386,9 @@
       "type": "skill",
       "path": "platform/services/skills/tenant-isolation-audit/SKILL.md",
       "description": "Use when auditing backend code for tenant-context sourcing, propagation, and enforcement so cross-tenant leaks are caught before release.",
+      "phases": [
+        "review"
+      ],
       "status": "stable",
       "reviewedAt": "2026-07-02",
       "domain": "platform-services"
@@ -1133,6 +1398,10 @@
       "type": "skill",
       "path": "platform/services/skills/worker-patterns/SKILL.md",
       "description": "Background worker guidance for idempotency, retries, shutdown, and async observability.",
+      "phases": [
+        "build",
+        "operate"
+      ],
       "status": "stable",
       "domain": "platform-services",
       "reviewedAt": "2026-07-02"
@@ -1151,6 +1420,9 @@
       "type": "skill",
       "path": "workspace/skills/code-review/SKILL.md",
       "description": "Workflow for a lightweight single-pass code review prioritized by severity; use multi-reviewer-code-review for coordinated multi-lens reviews.",
+      "phases": [
+        "review"
+      ],
       "status": "stable",
       "domain": "workspace",
       "reviewedAt": "2026-07-14"
@@ -1160,6 +1432,9 @@
       "type": "skill",
       "path": "workspace/skills/codebase-discovery/SKILL.md",
       "description": "Workflow for finding the real implementation surface for a feature, bug, API, or workflow.",
+      "phases": [
+        "plan"
+      ],
       "status": "stable",
       "domain": "workspace",
       "reviewedAt": "2026-07-02"
@@ -1178,6 +1453,10 @@
       "type": "skill",
       "path": "workspace/skills/debugging-triage/SKILL.md",
       "description": "Evidence-first bug triage workflow for reproduction, narrowing, and next-step definition.",
+      "phases": [
+        "build",
+        "operate"
+      ],
       "status": "stable",
       "domain": "workspace",
       "reviewedAt": "2026-07-02"
@@ -1187,6 +1466,10 @@
       "type": "skill",
       "path": "workspace/skills/docs-update/SKILL.md",
       "description": "Workflow for updating documentation, onboarding, examples, and operational notes after changes.",
+      "phases": [
+        "build",
+        "ship"
+      ],
       "status": "stable",
       "domain": "workspace",
       "reviewedAt": "2026-07-02"
@@ -1196,6 +1479,9 @@
       "type": "skill",
       "path": "workspace/skills/feature-planning/SKILL.md",
       "description": "Feature-scoping skill for defining outcomes, acceptance criteria, risks, and dependencies.",
+      "phases": [
+        "plan"
+      ],
       "status": "stable",
       "domain": "workspace",
       "reviewedAt": "2026-07-02"
@@ -1214,6 +1500,9 @@
       "type": "skill",
       "path": "workspace/skills/implementation-planning/SKILL.md",
       "description": "Execution-ready implementation planning with file scope, validation, and sequencing.",
+      "phases": [
+        "plan"
+      ],
       "status": "stable",
       "domain": "workspace",
       "reviewedAt": "2026-07-02"
@@ -1223,6 +1512,9 @@
       "type": "skill",
       "path": "workspace/skills/incident-postmortem/SKILL.md",
       "description": "Incident and postmortem structure for documenting impact, timeline, root cause, and prevention.",
+      "phases": [
+        "operate"
+      ],
       "status": "stable",
       "domain": "workspace",
       "reviewedAt": "2026-07-02"
@@ -1241,6 +1533,9 @@
       "type": "skill",
       "path": "workspace/skills/ponytail/SKILL.md",
       "description": "Simplification-first workflow for choosing the smallest correct implementation without dropping required rigor.",
+      "phases": [
+        "build"
+      ],
       "status": "stable",
       "domain": "workspace",
       "reviewedAt": "2026-07-03"
@@ -1250,6 +1545,9 @@
       "type": "skill",
       "path": "workspace/skills/ponytail-audit/SKILL.md",
       "description": "Audit workflow for spotting over-engineering, abstraction bloat, and simplification opportunities across a code area.",
+      "phases": [
+        "review"
+      ],
       "status": "stable",
       "domain": "workspace",
       "reviewedAt": "2026-07-03"
@@ -1259,6 +1557,9 @@
       "type": "skill",
       "path": "workspace/skills/ponytail-review/SKILL.md",
       "description": "Review workflow focused on unnecessary complexity, avoidable dependencies, and simpler correct alternatives.",
+      "phases": [
+        "review"
+      ],
       "status": "stable",
       "domain": "workspace",
       "reviewedAt": "2026-07-03"
@@ -1295,6 +1596,10 @@
       "type": "skill",
       "path": "workspace/skills/pr-decomposition/SKILL.md",
       "description": "Guidance for splitting large changes into smaller, dependency-ordered pull requests.",
+      "phases": [
+        "plan",
+        "ship"
+      ],
       "status": "stable",
       "domain": "workspace",
       "reviewedAt": "2026-07-02"
@@ -1304,6 +1609,9 @@
       "type": "skill",
       "path": "workspace/skills/project-docs-scaffold/SKILL.md",
       "description": "Workflow for scaffolding a new project document set: state tracker, phased plan, dated external-fact reference, and hazards.",
+      "phases": [
+        "plan"
+      ],
       "status": "stable",
       "domain": "workspace",
       "reviewedAt": "2026-08-28"
@@ -1313,6 +1621,9 @@
       "type": "skill",
       "path": "workspace/skills/project-onboarding/SKILL.md",
       "description": "Fast onboarding workflow for understanding an unfamiliar repository before planning or coding.",
+      "phases": [
+        "plan"
+      ],
       "status": "stable",
       "domain": "workspace",
       "reviewedAt": "2026-07-02"
@@ -1322,6 +1633,9 @@
       "type": "skill",
       "path": "workspace/skills/release-readiness/SKILL.md",
       "description": "Release-readiness checklist for validation evidence, rollback posture, and operational safety.",
+      "phases": [
+        "ship"
+      ],
       "status": "stable",
       "domain": "workspace",
       "reviewedAt": "2026-07-02"
@@ -1331,6 +1645,9 @@
       "type": "skill",
       "path": "workspace/skills/repo-rule-generation/SKILL.md",
       "description": "Workflow for authoring evidence-based, enforceable repository rules, including rule-manifest.json entries.",
+      "phases": [
+        "build"
+      ],
       "status": "stable",
       "domain": "workspace",
       "reviewedAt": "2026-07-14"
@@ -1358,6 +1675,9 @@
       "type": "skill",
       "path": "workspace/skills/test-planning/SKILL.md",
       "description": "Validation planning workflow across unit, integration, contract, end-to-end, and manual proof layers.",
+      "phases": [
+        "plan"
+      ],
       "status": "stable",
       "domain": "workspace",
       "reviewedAt": "2026-07-02"
@@ -1367,6 +1687,10 @@
       "type": "skill",
       "path": "workspace/skills/large-pr-splitter/SKILL.md",
       "description": "Workflow for splitting an oversized diff into smaller dependency-ordered review units, for web and mobile repos alike.",
+      "phases": [
+        "review",
+        "ship"
+      ],
       "status": "stable",
       "domain": "workspace",
       "reviewedAt": "2026-07-14"
@@ -1376,6 +1700,10 @@
       "type": "skill",
       "path": "workspace/skills/stacked-pr/SKILL.md",
       "description": "Workflow for building new work as a sequence of small dependent pull requests, for web and mobile repos alike.",
+      "phases": [
+        "plan",
+        "ship"
+      ],
       "status": "stable",
       "domain": "workspace",
       "reviewedAt": "2026-07-14"

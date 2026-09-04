@@ -11,13 +11,15 @@ import {
   repoRoot as root,
 } from './lib/paths.mjs';
 import {
+  MIRROR_CATEGORIES,
+  MIRROR_SLUG_PREFIX,
   deriveMirrorSlug,
   loadRegisteredReferences,
   loadRegisteredSkills,
   loadRegistry,
   loadRegistrySchema,
 } from './lib/registry.mjs';
-import { buildReferenceMirrorMap, rewriteReferenceLinks } from './lib/mirror.mjs';
+import { buildMirrorContents, buildReferenceMirrorMap, buildSkillMirrorMap } from './lib/mirror.mjs';
 import { compileRulesDigest, loadRuleManifest } from './lib/rules.mjs';
 
 const execFile = promisify(execFileCallback);
@@ -68,167 +70,6 @@ const bannedPatterns = [
 ];
 
 const minimumSkillCount = 20;
-const phase01SkillSlugs = [
-  'architecture-design',
-  'spec-writing',
-  'incremental-delivery',
-  'large-pr-splitter',
-  'stacked-pr',
-  'incident-report',
-  'aw-rules',
-  'skills-developer',
-];
-const phase01ReferencePaths = [
-  '.aw_registry/platform/core/references/plan-templates.md',
-  '.aw_registry/platform/core/references/task-sizing.md',
-  '.aw_registry/platform/core/references/incident-template.md',
-  '.aw_registry/platform/core/references/rule-writing-guidelines.md',
-];
-const phase02SkillSlugs = [
-  'development',
-  'multi-tenancy',
-  'inter-service-communication',
-  'structured-logging',
-  'rate-limiting',
-  'worker-patterns',
-  'authentication-authorization',
-  'circuit-breaker',
-  'api-design',
-];
-const phase02ReferencePaths = [
-  '.aw_registry/platform/services/references/service-module-structure.md',
-  '.aw_registry/platform/services/references/tenant-context.md',
-  '.aw_registry/platform/services/references/internal-client-pattern.md',
-  '.aw_registry/platform/services/references/logging-and-observability.md',
-  '.aw_registry/platform/services/references/reliability-basics.md',
-];
-const phase03SkillSlugs = [
-  'system',
-  'review',
-  'branding',
-  'figma-implement',
-  'pixel-fidelity-review',
-];
-const phase03ReferencePaths = [
-  '.aw_registry/platform/design/references/design-tokens.md',
-  '.aw_registry/platform/design/references/component-inventory.md',
-  '.aw_registry/platform/design/references/accessibility-baseline.md',
-  '.aw_registry/platform/design/references/responsive-patterns.md',
-  '.aw_registry/platform/design/references/design-review-rubric.md',
-];
-const phase04SkillSlugs = [
-  'architecture-review',
-  'maintainability-review',
-  'reliability-review',
-  'security-review',
-  'performance-review',
-  'pr-merge-readiness',
-  'security-finding-format',
-];
-const phase04ReferencePaths = [
-  '.aw_registry/platform/review/references/findings-severity.md',
-  '.aw_registry/platform/review/references/review-evidence.md',
-  '.aw_registry/platform/review/references/reliability-checklist.md',
-  '.aw_registry/platform/review/references/merge-readiness-checklist.md',
-];
-const phase05SkillSlugs = [
-  'test-scenarios',
-  'quality-gates',
-  'performance-testing',
-  'testing-e2e',
-  'sdet-verification',
-  'test-management',
-  'test-data-annotations',
-];
-const phase05ReferencePaths = [
-  '.aw_registry/platform/sdet/references/test-scenario-template.md',
-  '.aw_registry/platform/sdet/references/quality-gate-baseline.md',
-  '.aw_registry/platform/sdet/references/e2e-scope.md',
-  '.aw_registry/platform/sdet/references/test-data-guidelines.md',
-];
-const phase06SkillSlugs = [
-  'accessibility',
-  'design-review',
-  'code-reviewer',
-  'core-review',
-  'bdd-unit-testing',
-  'frontend-security-audit',
-  'i18n-review',
-];
-const phase06ReferencePaths = [
-  '.aw_registry/platform/frontend/references/accessibility-checklist.md',
-  '.aw_registry/platform/frontend/references/i18n-baseline.md',
-  '.aw_registry/platform/frontend/references/frontend-review-checklist.md',
-  '.aw_registry/platform/frontend/references/testing-hooks.md',
-];
-const phase07SkillSlugs = [
-  'modeling',
-  'query-hygiene',
-  'indexing-basics',
-  'data-migration-planning',
-  'data-performance-review',
-];
-const phase07ReferencePaths = [
-  '.aw_registry/platform/data/references/modeling-checklist.md',
-  '.aw_registry/platform/data/references/query-review-checklist.md',
-  '.aw_registry/platform/data/references/migration-safety.md',
-  '.aw_registry/platform/data/references/data-performance-baseline.md',
-];
-const phase08Skills = [
-  { slug: 'large-pr-splitter', mirrorSlug: 'mobile-core-large-pr-splitter' },
-  { slug: 'stacked-pr', mirrorSlug: 'mobile-core-stacked-pr' },
-  { slug: 'release-notes', mirrorSlug: 'release-notes' },
-  { slug: 'retro', mirrorSlug: 'retro' },
-  { slug: 'sprint-plan', mirrorSlug: 'sprint-plan' },
-  { slug: 'summarize-meeting', mirrorSlug: 'summarize-meeting' },
-];
-const phase08ReferencePaths = [
-  '.aw_registry/mobile/core/core/references/release-notes-template.md',
-  '.aw_registry/mobile/core/core/references/retro-template.md',
-  '.aw_registry/mobile/core/core/references/sprint-planning-template.md',
-];
-const phase09SkillSlugs = [
-  'state-management-patterns',
-  'model-pattern',
-  'network-service-pattern',
-  'navigation-args-pattern',
-  'store-integration',
-  'mobx-patterns',
-  'flutter-unit-tests',
-  'flutter-integration-tests',
-  'semantics-audit',
-  'design-system-ui',
-];
-const phase09ReferencePaths = [
-  '.aw_registry/mobile/core/flutter/references/state-management-basics.md',
-  '.aw_registry/mobile/core/flutter/references/model-serialization-basics.md',
-  '.aw_registry/mobile/core/flutter/references/network-client-pattern.md',
-  '.aw_registry/mobile/core/flutter/references/mobile-design-system.md',
-  '.aw_registry/mobile/core/flutter/references/mobile-testing-baseline.md',
-];
-const phase10Skills = [
-  { slug: 'test-scenarios', mirrorSlug: 'mobile-quality-test-scenarios' },
-  { slug: 'dummy-dataset', mirrorSlug: 'mobile-quality-dummy-dataset' },
-  { slug: 'mobile-validation-checklist', mirrorSlug: 'mobile-validation-checklist' },
-];
-const phase10ReferencePaths = [
-  '.aw_registry/mobile/core/quality/references/mobile-test-scenario-template.md',
-  '.aw_registry/mobile/core/quality/references/test-data-guidelines.md',
-  '.aw_registry/mobile/core/quality/references/mobile-quality-checklist.md',
-];
-const phase11SkillSlugs = [
-  'create-prd',
-  'user-stories',
-  'identify-assumptions',
-  'prioritize-features',
-  'pre-mortem',
-];
-const phase11ReferencePaths = [
-  '.aw_registry/mobile/core/product/references/prd-template.md',
-  '.aw_registry/mobile/core/product/references/user-story-template.md',
-  '.aw_registry/mobile/core/product/references/assumption-mapping.md',
-  '.aw_registry/mobile/core/product/references/pre-mortem-template.md',
-];
 
 async function collectTextFiles(dir) {
   const entries = await readdir(dir, { withFileTypes: true });
@@ -448,7 +289,7 @@ test('registry names, paths, and mirror slugs stay unique and well formed', asyn
     .map((entry) => `${entry.name}: ${entry.type}`);
   const invalidMirrorSlugs = skills
     .map((entry) => ({ entry, slug: deriveMirrorSlug(entry) }))
-    .filter(({ slug }) => !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug))
+    .filter(({ slug }) => !new RegExp(`^${MIRROR_SLUG_PREFIX}-[a-z0-9]+(?:-[a-z0-9]+)*$`).test(slug))
     .map(({ entry, slug }) => `${entry.name}: ${slug}`);
 
   assert.deepEqual(invalidTypes, []);
@@ -456,6 +297,36 @@ test('registry names, paths, and mirror slugs stay unique and well formed', asyn
   assert.deepEqual(uniqueValues(registry.entries, (entry) => entry.path), []);
   assert.deepEqual(uniqueValues(skills, deriveMirrorSlug), []);
   assert.deepEqual(invalidMirrorSlugs, []);
+});
+
+test('every registry domain maps to a distinct mirror category', async () => {
+  const registry = await loadRegistry();
+  const domains = [...new Set(registry.entries.map((entry) => entry.domain))].sort();
+  const unmappedDomains = domains.filter((domain) => !MIRROR_CATEGORIES[domain]);
+  const categories = Object.values(MIRROR_CATEGORIES);
+
+  assert.deepEqual(unmappedDomains, []);
+  assert.equal(new Set(categories).size, categories.length);
+});
+
+// A slug like `aw-flutter-flutter-unit-tests` reads badly in a skill picker, and
+// picker readability is the reason the prefix exists. Any new stutter has to be
+// resolved with an explicit mirrorSlug rather than shipped.
+test('mirror slugs do not repeat their own category', async () => {
+  const registry = await loadRegistry();
+  const stutters = registry.entries
+    .filter((entry) => entry.type === 'skill')
+    .map((entry) => ({
+      entry,
+      category: MIRROR_CATEGORIES[entry.domain],
+      base: entry.mirrorSlug ?? entry.path.split('/').at(-2),
+    }))
+    .filter(({ category, base }) => category
+      .split('-')
+      .some((segment) => base.startsWith(`${segment}-`)))
+    .map(({ entry, base }) => `${entry.name}: ${deriveMirrorSlug(entry)} (base ${base})`);
+
+  assert.deepEqual(stutters, []);
 });
 
 test('registry entries include the required fields declared by the schema', async () => {
@@ -470,8 +341,15 @@ test('registry entries include the required fields declared by the schema', asyn
 test('registry lifecycle metadata stays complete and internally consistent', async () => {
   const registry = await loadRegistry();
   const registryNames = new Set(registry.entries.map((entry) => entry.name));
+  const skillPhases = new Set(['plan', 'build', 'review', 'ship', 'operate']);
   const invalidEntries = registry.entries
     .filter((entry) => !entry.status || !entry.domain)
+    .map((entry) => entry.name);
+  const invalidPhases = registry.entries
+    .filter((entry) => entry.type === 'skill')
+    .filter((entry) => !Array.isArray(entry.phases)
+      || entry.phases.length === 0
+      || entry.phases.some((phase) => !skillPhases.has(phase)))
     .map((entry) => entry.name);
   const invalidDeprecatedEntries = registry.entries
     .filter((entry) => entry.status === 'deprecated')
@@ -479,6 +357,7 @@ test('registry lifecycle metadata stays complete and internally consistent', asy
     .map((entry) => entry.name);
 
   assert.deepEqual(invalidEntries, []);
+  assert.deepEqual(invalidPhases, []);
   assert.deepEqual(invalidDeprecatedEntries, []);
 });
 
@@ -553,6 +432,7 @@ test('generated .agents skill mirror matches canonical registry skills', async (
   const skills = await loadRegisteredSkills();
   const references = await loadRegisteredReferences();
   const referenceMirrorMap = buildReferenceMirrorMap(references);
+  const skillMirrorMap = buildSkillMirrorMap(skills);
   const generated = await collectSkillFiles(generatedSkillsDir);
 
   const canonicalRelative = skills.map(({ slug }) => `${slug}/SKILL.md`).sort();
@@ -567,12 +447,13 @@ test('generated .agents skill mirror matches canonical registry skills', async (
   for (let index = 0; index < skills.length; index += 1) {
     const relativeSkillPath = canonicalRelative[index];
     const matchingSkill = skills.find(({ slug }) => `${slug}/SKILL.md` === relativeSkillPath);
-    const canonicalContents = await readFile(matchingSkill.canonicalPath, 'utf8');
-    const expectedGeneratedContents = rewriteReferenceLinks(
-      canonicalContents,
-      matchingSkill.canonicalPath,
+    const expectedGeneratedContents = buildMirrorContents({
+      contents: await readFile(matchingSkill.canonicalPath, 'utf8'),
+      canonicalPath: matchingSkill.canonicalPath,
+      slug: matchingSkill.slug,
       referenceMirrorMap,
-    );
+      skillMirrorMap,
+    });
     const generatedContents = await readFile(join(generatedSkillsDir, relativeSkillPath), 'utf8');
 
     assert.equal(

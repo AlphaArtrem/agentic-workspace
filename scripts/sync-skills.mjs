@@ -4,7 +4,12 @@ import {
   generatedReferencesDir,
   generatedSkillsDir as generatedRoot,
 } from './lib/paths.mjs';
-import { buildReferenceMirrorMap, rewriteReferenceLinks } from './lib/mirror.mjs';
+import {
+  buildMirrorContents,
+  buildMirrorReadme,
+  buildReferenceMirrorMap,
+  buildSkillMirrorMap,
+} from './lib/mirror.mjs';
 import { loadRegisteredReferences, loadRegisteredSkills } from './lib/registry.mjs';
 
 const checkMode = process.argv.includes('--check');
@@ -53,6 +58,7 @@ async function ensureMirrorMatches() {
   const registeredSkills = await loadRegisteredSkills();
   const registeredReferences = await loadRegisteredReferences();
   const referenceMirrorMap = buildReferenceMirrorMap(registeredReferences);
+  const skillMirrorMap = buildSkillMirrorMap(registeredSkills);
   const generatedFiles = await collectSkillFiles(generatedRoot);
   const generatedReferenceFiles = await collectReferenceFiles(generatedReferencesDir);
   const canonicalRelative = registeredSkills.map(({ slug }) => `${slug}/SKILL.md`).sort();
@@ -74,12 +80,13 @@ async function ensureMirrorMatches() {
     const relativeSkillPath = canonicalRelative[index];
     const matchingSkill = registeredSkills.find(({ slug }) => `${slug}/SKILL.md` === relativeSkillPath);
     const generatedFile = join(generatedRoot, relativeSkillPath);
-    const canonicalContents = await readFile(matchingSkill.canonicalPath, 'utf8');
-    const expectedContents = rewriteReferenceLinks(
-      canonicalContents,
-      matchingSkill.canonicalPath,
+    const expectedContents = buildMirrorContents({
+      contents: await readFile(matchingSkill.canonicalPath, 'utf8'),
+      canonicalPath: matchingSkill.canonicalPath,
+      slug: matchingSkill.slug,
       referenceMirrorMap,
-    );
+      skillMirrorMap,
+    });
     const generatedContents = await readFile(generatedFile, 'utf8');
 
     if (expectedContents !== generatedContents) {
@@ -95,6 +102,12 @@ async function ensureMirrorMatches() {
       throw new Error(`generated reference content mismatch for ${mirroredReference.generatedName}`);
     }
   }
+
+  const generatedReadme = await readFile(join(generatedRoot, 'README.md'), 'utf8');
+
+  if (buildMirrorReadme(registeredSkills) !== generatedReadme) {
+    throw new Error('generated skill catalog is stale; run node scripts/sync-skills.mjs');
+  }
 }
 
 async function syncSkills() {
@@ -104,14 +117,17 @@ async function syncSkills() {
   const registeredSkills = await loadRegisteredSkills();
   const registeredReferences = await loadRegisteredReferences();
   const referenceMirrorMap = buildReferenceMirrorMap(registeredReferences);
+  const skillMirrorMap = buildSkillMirrorMap(registeredSkills);
 
-  for (const { canonicalPath, generatedPath } of registeredSkills) {
+  for (const { canonicalPath, generatedPath, slug } of registeredSkills) {
     await mkdir(dirname(generatedPath), { recursive: true });
-    const contents = rewriteReferenceLinks(
-      await readFile(canonicalPath, 'utf8'),
+    const contents = buildMirrorContents({
+      contents: await readFile(canonicalPath, 'utf8'),
       canonicalPath,
+      slug,
       referenceMirrorMap,
-    );
+      skillMirrorMap,
+    });
     await writeFile(generatedPath, contents, 'utf8');
   }
 
@@ -121,17 +137,7 @@ async function syncSkills() {
     await writeFile(mirroredReference.generatedPath, contents, 'utf8');
   }
 
-  const readmePath = join(generatedRoot, 'README.md');
-  const readme = [
-    '# Generated Skills Mirror',
-    '',
-    'This directory is generated from registered canonical skills under `.aw_registry/`.',
-    'Supporting references are generated alongside it under `.agents/references/`.',
-    'Edit canonical skills there, then run `node scripts/sync-skills.mjs`.',
-    '',
-  ].join('\n');
-
-  await writeFile(readmePath, readme, 'utf8');
+  await writeFile(join(generatedRoot, 'README.md'), buildMirrorReadme(registeredSkills), 'utf8');
 }
 
 if (checkMode) {
