@@ -33,6 +33,9 @@ from recorded state instead of rediscovering it.
 7. Wire the session protocol into the agent instruction file.
    State the read order at session start, the project's defining constraints, the validation
    commands, and a routing rule sending each kind of finding to exactly one file.
+   Include the answer-shape agreement: every response gives the full technical answer first,
+   then a separator and a short plain-language summary of what the work means, what did not
+   work, and the decision now the reader's.
 8. Initialize version control before any document claims history is the archive.
 
 ## Output
@@ -52,6 +55,7 @@ Report:
 - Do not promote a predicted hazard to a lesson until an incident produces it.
 - Do not record an external fact without its source and verification date.
 - Do not describe planned architecture as though it already runs. Mark unbuilt work plainly.
+- Do not let the summary replace the technical body, or the body replace the summary. Both are required.
 
 ## References
 
