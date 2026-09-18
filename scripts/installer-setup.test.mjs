@@ -64,6 +64,25 @@ test('installer scripts exist for Unix and Windows users', async () => {
   }
 });
 
+test('installers point to the optional memory MCP server without registering it', async () => {
+  const docsPath = join(repoRoot, 'content', 'tooling', 'project-memory-mcp.md');
+  assert.equal(await fileExists(join(repoRoot, 'scripts', 'aw-memory-mcp.mjs')), true);
+  assert.equal(await fileExists(docsPath), true);
+
+  for (const installer of ['install-aw-unix.sh', 'install-aw-windows.ps1']) {
+    const contents = await readFile(join(repoRoot, 'scripts', installer), 'utf8');
+    assert.match(contents, /scripts\/aw-memory-mcp\.mjs/, `${installer} prints the server path`);
+    assert.match(contents, /project-memory-mcp\.md/, `${installer} points to the setup docs`);
+    assert.doesNotMatch(contents, /config\.toml|\.mcp\.json|claude mcp add/, `${installer} must not write MCP config`);
+  }
+
+  const docs = await readFile(docsPath, 'utf8');
+  assert.match(docs, /\.mcp\.json/);
+  assert.match(docs, /claude mcp add/);
+  assert.match(docs, /~\/\.codex\/config\.toml/);
+  assert.match(docs, /\[mcp_servers\.aw-memory\]/);
+});
+
 test('canonical instruction source exists for generated Codex, Claude, and Cursor outputs', async () => {
   const canonicalInstructions = join(
     repoRoot,

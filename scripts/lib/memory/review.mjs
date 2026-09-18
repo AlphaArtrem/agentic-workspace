@@ -1,0 +1,324 @@
+import {
+  appendJsonlRecords,
+  memoryPaths,
+  readJsonlFile,
+  replaceAndAppendJsonlRecords,
+  writeJsonlRecords,
+} from './store.mjs';
+import { validateMemoryRecord, validateMemoryRecords } from './validate.mjs';
+
+// Fields a reviewer may amend on a candidate before promotion. Evidence, ids,
+// status, review state, and timestamps are deliberately not editable so the
+// original citations survive review.
+export const EDITABLE_CANDIDATE_FIELDS = Object.freeze([
+  'type',
+  'scope',
+  'subject',
+  'statement',
+  'confidence',
+  'tags',
+]);
+
+const REVIEWER_VALUES = new Set(['agent', 'human']);
+
+function diagnostic(code, path, message) {
+  return { code, path, message };
+}
+
+function failure(...diagnostics) {
+  return { ok: false, diagnostics };
+}
+
+function reviewTimestamp(now) {
+  return now.toISOString().replace(/\.\d{3}Z$/, 'Z');
+}
+
+// Expiry must never predate valid_from, even when a record was created with a
+// valid_from later than the reviewer's clock.
+function expiryTimestamp(record, now) {
+  const timestamp = reviewTimestamp(now);
+  if (typeof record.valid_from === 'string' && Date.parse(record.valid_from) > Date.parse(timestamp)) {
+    return record.valid_from;
+  }
+  return timestamp;
+}
+
+function reviewedRecord(record, { status, reviewer, now, overrides = {} }) {
+  return {
+    ...record,
+    ...overrides,
+    status,
+    valid_until: status === 'accepted' ? record.valid_until : record.valid_until ?? expiryTimestamp(record, now),
+    review: {
+      state: status === 'rejected' ? 'rejected' : 'reviewed',
+      reviewed_by: reviewer,
+      reviewed_at: reviewTimestamp(now),
+    },
+  };
+}
+
+function withSupersededBy(record, replacementId, now) {
+  return {
+    ...record,
+    status: 'superseded',
+    valid_until: record.valid_until ?? expiryTimestamp(record, now),
+    superseded_by: [...new Set([...(record.superseded_by ?? []), replacementId])],
+  };
+}
+
+function evidenceKey(evidence) {
+  return JSON.stringify([evidence.kind, evidence.ref, evidence.quote ?? null]);
+}
+
+function unionEvidence(records) {
+  const seen = new Set();
+  const evidence = [];
+  for (const record of records) {
+    for (const entry of record.evidence ?? []) {
+      const key = evidenceKey(entry);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      evidence.push(entry);
+    }
+  }
+  return evidence;
+}
+
+// Citation lock: nothing is promoted into accepted memory without evidence.
+function citationLock(record) {
+  if (Array.isArray(record.evidence) && record.evidence.length > 0) return [];
+  return [diagnostic('review.citation_lock', record.id, 'candidate has no evidence; add evidence before promotion')];
+}
+
+// A review queue is a ledger file plus an inbox file. The project queue is
+// .aw/memory/{events,inbox}.jsonl and its ledger must exist; the shared store
+// (federation.mjs) reuses the same review rules on its own files.
+export function projectReviewQueue(root) {
+  const paths = memoryPaths(root);
+  return { events: paths.events, inbox: paths.inbox, ledgerRequired: true };
+}
+
+async function loadReviewState(queue) {
+  const [ledger, inbox] = await Promise.all([
+    readJsonlFile(queue.events, { required: queue.ledgerRequired !== false }),
+    readJsonlFile(queue.inbox),
+  ]);
+  const diagnostics = [...ledger.diagnostics, ...inbox.diagnostics];
+  return { ledger: ledger.records, inbox: inbox.records, diagnostics };
+}
+
+function findCandidate(inbox, id) {
+  return inbox.find((record) => record.id === id && record.status === 'candidate') ?? null;
+}
+
+function missingCandidate(id) {
+  return diagnostic('review.missing_candidate', id, 'candidate was not found in inbox');
+}
+
+function checkReviewer(reviewer) {
+  if (REVIEWER_VALUES.has(reviewer)) return [];
+  return [diagnostic('review.reviewer', String(reviewer), 'reviewer must be agent or human')];
+}
+
+// Validates the resulting ledger, then writes: appended records go to the end of
+// events.jsonl; supersession backlinks (the only in-place change) are written in
+// the same atomic replace. The inbox is a work queue and is rewritten last.
+async function commitReview(queue, state, { appended, replacements = new Map(), reviewedIds }) {
+  const nextLedger = [
+    ...state.ledger.map((record) => replacements.get(record.id) ?? record),
+    ...appended,
+  ];
+  const validation = validateMemoryRecords(nextLedger);
+  if (validation.length > 0) return failure(...validation);
+
+  if (replacements.size > 0) {
+    await replaceAndAppendJsonlRecords(queue.events, replacements, appended);
+  } else {
+    await appendJsonlRecords(queue.events, appended);
+  }
+
+  const remainingInbox = state.inbox.filter((record) => !reviewedIds.has(record.id));
+  await writeJsonlRecords(queue.inbox, remainingInbox);
+  return { ok: true, remaining: remainingInbox.length, diagnostics: [] };
+}
+
+export async function listReviewCandidates(root) {
+  return listQueueCandidates(projectReviewQueue(root));
+}
+
+export async function listQueueCandidates(queue) {
+  const inbox = await readJsonlFile(queue.inbox);
+  return {
+    records: inbox.records.filter((record) => record.status === 'candidate'),
+    diagnostics: inbox.diagnostics,
+  };
+}
+
+function supersedeReplacements(ledger, targetIds, replacementId, now) {
+  const byId = new Map(ledger.map((record) => [record.id, record]));
+  const diagnostics = [];
+  const replacements = new Map();
+
+  for (const targetId of targetIds) {
+    const target = byId.get(targetId);
+    if (!target) {
+      diagnostics.push(diagnostic('review.missing_target', targetId, 'supersession target was not found in the ledger'));
+      continue;
+    }
+    replacements.set(targetId, withSupersededBy(target, replacementId, now));
+  }
+
+  return { replacements, diagnostics };
+}
+
+export async function reviewCandidate(root, id, options = {}) {
+  return reviewQueueCandidate(projectReviewQueue(root), id, options);
+}
+
+// accept, reject, or supersede one inbox candidate of `queue`.
+export async function reviewQueueCandidate(queue, id, {
+  action,
+  reviewer = 'agent',
+  supersedes = [],
+  now = new Date(),
+} = {}) {
+  if (!['accept', 'reject', 'supersede'].includes(action)) {
+    return failure(diagnostic('review.action', String(action), 'action must be accept, reject, or supersede'));
+  }
+
+  const reviewerIssues = checkReviewer(reviewer);
+  if (reviewerIssues.length > 0) return failure(...reviewerIssues);
+
+  const state = await loadReviewState(queue);
+  if (state.diagnostics.length > 0) return failure(...state.diagnostics);
+
+  const candidate = findCandidate(state.inbox, id);
+  if (!candidate) return failure(missingCandidate(id));
+
+  if (action === 'reject') {
+    const rejected = reviewedRecord(candidate, { status: 'rejected', reviewer, now });
+    const result = await commitReview(queue, state, { appended: [rejected], reviewedIds: new Set([id]) });
+    return result.ok ? { ...result, record: rejected } : result;
+  }
+
+  const lock = citationLock(candidate);
+  if (lock.length > 0) return failure(...lock);
+
+  if (action === 'accept') {
+    const accepted = reviewedRecord(candidate, { status: 'accepted', reviewer, now });
+    const result = await commitReview(queue, state, { appended: [accepted], reviewedIds: new Set([id]) });
+    return result.ok ? { ...result, record: accepted } : result;
+  }
+
+  const targetIds = [...new Set(Array.isArray(supersedes) ? supersedes : [])];
+  if (targetIds.length === 0) {
+    return failure(diagnostic('review.missing_target', id, 'supersede requires at least one --supersedes target'));
+  }
+
+  const { replacements, diagnostics } = supersedeReplacements(state.ledger, targetIds, id, now);
+  if (diagnostics.length > 0) return failure(...diagnostics);
+
+  const accepted = reviewedRecord(candidate, {
+    status: 'accepted',
+    reviewer,
+    now,
+    overrides: {
+      type: 'supersession',
+      supersedes: [...new Set([...(candidate.supersedes ?? []), ...targetIds])],
+    },
+  });
+  const result = await commitReview(queue, state, {
+    appended: [accepted],
+    replacements,
+    reviewedIds: new Set([id]),
+  });
+  return result.ok ? { ...result, record: accepted } : result;
+}
+
+// Merges duplicate candidates into `id` and promotes it. The kept record gains
+// the union of all evidence and tags; merged-away candidates are appended to the
+// ledger as superseded records linked to the kept one, so they stay auditable.
+export async function mergeCandidates(root, id, {
+  from = [],
+  reviewer = 'agent',
+  now = new Date(),
+} = {}) {
+  const reviewerIssues = checkReviewer(reviewer);
+  if (reviewerIssues.length > 0) return failure(...reviewerIssues);
+
+  const duplicateIds = [...new Set(from)].filter((duplicateId) => duplicateId !== id);
+  if (duplicateIds.length === 0) {
+    return failure(diagnostic('review.merge_sources', id, 'merge requires at least one other candidate id in --from'));
+  }
+
+  const queue = projectReviewQueue(root);
+  const state = await loadReviewState(queue);
+  if (state.diagnostics.length > 0) return failure(...state.diagnostics);
+
+  const kept = findCandidate(state.inbox, id);
+  if (!kept) return failure(missingCandidate(id));
+
+  const duplicates = duplicateIds.map((duplicateId) => findCandidate(state.inbox, duplicateId));
+  const missing = duplicateIds.filter((_, index) => duplicates[index] === null);
+  if (missing.length > 0) return failure(...missing.map(missingCandidate));
+
+  const evidence = unionEvidence([kept, ...duplicates]);
+  const lock = citationLock({ id, evidence });
+  if (lock.length > 0) return failure(...lock);
+
+  const merged = reviewedRecord(kept, {
+    status: 'accepted',
+    reviewer,
+    now,
+    overrides: {
+      evidence,
+      tags: [...new Set([kept, ...duplicates].flatMap((record) => record.tags ?? []))],
+      supersedes: [...new Set([...(kept.supersedes ?? []), ...duplicateIds])],
+    },
+  });
+  const mergedAway = duplicates.map((duplicate) => withSupersededBy(
+    reviewedRecord(duplicate, { status: 'superseded', reviewer, now }),
+    id,
+    now,
+  ));
+
+  const result = await commitReview(queue, state, {
+    appended: [...mergedAway, merged],
+    reviewedIds: new Set([id, ...duplicateIds]),
+  });
+  return result.ok ? { ...result, record: merged, merged: mergedAway.map((record) => record.id) } : result;
+}
+
+// Amends a candidate in the inbox before promotion. Only the editable fields may
+// change; evidence is preserved exactly. The candidate stays unreviewed.
+export async function editCandidate(root, id, changes = {}) {
+  const fields = Object.keys(changes).filter((field) => changes[field] !== undefined);
+  const forbidden = fields.filter((field) => !EDITABLE_CANDIDATE_FIELDS.includes(field));
+  if (forbidden.length > 0) {
+    return failure(...forbidden.map((field) => diagnostic(
+      'review.edit_field',
+      field,
+      `only ${EDITABLE_CANDIDATE_FIELDS.join(', ')} can be edited`,
+    )));
+  }
+  if (fields.length === 0) {
+    return failure(diagnostic('review.edit_empty', id, 'edit requires at least one field change'));
+  }
+
+  const queue = projectReviewQueue(root);
+  const state = await loadReviewState(queue);
+  if (state.diagnostics.length > 0) return failure(...state.diagnostics);
+
+  const candidate = findCandidate(state.inbox, id);
+  if (!candidate) return failure(missingCandidate(id));
+
+  const edited = { ...candidate };
+  for (const field of fields) edited[field] = changes[field];
+
+  const validation = validateMemoryRecord(edited, { path: id });
+  if (validation.length > 0) return failure(...validation);
+
+  const nextInbox = state.inbox.map((record) => (record.id === id ? edited : record));
+  await writeJsonlRecords(queue.inbox, nextInbox);
+  return { ok: true, record: edited, changed: fields, diagnostics: [] };
+}

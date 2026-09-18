@@ -1,0 +1,45 @@
+{
+  "description": "Project-neutrality patterns: company-specific names and secret-like placeholders that must not appear in workspace text, registry content, or shared project memory. Read by scripts/lib/neutrality.mjs.",
+  "patterns": [
+    {
+      "source": "GoHighLevel",
+      "flags": "i"
+    },
+    {
+      "source": "\\bGHL\\b",
+      "flags": "i"
+    },
+    {
+      "source": "gohighlevel",
+      "flags": "i"
+    },
+    {
+      "source": "highlevel",
+      "flags": "i"
+    },
+    {
+      "source": "leadconnector",
+      "flags": "i"
+    },
+    {
+      "source": "lcmsgsndr",
+      "flags": "i"
+    },
+    {
+      "source": "highrise",
+      "flags": "i"
+    },
+    {
+      "source": "high_rise",
+      "flags": "i"
+    },
+    {
+      "source": "platform-docs",
+      "flags": "i"
+    },
+    {
+      "source": "AIza[0-9A-Za-z_-]+",
+      "flags": ""
+    }
+  ]
+}

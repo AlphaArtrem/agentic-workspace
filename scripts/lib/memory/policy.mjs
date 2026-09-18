@@ -1,0 +1,321 @@
+// Project-local guard policy: format, defaults, loader, and strict validation.
+//
+// Format: `.aw/memory/policy.yaml` holds one JSON object. JSON is a subset of
+// YAML 1.2, so the file keeps the name the plan fixes and any YAML tool can read
+// it, while this repository parses it with JSON.parse and no dependency. Only
+// full-line `#` comments are allowed on top of JSON. A file with nothing but
+// comments and blank lines (the pre-Phase 5 placeholder) means "use defaults".
+// See .aw_registry/workspace/references/project-memory-policy.md.
+import { readFile } from 'node:fs/promises';
+import { join, relative, resolve } from 'node:path';
+import { MEMORY_LAYOUT } from './schema.mjs';
+import { findRedactionIssues } from './redaction.mjs';
+import { normalizeRetrievalConfig, validateRetrievalConfig } from './retrieval-adapters/config.mjs';
+import { normalizeMaintenanceConfig, validateMaintenanceConfig } from './maintenance-config.mjs';
+import { normalizeSharingConfig, validateSharingConfig } from './sharing-config.mjs';
+
+export const POLICY_VERSION = 1;
+export const POLICY_MODES = Object.freeze(['warn-only', 'block-capable']);
+export const DEFAULT_POLICY_MODE = 'warn-only';
+
+// Outcomes in increasing severity. The guard reports the most severe finding.
+export const GUARD_OUTCOMES = Object.freeze(['allow', 'warn', 'needs_review', 'needs_human', 'block']);
+
+// Rule keys for accepted (or retired) memory records that match an action.
+export const RECORD_RULES = Object.freeze([
+  'retired_script',
+  'trap',
+  'failure',
+  'invariant',
+  'open_question',
+  'operator_action',
+]);
+
+export const DEFAULT_RECORD_OUTCOMES = Object.freeze({
+  retired_script: 'warn',
+  trap: 'warn',
+  failure: 'warn',
+  invariant: 'warn',
+  open_question: 'needs_review',
+  operator_action: 'needs_human',
+});
+
+// `retrieval` configures optional search adapters (retrieval-adapters/config.mjs);
+// `maintenance` configures the health report and maintain (maintenance-config.mjs);
+// `sharing` configures shared memory and federated search (sharing-config.mjs).
+const POLICY_FIELDS = Object.freeze(['version', 'mode', 'record_outcomes', 'human_only_commands', 'blocked_commands', 'domains', 'retrieval', 'maintenance', 'sharing']);
+const DOMAIN_FIELDS = Object.freeze(['name', 'outcome', 'reason', 'commands', 'paths', 'tags']);
+const DOMAIN_OUTCOMES = Object.freeze(GUARD_OUTCOMES.filter((outcome) => outcome !== 'allow'));
+const NAME_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
+const MAX_PATTERN_LENGTH = 300;
+const MAX_LIST_LENGTH = 200;
+
+export function defaultPolicy() {
+  return {
+    version: POLICY_VERSION,
+    mode: DEFAULT_POLICY_MODE,
+    record_outcomes: { ...DEFAULT_RECORD_OUTCOMES },
+    human_only_commands: [],
+    blocked_commands: [],
+    domains: [],
+  };
+}
+
+// Renders a policy file: explanatory comments, then the JSON body. Callers
+// validate the policy first.
+export function renderPolicyFile(policy) {
+  return [
+    '# Project memory guard policy. JSON body (valid YAML); full-line # comments only.',
+    '# mode: warn-only downgrades every block to warn; block-capable lets blocks stand.',
+    '# record_outcomes: outcome when an accepted memory record matches the action.',
+    '# human_only_commands / blocked_commands: command prefixes, `*` matches any text.',
+    '# domains: named high-risk areas matched by command prefixes, path globs, or action tags.',
+    '# Reference: .aw_registry/workspace/references/project-memory-policy.md',
+    JSON.stringify(policy, null, 2),
+    '',
+  ].join('\n');
+}
+
+// The file `aw-memory init` writes when no policy exists: the default policy.
+export function renderDefaultPolicyFile() {
+  return renderPolicyFile(defaultPolicy());
+}
+
+function diagnostic(code, path, message) {
+  return { code, path, message };
+}
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+// Blanks out full-line comments so JSON.parse positions still map to the
+// original line numbers.
+function stripCommentLines(text) {
+  return text.split(/\r?\n/).map((line) => (line.trimStart().startsWith('#') ? '' : line)).join('\n');
+}
+
+function lineAndColumn(text, position) {
+  const before = text.slice(0, position);
+  const line = before.split('\n').length;
+  return { line, column: position - before.lastIndexOf('\n') };
+}
+
+function describeParseError(text, error) {
+  const lineMatch = /line (\d+) column (\d+)/.exec(error.message);
+  if (lineMatch) return `line ${lineMatch[1]}, column ${lineMatch[2]}`;
+  const positionMatch = /position (\d+)/.exec(error.message);
+  if (positionMatch) {
+    const { line, column } = lineAndColumn(text, Number(positionMatch[1]));
+    return `line ${line}, column ${column}`;
+  }
+  return 'unknown position';
+}
+
+// Parses policy text. Returns { policy, source, diagnostics } where source is
+// 'file' or 'empty' (comments only, defaults apply).
+export function parsePolicyText(text, { file = 'policy.yaml' } = {}) {
+  const body = stripCommentLines(text);
+  if (body.trim() === '') return { policy: defaultPolicy(), source: 'empty', diagnostics: [] };
+
+  let raw;
+  try {
+    raw = JSON.parse(body);
+  } catch (error) {
+    return {
+      policy: null,
+      source: 'file',
+      diagnostics: [diagnostic(
+        'policy.parse',
+        file,
+        `is not valid JSON at ${describeParseError(body, error)} (${error.message}). The policy body must be one JSON object; YAML block syntax is not supported.`,
+      )],
+    };
+  }
+
+  const diagnostics = validatePolicy(raw, { file });
+  if (diagnostics.length > 0) return { policy: null, source: 'file', diagnostics };
+  return { policy: normalizePolicy(raw), source: 'file', diagnostics: [] };
+}
+
+function checkKnownFields(diagnostics, value, allowed, path) {
+  for (const key of Object.keys(value)) {
+    if (!allowed.includes(key)) {
+      diagnostics.push(diagnostic('policy.unknown_field', `${path}.${key}`, `is not a policy field; allowed fields: ${allowed.join(', ')}`));
+    }
+  }
+}
+
+function checkEnum(diagnostics, value, allowed, path) {
+  if (!allowed.includes(value)) {
+    diagnostics.push(diagnostic('policy.enum', path, `must be one of: ${allowed.join(', ')} (got ${JSON.stringify(value)})`));
+    return false;
+  }
+  return true;
+}
+
+function checkPatternList(diagnostics, value, path, { tags = false } = {}) {
+  if (value === undefined) return;
+  if (!Array.isArray(value)) {
+    diagnostics.push(diagnostic('policy.type', path, 'must be an array of strings'));
+    return;
+  }
+  if (value.length > MAX_LIST_LENGTH) {
+    diagnostics.push(diagnostic('policy.too_many', path, `must include at most ${MAX_LIST_LENGTH} entries`));
+  }
+  const seen = new Set();
+  value.forEach((item, index) => {
+    const itemPath = `${path}[${index}]`;
+    if (typeof item !== 'string' || item.trim() === '') {
+      diagnostics.push(diagnostic('policy.pattern', itemPath, 'must be a non-empty string'));
+      return;
+    }
+    if (item.length > MAX_PATTERN_LENGTH || /[\r\n]/.test(item)) {
+      diagnostics.push(diagnostic('policy.pattern', itemPath, `must be one line of at most ${MAX_PATTERN_LENGTH} characters`));
+      return;
+    }
+    if (tags && !NAME_PATTERN.test(item)) {
+      diagnostics.push(diagnostic('policy.pattern', itemPath, 'must be a lowercase tag with optional hyphens, like live-data'));
+      return;
+    }
+    if (seen.has(item)) diagnostics.push(diagnostic('policy.duplicate', itemPath, `duplicates ${JSON.stringify(item)}`));
+    seen.add(item);
+  });
+}
+
+function validateRecordOutcomes(diagnostics, value, path) {
+  if (value === undefined) return;
+  if (!isPlainObject(value)) {
+    diagnostics.push(diagnostic('policy.type', path, 'must be an object mapping record rules to outcomes'));
+    return;
+  }
+  checkKnownFields(diagnostics, value, RECORD_RULES, path);
+  for (const rule of RECORD_RULES) {
+    if (value[rule] !== undefined) checkEnum(diagnostics, value[rule], GUARD_OUTCOMES, `${path}.${rule}`);
+  }
+}
+
+function validateDomain(diagnostics, domain, path, names) {
+  if (!isPlainObject(domain)) {
+    diagnostics.push(diagnostic('policy.type', path, 'must be an object with name, outcome, reason, and commands, paths, or tags'));
+    return;
+  }
+  checkKnownFields(diagnostics, domain, DOMAIN_FIELDS, path);
+
+  if (typeof domain.name !== 'string' || !NAME_PATTERN.test(domain.name)) {
+    diagnostics.push(diagnostic('policy.required', `${path}.name`, 'must be a lowercase name with optional hyphens, like live-data'));
+  } else if (names.has(domain.name)) {
+    diagnostics.push(diagnostic('policy.duplicate', `${path}.name`, `duplicates domain ${domain.name}`));
+  } else {
+    names.add(domain.name);
+  }
+
+  if (domain.outcome === undefined) {
+    diagnostics.push(diagnostic('policy.required', `${path}.outcome`, `is required; use one of: ${DOMAIN_OUTCOMES.join(', ')}`));
+  } else {
+    checkEnum(diagnostics, domain.outcome, DOMAIN_OUTCOMES, `${path}.outcome`);
+  }
+
+  if (typeof domain.reason !== 'string' || domain.reason.trim() === '' || domain.reason.length > 500) {
+    diagnostics.push(diagnostic('policy.required', `${path}.reason`, 'must be a non-empty string of at most 500 characters explaining the risk'));
+  }
+
+  checkPatternList(diagnostics, domain.commands, `${path}.commands`);
+  checkPatternList(diagnostics, domain.paths, `${path}.paths`);
+  checkPatternList(diagnostics, domain.tags, `${path}.tags`, { tags: true });
+
+  const matchers = ['commands', 'paths', 'tags'].filter((field) => Array.isArray(domain[field]) && domain[field].length > 0);
+  if (matchers.length === 0) {
+    diagnostics.push(diagnostic('policy.required', path, 'must list at least one entry in commands, paths, or tags'));
+  }
+}
+
+// Strict validation with actionable diagnostics. Unknown fields are errors so a
+// typo (for example `blocked_command`) cannot silently disable a rule.
+export function validatePolicy(raw, { file = 'policy.yaml' } = {}) {
+  const root = `${file}:$`;
+  if (!isPlainObject(raw)) {
+    return [diagnostic('policy.type', root, 'must be a JSON object like {"version": 1, "mode": "warn-only"}')];
+  }
+
+  const diagnostics = [];
+  checkKnownFields(diagnostics, raw, POLICY_FIELDS, root);
+
+  if (raw.version !== POLICY_VERSION) {
+    diagnostics.push(diagnostic('policy.version', `${root}.version`, `must be ${POLICY_VERSION}`));
+  }
+  if (raw.mode !== undefined) checkEnum(diagnostics, raw.mode, POLICY_MODES, `${root}.mode`);
+
+  validateRecordOutcomes(diagnostics, raw.record_outcomes, `${root}.record_outcomes`);
+  checkPatternList(diagnostics, raw.human_only_commands, `${root}.human_only_commands`);
+  checkPatternList(diagnostics, raw.blocked_commands, `${root}.blocked_commands`);
+
+  if (raw.domains !== undefined) {
+    if (!Array.isArray(raw.domains)) {
+      diagnostics.push(diagnostic('policy.type', `${root}.domains`, 'must be an array of domain objects'));
+    } else {
+      const names = new Set();
+      raw.domains.forEach((domain, index) => validateDomain(diagnostics, domain, `${root}.domains[${index}]`, names));
+    }
+  }
+
+  diagnostics.push(...validateRetrievalConfig(raw.retrieval, `${root}.retrieval`));
+  diagnostics.push(...validateMaintenanceConfig(raw.maintenance, `${root}.maintenance`));
+  diagnostics.push(...validateSharingConfig(raw.sharing, `${root}.sharing`));
+
+  // Policies are usually committed, so they get the same secret checks as memory.
+  for (const issue of findRedactionIssues(raw, root)) diagnostics.push(issue);
+
+  return diagnostics;
+}
+
+// Fills defaults for omitted optional fields. Call only on a validated policy.
+// `retrieval`, `maintenance`, and `sharing` are only present when the file has
+// the section; callers use normalizeRetrievalConfig(policy.retrieval),
+// normalizeMaintenanceConfig(policy.maintenance), and
+// normalizeSharingConfig(policy.sharing) for the effective settings.
+export function normalizePolicy(raw) {
+  const retrieval = raw.retrieval === undefined ? {} : { retrieval: normalizeRetrievalConfig(raw.retrieval) };
+  const maintenance = raw.maintenance === undefined ? {} : { maintenance: normalizeMaintenanceConfig(raw.maintenance) };
+  const sharing = raw.sharing === undefined ? {} : { sharing: normalizeSharingConfig(raw.sharing) };
+  return {
+    version: POLICY_VERSION,
+    mode: raw.mode ?? DEFAULT_POLICY_MODE,
+    record_outcomes: { ...DEFAULT_RECORD_OUTCOMES, ...raw.record_outcomes },
+    human_only_commands: [...(raw.human_only_commands ?? [])],
+    blocked_commands: [...(raw.blocked_commands ?? [])],
+    domains: (raw.domains ?? []).map((domain) => ({
+      name: domain.name,
+      outcome: domain.outcome,
+      reason: domain.reason,
+      commands: [...(domain.commands ?? [])],
+      paths: [...(domain.paths ?? [])],
+      tags: [...(domain.tags ?? [])],
+    })),
+    ...retrieval,
+    ...maintenance,
+    ...sharing,
+  };
+}
+
+export function policyPath(root) {
+  return join(resolve(root), ...MEMORY_LAYOUT.policy);
+}
+
+// Loads the project policy. A missing file means defaults (source 'default');
+// a malformed or invalid file is an error, never a silent fallback.
+export async function loadPolicy(root) {
+  const path = policyPath(root);
+  const display = relative(process.cwd(), path) || path;
+  let text;
+  try {
+    text = await readFile(path, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return { ok: true, policy: defaultPolicy(), source: 'default', path };
+    throw error;
+  }
+
+  const parsed = parsePolicyText(text, { file: display });
+  if (parsed.diagnostics.length > 0) return { ok: false, diagnostics: parsed.diagnostics };
+  return { ok: true, policy: parsed.policy, source: parsed.source, path };
+}

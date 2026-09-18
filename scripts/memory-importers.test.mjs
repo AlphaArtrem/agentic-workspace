@@ -1,0 +1,532 @@
+import { execFile as execFileCallback } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { fromRepoRoot } from './lib/paths.mjs';
+import { editCandidate, reviewCandidate } from './lib/memory/review.mjs';
+
+const execFile = promisify(execFileCallback);
+const cliPath = fromRepoRoot('scripts', 'aw-memory.mjs');
+
+function iso(hour = '09') {
+  return `2026-09-18T${hour}:00:00Z`;
+}
+
+function memoryRecord(overrides = {}) {
+  return {
+    schema_version: 'project-memory.event.v1',
+    id: 'mem_review_0001',
+    type: 'decision',
+    scope: 'project',
+    subject: 'imported docs policy',
+    statement: 'Imported docs must remain candidates until review.',
+    status: 'accepted',
+    valid_from: iso(),
+    valid_until: null,
+    supersedes: [],
+    superseded_by: [],
+    evidence: [{
+      kind: 'test',
+      ref: 'scripts/memory-importers.test.mjs',
+      quote: 'remain candidates until review',
+      observed_at: iso(),
+    }],
+    confidence: 'high',
+    review: {
+      state: 'reviewed',
+      reviewed_by: 'agent',
+      reviewed_at: iso(),
+    },
+    tags: ['project-memory', 'review'],
+    created_by: 'agent',
+    created_at: iso(),
+    ...overrides,
+  };
+}
+
+async function tempProject() {
+  return mkdtemp(join(tmpdir(), 'aw-memory-importers-'));
+}
+
+async function runCli(args, options = {}) {
+  return execFile(process.execPath, [cliPath, ...args], {
+    cwd: options.cwd ?? fromRepoRoot(),
+    input: options.input,
+  });
+}
+
+async function writeLedger(projectRoot, records) {
+  await runCli(['init', '--root', projectRoot]);
+  await writeFile(
+    join(projectRoot, '.aw', 'memory', 'events.jsonl'),
+    `${records.map((record) => JSON.stringify(record)).join('\n')}\n`,
+    'utf8',
+  );
+}
+
+async function readJsonl(path) {
+  const contents = await readFile(path, 'utf8');
+  return contents.trim() === '' ? [] : contents.trim().split('\n').map((line) => JSON.parse(line));
+}
+
+test('doc importer writes reviewable candidates without changing default boot memory', async () => {
+  const projectRoot = await tempProject();
+  await writeLedger(projectRoot, []);
+  await mkdir(join(projectRoot, 'docs'), { recursive: true });
+  await writeFile(
+    join(projectRoot, 'docs', 'memory.md'),
+    '# Memory Import\n\nImported docs should be reviewed before they become accepted memory.\n',
+    'utf8',
+  );
+
+  const imported = await runCli(['import', 'docs', 'docs', '--root', projectRoot]);
+  assert.match(imported.stdout, /Imported 1 candidate/);
+
+  const inbox = await readJsonl(join(projectRoot, '.aw', 'memory', 'inbox.jsonl'));
+  assert.equal(inbox.length, 1);
+  assert.equal(inbox[0].status, 'candidate');
+  assert.equal(inbox[0].created_by, 'importer');
+  assert.equal(inbox[0].evidence[0].ref, 'docs/memory.md');
+
+  const boot = await runCli(['boot', '--root', projectRoot, '--task', 'reviewed imported docs']);
+  assert.doesNotMatch(boot.stdout, new RegExp(inbox[0].id));
+});
+
+test('script importer detects retired status phrases and environment variables', async () => {
+  const projectRoot = await tempProject();
+  await writeLedger(projectRoot, []);
+  await mkdir(join(projectRoot, 'scripts'), { recursive: true });
+  await writeFile(
+    join(projectRoot, 'scripts', 'legacy-export.mjs'),
+    '// Deprecated legacy export. Requires LIVE_EXPORT_TOKEN.\nconsole.log("retired");\n',
+    'utf8',
+  );
+
+  await runCli(['import', 'scripts', '--root', projectRoot]);
+  const [record] = await readJsonl(join(projectRoot, '.aw', 'memory', 'inbox.jsonl'));
+
+  assert.equal(record.type, 'script');
+  assert.match(record.statement, /retired/i);
+  assert.ok(record.tags.includes('retired-tool'));
+  // Tags follow the schema pattern ^[a-z0-9][a-z0-9-]*$.
+  assert.ok(record.tags.includes('env-live-export-token'));
+  // search validates the whole corpus, so it fails if an imported tag breaks the schema.
+  await runCli(['search', 'legacy export', '--root', projectRoot, '--include-candidates']);
+});
+
+test('script importer ignores non-env capitals and cites owning docs that exist', async () => {
+  const projectRoot = await tempProject();
+  await writeLedger(projectRoot, []);
+  await mkdir(join(projectRoot, 'scripts'), { recursive: true });
+  await mkdir(join(projectRoot, 'docs'), { recursive: true });
+  await writeFile(join(projectRoot, 'docs', 'export.md'), '# Export runbook\n', 'utf8');
+  await writeFile(
+    join(projectRoot, 'scripts', 'export.mjs'),
+    [
+      '// Export helper. See docs/export.md and docs/missing.md. TODO: JSON output.',
+      'const root = process.env.EXPORT_ROOT;',
+      '',
+    ].join('\n'),
+    'utf8',
+  );
+
+  await runCli(['import', 'scripts', '--root', projectRoot]);
+  const [record] = await readJsonl(join(projectRoot, '.aw', 'memory', 'inbox.jsonl'));
+
+  assert.deepEqual(record.tags, ['imported', 'script', 'env-export-root']);
+  assert.deepEqual(record.evidence.map((evidence) => evidence.ref), ['scripts/export.mjs', 'docs/export.md']);
+  assert.equal(record.evidence[1].quote, 'referenced by scripts/export.mjs');
+});
+
+test('session importer turns summary sections and transcript commands into typed candidates', async () => {
+  const projectRoot = await tempProject();
+  await writeLedger(projectRoot, []);
+  await mkdir(join(projectRoot, 'sessions'), { recursive: true });
+  await writeFile(
+    join(projectRoot, 'sessions', 'close.md'),
+    [
+      '# Session summary',
+      '',
+      '## What changed',
+      '- Refactored the loader.',
+      '',
+      '## Decisions',
+      '- Keep the ledger text-first for review.',
+      '',
+      'Traps:',
+      '- Rebuilding the index while tests run corrupts the temp file.',
+      '',
+      '## What failed',
+      '- Parallel import attempt hit duplicate ids.',
+      '',
+      '## Open questions',
+      '- Should retired tools block or warn?',
+      '',
+      '$ ls',
+      '$ node scripts/rebuild-cache.mjs --dry-run',
+      '',
+    ].join('\n'),
+    'utf8',
+  );
+
+  const imported = await runCli(['import', 'sessions', 'sessions', '--root', projectRoot]);
+  assert.match(imported.stdout, /Imported 5 candidate/);
+
+  const inbox = await readJsonl(join(projectRoot, '.aw', 'memory', 'inbox.jsonl'));
+  assert.deepEqual(
+    inbox.map((record) => record.type),
+    ['decision', 'trap', 'failure', 'open_question', 'script'],
+  );
+  assert.ok(inbox.every((record) => record.status === 'candidate' && record.created_by === 'importer'));
+  assert.equal(inbox[0].statement, 'Keep the ledger text-first for review.');
+  assert.deepEqual(inbox[0].evidence.map((evidence) => [evidence.kind, evidence.ref]), [['conversation', 'sessions/close.md:7']]);
+  assert.deepEqual(
+    inbox[4].evidence.map((evidence) => evidence.kind),
+    ['command', 'conversation'],
+  );
+  assert.ok(inbox[4].tags.includes('observed-command'));
+
+  const again = await runCli(['import', 'sessions', 'sessions', '--root', projectRoot]);
+  assert.match(again.stdout, /Imported 0 candidate/);
+  assert.match(again.stdout, /Skipped 5 duplicate/);
+
+  const boot = await runCli(['boot', '--root', projectRoot, '--task', 'ledger text-first']);
+  for (const record of inbox) assert.doesNotMatch(boot.stdout, new RegExp(record.id));
+});
+
+test('session importer requires paths and skips secret-looking lines without failing the batch', async () => {
+  const projectRoot = await tempProject();
+  await writeLedger(projectRoot, []);
+  await mkdir(join(projectRoot, 'sessions'), { recursive: true });
+  await writeFile(
+    join(projectRoot, 'sessions', 'leaky.md'),
+    [
+      '## Learned',
+      '- The export job needs a warm cache.',
+      '- Used password=hunter2hunter2 during the probe.',
+      '',
+    ].join('\n'),
+    'utf8',
+  );
+
+  await assert.rejects(runCli(['import', 'sessions', '--root', projectRoot]), /requires at least one path/);
+
+  const imported = await runCli(['import', 'sessions', 'sessions', '--root', projectRoot]);
+  assert.match(imported.stdout, /Imported 1 candidate/);
+  assert.match(imported.stdout, /Skipped invalid candidate mem_import_session_[a-f0-9]+: redaction\.assignment_secret/);
+  assert.doesNotMatch(imported.stdout, /hunter2/);
+
+  const inbox = await readJsonl(join(projectRoot, '.aw', 'memory', 'inbox.jsonl'));
+  assert.equal(inbox.length, 1);
+  assert.equal(inbox[0].type, 'result');
+});
+
+test('test output importer records run summaries and failing checks as candidates', async () => {
+  const projectRoot = await tempProject();
+  await writeLedger(projectRoot, []);
+  await mkdir(join(projectRoot, 'reports'), { recursive: true });
+  await writeFile(
+    join(projectRoot, 'reports', 'node-test.tap'),
+    [
+      'TAP version 13',
+      'ok 1 - parses config',
+      'not ok 2 - rejects duplicate ids',
+      'not ok 3 - rebuilds index # TODO flaky',
+      '# pass 1',
+      '# fail 2',
+      '',
+    ].join('\n'),
+    'utf8',
+  );
+  await writeFile(
+    join(projectRoot, 'reports', 'pytest.log'),
+    [
+      'FAILED tests/test_export.py::test_window - AssertionError',
+      '===== 1 failed, 4 passed in 0.12s =====',
+      '',
+    ].join('\n'),
+    'utf8',
+  );
+
+  await runCli(['import', 'tests', 'reports', '--root', projectRoot]);
+  const inbox = await readJsonl(join(projectRoot, '.aw', 'memory', 'inbox.jsonl'));
+
+  assert.deepEqual(
+    inbox.map((record) => [record.type, record.evidence[0].ref]),
+    [
+      ['experiment', 'reports/node-test.tap'],
+      ['failure', 'reports/node-test.tap:3'],
+      ['failure', 'reports/node-test.tap:4'],
+      ['experiment', 'reports/pytest.log'],
+      ['failure', 'reports/pytest.log:1'],
+    ],
+  );
+  assert.match(inbox[0].statement, /1 passing and 2 failing/);
+  assert.match(inbox[3].statement, /4 passing and 1 failing/);
+  assert.equal(inbox[2].evidence[0].quote, 'rebuilds index');
+  assert.ok(inbox.every((record) => record.status === 'candidate'));
+  assert.ok(inbox.every((record) => record.evidence.every((evidence) => evidence.kind === 'test')));
+});
+
+test('review accept promotes a candidate and preserves original evidence', async () => {
+  const projectRoot = await tempProject();
+  await writeLedger(projectRoot, []);
+  await mkdir(join(projectRoot, 'docs'), { recursive: true });
+  await writeFile(join(projectRoot, 'docs', 'accepted.md'), 'Accepted candidate evidence.\n', 'utf8');
+  await runCli(['import', 'docs', 'docs', '--root', projectRoot]);
+
+  const [candidate] = await readJsonl(join(projectRoot, '.aw', 'memory', 'inbox.jsonl'));
+  await runCli(['review', 'accept', candidate.id, '--root', projectRoot]);
+
+  const events = await readJsonl(join(projectRoot, '.aw', 'memory', 'events.jsonl'));
+  const inbox = await readJsonl(join(projectRoot, '.aw', 'memory', 'inbox.jsonl'));
+  assert.equal(inbox.length, 0);
+  assert.equal(events[0].id, candidate.id);
+  assert.equal(events[0].status, 'accepted');
+  assert.equal(events[0].review.state, 'reviewed');
+  assert.equal(events[0].evidence[0].ref, candidate.evidence[0].ref);
+});
+
+test('review reject keeps rejected imports auditable but out of default search', async () => {
+  const projectRoot = await tempProject();
+  await writeLedger(projectRoot, []);
+  await mkdir(join(projectRoot, 'docs'), { recursive: true });
+  await writeFile(join(projectRoot, 'docs', 'reject.md'), 'Rejected import marker.\n', 'utf8');
+  await runCli(['import', 'docs', 'docs', '--root', projectRoot]);
+
+  const [candidate] = await readJsonl(join(projectRoot, '.aw', 'memory', 'inbox.jsonl'));
+  await runCli(['review', 'reject', candidate.id, '--root', projectRoot]);
+
+  const events = await readJsonl(join(projectRoot, '.aw', 'memory', 'events.jsonl'));
+  assert.equal(events[0].status, 'rejected');
+
+  const search = await runCli(['search', 'Rejected import marker', '--root', projectRoot]);
+  assert.doesNotMatch(search.stdout, new RegExp(candidate.id));
+
+  const boot = await runCli(['boot', '--root', projectRoot, '--task', 'Rejected import marker', '--include-candidates']);
+  assert.doesNotMatch(boot.stdout, new RegExp(candidate.id));
+
+  const tools = await runCli(['tool', 'find', 'reject', '--root', projectRoot, '--include-candidates']);
+  assert.doesNotMatch(tools.stdout, new RegExp(candidate.id));
+
+  const shown = JSON.parse((await runCli(['show', candidate.id, '--root', projectRoot])).stdout);
+  assert.equal(shown.review.state, 'rejected');
+  assert.deepEqual(shown.evidence, candidate.evidence);
+  const listed = await runCli(['list', '--all', '--root', projectRoot]);
+  assert.match(listed.stdout, new RegExp(`${candidate.id}\\trejected`));
+});
+
+test('review supersede promotes a candidate and updates the replaced record backlink', async () => {
+  const projectRoot = await tempProject();
+  await writeLedger(projectRoot, [memoryRecord()]);
+  await mkdir(join(projectRoot, 'docs'), { recursive: true });
+  await writeFile(join(projectRoot, 'docs', 'supersede.md'), 'Imported docs can supersede reviewed memory after review.\n', 'utf8');
+  await runCli(['import', 'docs', 'docs', '--root', projectRoot]);
+
+  const [candidate] = await readJsonl(join(projectRoot, '.aw', 'memory', 'inbox.jsonl'));
+  await runCli([
+    'review',
+    'supersede',
+    candidate.id,
+    '--supersedes',
+    'mem_review_0001',
+    '--root',
+    projectRoot,
+  ]);
+
+  const events = await readJsonl(join(projectRoot, '.aw', 'memory', 'events.jsonl'));
+  const target = events.find((record) => record.id === 'mem_review_0001');
+  const promoted = events.find((record) => record.id === candidate.id);
+
+  assert.equal(target.status, 'superseded');
+  assert.deepEqual(target.superseded_by, [candidate.id]);
+  assert.equal(promoted.type, 'supersession');
+  assert.deepEqual(promoted.supersedes, ['mem_review_0001']);
+
+  await runCli(['validate', '--root', projectRoot]);
+});
+
+async function importDocs(projectRoot, files) {
+  await mkdir(join(projectRoot, 'docs'), { recursive: true });
+  for (const [name, contents] of Object.entries(files)) {
+    await writeFile(join(projectRoot, 'docs', name), contents, 'utf8');
+  }
+  await runCli(['import', 'docs', 'docs', '--root', projectRoot]);
+  return readJsonl(join(projectRoot, '.aw', 'memory', 'inbox.jsonl'));
+}
+
+test('review supersede never sets valid_until before the target valid_from', async () => {
+  const projectRoot = await tempProject();
+  await writeLedger(projectRoot, [memoryRecord({ valid_from: '2030-01-01T00:00:00Z' })]);
+  const [candidate] = await importDocs(projectRoot, { 'future.md': 'Future-dated replacement.\n' });
+
+  const result = await reviewCandidate(projectRoot, candidate.id, {
+    action: 'supersede',
+    supersedes: ['mem_review_0001'],
+    now: new Date('2026-01-01T00:00:00Z'),
+  });
+
+  assert.equal(result.ok, true, JSON.stringify(result.diagnostics));
+  const events = await readJsonl(join(projectRoot, '.aw', 'memory', 'events.jsonl'));
+  const target = events.find((record) => record.id === 'mem_review_0001');
+  assert.equal(target.valid_until, '2030-01-01T00:00:00Z');
+  await runCli(['validate', '--root', projectRoot]);
+});
+
+test('review accept and reject append to the ledger without rewriting existing lines', async () => {
+  const projectRoot = await tempProject();
+  await runCli(['init', '--root', projectRoot]);
+  // Non-canonical spacing proves existing bytes are preserved, not re-serialized.
+  const existingLine = JSON.stringify(memoryRecord()).replace('{"schema_version"', '{ "schema_version"');
+  const eventsPath = join(projectRoot, '.aw', 'memory', 'events.jsonl');
+  await writeFile(eventsPath, `${existingLine}\n`, 'utf8');
+
+  const [first, second] = await importDocs(projectRoot, {
+    'a.md': 'Accepted append marker.\n',
+    'b.md': 'Rejected append marker.\n',
+  });
+  await runCli(['review', 'accept', first.id, '--root', projectRoot]);
+  await runCli(['review', 'reject', second.id, '--root', projectRoot]);
+
+  const contents = await readFile(eventsPath, 'utf8');
+  assert.ok(contents.startsWith(`${existingLine}\n`));
+  const events = await readJsonl(eventsPath);
+  assert.deepEqual(events.map((record) => [record.id, record.status]), [
+    ['mem_review_0001', 'accepted'],
+    [first.id, 'accepted'],
+    [second.id, 'rejected'],
+  ]);
+});
+
+test('review supersede rewrites only the target backlink and keeps other lines byte-identical', async () => {
+  const projectRoot = await tempProject();
+  await runCli(['init', '--root', projectRoot]);
+  const untouched = JSON.stringify(memoryRecord({ id: 'mem_review_0002', subject: 'other subject' }))
+    .replace('{"schema_version"', '{ "schema_version"');
+  const eventsPath = join(projectRoot, '.aw', 'memory', 'events.jsonl');
+  await writeFile(eventsPath, `${JSON.stringify(memoryRecord())}\n${untouched}\n`, 'utf8');
+
+  const [candidate] = await importDocs(projectRoot, { 'replace.md': 'Replacement decision.\n' });
+  await runCli(['review', 'supersede', candidate.id, '--supersedes', 'mem_review_0001', '--root', projectRoot]);
+
+  const lines = (await readFile(eventsPath, 'utf8')).trim().split('\n');
+  assert.equal(lines.length, 3);
+  assert.equal(lines[1], untouched);
+  const target = JSON.parse(lines[0]);
+  const { status, valid_until: validUntil, superseded_by: supersededBy, ...rest } = target;
+  const { status: _s, valid_until: _v, superseded_by: _b, ...original } = memoryRecord();
+  assert.deepEqual(rest, original);
+  assert.equal(status, 'superseded');
+  assert.ok(validUntil);
+  assert.deepEqual(supersededBy, [candidate.id]);
+});
+
+test('citation lock refuses to promote a candidate without evidence', async () => {
+  const projectRoot = await tempProject();
+  await writeLedger(projectRoot, []);
+  const uncited = {
+    ...memoryRecord({ id: 'mem_uncited_0001', status: 'candidate', evidence: [] }),
+    review: { state: 'unreviewed', reviewed_by: null, reviewed_at: null },
+  };
+  const inboxPath = join(projectRoot, '.aw', 'memory', 'inbox.jsonl');
+  // Hand-written inbox line: the importer path already rejects uncited candidates.
+  await writeFile(inboxPath, `${JSON.stringify(uncited)}\n`, 'utf8');
+
+  for (const action of ['accept', 'supersede']) {
+    const result = await reviewCandidate(projectRoot, uncited.id, { action, supersedes: ['mem_any_0001'] });
+    assert.equal(result.ok, false);
+    assert.equal(result.diagnostics[0].code, 'review.citation_lock');
+  }
+
+  await assert.rejects(
+    runCli(['review', 'accept', uncited.id, '--root', projectRoot]),
+    /review\.citation_lock/,
+  );
+  assert.deepEqual(await readJsonl(join(projectRoot, '.aw', 'memory', 'events.jsonl')), []);
+  assert.equal((await readJsonl(inboxPath)).length, 1);
+
+  const validated = await runCli(['validate', '--root', projectRoot]);
+  assert.match(validated.stdout, /valid \(0 record/);
+});
+
+test('review edit amends candidate fields, preserves evidence, and refuses evidence edits', async () => {
+  const projectRoot = await tempProject();
+  await writeLedger(projectRoot, []);
+  const [candidate] = await importDocs(projectRoot, { 'edit.md': 'Loose imported wording.\n' });
+
+  const edited = await runCli([
+    'review', 'edit', candidate.id,
+    '--type', 'decision',
+    '--scope', 'project',
+    '--statement', 'Imported docs stay candidates until reviewed.',
+    '--tags', 'imported,docs,review',
+    '--confidence', 'medium',
+    '--root', projectRoot,
+  ]);
+  assert.match(edited.stdout, /evidence preserved/);
+
+  const [record] = await readJsonl(join(projectRoot, '.aw', 'memory', 'inbox.jsonl'));
+  assert.equal(record.type, 'decision');
+  assert.equal(record.statement, 'Imported docs stay candidates until reviewed.');
+  assert.deepEqual(record.tags, ['imported', 'docs', 'review']);
+  assert.equal(record.status, 'candidate');
+  assert.equal(record.review.state, 'unreviewed');
+  assert.deepEqual(record.evidence, candidate.evidence);
+
+  const evidenceEdit = await editCandidate(projectRoot, candidate.id, { evidence: [] });
+  assert.equal(evidenceEdit.ok, false);
+  assert.equal(evidenceEdit.diagnostics[0].code, 'review.edit_field');
+
+  await assert.rejects(
+    runCli(['review', 'edit', candidate.id, '--tags', 'Bad Tag', '--root', projectRoot]),
+    /schema\.tag/,
+  );
+
+  await runCli(['review', 'accept', candidate.id, '--root', projectRoot]);
+  const [accepted] = await readJsonl(join(projectRoot, '.aw', 'memory', 'events.jsonl'));
+  assert.equal(accepted.statement, 'Imported docs stay candidates until reviewed.');
+  assert.deepEqual(accepted.evidence, candidate.evidence);
+});
+
+test('review merge unions evidence and keeps merged-away candidates auditable', async () => {
+  const projectRoot = await tempProject();
+  await writeLedger(projectRoot, []);
+  const inbox = await importDocs(projectRoot, {
+    'one.md': 'Cache rebuilds need the lock file.\n',
+    'two.md': 'Cache rebuilds need the lock file.\n',
+    'three.md': 'Unrelated candidate stays queued.\n',
+  });
+  const [one, three, two] = ['one.md', 'three.md', 'two.md']
+    .map((name) => inbox.find((record) => record.evidence[0].ref === `docs/${name}`));
+
+  await assert.rejects(runCli(['review', 'merge', one.id, '--root', projectRoot]), /review\.merge_sources/);
+  await assert.rejects(
+    runCli(['review', 'merge', one.id, '--from', 'mem_missing_0001', '--root', projectRoot]),
+    /review\.missing_candidate/,
+  );
+
+  const merged = await runCli(['review', 'merge', one.id, '--from', two.id, '--root', projectRoot]);
+  assert.match(merged.stdout, /1 candidate record\(s\) remain/);
+
+  const events = await readJsonl(join(projectRoot, '.aw', 'memory', 'events.jsonl'));
+  const kept = events.find((record) => record.id === one.id);
+  const mergedAway = events.find((record) => record.id === two.id);
+
+  assert.equal(kept.status, 'accepted');
+  assert.deepEqual(kept.evidence.map((evidence) => evidence.ref), ['docs/one.md', 'docs/two.md']);
+  assert.deepEqual(kept.supersedes, [two.id]);
+  assert.equal(mergedAway.status, 'superseded');
+  assert.deepEqual(mergedAway.superseded_by, [one.id]);
+  assert.deepEqual(mergedAway.evidence, two.evidence);
+  assert.deepEqual((await readJsonl(join(projectRoot, '.aw', 'memory', 'inbox.jsonl'))).map((record) => record.id), [three.id]);
+
+  await runCli(['validate', '--root', projectRoot]);
+  const current = await runCli(['search', 'cache rebuilds lock', '--root', projectRoot]);
+  assert.match(current.stdout, new RegExp(one.id));
+  assert.doesNotMatch(current.stdout, new RegExp(two.id));
+  const historical = await runCli(['search', 'cache rebuilds lock', '--root', projectRoot, '--historical']);
+  assert.match(historical.stdout, new RegExp(two.id));
+});

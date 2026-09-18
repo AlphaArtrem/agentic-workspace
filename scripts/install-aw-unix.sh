@@ -63,3 +63,10 @@ Installed Agentic Workspace links:
   ${CODEX_INSTRUCTIONS_TARGET} -> ${CODEX_INSTRUCTIONS_SOURCE}
   ${CLAUDE_INSTRUCTIONS_TARGET} -> ${CLAUDE_INSTRUCTIONS_SOURCE}
 EOF
+
+# Printed only: MCP registration writes per-harness config, so it stays opt-in.
+cat <<EOF
+Optional project memory MCP server (not registered automatically):
+  node ${REPO_ROOT}/scripts/aw-memory-mcp.mjs
+  See content/tooling/project-memory-mcp.md for Claude Code and Codex setup.
+EOF

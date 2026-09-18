@@ -81,3 +81,9 @@ Write-Host "  $claudeSkillsTarget -> $agentsSkillsSource"
 Write-Host "  $claudeReferencesTarget -> $agentsReferencesSource"
 Write-Host "  $codexInstructionsTarget -> $codexInstructionsSource"
 Write-Host "  $claudeInstructionsTarget -> $claudeInstructionsSource"
+
+# Printed only: MCP registration writes per-harness config, so it stays opt-in.
+$memoryMcpServer = Join-Path $repoRoot 'scripts/aw-memory-mcp.mjs'
+Write-Host 'Optional project memory MCP server (not registered automatically):'
+Write-Host "  node $memoryMcpServer"
+Write-Host '  See content/tooling/project-memory-mcp.md for Claude Code and Codex setup.'

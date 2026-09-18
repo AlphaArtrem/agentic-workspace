@@ -1499,6 +1499,42 @@
       "reviewedAt": "2026-07-14"
     },
     {
+      "name": "workspace:project-memory-model",
+      "type": "reference",
+      "path": "workspace/references/project-memory-model.md",
+      "description": "Contract for append-only project memory records, statuses, evidence, supersession, and poisoning defenses.",
+      "status": "experimental",
+      "domain": "workspace",
+      "reviewedAt": "2026-09-18"
+    },
+    {
+      "name": "workspace:project-memory-policy",
+      "type": "reference",
+      "path": "workspace/references/project-memory-policy.md",
+      "description": "Format, defaults, and matching rules for the project-local guard policy used by aw-memory guard.",
+      "status": "experimental",
+      "domain": "workspace",
+      "reviewedAt": "2026-09-18"
+    },
+    {
+      "name": "workspace:project-memory-sharing",
+      "type": "reference",
+      "path": "workspace/references/project-memory-sharing.md",
+      "description": "Shared memory store, reviewed promotion, sanitization checks, federated search, and registry draft export for project memory.",
+      "status": "experimental",
+      "domain": "workspace",
+      "reviewedAt": "2026-09-18"
+    },
+    {
+      "name": "workspace:project-memory-scaffold-template",
+      "type": "reference",
+      "path": "workspace/references/project-memory-scaffold-template.md",
+      "description": "Files, agent instruction patch, setup checklist, and validation commands behind the aw-memory scaffold command.",
+      "status": "experimental",
+      "domain": "workspace",
+      "reviewedAt": "2026-09-18"
+    },
+    {
       "name": "workspace:software-engineering-principles",
       "type": "reference",
       "path": "workspace/references/software-engineering-principles.md",
@@ -1539,7 +1575,58 @@
       ],
       "status": "stable",
       "domain": "workspace",
-      "reviewedAt": "2026-08-28"
+      "reviewedAt": "2026-09-18"
+    },
+    {
+      "name": "workspace:project-memory-boot",
+      "type": "skill",
+      "path": "workspace/skills/project-memory-boot/SKILL.md",
+      "description": "Workflow for loading cited project memory, canonical scripts, and retired-tool warnings at task start through the aw-memory CLI or MCP server.",
+      "phases": [
+        "plan",
+        "build"
+      ],
+      "status": "experimental",
+      "domain": "workspace",
+      "reviewedAt": "2026-09-18"
+    },
+    {
+      "name": "workspace:project-memory-capture",
+      "type": "skill",
+      "path": "workspace/skills/project-memory-capture/SKILL.md",
+      "description": "Workflow for proposing durable, cited project learning as candidate memory records through the aw-memory CLI or MCP server.",
+      "phases": [
+        "build",
+        "ship"
+      ],
+      "status": "experimental",
+      "domain": "workspace",
+      "reviewedAt": "2026-09-18"
+    },
+    {
+      "name": "workspace:project-memory-maintenance",
+      "type": "skill",
+      "path": "workspace/skills/project-memory-maintenance/SKILL.md",
+      "description": "Workflow for reviewing the project memory queue, resolving conflicts and stale records, and regenerating projections.",
+      "phases": [
+        "review",
+        "operate"
+      ],
+      "status": "experimental",
+      "domain": "workspace",
+      "reviewedAt": "2026-09-18"
+    },
+    {
+      "name": "workspace:project-memory-scaffold",
+      "type": "skill",
+      "path": "workspace/skills/project-memory-scaffold/SKILL.md",
+      "description": "Workflow for adding project memory to an existing repository or creating a new project with docs and memory, through the aw-memory scaffold command.",
+      "phases": [
+        "plan"
+      ],
+      "status": "experimental",
+      "domain": "workspace",
+      "reviewedAt": "2026-09-18"
     },
     {
       "name": "workspace:project-onboarding",

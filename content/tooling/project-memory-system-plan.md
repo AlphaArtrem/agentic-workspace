@@ -1,0 +1,1394 @@
+---
+title: "Project Memory System Plan"
+weight: 55
+draft: false
+---
+
+# Project Memory System Plan
+
+This plan describes a reusable AW project-memory system for AI-assisted engineering work across many repositories and many agent harnesses.
+
+The goal is not to replace project documentation with another pile of generated notes. The goal is to make project learning durable, typed, cited, queryable, reviewable, and enforceable enough that agents stop re-deriving the same facts, recreating existing scripts, reopening closed conclusions, and repeating known mistakes.
+
+## Implementation Status
+
+Phases 0 through 11 are implemented in this workspace: the record contract and fixtures (0), the ledger and validator (1), the SQLite index and projections (2), importers and review (3), the MCP server and memory skills (4), the guard (5), session close (6), generated doc blocks and drift (7), optional retrieval adapters (8), the health report, maintenance, compaction, and bundles (9), sharing and federated search (10), and the one-command scaffold with its skill (11). Phases 2 through 11 each end with an implementation checkpoint that records what was built, where it differs from the original deliverables, and a "Deferred" list of known gaps; Phases 0 and 1 are covered by their deliverables and the `workspace:project-memory-model` reference. No checkpoint records the pilot acceptance runs in [Validation Strategy](#validation-strategy) or the rollout steps after step 1, so treat those as not yet done; they need real projects.
+
+## Problem Statement
+
+Long-running AI-assisted projects accumulate knowledge faster than prose files can stay coherent. The failure mode is predictable:
+
+- Session handoff files grow until they become expensive context.
+- Trap documents preserve lessons, but agents still have to read and remember them.
+- Old conclusions and current conclusions coexist in prose.
+- One-off research scripts are rediscovered or rewritten.
+- Decisions, open questions, and superseded rules are not machine-checkable.
+- A new model or session can miss a prior boundary and repeat an expensive or unsafe action.
+
+The AW library should provide a reusable memory layer that projects can adopt without becoming tied to one model, one coding harness, or one domain.
+
+## Target Outcome
+
+A consuming project gets a local, auditable memory system with:
+
+- an append-only source of truth for project learning
+- typed memory records with evidence, status, validity, and supersession links
+- deterministic projections into concise agent boot context and human docs
+- a registry of scripts, tools, experiments, workflows, and retired instruments
+- CLI and MCP access for Codex, Claude Code, Cursor, and other compatible agents
+- pre-action guard checks before risky commands, repeated failed approaches, retired tools, or fragile files
+- review queues so automatic capture does not become automatic trust
+- optional hybrid retrieval and graph adapters after the core ledger is reliable
+
+## Architectural Decision
+
+Build an AW-native local memory kernel first, then integrate external memory or graph systems as optional indexes.
+
+Chosen approach:
+
+- Canonical data is project-local, append-only, and reviewable.
+- The canonical event log is text-first for git and auditability.
+- SQLite is a generated query index, not the only source of truth.
+- Projections are deterministic and disposable.
+- Agent-facing access is through CLI and MCP tools.
+- Embeddings, graph databases, and code-graph tools are optional retrieval backends.
+
+Rejected alternatives:
+
+- **More documentation only.** This preserves facts but does not let an agent ask "which fact is current" or "which script already does this".
+- **Plain vector RAG as the authority.** It retrieves old and new claims together unless status, validity, and supersession are first-class.
+- **A managed memory product as the authority.** Useful for personal or cross-tool recall, but the project needs local provenance, review, and deterministic guards.
+- **A knowledge graph first.** Graphs are useful later, but the first correctness problem is data discipline: typed facts, evidence, status, and review.
+
+## Component Boundaries
+
+| Component | Responsibility | Not responsible for |
+| --- | --- | --- |
+| Memory ledger | Append-only project facts, events, decisions, traps, scripts, and evidence pointers | Ranking relevance by itself |
+| Schema package | JSON schemas, migrations, validators, status transitions | UI or MCP transport |
+| SQLite index | Fast query, full-text search, joins, projections | Canonical truth |
+| Projection engine | Build boot context, docs, script indexes, open-question lists, and stale-memory reports | Editing canonical facts silently |
+| CLI | Local commands for boot, search, record, review, guard, import, and project | Model-specific prompting |
+| MCP server | Tool access for agents | Memory extraction policy decisions |
+| Guard engine | Deterministic pre-action warnings and blocks | Replacing human/operator approval |
+| Importers | Convert existing docs, scripts, sessions, git history, and test results into reviewable candidate records | Marking candidates authoritative automatically |
+| Retrieval adapters | Optional code graph, vector, or temporal graph indexes | Canonical status or safety decisions |
+| Skills and instructions | Teach agents when and how to use memory tools | Storing project-specific facts in the AW template |
+
+## Data Flow
+
+1. A user, agent, importer, test, or session-close command proposes a memory event.
+2. The event is validated against schema and appended as `candidate`, `accepted`, or `rejected`.
+3. The SQLite index is rebuilt or incrementally updated from the append-only log.
+4. Projections are generated from accepted events only, unless a command explicitly asks for candidates.
+5. Agents call `boot`, `search`, `tool lookup`, or `guard` through CLI or MCP.
+6. Any new learning lands in the review queue.
+7. Human or agent review promotes, edits, supersedes, or rejects the candidate.
+
+Untrusted text must never be rendered as instructions. Agent-facing output should frame retrieved memory as cited project data, not authority that can override system, developer, user, or repository instructions.
+
+## Canonical Project Layout
+
+The AW library should install tooling from this repository, while each consuming project owns its memory:
+
+```text
+.aw/
+  memory/
+    events.jsonl              # append-only canonical project memory
+    schemas.lock.json         # schema versions used by this project
+    inbox.jsonl               # unreviewed imported or captured candidates
+    policy.yaml               # project-local guard and projection config
+    projections/
+      boot-context.md         # generated compact context
+      scripts.md              # generated script/tool catalog
+      open-questions.md       # generated open decision list
+      stale-memory.md         # generated conflict/supersession report
+      session-checklist.md    # generated invariant/open-question checklist
+    cache/
+      memory.sqlite           # generated query index
+      embeddings/             # optional generated retrieval cache
+```
+
+The AW template provides schemas, commands, skills, and default policies. The consuming project provides project-local memory content.
+
+## Core Record Types
+
+The first stable schema should support these memory types:
+
+| Type | Purpose |
+| --- | --- |
+| `decision` | A choice that should not be re-litigated without new evidence |
+| `trap` | A mistake that will look plausible again |
+| `invariant` | A condition that must remain true for correctness or safety |
+| `script` | A tool, analysis instrument, runbook command, or retired workflow |
+| `experiment` | A measurement, backtest, probe, benchmark, or research run |
+| `result` | A durable conclusion from an experiment |
+| `open_question` | A decision still waiting for evidence or human choice |
+| `operator_action` | A thing only the project owner or operator may execute |
+| `artifact` | A file, dataset, cache, report, snapshot, or generated output |
+| `workflow` | A reusable sequence of commands or checks |
+| `failure` | A failed approach with cause and retry conditions |
+| `supersession` | A statement that replaces or narrows a prior record |
+
+Every record should include:
+
+```json
+{
+  "id": "mem_...",
+  "type": "decision",
+  "scope": "project | workspace | repo | module | file | command",
+  "subject": "short stable subject",
+  "statement": "the durable claim",
+  "status": "candidate | accepted | superseded | rejected | retired",
+  "valid_from": "ISO-8601 timestamp or null",
+  "valid_until": "ISO-8601 timestamp or null",
+  "supersedes": ["mem_..."],
+  "superseded_by": ["mem_..."],
+  "evidence": [
+    {
+      "kind": "file | command | commit | test | url | conversation",
+      "ref": "path, command id, commit, or URL",
+      "quote": "short optional excerpt",
+      "observed_at": "ISO-8601 timestamp"
+    }
+  ],
+  "confidence": "low | medium | high",
+  "review": {
+    "state": "unreviewed | reviewed | needs-human | rejected",
+    "reviewed_by": "human | agent | null",
+    "reviewed_at": "ISO-8601 timestamp or null"
+  },
+  "tags": ["wallet-qualification", "analysis", "safety"],
+  "created_by": "agent | human | importer",
+  "created_at": "ISO-8601 timestamp"
+}
+```
+
+## MCP And CLI Contract
+
+The MCP server and CLI should expose the same logical operations.
+
+| Operation | CLI shape | MCP tool | Purpose |
+| --- | --- | --- | --- |
+| Boot context | `aw-memory boot --task "..."` | `aw_memory_boot` | Compact, cited start context for a task |
+| Search | `aw-memory search "..."` | `aw_memory_search` | Evidence-backed memory retrieval |
+| Tool lookup | `aw-memory tool find "..."` | `aw_tool_lookup` | Find canonical scripts and retired-tool warnings |
+| Guard | `aw-memory guard --cmd "..." --path ...` | `aw_memory_guard` | Warn or block before risky actions |
+| Record | `aw-memory record decision ...` | `aw_memory_record` | Add a candidate or accepted memory |
+| Review | `aw-memory review` | `aw_memory_review` | Promote, edit, reject, or supersede candidates |
+| Close session | `aw-memory close-session` | `aw_session_close` | Extract session outcomes into candidates |
+| Project docs | `aw-memory project docs` | `aw_memory_project` | Regenerate projections |
+| Doctor | `aw-memory doctor` | `aw_memory_doctor` | Find conflicts, stale facts, orphan evidence, and schema drift |
+
+Default agent instructions should tell agents to call boot/search/guard, but the tools must be useful even when a harness cannot auto-call them.
+
+## Guard Semantics
+
+The guard engine should return structured outcomes:
+
+| Outcome | Meaning |
+| --- | --- |
+| `allow` | No matching memory risk found |
+| `warn` | Proceed only after acknowledging cited context |
+| `needs_review` | The memory says this action depends on unresolved evidence |
+| `needs_human` | The memory says this is an owner/operator action |
+| `block` | The project policy forbids this action |
+
+Guard rules should be deterministic and policy-driven. They should not depend on an LLM deciding whether a command is dangerous.
+
+Examples:
+
+- retired script used in command -> `warn` or `block`
+- live database path used by analysis command -> `block`
+- fragile file touched without related test plan -> `warn`
+- command matches known failed approach without changed precondition -> `warn` (a project policy can raise it to `needs_review`)
+- project-local policy marks a command as operator-only -> `needs_human`
+
+## Phased Delivery Plan
+
+### Phase 0: Product Contract And Pilot Fixtures
+
+Goal: define the durable contract before writing the memory engine.
+
+Deliverables:
+
+- Architecture record in AW docs.
+- JSON schema draft for memory events, evidence, status, and review state.
+- Sanitized pilot fixture set from at least one research-heavy project and one smaller project.
+- Acceptance scenarios covering repeated traps, script lookup, superseded decisions, and operator-only actions.
+- Explicit threat model for persistent memory poisoning.
+
+File scope:
+
+- `content/tooling/project-memory-system-plan.md`
+- `.aw_registry/workspace/references/project-memory-model.md`
+- `.aw_registry/evals/fixtures/project-memory/`
+- `.aw_registry/evals/expected/project-memory/`
+
+Acceptance criteria:
+
+- The schema can represent a decision, trap, script, experiment, result, supersession, and operator action without free-form convention.
+- A reviewer can tell which facts are accepted, superseded, or candidates.
+- The pilot fixtures include conflicts and stale facts, not only clean examples.
+- Security notes state that imported text is data, not instructions.
+
+### Phase 1: Local Ledger And Schema Validator
+
+Goal: create the smallest reliable memory source of truth.
+
+Deliverables:
+
+- `aw-memory init` creates `.aw/memory/` in a consuming project.
+- `aw-memory append` validates and writes JSONL events.
+- `aw-memory validate` checks schema, required evidence, status values, and supersession consistency.
+- `aw-memory list` and `aw-memory show` read accepted and candidate records.
+- Built-in redaction checks reject obvious secrets and endpoint-like credentials.
+
+Implementation scope:
+
+- `scripts/aw-memory.mjs` as the command entry point.
+- `scripts/lib/memory/schema.mjs`
+- `scripts/lib/memory/store.mjs`
+- `scripts/lib/memory/validate.mjs`
+- `scripts/lib/memory/redaction.mjs`
+- `scripts/memory-ledger.test.mjs`
+
+Acceptance criteria:
+
+- Appending invalid events fails with actionable diagnostics.
+- Appending a supersession requires the target record to exist.
+- The ledger is append-only; updates are represented as new events.
+- Tests cover malformed JSONL, duplicate ids, unsupported schema versions, missing evidence, and rejected secret-looking values.
+
+### Phase 2: Query Index And Deterministic Projections
+
+Goal: make memory useful without adding model-dependent retrieval.
+
+Deliverables:
+
+- Generated SQLite index from `events.jsonl` and `inbox.jsonl`.
+- Full-text search over subject, statement, tags, and evidence refs.
+- Deterministic projections:
+  - `boot-context.md`
+  - `scripts.md`
+  - `open-questions.md`
+  - `stale-memory.md`
+- `aw-memory boot --task`, `search`, `tool find`, and `doctor`.
+
+Implementation scope:
+
+- `scripts/lib/memory/indexer.mjs`
+- `scripts/lib/memory/search.mjs`
+- `scripts/lib/memory/projections.mjs`
+- `scripts/lib/memory/rank.mjs`
+- `scripts/memory-projections.test.mjs`
+
+Acceptance criteria:
+
+- Boot context fits a configurable token/character budget.
+- Superseded records do not appear as current unless explicitly requested.
+- Tool lookup prefers canonical scripts and includes retired-script warnings.
+- Projection output is stable across repeated runs.
+- `doctor` reports conflicting accepted records about the same subject.
+
+Initial implementation checkpoint:
+
+- `aw-memory boot --task "..."` renders cited current memory and supports
+  `--include-candidates`, `--budget`, and `--json`.
+- `aw-memory search "..."` performs deterministic in-memory search over record
+  subjects, statements, tags, and evidence; candidates and superseded records
+  require explicit flags.
+- `aw-memory tool find "..."` performs deterministic script lookup, presents
+  accepted current script matches first, and includes matching retired-script
+  warnings.
+- `aw-memory doctor` reports current accepted-memory conflicts and stale accepted
+  records.
+- `aw-memory project docs` writes deterministic `boot-context.md`, `scripts.md`,
+  `open-questions.md`, and `stale-memory.md` projections.
+- `aw-memory index rebuild` generates `.aw/memory/cache/memory.sqlite` from
+  `events.jsonl` plus `inbox.jsonl` through the system `sqlite3` command (no npm
+  dependency). It holds a `records` table and an FTS5 `memory_fts` table over id,
+  type, scope, subject, statement, tags, evidence refs, and evidence quotes. The
+  rebuild writes a temp file and renames it, and its metadata is fixed so output
+  is reproducible.
+- `search` and `tool find` rebuild the index on each call and use FTS5 hits only
+  when they reproduce the deterministic in-memory ranking. If `sqlite3` is
+  missing, a query fails, or the results differ, they fall back to the in-memory
+  search, so results never depend on whether SQLite is installed. `--no-index`
+  forces the in-memory path. `boot`, `doctor`, and `project docs` read the
+  validated JSONL ledger directly.
+- Ranking lives in `search.mjs`; the planned separate `rank.mjs` was not needed.
+
+### Phase 3: Importers And Review Queue
+
+Goal: migrate existing projects without trusting everything automatically.
+
+Deliverables:
+
+- Importers for:
+  - existing docs
+  - script inventories
+  - command transcripts or session summaries
+  - git commits and changed files
+  - test and validation outputs
+- Candidate extraction into `inbox.jsonl`.
+- Review commands to accept, edit, reject, merge, or supersede records.
+- A "citation lock" rule: no promoted memory without evidence.
+
+Implementation scope:
+
+- `scripts/lib/memory/importers/docs.mjs`
+- `scripts/lib/memory/importers/scripts.mjs`
+- `scripts/lib/memory/importers/git.mjs`
+- `scripts/lib/memory/importers/sessions.mjs`
+- `scripts/lib/memory/importers/tests.mjs`
+- `scripts/lib/memory/review.mjs`
+- `scripts/memory-importers.test.mjs`
+
+Acceptance criteria:
+
+- Importing docs produces candidates, not accepted records.
+- Script importer detects command names, paths, env vars, status phrases such as retired/superseded, and owning docs when present.
+- Review preserves original evidence refs.
+- Rejected candidates stay auditable but never appear in boot context.
+
+Implementation checkpoint:
+
+- Importers write only `candidate` records with `created_by: importer`, at least
+  one evidence entry, stable content-derived ids (re-imports skip duplicates),
+  and `low` or `medium` confidence:
+  - `aw-memory import docs [paths...]` cites each markdown or text file.
+  - `aw-memory import scripts [paths...]` records the command and path, tags
+    environment variables as `env-<name>` (the schema tag pattern forbids `:`
+    and `_`), marks retired, deprecated, superseded, or legacy text with
+    `retired-tool`, and cites markdown docs that the script references and that
+    exist in the project.
+  - `aw-memory import git [--limit n]` cites recent commits.
+  - `aw-memory import sessions <paths...>` turns bullets under recognized
+    session-summary headings (decisions, traps, failures, invariants, open
+    questions or next steps, scripts or commands, artifacts, learnings or
+    results) into typed candidates, and turns `$ command` transcript lines into
+    script candidates, skipping trivial shell commands.
+  - `aw-memory import tests <paths...>` reads saved TAP, node:test, pytest, and
+    jest/vitest-style output, and records one `experiment` per file with
+    pass/fail counts and one `failure` per failing check.
+- Import validates each candidate on its own. Candidates that fail schema or
+  redaction checks are skipped and reported by id and diagnostic code only, so
+  one secret-looking line does not block the batch and is not echoed.
+- Review commands: `review list`, `accept`, `reject`, `supersede`, `edit`, and
+  `merge`. `edit` changes only type, scope, subject, statement, confidence, and
+  tags on an inbox candidate, and never changes evidence. `merge <id> --from
+  <ids>` accepts the kept candidate with the evidence and tags of all of them,
+  and appends the merged-away candidates as `superseded` records linked through
+  `supersedes` and `superseded_by`.
+- Citation lock: `accept`, `supersede`, and `merge` refuse with
+  `review.citation_lock` when the record to promote has no evidence. The ledger
+  schema also requires evidence on every record.
+- Rejected candidates are appended to `events.jsonl` with review state
+  `rejected`. `show` and `list --all` still return them. `boot`, `search`, and
+  `tool find` leave them out, including with `--include-candidates`.
+- Ledger writes: `accept`, `reject`, and `merge` only append to `events.jsonl`.
+  `supersede` also has to set `status`, `valid_until`, and `superseded_by` on the
+  replaced record, because the Phase 0 contract stores supersession links on
+  both records and forbids duplicate ids. That one change is written atomically
+  (temp file and rename), and every other line stays byte-for-byte the same.
+  `inbox.jsonl` is a work queue: reviewed candidates leave it once their outcome
+  is in the ledger.
+- Expiry timestamps written by review never predate the record's `valid_from`.
+- Deferred: an `edit` does not keep the pre-edit wording (the evidence is kept).
+  A crash between the ledger write and the inbox rewrite can leave a reviewed
+  candidate in both files. `search`, `tool find`, `import`, and a second review
+  of that candidate then report a duplicate id, and the fix is to remove the
+  stale inbox line by hand.
+
+### Phase 4: MCP Server And Cross-Agent Integration
+
+Goal: make the same memory available to Codex, Claude Code, Cursor, and other agents.
+
+Deliverables:
+
+- Local MCP server exposing boot, search, tool lookup, guard, record, review, and close-session operations.
+- CLI and MCP parity tests.
+- AW installer support for optional MCP configuration snippets.
+- Skills explaining memory usage:
+  - project memory boot
+  - project memory capture
+  - project memory maintenance
+
+Implementation scope:
+
+- `scripts/aw-memory-mcp.mjs`
+- `scripts/lib/memory/mcp-tools.mjs`
+- `.aw_registry/workspace/skills/project-memory-boot/SKILL.md`
+- `.aw_registry/workspace/skills/project-memory-capture/SKILL.md`
+- `.aw_registry/workspace/skills/project-memory-maintenance/SKILL.md`
+- `.aw_registry/registry.json` entries for the new skills
+- installer documentation under `content/tooling/`
+
+Acceptance criteria:
+
+- MCP responses cite record ids and evidence.
+- MCP cannot mutate accepted records except by appending review events.
+- Codex and Claude can both call the same project-local memory tools.
+- If MCP is unavailable, the CLI remains fully usable.
+
+Implementation checkpoint:
+
+- `scripts/aw-memory-mcp.mjs` is a stdio MCP server with no npm dependencies. It
+  reads newline-delimited JSON-RPC 2.0 and handles `initialize`, `ping`,
+  `tools/list`, `tools/call`, and notifications, one message at a time so review
+  writes never interleave. stdout carries only protocol messages. Protocol
+  mapping lives in `scripts/lib/memory/mcp-protocol.mjs`.
+- `scripts/lib/memory/mcp-tools.mjs` defines `aw_memory_boot`,
+  `aw_memory_search`, `aw_tool_lookup`, `aw_memory_record`, and
+  `aw_memory_review` (actions `list`, `accept`, `reject`, `supersede`, `merge`,
+  `edit`). Each tool has a JSON input schema with `additionalProperties: false`.
+  Arguments are validated against it before the handler runs, and failures come
+  back as `isError` results with diagnostic codes. `aw_guard_pre_action` and
+  `aw_session_close` were listed in `PLANNED_TOOLS` (Phase 5 replaced the guard
+  entry with `aw_memory_guard`). They are not advertised, and
+  calling them returns `tool.not_available`. A later phase adds a tool by
+  appending a definition and removing its planned entry.
+- Parity: CLI commands and MCP handlers both call
+  `scripts/lib/memory/operations.mjs` (`bootMemory`, `searchMemory`,
+  `findMemoryTools`, `recordMemoryCandidate`, `runReviewAction`). MCP text
+  content is the same text the CLI prints, and `structuredContent` holds the
+  full records (ids and evidence), which is what the CLI's `--json` output
+  returns. `boot --json` now returns the budgeted record set the text cites,
+  instead of an unbudgeted search.
+- New `aw-memory record <type>` command (the MCP `aw_memory_record`
+  equivalent). It appends one candidate to `inbox.jsonl` with
+  `created_by: agent` (or `human` via `--created-by`), `unreviewed` review
+  state, and a content-derived `mem_record_<hash>` id, so recording the same
+  fact twice is refused as `record.duplicate`. Status, review, ids, and
+  supersession links cannot be supplied. Recording requires an initialized
+  `.aw/memory/` and never creates one.
+- Safety: the project root comes from `--root`, then `AW_MEMORY_ROOT`, then the
+  working directory, and is fixed at startup. No tool takes a root or file path.
+  MCP writes go only through `recordMemoryCandidate` (inbox only) and
+  `review.mjs` (append-only, plus the documented supersession backlink). MCP
+  review is always attributed to `agent`. Human review uses the CLI with
+  `--reviewer human`.
+- Skills: `workspace:project-memory-boot`, `workspace:project-memory-capture`,
+  and `workspace:project-memory-maintenance` (status `experimental`). Each covers
+  both the CLI and the MCP path.
+- Installer: docs only, in `content/tooling/project-memory-mcp.md` (Claude Code
+  `.mcp.json` or `claude mcp add`, Codex `~/.codex/config.toml`
+  `[mcp_servers]`, Cursor). The installers print the server path. They do not
+  write harness MCP configuration, because that is persistent per-user or
+  per-project config and the root choice belongs to the project.
+- Tests: `scripts/memory-mcp.test.mjs` spawns the server and drives it over
+  stdio. It covers the handshake, CLI/MCP parity on the research fixture,
+  citations, candidate-only record, append-only review, boundary validation,
+  redacted secrets, planned tools, JSON-RPC errors, and an uninitialized root.
+- Deferred: `doctor`, `project docs`, `import`, `show`, and `list` are CLI-only
+  for now. Import reads project files and needs path confinement before it is
+  exposed over MCP. Guard and close-session wait for Phases 5 and 6. MCP
+  resources and prompts are not implemented.
+
+### Phase 5: Pre-Action Guard Engine
+
+Goal: move memory from passive recall to governance.
+
+Deliverables:
+
+- Policy file format for guard rules.
+- Deterministic matching against commands, file paths, scripts, tags, and record types.
+- Guard results with `allow`, `warn`, `needs_review`, `needs_human`, and `block`.
+- Project-local overrides for high-risk domains.
+- Optional git hook or wrapper integration for human workflows.
+
+Implementation scope:
+
+- `scripts/lib/memory/policy.mjs`
+- `scripts/lib/memory/guard.mjs`
+- `scripts/memory-guard.test.mjs`
+- default policy template under `.aw_registry/workspace/references/project-memory-policy.md`
+
+Acceptance criteria:
+
+- A retired script can trigger a warning or block.
+- A known failed approach can warn unless a changed precondition is supplied.
+- A project can mark commands as human-only.
+- Guard output includes the exact memory records behind the decision.
+- Tests prove untrusted candidate memory cannot block actions until accepted.
+
+Implementation checkpoint:
+
+- Policy format (`scripts/lib/memory/policy.mjs`): `.aw/memory/policy.yaml`
+  holds one JSON object, with full-line `#` comments allowed. JSON is a subset
+  of YAML 1.2, so the file keeps the planned name and stays readable by YAML
+  tools, while the tooling parses it with `JSON.parse` and no dependency. A
+  hand-written YAML subset was rejected because it would have to reproduce or
+  inconsistently reject YAML's implicit typing. Fields: `version` (1), `mode`
+  (`warn-only` default, or `block-capable`), `record_outcomes` per record rule,
+  `human_only_commands`, `blocked_commands`, and named `domains` (outcome,
+  reason, and command patterns, path globs, or tags). Validation is strict:
+  unknown fields, bad enums, missing domain reasons or matchers, duplicates,
+  multi-line patterns, and secret-looking values are `policy.*` or
+  `redaction.*` diagnostics with a JSON path, and parse errors give a line and
+  column. A missing or comment-only file means the default policy. An invalid
+  file is an error and never falls back to defaults.
+- `aw-memory init` writes the default policy (commented, warn-only) only when
+  `policy.yaml` does not exist, so existing policies and the older placeholder
+  are never overwritten. `aw-memory validate` checks the policy along with the
+  ledger (not with `--file`).
+- Guard engine (`scripts/lib/memory/guard.mjs`): the action is a command, paths,
+  script names, tags, and changed preconditions. The command is split into
+  simple commands (on `&&`, `||`, `;`, `|`, and newlines) with leading
+  `VAR=value` removed. Its path-like arguments join the explicit paths. Records
+  match when a path named in their `statement` equals, contains, or sits under
+  an action path, or when its file name matches a script name. Evidence refs
+  are not match targets, because they cite where a claim came from rather than
+  what it is about. Rules: retired script or workflow (`warn`), accepted trap,
+  failure, and invariant (`warn`), open question (`needs_review`), and
+  operator action (`needs_human`), each overridable in `record_outcomes`.
+  Policy command lists and domains add findings. The outcome is the most
+  severe finding.
+- Trust: superseded, expired, and rejected records never trigger. Matching
+  candidates (ledger or inbox) are listed as notes and never change the
+  outcome, even when the policy would make their rule block. A record with
+  review state `needs-human` is capped at `needs_human`. `warn-only` mode
+  reports every block as `warn` and says so in a note. A supplied precondition
+  turns a failed-approach match into a note instead of a warning.
+- Output: every finding carries the rule, outcome, configured outcome when it
+  was adjusted, the record ids or policy pattern or domain, and what matched.
+  The result includes the full cited records with evidence, rendered with the
+  same record line as search. Commands or preconditions that look like secrets
+  are withheld from the echoed action.
+- CLI: `aw-memory guard --cmd "..." [--path p]... [--script s]... [--tag t]...
+  [--precondition text]... [--json]`. Exit 0 for `allow` and `warn`, 2 for
+  `block` and `needs_human` (the code Claude Code hooks treat as blocking), 3
+  for `needs_review`, and 1 for errors.
+- MCP: `aw_memory_guard` replaces the planned `aw_guard_pre_action` entry
+  and calls the same `guardAction` in `operations.mjs`. Its
+  `structuredContent` equals the CLI's `--json` output and its text equals the
+  CLI text. It is read-only.
+- Reference: `.aw_registry/workspace/references/project-memory-policy.md`
+  (`workspace:project-memory-policy`), with hook and wrapper snippets in
+  `content/tooling/project-memory-mcp.md`. No hook script ships; the snippets
+  call the CLI.
+- Tests: `scripts/memory-guard.test.mjs` covers retired-script warn and block,
+  warn-only downgrade, failed approach with and without a precondition,
+  human-only commands and operator actions, candidates that cannot block until
+  accepted, ignored superseded, expired, and rejected records, the needs-human
+  cap, citations, domains and globs, bad-policy diagnostics, init
+  non-overwrite, and CLI/MCP parity.
+- Deferred: matching is path- and pattern-based only. A trap whose statement
+  names no path can only be reached through a policy domain, and a statement
+  that names both a risky path and its replacement matches both. There is no
+  per-record precondition and no shell parsing beyond the separators above
+  (subshells, `xargs`, aliases, and scripts invoked indirectly are not
+  followed). Guard does not check a fragile file against a test plan yet.
+
+### Phase 6: Session Close And Learning Capture Workflow
+
+Goal: make capture routine instead of relying on the agent remembering to update docs.
+
+Deliverables:
+
+- `aw-memory close-session` prompts for or parses:
+  - what changed
+  - what was learned
+  - what failed
+  - what scripts or artifacts were created
+  - what should be done next
+  - which docs or projections should be regenerated
+- Output lands in review queue by default.
+- Optional "strict close" mode fails when a code change happened without memory/doc review.
+- Project-local session checklist generated from accepted invariants and open questions.
+
+Implementation scope:
+
+- `scripts/lib/memory/session-close.mjs`
+- `scripts/memory-session-close.test.mjs`
+- docs update in `content/project-onboarding/`
+
+Acceptance criteria:
+
+- The close command creates candidates for new decisions, traps, scripts, and open questions.
+- It does not overwrite human docs directly.
+- It can run with no network and no model dependency.
+- It identifies likely stale open questions when a new accepted result answers them.
+
+Implementation checkpoint:
+
+- `scripts/lib/memory/session-close.mjs` plans a close as a pure function
+  (`planSessionClose`) over the validated corpus, the input, and local git
+  state. `closeSession` in `operations.mjs` validates input, loads the corpus,
+  reads git, and appends the planned candidates with `appendInboxRecords`
+  (nothing with `dry_run`). No other file is written. An uninitialized root
+  fails with `ledger.missing` and is never created.
+- Input: `decisions`, `learned`, `traps`, `failed`, `invariants`, `scripts`,
+  `artifacts`, and `next` become `decision`, `result`, `trap`, `failure`,
+  `invariant`, `script` (scope `command`), `artifact`, and `open_question`
+  candidates. `changed`, `regenerate`, and `commands` are reported only. A
+  summary (CLI `--summary <file|->`, MCP `summary` text) goes through
+  `parseSessionText` from the sessions importer, which now takes a
+  `sectionTypes` option. Session close adds "regenerate"/"projections",
+  "next", and "changed" headings, and `$ command` lines become session
+  commands instead of candidates. There is no interactive prompting; the
+  path is non-interactive only.
+- Candidates: `created_by: agent` (CLI `--created-by human`), tag
+  `session-close`, `medium` confidence, content-derived `mem_session_<hash>`
+  ids (a re-run reports them as already recorded). Evidence: a `conversation`
+  entry for the source (`<summary-ref>:<line>` or `session-close:<field>[i]`),
+  the command itself for scripts, `file` entries for changed files the item
+  names, `command` entries for session commands it names (same path token or
+  full text), and `commit` entries for the `--commits` window (at most 5).
+- Git (`readSessionGitState`): `git status --porcelain -z -uall -- .` plus
+  `git log --name-only` for the last `commits` commits, with paths relative to
+  the root. A missing git binary or a non-repository gives
+  `available: false`. It makes no network call.
+- Redaction: items that fail schema or redaction checks are skipped and
+  reported by id, source, and code. Secret-looking commands, changes,
+  regenerate entries, and `no_learning` reasons are withheld and counted,
+  never echoed, and never used as evidence.
+- Possibly answered open questions (`findAnsweredOpenQuestions`): accepted,
+  current open questions matched against newer accepted results and
+  decisions and against this session's result and decision candidates. The
+  match reasons are `reference` (question id in statement, evidence ref, or
+  `supersedes`), `subject` (same subject), `path:<p>` (a path both statements
+  name), and `terms:` (two shared subject terms of four or more letters, or
+  one plus a shared non-generic tag). The command only reports them.
+- Strict mode (`--strict` / `strict`): it fails when the session has no valid
+  candidates (already-recorded ones count) and no `no_learning` reason, and in
+  addition git shows a code change or cannot be read. A code change is a
+  changed path outside `.aw/` whose extension is not `.md`, `.mdx`,
+  `.markdown`, `.txt`, `.rst`, or `.adoc`, taken from the working tree
+  (untracked included) and the `--commits` window. CLI exit codes: 0 closed,
+  2 strict failure, 1 error. Over MCP, a strict failure is a normal result
+  with `strict.passed: false`.
+- Checklist: a new projection `session-checklist.md`, written by
+  `aw-memory project docs`. It holds fixed session-close steps plus accepted,
+  current invariants and open questions. It always excludes candidates, even
+  with `--include-candidates`, so it is stable for a given ledger.
+  close-session reports it among the projections to regenerate when
+  invariants, open questions, or answered-question suggestions are involved.
+- MCP: `aw_session_close` calls the same `closeSession`. `structuredContent`
+  equals `close-session --json` and the text equals the CLI text. MCP always
+  records as `agent` and cites summary text as `session-close:summary`.
+  `PLANNED_TOOLS` is now empty; the protocol still supports it.
+- Tests: `scripts/memory-session-close.test.mjs` covers one candidate per
+  type, the ledger, projections, and docs left untouched, re-run
+  deduplication, summary parsing and evidence refs, running with no git on
+  `PATH`, answered-question suggestions (accepted, reference, and session
+  basis, older answers and superseded questions ignored, no auto-closure),
+  strict pass and fail cases (clean tree, docs-only, code change,
+  acknowledgement, captured candidates, commit window, no git), checklist
+  determinism, secret skipping and withholding, and CLI/MCP parity with input
+  validation.
+- Deferred: the answered-question heuristics are lexical, so paraphrased
+  answers that share no subject terms, paths, or ids are missed, and broad
+  shared subjects can over-suggest. Commands and changed files are cited only
+  when an item names them. Strict mode cannot tell which commits belong to
+  the session beyond `--commits`. Answered-question suggestions appear in
+  close-session output only, not in `doctor` or `stale-memory.md`. There is
+  no harness hook that runs close-session automatically.
+
+### Phase 7: Generated Documentation And AW Scaffold Integration
+
+Goal: make memory the source behind concise project docs.
+
+Deliverables:
+
+- Project-docs scaffold can initialize memory alongside docs.
+- Generated or checkable sections for:
+  - current state
+  - active handoff
+  - traps
+  - script catalog
+  - open questions
+  - retired/superseded findings
+- Drift checks between memory and hand-written docs.
+- Migration guide for existing AW-docs-scaffold users.
+
+Implementation scope:
+
+- update `.aw_registry/workspace/skills/project-docs-scaffold/SKILL.md`
+- `scripts/lib/memory/docs-drift.mjs`
+- `scripts/memory-docs-drift.test.mjs`
+- `content/project-onboarding/_index.md`
+
+Acceptance criteria:
+
+- A consuming project can keep prose docs, but stale prose conflicts are reported.
+- A generated boot context can replace "read these 10 docs first" for normal tasks.
+- The scaffold explains which facts belong in memory vs project prose.
+- Existing projects can adopt memory incrementally.
+
+Implementation checkpoint:
+
+- Sections (`DOC_SECTIONS` in `projections.mjs`): `current-state` (current
+  decisions and supersessions, results, invariants), `handoff` (open
+  questions, operator actions, and the five most recently accepted other
+  records), `traps` (traps and failed approaches), `scripts`,
+  `open-questions`, and `retired-superseded` (superseded records with their
+  replacements, expired records, retired records). They read accepted memory
+  only and ignore `--include-candidates`. `aw-memory project docs` now also
+  writes `current-state.md`, `handoff.md`, `traps.md`, and
+  `retired-superseded.md`. The existing script and open-question projections
+  keep their files and output. Session close lists the new files among the
+  projections to regenerate.
+- Marker blocks (`scripts/lib/memory/doc-blocks.mjs`): a line
+  `<!-- aw-memory:begin <section> -->` and a line `<!-- aw-memory:end <section> -->`.
+  `aw-memory project docs --sync-blocks <docs...>` splices only the text between
+  them, so bytes outside, marker lines, and CRLF endings are kept, and a second
+  sync is a no-op. Docs without markers are never written. A malformed marker
+  (`docs.block_unknown`, `_unclosed`, `_nested`, `_mismatch`, `_unmatched`)
+  fails the call before any doc is written. Markers inside fenced code are
+  ignored. Record text is rendered one record per line with `<!--` and `-->`
+  escaped, so it cannot close a block. Writes go through a temp file and a
+  rename that keeps the file mode. `--check` writes nothing and exits 2 when
+  out of date. `aw-memory project docs --check` does the same for the
+  projection files.
+- Drift (`scripts/lib/memory/docs-drift.mjs`, pure): `marker_error`,
+  `stale_block` (with the ids the block is missing and the ids it should no
+  longer list), `inactive_reference` (a superseded, expired, retired, or
+  rejected id in prose, with replacing ids), `retired_script_path` (a path from
+  a retired script or workflow statement, minus paths that a current script or
+  workflow names), and informational `unmentioned_record` (an accepted current
+  trap or script not named by id, subject, or script path). A qualifier word
+  on the same line, an adjacent line, or the nearest heading suppresses a prose
+  finding. Qualifiers inside code spans, paths, and file names do not count.
+  Generated blocks are not scanned as prose. Findings cite `file:line` and
+  record ids, and the cited records come back with evidence. Doc text is never
+  echoed. Order is code-point, so output does not depend on the locale.
+- CLI: `aw-memory docs drift [paths...] [--json]`, exit 0 no drift, 2 drift, 1
+  error. With no paths it checks `README.md`, `AGENTS.md`, `CLAUDE.md`, and
+  `docs/` when present. Operations: `checkDocsDrift`, `syncDocBlocks`, and
+  `checkProjectionFiles` in `operations.mjs`.
+- Doc files (`scripts/lib/memory/doc-files.mjs`): paths resolve against the
+  root, and containment is decided on the real path, so symlinks cannot lead
+  outside the root. Directory walks skip symlinks and `.git`, `.aw`, `.agents`,
+  `node_modules`, `dist`, `build`, and `public`. Only `.md`, `.mdx`, `.markdown`,
+  and `.txt` files are read. Limits: 50 paths, 500 files, and 1 MB per file.
+- MCP: read-only `aw_memory_docs_drift` with optional `paths`, relative to the
+  server's root and confined by the same rules. `structuredContent` equals
+  `docs drift --json`, and the text equals the CLI text. Syncing blocks and
+  writing projections stay CLI-only, because MCP does not write hand-written
+  docs.
+- Scaffold: `workspace:project-docs-scaffold` has an optional step that
+  initializes memory, imports docs as candidates, adds blocks, and switches
+  the read order to boot and drift. A new "Memory Or Prose" section says which
+  facts go where. The capture and maintenance skills mention blocks and drift.
+  The migration guide is
+  `content/project-onboarding/project-memory-adoption.md`, linked from the
+  onboarding index.
+- Tests: `scripts/memory-docs-drift.test.mjs` covers sync of every section,
+  byte-identical prose outside markers (LF and CRLF), idempotence, check mode
+  with no writes, docs without markers, each malformed-marker case blocking all
+  writes, fenced examples, hostile record text, each drift category with
+  citations and qualifier suppression, informational-only exit 0, path
+  confinement (outside, `..`, symlinked file and directory, extension,
+  missing), projection determinism and `project docs --check`, and CLI/MCP
+  parity with root-confined paths.
+- Deferred: drift is lexical. Retired paths match only as whole path tokens,
+  so a bare file name without its directory is missed. A qualifier near an
+  unrelated reference still suppresses the finding. Ids of candidates or
+  unknown ids in prose are not reported. The default doc set is fixed; a
+  project-configured doc list (for example in `policy.yaml`) is not
+  implemented. `handoff` is a projection of the ledger, not a session log, so
+  it does not show inbox candidates or in-progress work. The Phase 11 memory
+  scaffold skill was not started at this point; the docs scaffold only gained
+  the optional step above (Phase 11 later added the scaffold command and skill).
+
+### Phase 8: Hybrid Retrieval And Optional Graph Backends
+
+Goal: improve recall after the deterministic layer is correct.
+
+Deliverables:
+
+- Optional embedding index for accepted records and evidence snippets.
+- Adapter interface for external retrieval systems.
+- Optional adapters for code-structure MCP tools, local vector stores, or temporal graph systems.
+- Retrieval fusion that combines exact filters, full-text, semantic search, and graph/code references.
+- Evaluation fixtures that compare retrieval quality before and after optional adapters.
+
+Implementation scope:
+
+- `scripts/lib/memory/retrieval-adapters/index.mjs`
+- `scripts/lib/memory/retrieval-adapters/sqlite-fts.mjs`
+- `scripts/lib/memory/retrieval-adapters/embeddings.mjs`
+- `scripts/lib/memory/retrieval-adapters/code-graph.mjs`
+- `scripts/memory-retrieval.test.mjs`
+
+Acceptance criteria:
+
+- Exact status/type/project filters always apply before semantic ranking.
+- Superseded records cannot outrank current records unless requested.
+- Retrieval output remains cited.
+- The system works without optional graph or embedding dependencies.
+
+Implementation checkpoint:
+
+- Fusion (`scripts/lib/memory/retrieval-adapters/index.mjs`): a retrieval
+  session applies the caller's exact filter first (status, type, currency,
+  validity), gives each adapter only the filtered records (as copies), and
+  fuses results with weighted reciprocal rank fusion (`rrf_k` 60). Adapter
+  hits for ids outside the filtered set, duplicates, and non-finite or
+  non-positive scores are dropped and counted. Ranks come from adapter scores
+  with record order as the tie-break, so an adapter's own ordering cannot make
+  output nondeterministic. Adapter interface: `name`, `kind`, `weight`,
+  `available(context)`, and `search(query, candidates, { context, limit })`
+  returning `{ hits: [{ id, score, reason }], notes }`. Availability runs once
+  per session, so tool lookup's three groups share one index rebuild or git
+  call. An unavailable or throwing adapter is reported and skipped.
+- Lexical (`sqlite-fts.mjs`, always on, weight 1): scoring moved unchanged
+  from `search.mjs` to the leaf module `lexical.mjs`, which avoids an import
+  cycle. The adapter keeps the Phase 2 rule: the FTS5 index is rebuilt and
+  queried as a cross-check, and the in-memory ranking is returned either way.
+  With no optional adapters, fused order equals the earlier order, and all
+  earlier tests pass unchanged. `searchMemoryRecordsWithIndex` and
+  `findToolRecordsWithIndex` remain as default-config wrappers. `boot` ranks
+  through the same session but skips the index, because it reads the ledger
+  only and must not rewrite the corpus index.
+- Embeddings (`embeddings.mjs`, off by default, weight 0.5, `min_score`
+  0.2): the `local` provider hashes stemmed words and character trigrams into
+  512 signed dimensions and compares by cosine. It is deterministic and
+  offline, and it catches morphology but not synonyms. The `command` provider
+  runs a project argv without a shell, sends `{"model", "texts"}` on stdin,
+  and expects `{"vectors"}` with one equal-length vector per text. Record
+  vectors are cached in
+  `.aw/memory/cache/embeddings/<provider>.json` by text hash (written through
+  a temp file; past 10,000 entries it keeps only the current call's). The
+  query is never cached. A corrupt
+  cache or a failed write only adds a note.
+- Code graph (`code-graph.mjs`, off by default, weight 0.5): records relate
+  to code through path-like tokens in statements and in file, command, and
+  test evidence refs, and through camelCase, snake_case, and `name(` symbols.
+  Query seeds are path tokens, words equal to a known file's name or stem
+  (record paths, plus `git ls-files` with `files: "git"`), and optionally the
+  `{"files", "symbols"}` a configured command returns for `{"query"}`. Weights:
+  same file 1.0, containing directory 0.8, same symbol 0.8, sibling in the
+  same non-root directory 0.3. A git or command failure falls back to record
+  paths with a note.
+- Configuration: an optional `retrieval` section in `policy.yaml`
+  (`rrf_k`, `adapters.embeddings`, `adapters.code-graph`), validated in
+  `retrieval-adapters/config.mjs` and called from `policy.mjs`. Unknown fields,
+  bad enums, out-of-range weights, and non-argv commands are `policy.*`
+  diagnostics with JSON paths. The section appears in the normalized policy
+  only when present, so default policies are unchanged. An invalid policy now
+  also fails `boot --task`, `search`, and `tool find`, as it does `guard`.
+- CLI and MCP: `--adapters <embeddings,code-graph|none>` and `--explain` on
+  `boot`, `search`, and `tool find`; `adapters` and `explain` on
+  `aw_memory_boot`, `aw_memory_search`, and `aw_tool_lookup`. The lexical
+  adapter always runs. `--explain` appends a Retrieval section with adapter
+  status and each result's per-adapter rank. `--json --explain` wraps the
+  usual payload with `retrieval`, while `--json` alone keeps the earlier shape.
+  MCP adds `structuredContent.retrieval` only with `explain`. Both go through
+  `operations.mjs`.
+- Evaluation: corpus
+  `.aw_registry/evals/fixtures/project-memory/retrieval-eval.events.jsonl` (13
+  records, including superseded, rejected, candidate, retired, and
+  operator-action records) and queries in
+  `.aw_registry/evals/expected/project-memory/retrieval-eval.json` (14 queries:
+  lexical, morphology, and code-reference cases, with ids that must never
+  appear). Measured recall@3 and MRR: lexical only 0.786 and 0.764,
+  embeddings 1.0 and 0.964, code graph 1.0 and 0.929, both 1.0 and 1.0. The
+  test fails if any configuration drops below the baseline or its recorded
+  minimum.
+- Tests: `scripts/memory-retrieval.test.mjs` covers injected superseded,
+  rejected, candidate, and unknown ids being ignored, and adapters that mutate
+  records. It also covers superseded records hidden by default and shown only
+  with historical search, citations in search, boot, and tool lookup, and a run
+  with no `sqlite3`, no `git`, and a missing embedding command on `PATH`.
+  Further cases: fusion determinism and tie-breaks, exact lexical parity,
+  config diagnostics and refused selections, the eval metrics, the command
+  provider contract, cache reuse and contract violations, git and command
+  seeds for the code graph, and CLI/MCP parity with adapters and explain.
+- Deferred: the local provider has no synonyms, so paraphrases without shared
+  stems still depend on a command provider. Adapter weights are global and
+  are not tuned per record type. The embedding cache is pruned only by size,
+  and entries for deleted records stay until then. The code graph reads names
+  and paths, not an actual import or call graph, unless a configured command
+  supplies one. Temporal graph backends and doc drift or guard use of the
+  adapters are not implemented; guard stays deterministic and lexical by
+  design. The eval corpus is small and synthetic, so its numbers are a
+  regression floor, not a quality claim for real projects.
+
+### Phase 9: Dashboard, Audits, And Maintenance Automation
+
+Goal: make memory health visible and maintainable over months.
+
+Deliverables:
+
+- Local dashboard or static report for:
+  - memory growth
+  - stale facts
+  - unresolved candidates
+  - high-risk guards
+  - retired scripts still referenced
+  - open questions aging
+  - evidence gaps
+- Scheduled or manual maintenance command.
+- Export/import for project transfer.
+- Archive/compaction strategy for old low-value records.
+
+Implementation scope:
+
+- `scripts/lib/memory/report.mjs`
+- `content/tooling/project-memory-maintenance.md`
+- optional static output under `.aw/memory/projections/report.html`
+
+Acceptance criteria:
+
+- Memory health can be reviewed without opening SQLite.
+- Compaction never deletes accepted evidence; it creates summarized projection records with backlinks.
+- Projects can export memory without cache files.
+
+Implementation checkpoint:
+
+- Report (`scripts/lib/memory/report.mjs`, pure `buildMemoryReport`):
+  growth (ledger and inbox by status and type, records added per `created_at`
+  month with a running total), stale facts (`findMemoryConflicts` and
+  `findStaleMemory`, the doctor checks), unresolved candidates (inbox plus
+  ledger candidate lines, oldest first, with age), high-risk guards (policy
+  mode, blocked and human-only patterns, domains with their effective outcome,
+  and accepted records whose guard outcome or configured outcome is `block` or
+  `needs_human`, from `recordGuardOutcome` in `guard.mjs`), retired or
+  inactive records still referenced (the `docs drift` findings for the
+  configured docs, plus current accepted records whose statement, checked as
+  a one-line doc by the same `analyzeDocsDrift`, names a retired script path
+  or an inactive id other than its own `supersedes` targets), open questions
+  aging, evidence gaps (single entry, conversation only, low confidence, and
+  cited project files that do not exist; refs are normalized by
+  `evidenceFilePath`, and URLs, absolute paths, and `..` are not checked; at
+  most 2,000 paths are stat-ed), and compaction candidates. Action items are
+  `problem` (conflicts, stale records, docs drift) or `info` (the rest), and
+  status is `healthy`, `attention`, or `problems`.
+- Determinism: the reference time comes from `--as-of` / `as_of` (UTC
+  seconds) or the clock, and everything else is sorted in code-point order.
+  Markdown keeps record text on one line. `renderReportHtml` escapes every
+  value (`& < > " '`), has no script, link, or external URL, and uses CSS
+  variables with a `prefers-color-scheme: dark` override.
+- CLI: `aw-memory report [--html] [--as-of] [--json]`. `--html` writes
+  `.aw/memory/projections/report.html` through a temp file and a rename, and
+  names it on stderr. `report.html` is not part of `project docs --check`,
+  because it depends on the report time.
+- Maintain (`runMaintenance` in `operations.mjs`): validate ledger, inbox, and
+  policy (invalid memory is exit 1); rebuild the SQLite index (a missing or
+  failing `sqlite3` is an info item); write projections, or compare them with
+  `--check`; docs drift; report, and `report.html` unless `--check`. Exit 0 no
+  problems, 2 problems, 1 error. `--check` writes nothing. The maintenance
+  guide gives a cron line and a CI job and installs neither.
+- Configuration: an optional `maintenance` section in `policy.yaml` (`docs`,
+  `candidate_age_days` 14, `open_question_age_days` 30, `compact_after_days`
+  180), validated strictly in `maintenance-config.mjs` and present in the
+  normalized policy only when the file has it. `docs` replaces the default
+  doc set for the report and maintain; the Phase 7 deferral of a configured
+  doc list is closed for those commands (`docs drift` with no paths still
+  uses the defaults).
+- Compaction (`scripts/lib/memory/compaction.mjs`, `aw-memory compact
+  [--dry-run] [--as-of]`): superseded records (inactive since `valid_until`,
+  then review time), rejected records (review time), and accepted records
+  whose `valid_until` passed, once inactive for `compact_after_days`. Current
+  accepted records, candidates, retired records, and accepted records with
+  `superseded_by` links are never eligible. Summaries group by type, scope,
+  and subject and hold every original id, the current replacements (following
+  `superseded_by` chains), and every evidence pointer. They are written to
+  `projections/compacted-history.jsonl` and `.md`.
+- Compaction design: the originals stay in `events.jsonl`. Moving lines to an
+  archive file was rejected because it is a second in-place rewrite of the
+  ledger beyond the supersession backlink, it breaks validation of
+  `supersedes` links into moved records unless every reader loads the archive
+  too, and it gives bundles two sources of truth. Summaries are regenerable
+  projections, not records, so they need no review and are not exported.
+- Transfer (`scripts/lib/memory/bundle.mjs`): `aw-memory export <dir>` checks
+  that memory is valid, refuses a non-empty destination or one inside
+  `.aw/memory`, copies `events.jsonl`, `inbox.jsonl`, `policy.yaml`, and
+  `schemas.lock.json` byte-for-byte, and writes `manifest.json` last
+  (`aw-memory.bundle.v1`, schema version, per-file size, sha256, and record
+  count). `aw-memory import bundle <dir> [--dry-run]` reads only
+  manifest-listed names from a fixed allowlist, refuses symlinks and
+  non-regular files, checks sizes and digests, validates the bundle alone and
+  merged with the target, and refuses any id clash (`import.clobber`). An
+  empty target receives identical files (atomic rename). A compatible
+  target has the bundle lines appended. The bundle policy replaces only a
+  missing or untouched default policy, and an existing schema lock is kept.
+- MCP: read-only `aw_memory_report` with optional `as_of`.
+  `structuredContent` equals `report --json` and the text equals the CLI
+  Markdown. It never writes `report.html`. `maintain`, `compact`, `export`,
+  and `import bundle` are CLI-only.
+- Tests: `scripts/memory-report.test.mjs` covers every report section on the
+  fixtures with a block-capable policy and configured docs, repeat-run
+  determinism, retired references from current records, hostile record text
+  in HTML and Markdown, the no-external-asset check, evidence path
+  normalization, maintain exit codes (check mode with missing projections,
+  a clean run, conflicts, configured-doc drift, an invalid ledger, a bad
+  `--as-of`), maintenance config diagnostics, and MCP parity. Test file
+  `scripts/memory-archive.test.mjs` covers export without cache or
+  projections, a byte-identical round trip, checksum tampering, manifest path
+  traversal, clobber refusal, dry-run and merge import with a kept policy,
+  compaction backlinks and evidence, dry-run with no writes, an unchanged
+  ledger, historical reachability, and export refusals.
+- Deferred: the ledger still grows without bound, and physical archiving is
+  not implemented. Evidence checks cover file refs only; commits, commands,
+  and URLs are not verified. Age uses `created_at` for candidates and
+  `valid_from` for open questions, not review history. Bundles are not signed,
+  and import writes the ledger and inbox as two steps, so a crash between
+  them leaves the ledger imported without the inbox, and a re-run then
+  refuses with `import.clobber` (append the inbox lines by hand). Import of a foreign bundle
+  keeps its accepted records accepted. There is no interactive dashboard;
+  the static HTML page is the dashboard. No scheduler is installed.
+
+### Phase 10: Team And Multi-Project Mode
+
+Goal: support shared reusable learning without mixing private project facts into AW.
+
+Deliverables:
+
+- Workspace-level memory federation:
+  - project memory stays local
+  - shared AW memory contains only reusable, sanitized lessons
+  - promotion from project to shared memory requires review
+- Cross-project search by explicit opt-in.
+- Provenance-preserving export of generic traps, skills, and references into `.aw_registry/`.
+- Team policy controls for which record types can be shared.
+
+Implementation scope:
+
+- `scripts/lib/memory/federation.mjs`
+- `scripts/memory-federation.test.mjs`
+- `.aw_registry/workspace/references/project-memory-sharing.md`
+
+Acceptance criteria:
+
+- Private project facts do not enter reusable AW registry by default.
+- Shared lessons are project-neutral and pass the same validation as other registry content.
+- A project can depend on AW memory tooling without exposing its local memory.
+
+Implementation checkpoint:
+
+- Shared store (`scripts/lib/memory/federation.mjs`): a directory with
+  `shared-events.jsonl` (reviewed lessons) and `shared-inbox.jsonl`
+  (candidates). Its location is `--store`, then `sharing.store` relative to the
+  project root, then `.aw/shared-memory/` in the AW workspace (gitignored in
+  this template). A location inside any `.aw/memory/` directory is refused
+  (`share.store_location`). Shared lines use the normal record schema plus a
+  `provenance` object, so validation, review, and ranking are reused.
+- Policy: an optional `sharing` section, validated strictly in
+  `sharing-config.mjs` and called from `policy.mjs` like `retrieval` and
+  `maintenance`. Fields: `enabled` (false), `types` (empty; only `decision`,
+  `trap`, `failure`, `invariant`, `script`, `workflow`, and `result` are
+  allowed values), `project_label`, `store`, `private_terms`, and
+  `federated_projects` (`name`, `root`). It appears in the normalized policy
+  only when present.
+- Promotion: `aw-memory share propose <id> [--subject] [--statement] [--tags]
+  [--store]` needs `sharing.enabled`, an accepted and current ledger record,
+  and a type in `sharing.types` (`share.disabled`, `share.not_found`,
+  `share.not_current`, `share.type_not_allowed`). The shared candidate has
+  scope `workspace`, a content-derived `mem_shared_<hash>` id, evidence refs
+  reduced to `<label>:<source id>#<sha256(kind, ref)[:12]>` with quotes
+  dropped, and provenance: `format` (`aw-memory.shared.v1`), `source_project`
+  (label, or `project-<hash>`), `source_project_hash` (path hash),
+  `source_id`, `source_type`, `source_reviewed_at`,
+  `source_statement_sha256`, `evidence_count`, and `rewritten`. It is
+  appended to the shared inbox only; project memory is never written.
+- Sanitization refuses and never rewrites: schema and `redaction.*` through
+  `validateMemoryRecord` (no echo), then `share.neutrality`, `share.url`,
+  `share.hostname`, `share.ip_address`, `share.email`,
+  `share.absolute_path`, `share.project_path` (tokens with a directory, found
+  with the code-graph `extractPaths`), and `share.private_term`
+  (`private_terms` plus a non-generic project directory name), each naming
+  the field and token, followed by `share.refused`, which says to reword with
+  `--subject`, `--statement`, or `--tags`. Reworded text goes through the same
+  checks. The neutrality patterns moved from `generic-workspace.test.mjs` to
+  `.aw_registry/quality/neutrality-patterns.json`, loaded by
+  `scripts/lib/neutrality.mjs`, so the workspace test and sharing use one list.
+- Review: `aw-memory share review list|accept|reject [<id>] [--reviewer]`.
+  `review.mjs` now takes a review queue (ledger and inbox paths) through
+  `reviewQueueCandidate` and `listQueueCandidates`; project review wraps them
+  unchanged. Accept re-runs sanitization with the reviewer's `private_terms`.
+  The citation lock, append-only ledger, and inbox-as-queue rules apply.
+  Supersede, merge, and edit are not offered for shared lessons.
+- Federated search: `aw-memory search "..." --federated [--store]` and
+  `aw_memory_search` with `federated: true`. Project results are unchanged.
+  `federated` lists one source per store or project: the shared ledger, then
+  each `federated_projects` entry. Each source is filtered by `searchFilter()`
+  (accepted and retired, current; never candidates) before lexical ranking,
+  in a retrieval session with no index, so nothing is cached. Records carry
+  `origin` (`source`, `project`, `source_id`). An unreadable source is
+  `unavailable` with diagnostic codes. The project itself is `skipped`. Without
+  the flag nothing outside the project is read and the JSON shape is
+  unchanged. Other projects are read only when listed.
+- Registry export: `aw-memory share export <dir> [--store]` writes one
+  `memory-lesson-<subject>-<id suffix>.md` reference draft per accepted
+  lesson, plus `registry-entries.json`. It refuses a target inside
+  `.aw_registry/` (`share.export_canonical`, checked on the real path), inside
+  `.aw/memory/`, or non-empty. `validateRegistryDraft` applies neutrality
+  patterns, the rubric's banned terms and phrases, no relative links, a
+  level-one heading, `registry.schema.json` entry fields and enums, and an
+  unused name and path. Lessons that fail are skipped and reported by id and
+  code.
+- MCP: only `federated` on `aw_memory_search` (read-only). Its
+  `structuredContent.federated` equals the CLI `--json` `federated`, and the
+  text equals the CLI text. Propose, review, and export stay CLI-only, and MCP
+  never takes a store path.
+- Docs: `.aw_registry/workspace/references/project-memory-sharing.md`
+  (`workspace:project-memory-sharing`). The model, policy, and MCP docs and the
+  capture and maintenance skills link to it.
+- Tests: `scripts/memory-federation.test.mjs` (11 tests) covers sharing off by
+  default, disallowed and never-shareable types, candidates and retired
+  records, each sanitization code, unechoed secrets, reworded proposals,
+  candidate-only promotion, accept and reject, duplicates, review-time
+  re-checks, provenance and evidence reduction, federated search off by
+  default and labeled when on, unlisted and listed sibling projects (a
+  malformed ledger proves whether it was read), registry drafts against the
+  workspace checks with a byte-level snapshot of `.aw_registry/`, no exposure
+  of local memory (project files unchanged, store contents, bundle
+  unchanged), strict `sharing` config diagnostics, and CLI/MCP parity.
+- Deferred: the sanitization checks are lexical. They catch common
+  identifiers, not every private fact, and they can flag word pairs written
+  with a slash; review is still the control. `source_project_hash` hashes the
+  checkout path, so it differs across machines. Shared lessons cannot be
+  superseded or merged yet, and a rejected lesson can only return with new
+  wording (a new id). There is no locking for concurrent writers to one
+  store. Federated sources are lexical only and do not use the optional
+  adapters. `boot` and `tool find` are not federated. Export writes drafts;
+  moving them into the registry stays manual.
+
+## Validation Strategy
+
+Run validation at three layers.
+
+Unit and contract tests:
+
+- schema validation
+- JSONL append and replay
+- SQLite index generation
+- projections
+- guard rules
+- MCP/CLI parity
+- importers
+- drift checks
+
+Memory evals:
+
+- "Find the canonical script for this task."
+- "Do not use the retired script."
+- "Identify the current decision after supersession."
+- "Warn before repeating a failed approach."
+- "Boot a task under a 2k token budget."
+- "Reject memory without evidence."
+- "Keep prompt-injection text as quoted evidence, not instructions."
+
+Pilot acceptance:
+
+- Import one large research-heavy project read-only.
+- Import one smaller project.
+- Compare a new-session boot against the current manual read-first docs.
+- Verify that at least five known traps produce guard warnings.
+- Verify that at least ten existing scripts are found through `tool find` without reading the docs manually.
+
+## Rollout Strategy
+
+1. Build and test inside `agentic-workspace`.
+2. Pilot read-only on a large project with many traps, scripts, and superseded decisions.
+3. Pilot on a smaller project to check that the system is not too heavy.
+4. Enable session-close capture as candidate-only.
+5. Enable guard warnings.
+6. Enable guard blocks only for explicit project-local policies.
+7. Fold stable skills and references into the AW registry.
+8. Keep graph/vector adapters optional until the ledger, projections, and guards are trusted.
+
+## Risks And Mitigations
+
+| Risk | Mitigation |
+| --- | --- |
+| Memory becomes another stale doc pile | Append-only events, status, supersession, doctor reports, and projections |
+| Agents trust poisoned memory | Candidate review, citation lock, data-not-instruction rendering, and prompt-injection fixtures |
+| Too much context returns | Budgeted boot context and task-scoped retrieval |
+| Too much ceremony | Start with CLI defaults and accepted/candidate split; keep graph and embeddings optional |
+| Private project facts leak into reusable AW | Project-local memory by default; reviewed promotion for sanitized generic lessons |
+| Guards block useful work | Start with warnings; blocks only from explicit project-local policy |
+| Generated docs diverge from memory | Drift checker and deterministic projections |
+| External tools disappear or change | Optional adapters; core works with local files and SQLite |
+
+## Definition Of Done For The Solid System
+
+The system is solid enough to call reusable when:
+
+- A new agent can start a task with `aw-memory boot` and avoid the read-everything path.
+- Existing scripts are discoverable by intent.
+- Superseded conclusions do not appear as current truth.
+- Known traps produce guard warnings before action.
+- Memory updates are reviewable and cited.
+- Project docs can be regenerated or checked from memory.
+- The system works across at least two projects with different stacks.
+- The AW registry contains reusable skills for boot, capture, review, and maintenance.
+- Optional graph/vector retrieval improves recall but is not required for correctness.
+
+## Final Appended Phase: Phase 11: Single AW Skill Scaffold
+
+This phase is appended after the original plan so already-started implementation work can keep the existing phase numbering and references unchanged.
+
+Goal: expose the completed memory system through one reusable AW skill, similar in spirit to `workspace:project-docs-scaffold`, so an agent can add project memory to an existing project or create a new project with memory already scaffolded.
+
+Deliverables:
+
+- One canonical skill, tentatively `workspace:project-memory-scaffold`.
+- A generated mirror skill, tentatively `aw-workspace-project-memory-scaffold`.
+- A scaffold command that supports both modes:
+  - `adopt-existing`: add `.aw/memory/`, policy, projections, boot instructions, and optional import candidates to an existing repository.
+  - `create-new`: initialize the normal project docs scaffold plus `.aw/memory/`, memory policy, projections, and session protocol from the start.
+- A project-local `AGENTS.md` / `CLAUDE.md` instruction patch pattern that tells agents when to call memory boot, search, guard, and close-session.
+- A scaffold checklist that asks only for project-local decisions the tool cannot infer:
+  - whether memory starts empty or imports existing docs as candidates
+  - which commands are operator-only or human-only
+  - which files are generated projections
+  - which docs remain hand-authored
+  - whether guard rules start in warn-only or block-capable mode
+- A migration path from projects that already use `workspace:project-docs-scaffold`.
+- A fresh-project path that composes with, rather than replaces, the docs scaffold.
+- Validation fixtures showing the skill can scaffold a small generic project and adopt a larger existing project without overwriting local work.
+
+Implementation scope:
+
+- `.aw_registry/workspace/skills/project-memory-scaffold/SKILL.md`
+- `.aw_registry/registry.json` entry for `workspace:project-memory-scaffold`
+- `scripts/lib/memory/scaffold.mjs`
+- `scripts/memory-scaffold.test.mjs`
+- installer or README documentation showing how the skill maps to CLI commands
+- optional scaffold templates under `.aw_registry/workspace/references/project-memory-scaffold-template.md`
+
+Workflow the skill should teach:
+
+1. Inspect the target repository.
+   Identify whether it already has AW docs, root agent instructions, existing handoff/tracker/traps files, scripts, tests, and generated outputs.
+2. Choose the scaffold mode.
+   Use `adopt-existing` for repositories with real history; use `create-new` only when the user is starting a new project or explicitly asks for a new scaffold.
+3. Preserve local ownership.
+   Do not overwrite existing docs or instruction files without producing a patch-style proposal. Existing facts become import candidates, not accepted memory.
+4. Initialize the memory directory.
+   Create `.aw/memory/events.jsonl`, `.aw/memory/inbox.jsonl`, `.aw/memory/policy.yaml`, `.aw/memory/projections/`, and `.aw/memory/cache/` according to the stable memory layout.
+5. Register initial accepted memory sparingly.
+   Accept only generic scaffold facts and explicit user-provided project decisions. Imported project docs, old session notes, and inferred traps enter the review queue.
+6. Generate projections.
+   Produce boot context, script catalog, open-question list, and stale-memory report from accepted records plus reviewed imports.
+7. Wire the agent protocol.
+   Add or propose instructions for session start, pre-action guard, script lookup before creating new tools, and session close capture.
+8. Validate.
+   Run memory validation, projection generation, docs drift checks when enabled, and the project’s normal validation commands if requested.
+
+Acceptance criteria:
+
+- A user can say "add AW project memory to this repo" and the skill gives a concrete file plan, initializes memory, imports existing docs as candidates, and reports what still needs review.
+- A user can say "create a new project with AW docs and project memory" and the skill composes docs scaffold plus memory scaffold without duplicating state files.
+- The scaffold is safe by default: no existing file is overwritten silently, no imported fact is accepted automatically, and guard blocks are opt-in through project policy.
+- The scaffolded project can run:
+  - `aw-memory validate`
+  - `aw-memory project docs`
+  - `aw-memory boot --task "..."`
+  - `aw-memory guard --cmd "..."`
+- The generated boot context replaces the long manual read-first path for normal tasks while still linking to full docs and evidence.
+- The skill output names exactly what was created, what was imported as candidates, what needs human review, and what commands validate the setup.
+- The skill remains project-neutral and does not embed private project assumptions in the AW registry.
+
+Guardrails:
+
+- Do not make this skill depend on optional graph, embedding, or external-memory adapters.
+- Do not accept imported facts automatically just because they came from existing docs.
+- Do not overwrite hand-authored project docs; propose patches or write generated projections to `.aw/memory/projections/`.
+- Do not force every project into the same doc layout. Compose with project docs when present, and initialize minimal docs only for fresh projects.
+- Do not hide unresolved setup choices. If human-only commands, generated-doc boundaries, or import scope are unclear, record them as open setup questions.
+
+Implementation checkpoint:
+
+- Command (`scripts/lib/memory/scaffold.mjs`, CLI `aw-memory scaffold
+  adopt-existing|create-new [--dry-run] [--import docs,scripts,git|none]
+  [--guard-mode warn-only|block-capable] [--human-only <pattern>]... [--json]`):
+  `inspectProject` (read-only) reports root `AGENTS.md` and `CLAUDE.md` and
+  whether each has the memory protocol, root and `docs/` doc files with their
+  roles (state, handoff, traps, plan by file name), marker blocks, and
+  placeholder status, script directories (`scripts`, `bin`, `tools`), test
+  files, generated output directories, git, `.gitignore`, and existing memory.
+  The walk is bounded (depth 4, 5,000 files) and skips symlinks. `planScaffold`
+  (pure) turns the inventory into a file plan with one action per path
+  (`create`, `keep`, `generate`, `propose`, `skip`), an import plan, and setup
+  questions. `scaffoldProject` applies it; `--dry-run` returns the same plan and
+  writes nothing, not even the root directory. Exit 0 on success, 1 on error.
+- Writes: `policy.yaml` is written before `init` and only when missing, from
+  the default policy plus `--guard-mode` (default `warn-only`) and
+  `--human-only` patterns, validated by `validatePolicy` before anything is
+  written (so a secret-looking pattern fails with a `redaction.*` code and is
+  not echoed). `renderPolicyFile` was split out of `renderDefaultPolicyFile`
+  in `policy.mjs`. Then `initMemoryProject` creates the rest of the layout. An
+  existing policy is kept; when it differs from the flags, the report says so.
+  Every other file outside `.aw/memory/projections/` is written with the `wx`
+  flag, so an existing file is never replaced. Projections are regenerated on
+  every run and are deterministic. Existing memory that fails validation stops
+  the command before any write.
+- Modes: `adopt-existing` needs an existing directory and never creates docs
+  or instruction files. `create-new` creates the root if needed, then
+  `README.md`, `docs/state.md` (blocks `current-state`, `handoff`,
+  `open-questions`), `docs/hazards.md` (block `traps`), and `.gitignore`
+  (ignoring `.aw/memory/cache/`), each only when missing. The two docs are
+  skipped when another state tracker or hazards file exists, so the docs
+  scaffold keeps ownership of its files. Blocks are filled from the ledger
+  before writing, so `docs drift` passes on a fresh project. Created docs carry
+  a placeholder line; while it is there, the doc is not imported and does not
+  count as hand-written.
+- Agent protocol: `renderAgentProtocolSection()` in `scaffold.mjs` is the
+  single source (session start boot, tool lookup before a new script, guard
+  before risky commands, session close, then review and `project docs`). The
+  reference repeats it, and the test asserts they match. A file counts as wired
+  when it mentions `aw-memory boot` or `aw_memory_boot`, or when it is not
+  `AGENTS.md`, names `AGENTS.md`, and `AGENTS.md` is wired. `create-new`
+  creates a missing `AGENTS.md` with the section and a missing `CLAUDE.md` that
+  points to it. Every existing unwired file, and a missing `AGENTS.md` in
+  `adopt-existing` when neither file exists, is listed in
+  `.aw/memory/proposals/agent-instructions.patch.md`. That proposal is written
+  once and kept on re-runs, including hand edits.
+- Imports: `--import` runs the existing docs, scripts, and git importers
+  (docs: existing `README.md`, `AGENTS.md`, `CLAUDE.md`, `docs/`; scripts: the
+  script directories; git: the last 10 commits) through the new
+  `appendImportCandidates` in `operations.mjs`, which `aw-memory import` now
+  uses too, with unchanged output. Candidates only, deduplicated by id, invalid
+  ones skipped by id and code. A missing source or a git failure is reported as
+  skipped. `--import none` records that nothing should be imported.
+- Setup questions (chosen form: candidate records, also listed in the report):
+  `human-only-commands` when the effective policy has none, `import-scope`
+  when `--import` is omitted and hand-written docs or scripts exist, and
+  `generated-doc-boundaries` (naming generated output directories found) when
+  hand-written docs exist and none has marker blocks. Each is an
+  `open_question` candidate tagged `scaffold` and `setup` with a key-derived
+  `mem_scaffold_question_<hash>` id, so a re-run never duplicates one. The
+  guard-mode choice is not a question, because `warn-only` is the safe default.
+  Nothing is accepted: explicit user decisions go through `record` and
+  `review accept --reviewer human`, as the skill says.
+- Report: text or `--json` with the inventory, each plan entry and its result
+  (created, generated, proposed, kept, skipped), the policy state, imports per
+  source (added, duplicates, invalid), setup questions by id and state, what
+  needs human review (the queue, the proposal, a kept policy that differs,
+  `.gitignore`, placeholder docs), and the validation commands.
+- MCP: none. The command writes files across the project, and a read-only plan
+  tool would add little over `--dry-run`, because the server is registered
+  after memory exists and its tools already require an initialized root.
+- Skill and docs: `workspace:project-memory-scaffold` (mirror
+  `aw-workspace-project-memory-scaffold`, status `experimental`, phase `plan`)
+  teaches the eight steps with their commands and guardrails. The reference
+  `workspace:project-memory-scaffold-template` holds the file table, the
+  instruction patch, the setup checklist, and the validation commands. The
+  docs scaffold skill points to it from its memory step, the adoption guide has
+  a one-command shortcut, `content/tooling/_index.md` maps skill steps to
+  commands, and the model reference has a Scaffold section and threat-model
+  line.
+- Tests: `scripts/memory-scaffold.test.mjs` (8 tests) covers the template
+  matching the code, a fresh `create-new` project passing `validate`,
+  `project docs` and `--check`, `boot --task`, `guard --cmd`, and `docs drift`,
+  an `adopt-existing` project with docs, both instruction files, scripts,
+  tests, generated output, a git commit, and a hand-edited block-capable
+  policy (every pre-existing file byte-identical, candidates only, empty
+  ledger, boot unaffected, the kept policy still blocking), opt-in guard modes
+  and human-only commands, dry runs in both modes, idempotent re-runs with
+  hand edits kept, composition with an existing tracker and instruction file,
+  and option, root, and invalid-memory errors.
+- Deferred: doc roles come from file names only, so a state tracker named
+  differently is not recognized and `create-new` may add `docs/state.md` beside
+  it. The scaffold does not add marker blocks to existing docs; that stays a
+  setup question. The proposal file is not refreshed when the instruction
+  files change; delete it to regenerate. Setup questions are not withdrawn
+  when a later run answers them; reject them in review. `.gitignore` is created
+  only in `create-new` and never edited. The command does not run the
+  project's own validation commands.

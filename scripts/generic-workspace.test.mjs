@@ -21,6 +21,7 @@ import {
 } from './lib/registry.mjs';
 import { buildMirrorContents, buildReferenceMirrorMap, buildSkillMirrorMap } from './lib/mirror.mjs';
 import { compileRulesDigest, loadRuleManifest } from './lib/rules.mjs';
+import { loadNeutralityPatterns } from './lib/neutrality.mjs';
 
 const execFile = promisify(execFileCallback);
 
@@ -56,18 +57,10 @@ const textExtensions = new Set([
   '.yml',
 ]);
 
-const bannedPatterns = [
-  /GoHighLevel/i,
-  /\bGHL\b/i,
-  /gohighlevel/i,
-  /highlevel/i,
-  /leadconnector/i,
-  /lcmsgsndr/i,
-  /highrise/i,
-  /high_rise/i,
-  /platform-docs/i,
-  /AIza[0-9A-Za-z_-]+/,
-];
+// Shared with project-memory sharing (scripts/lib/memory/federation.mjs) so
+// both apply the same neutrality rules; the patterns live in
+// .aw_registry/quality/neutrality-patterns.json.
+const bannedPatterns = await loadNeutralityPatterns();
 
 const minimumSkillCount = 20;
 

@@ -1,0 +1,926 @@
+#!/usr/bin/env node
+import { readFile } from 'node:fs/promises';
+import { relative, resolve } from 'node:path';
+import { stdin } from 'node:process';
+import {
+  appendMemoryRecords,
+  initMemoryProject,
+  memoryPaths,
+  parseJsonl,
+  readMemoryInput,
+  readMemoryLedger,
+} from './lib/memory/store.mjs';
+import { rebuildMemoryIndex } from './lib/memory/indexer.mjs';
+import { formatDiagnostics, validateMemoryRecords } from './lib/memory/validate.mjs';
+import { memoryDoctorReport, writeMemoryProjections } from './lib/memory/projections.mjs';
+import {
+  appendImportCandidates,
+  bootMemory,
+  checkDocsDrift,
+  checkProjectionFiles,
+  closeSession,
+  compactMemory,
+  exportMemory,
+  findMemoryTools,
+  guardAction,
+  importMemory,
+  loadValidatedCorpus,
+  loadValidatedLedger,
+  memoryReport,
+  recordMemoryCandidate,
+  reportPayload,
+  runMaintenance,
+  runReviewAction,
+  searchMemory,
+  syncDocBlocks,
+  writeReportHtml,
+} from './lib/memory/operations.mjs';
+import { DOCS_DRIFT_EXIT_CODE } from './lib/memory/docs-drift.mjs';
+import { loadPolicy } from './lib/memory/policy.mjs';
+import { GUARD_EXIT_CODES } from './lib/memory/guard.mjs';
+import { SESSION_CLOSE_STRICT_EXIT_CODE, SESSION_LIST_FIELDS } from './lib/memory/session-close.mjs';
+import { importDocCandidates } from './lib/memory/importers/docs.mjs';
+import { importGitCandidates } from './lib/memory/importers/git.mjs';
+import { importScriptCandidates } from './lib/memory/importers/scripts.mjs';
+import { importSessionCandidates } from './lib/memory/importers/sessions.mjs';
+import { importTestOutputCandidates } from './lib/memory/importers/tests.mjs';
+import { exportSharedLessons, proposeSharedLesson, reviewSharedLesson } from './lib/memory/federation.mjs';
+import { scaffoldProject } from './lib/memory/scaffold.mjs';
+
+// `maintain` exit code when problems are found (1 stays "error").
+const MAINTAIN_PROBLEM_EXIT_CODE = 2;
+
+function usage() {
+  return [
+    'Usage:',
+    '  aw-memory init [--root <dir>]',
+    '  aw-memory append [--root <dir>] [--file <json-or-jsonl>]',
+    '  aw-memory validate [--root <dir>] [--file <json-or-jsonl>]',
+    '  aw-memory list [--root <dir>] [--status <status[,status]>] [--all] [--json]',
+    '  aw-memory show <id> [--root <dir>]',
+    '  aw-memory boot [--root <dir>] [--task <text>] [--include-candidates] [--budget <chars>] [--json]',
+    '  aw-memory search <query> [--root <dir>] [--include-candidates] [--historical] [--limit <n>] [--federated [--store <dir>]] [--json]',
+    '                 --federated also searches the shared store and sharing.federated_projects (off by default)',
+    '  aw-memory tool find <query> [--root <dir>] [--include-candidates] [--limit <n>] [--json]',
+    '                 boot, search, and tool find also take [--adapters <embeddings,code-graph|none>] [--explain]',
+    '                 [--no-index]; --adapters overrides policy.yaml retrieval adapters for one call',
+    '  aw-memory guard --cmd <command> [--path <path>]... [--script <name>]... [--tag <tag>]...',
+    '                 [--precondition <text>]... [--root <dir>] [--json]',
+    '                 exit 0 allow/warn, 2 block/needs_human, 3 needs_review, 1 error',
+    '  aw-memory index rebuild [--root <dir>]',
+    '  aw-memory import docs [paths...] [--root <dir>]',
+    '  aw-memory import scripts [paths...] [--root <dir>]',
+    '  aw-memory import git [--root <dir>] [--limit <n>]',
+    '  aw-memory import sessions <paths...> [--root <dir>]',
+    '  aw-memory import tests <paths...> [--root <dir>]',
+    '  aw-memory import bundle <bundle-dir> [--dry-run] [--root <dir>]',
+    '                 verifies checksums and validates; never overwrites existing records',
+    '  aw-memory export <bundle-dir> [--root <dir>]',
+    '                 events, inbox, policy, and schema lock with sha256 manifest; no cache or projections',
+    '  aw-memory record <type> --subject <text> --statement <text> --evidence <kind:ref> [--quote <text>]',
+    '                  [--evidence <kind:ref> [--quote <text>]]... [--scope <scope>] [--confidence <level>]',
+    '                  [--tags <tag[,tag]>] [--created-by agent|human] [--root <dir>] [--json]',
+    '  aw-memory review list [--root <dir>] [--json]',
+    '  aw-memory review accept <id> [--root <dir>] [--reviewer agent|human]',
+    '  aw-memory review reject <id> [--root <dir>] [--reviewer agent|human]',
+    '  aw-memory review supersede <id> --supersedes <id[,id]> [--root <dir>] [--reviewer agent|human]',
+    '  aw-memory review merge <id> --from <id[,id]> [--root <dir>] [--reviewer agent|human]',
+    '  aw-memory review edit <id> [--statement <text>] [--subject <text>] [--type <type>] [--scope <scope>]',
+    '                         [--confidence <level>] [--tags <tag[,tag]>] [--root <dir>]',
+    '  aw-memory close-session [--summary <file|->] [--decision <text>]... [--learned <text>]...',
+    '                  [--trap <text>]... [--failed <text>]... [--invariant <text>]... [--script <text>]...',
+    '                  [--artifact <text>]... [--next <text>]... [--changed <text>]... [--regenerate <text>]...',
+    '                  [--command <text>]... [--no-learning <reason>] [--commits <n>] [--strict] [--dry-run]',
+    '                  [--created-by agent|human] [--root <dir>] [--json]',
+    '                  exit 0 closed, 2 strict check failed, 1 error',
+    '  aw-memory doctor [--root <dir>] [--json]',
+    '  aw-memory project docs [--root <dir>] [--include-candidates] [--check]',
+    '  aw-memory project docs --sync-blocks <doc...> [--check] [--root <dir>] [--json]',
+    '                 --check writes nothing; exit 0 current, 2 out of date, 1 error',
+    '  aw-memory docs drift [doc paths...] [--root <dir>] [--json]',
+    '                 default docs: README.md, AGENTS.md, CLAUDE.md, docs/; exit 0 no drift, 2 drift, 1 error',
+    '  aw-memory report [--html] [--as-of <iso>] [--root <dir>] [--json]',
+    '                 --html also writes .aw/memory/projections/report.html',
+    '  aw-memory maintain [--check] [--as-of <iso>] [--root <dir>] [--json]',
+    '                 validate, index, projections, docs drift, report; --check writes nothing',
+    '                 exit 0 no problems, 2 problems found, 1 error or invalid memory',
+    '  aw-memory compact [--dry-run] [--as-of <iso>] [--root <dir>] [--json]',
+    '                 summarizes old superseded, rejected, and expired records; never changes events.jsonl',
+    '  aw-memory share propose <id> [--subject <text>] [--statement <text>] [--tags <tag[,tag]>]',
+    '                 [--store <dir>] [--created-by agent|human] [--root <dir>] [--json]',
+    '                 needs sharing.enabled and the type in sharing.types; adds a shared candidate only',
+    '  aw-memory share review list|accept|reject [<id>] [--reviewer agent|human] [--store <dir>] [--root <dir>] [--json]',
+    '  aw-memory share export <draft-dir> [--store <dir>] [--root <dir>] [--json]',
+    '                 writes reference drafts for accepted shared lessons; never writes .aw_registry/',
+    '  aw-memory scaffold adopt-existing|create-new [--dry-run] [--import <docs,scripts,git|none>]',
+    '                 [--guard-mode warn-only|block-capable] [--human-only <command>]... [--root <dir>] [--json]',
+    '                 inspects the repo, initializes memory, imports candidates only, writes projections,',
+    '                 and proposes agent instructions; never overwrites an existing file',
+  ].join('\n');
+}
+
+// Parses `kind:ref`, splitting at the first colon so URL refs keep theirs.
+function parseEvidenceArg(value) {
+  const separator = (value ?? '').indexOf(':');
+  if (separator <= 0 || separator === value.length - 1) {
+    throw new Error('--evidence must look like <kind>:<ref>, for example file:docs/decisions.md');
+  }
+  return { kind: value.slice(0, separator), ref: value.slice(separator + 1) };
+}
+
+function parseArgs(argv) {
+  const [command, ...rest] = argv;
+  const options = { root: process.cwd(), positional: [] };
+
+  for (let index = 0; index < rest.length; index += 1) {
+    const arg = rest[index];
+
+    if (arg === '--root') {
+      options.root = resolve(rest[++index]);
+      continue;
+    }
+
+    if (arg === '--file') {
+      options.file = resolve(rest[++index]);
+      continue;
+    }
+
+    if (arg === '--status') {
+      options.status = rest[++index];
+      continue;
+    }
+
+    if (arg === '--all') {
+      options.all = true;
+      continue;
+    }
+
+    if (arg === '--json') {
+      options.json = true;
+      continue;
+    }
+
+    if (arg === '--include-candidates') {
+      options.includeCandidates = true;
+      continue;
+    }
+
+    if (arg === '--historical') {
+      options.historical = true;
+      continue;
+    }
+
+    if (arg === '--no-index') {
+      options.noIndex = true;
+      continue;
+    }
+
+    if (arg === '--adapters') {
+      options.adapters = rest[++index];
+      if (options.adapters === undefined) throw new Error('--adapters requires a list, like embeddings,code-graph or none');
+      continue;
+    }
+
+    if (arg === '--explain') {
+      options.explain = true;
+      continue;
+    }
+
+    if (arg === '--federated') {
+      options.federated = true;
+      continue;
+    }
+
+    if (arg === '--store') {
+      const value = rest[++index];
+      if (value === undefined) throw new Error('--store requires a directory');
+      options.store = resolve(value);
+      continue;
+    }
+
+    if (arg === '--task') {
+      options.task = rest[++index];
+      continue;
+    }
+
+    if (arg === '--limit') {
+      options.limit = Number.parseInt(rest[++index], 10);
+      continue;
+    }
+
+    if (arg === '--reviewer') {
+      options.reviewer = rest[++index];
+      continue;
+    }
+
+    if (arg === '--supersedes') {
+      options.supersedes = rest[++index];
+      continue;
+    }
+
+    if (arg === '--from') {
+      options.from = rest[++index];
+      continue;
+    }
+
+    if (['--statement', '--subject', '--type', '--scope', '--confidence', '--tags'].includes(arg)) {
+      options.fields = { ...options.fields, [arg.slice(2)]: rest[++index] };
+      continue;
+    }
+
+    if (arg === '--evidence') {
+      options.evidence = [...(options.evidence ?? []), parseEvidenceArg(rest[++index])];
+      continue;
+    }
+
+    if (arg === '--quote') {
+      const last = options.evidence?.at(-1);
+      if (!last) throw new Error('--quote must follow an --evidence entry');
+      last.quote = rest[++index];
+      continue;
+    }
+
+    if (arg === '--cmd') {
+      options.cmd = rest[++index];
+      continue;
+    }
+
+    const repeatable = {
+      '--path': 'paths',
+      '--script': 'scripts',
+      '--tag': 'guardTags',
+      '--precondition': 'preconditions',
+      '--decision': 'decisions',
+      '--learned': 'learned',
+      '--trap': 'traps',
+      '--failed': 'failed',
+      '--invariant': 'invariants',
+      '--artifact': 'artifacts',
+      '--next': 'next',
+      '--changed': 'changed',
+      '--regenerate': 'regenerate',
+      '--command': 'commands',
+    }[arg];
+    if (repeatable) {
+      const value = rest[++index];
+      if (value === undefined) throw new Error(`${arg} requires a value`);
+      options[repeatable] = [...(options[repeatable] ?? []), value];
+      continue;
+    }
+
+    if (arg === '--summary') {
+      options.summary = rest[++index];
+      if (options.summary === undefined) throw new Error('--summary requires a file path or -');
+      continue;
+    }
+
+    if (arg === '--no-learning') {
+      options.noLearning = rest[++index];
+      if (options.noLearning === undefined) throw new Error('--no-learning requires a reason');
+      continue;
+    }
+
+    if (arg === '--commits') {
+      options.commits = Number(rest[++index]);
+      continue;
+    }
+
+    if (arg === '--strict') {
+      options.strict = true;
+      continue;
+    }
+
+    if (arg === '--sync-blocks') {
+      options.syncBlocks = true;
+      continue;
+    }
+
+    if (arg === '--check') {
+      options.check = true;
+      continue;
+    }
+
+    if (arg === '--dry-run') {
+      options.dryRun = true;
+      continue;
+    }
+
+    if (arg === '--html') {
+      options.html = true;
+      continue;
+    }
+
+    if (arg === '--as-of') {
+      options.asOf = rest[++index];
+      if (options.asOf === undefined) throw new Error('--as-of requires a timestamp like 2026-09-18T00:00:00Z');
+      continue;
+    }
+
+    if (arg === '--import') {
+      const value = rest[++index];
+      if (value === undefined) throw new Error('--import requires a list, like docs,scripts,git or none');
+      options.imports = splitList(value);
+      continue;
+    }
+
+    if (arg === '--guard-mode') {
+      options.guardMode = rest[++index];
+      if (options.guardMode === undefined) throw new Error('--guard-mode requires warn-only or block-capable');
+      continue;
+    }
+
+    if (arg === '--human-only') {
+      const value = rest[++index];
+      if (value === undefined) throw new Error('--human-only requires a command pattern');
+      options.humanOnly = [...(options.humanOnly ?? []), value];
+      continue;
+    }
+
+    if (arg === '--created-by') {
+      options.createdBy = rest[++index];
+      continue;
+    }
+
+    if (arg === '--budget') {
+      options.budget = Number.parseInt(rest[++index], 10);
+      continue;
+    }
+
+    if (arg === '--help' || arg === '-h') {
+      options.help = true;
+      continue;
+    }
+
+    if (arg.startsWith('--')) {
+      throw new Error(`Unknown option: ${arg}`);
+    }
+
+    options.positional.push(arg);
+  }
+
+  return { command, options };
+}
+
+async function readStdin() {
+  const chunks = [];
+  for await (const chunk of stdin) chunks.push(chunk);
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+async function readRecordsFromInput(options) {
+  if (options.file) return readMemoryInput(options.file);
+
+  const contents = await readStdin();
+  const trimmed = contents.trim();
+  if (trimmed === '') throw new Error('No input records provided. Pass --file or pipe JSON/JSONL to stdin.');
+  if (trimmed.startsWith('{')) return [JSON.parse(trimmed)];
+  if (trimmed.startsWith('[')) return JSON.parse(trimmed);
+
+  const parsed = parseJsonl(contents, { source: 'stdin' });
+  if (parsed.diagnostics.length > 0) {
+    const error = new Error(formatDiagnostics(parsed.diagnostics));
+    error.diagnostics = parsed.diagnostics;
+    throw error;
+  }
+  return parsed.records;
+}
+
+function printDiagnosticsAndExit(diagnostics) {
+  process.stderr.write(`${formatDiagnostics(diagnostics)}\n`);
+  process.exit(1);
+}
+
+// Unwraps a shared-operation result, exiting with its diagnostics on failure.
+function unwrap(result) {
+  if (!result.ok) printDiagnosticsAndExit(result.diagnostics);
+  return result;
+}
+
+async function readValidatedLedgerRecords(root) {
+  return unwrap(await loadValidatedLedger(root)).records;
+}
+
+async function readValidatedCorpusRecords(root) {
+  return unwrap(await loadValidatedCorpus(root)).records;
+}
+
+async function commandInit(options) {
+  const paths = await initMemoryProject(options.root);
+  process.stdout.write(`Initialized project memory at ${relative(process.cwd(), paths.dir)}.\n`);
+}
+
+async function commandAppend(options) {
+  let records;
+  try {
+    records = await readRecordsFromInput(options);
+  } catch (error) {
+    if (error.diagnostics) printDiagnosticsAndExit(error.diagnostics);
+    throw error;
+  }
+
+  const result = await appendMemoryRecords(options.root, records);
+  if (result.diagnostics.length > 0) printDiagnosticsAndExit(result.diagnostics);
+
+  const paths = memoryPaths(options.root);
+  process.stdout.write(`Appended ${result.appended} memory record(s) to ${relative(process.cwd(), paths.events)}.\n`);
+}
+
+async function commandValidate(options) {
+  let records;
+  let parseDiagnostics = [];
+
+  try {
+    if (options.file) {
+      records = await readMemoryInput(options.file);
+    } else {
+      const ledger = await readMemoryLedger(options.root);
+      records = ledger.records;
+      parseDiagnostics = ledger.diagnostics;
+    }
+  } catch (error) {
+    if (error.diagnostics) printDiagnosticsAndExit(error.diagnostics);
+    throw error;
+  }
+
+  if (parseDiagnostics.length > 0) printDiagnosticsAndExit(parseDiagnostics);
+
+  const diagnostics = validateMemoryRecords(records);
+
+  // The project policy is validated with the ledger; --file checks records only.
+  const policy = options.file ? null : await loadPolicy(options.root);
+  if (policy && !policy.ok) diagnostics.push(...policy.diagnostics);
+  if (diagnostics.length > 0) printDiagnosticsAndExit(diagnostics);
+
+  process.stdout.write(`Project memory ledger is valid (${records.length} record(s)).\n`);
+  if (policy) {
+    const source = policy.source === 'file' ? 'policy.yaml' : `default policy (${policy.source === 'empty' ? 'policy file has only comments' : 'no policy file'})`;
+    process.stdout.write(`Guard policy is valid: ${source}, mode ${policy.policy.mode}.\n`);
+  }
+}
+
+async function commandList(options) {
+  const ledger = await readMemoryLedger(options.root);
+  if (ledger.diagnostics.length > 0) printDiagnosticsAndExit(ledger.diagnostics);
+
+  const statuses = options.all
+    ? null
+    : new Set((options.status ?? 'accepted,candidate').split(',').map((status) => status.trim()).filter(Boolean));
+  const records = ledger.records
+    .filter((record) => statuses === null || statuses.has(record.status))
+    .sort((left, right) => `${left.created_at}:${left.id}`.localeCompare(`${right.created_at}:${right.id}`));
+
+  if (options.json) {
+    process.stdout.write(`${JSON.stringify(records, null, 2)}\n`);
+    return;
+  }
+
+  for (const record of records) {
+    process.stdout.write(`${record.id}\t${record.status}\t${record.type}\t${record.scope}\t${record.subject}\n`);
+  }
+}
+
+async function commandShow(options) {
+  const id = options.positional[0];
+  if (!id) throw new Error('show requires a memory record id');
+
+  const ledger = await readMemoryLedger(options.root);
+  if (ledger.diagnostics.length > 0) printDiagnosticsAndExit(ledger.diagnostics);
+
+  const record = ledger.records.find((candidate) => candidate.id === id);
+  if (!record) {
+    process.stderr.write(`Memory record not found: ${id}\n`);
+    process.exit(1);
+  }
+
+  process.stdout.write(`${JSON.stringify(record, null, 2)}\n`);
+}
+
+// With --explain, --json output adds the per-adapter retrieval report to the
+// payload (record arrays become { records }); without it the shape is unchanged.
+function retrievalJson(options, payload, result) {
+  if (!options.explain) return payload;
+  return Array.isArray(payload) ? { records: payload, retrieval: result.retrieval } : { ...payload, retrieval: result.retrieval };
+}
+
+async function commandBoot(options) {
+  const result = unwrap(await bootMemory(options.root, {
+    task: options.task ?? options.positional.join(' '),
+    includeCandidates: options.includeCandidates,
+    budget: options.budget,
+    adapters: options.adapters,
+    explain: options.explain,
+  }));
+
+  if (options.json) process.stdout.write(`${JSON.stringify(retrievalJson(options, result.records, result), null, 2)}\n`);
+  else process.stdout.write(result.text);
+}
+
+async function commandSearch(options) {
+  const query = options.positional.join(' ');
+  if (!query) throw new Error('search requires a query');
+
+  const result = unwrap(await searchMemory(options.root, query, {
+    includeCandidates: options.includeCandidates,
+    historical: options.historical,
+    limit: options.limit,
+    useIndex: !options.noIndex,
+    adapters: options.adapters,
+    explain: options.explain,
+    federated: Boolean(options.federated),
+    sharedStore: options.store,
+  }));
+
+  if (options.json) {
+    // --federated wraps the records like --explain does; without it the shape is unchanged.
+    let payload = retrievalJson(options, result.records, result);
+    if (options.federated) payload = { ...(Array.isArray(payload) ? { records: payload } : payload), federated: result.federated };
+    process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
+  } else process.stdout.write(result.text);
+}
+
+async function commandTool(options) {
+  const subcommand = options.positional[0];
+  if (subcommand !== 'find') throw new Error('tool requires the find subcommand');
+
+  const query = options.positional.slice(1).join(' ');
+  if (!query) throw new Error('tool find requires a query');
+
+  const result = unwrap(await findMemoryTools(options.root, query, {
+    includeCandidates: options.includeCandidates,
+    limit: options.limit,
+    useIndex: !options.noIndex,
+    adapters: options.adapters,
+    explain: options.explain,
+  }));
+
+  if (options.json) process.stdout.write(`${JSON.stringify(retrievalJson(options, result.matches, result), null, 2)}\n`);
+  else process.stdout.write(result.text);
+}
+
+// Exit status tells hooks and wrappers whether to proceed; see GUARD_EXIT_CODES.
+async function commandGuard(options) {
+  const result = unwrap(await guardAction(options.root, {
+    command: options.cmd ?? options.positional.join(' '),
+    paths: options.paths ?? [],
+    scripts: options.scripts ?? [],
+    tags: options.guardTags ?? [],
+    preconditions: options.preconditions ?? [],
+  }));
+
+  if (options.json) writeStructured(result);
+  else process.stdout.write(result.text);
+  process.exitCode = GUARD_EXIT_CODES[result.outcome];
+}
+
+async function commandRecord(options) {
+  const type = options.positional[0];
+  if (!type) throw new Error('record requires a record type');
+
+  const fields = options.fields ?? {};
+  const result = unwrap(await recordMemoryCandidate(options.root, {
+    type,
+    subject: fields.subject,
+    statement: fields.statement,
+    scope: fields.scope,
+    confidence: fields.confidence,
+    tags: fields.tags === undefined ? undefined : splitList(fields.tags),
+    evidence: options.evidence ?? [],
+  }, { createdBy: options.createdBy ?? 'agent' }));
+
+  process.stdout.write(options.json ? `${JSON.stringify(result.record, null, 2)}\n` : result.text);
+}
+
+// Reads the session summary from a file or stdin (`-`). The evidence ref is
+// the path relative to the project root, or `stdin`.
+async function readSessionSummary(options) {
+  if (options.summary === undefined) return { summary: undefined, summaryRef: undefined };
+  if (options.summary === '-') return { summary: await readStdin(), summaryRef: 'stdin' };
+
+  const path = resolve(options.summary);
+  try {
+    return { summary: await readFile(path, 'utf8'), summaryRef: relative(options.root, path).replace(/\\/g, '/') };
+  } catch (error) {
+    throw new Error(`Cannot read session summary ${options.summary}: ${error.message}`);
+  }
+}
+
+async function commandCloseSession(options) {
+  const { summary, summaryRef } = await readSessionSummary(options);
+  const input = { summary, no_learning: options.noLearning, commits: options.commits };
+  for (const field of SESSION_LIST_FIELDS) input[field] = options[field];
+  if (options.strict) input.strict = true;
+  if (options.dryRun) input.dry_run = true;
+  for (const key of Object.keys(input)) if (input[key] === undefined) delete input[key];
+
+  const result = unwrap(await closeSession(options.root, input, {
+    createdBy: options.createdBy ?? 'agent',
+    summaryRef,
+  }));
+
+  if (options.json) writeStructured(result);
+  else process.stdout.write(result.text);
+  if (!result.strict.passed) {
+    process.stderr.write(`aw-memory close-session: strict check failed (${result.strict.reason}).\n`);
+    process.exitCode = SESSION_CLOSE_STRICT_EXIT_CODE;
+  }
+}
+
+async function commandIndex(options) {
+  const subcommand = options.positional[0];
+  if (subcommand !== 'rebuild') throw new Error('index requires the rebuild subcommand');
+
+  const records = await readValidatedCorpusRecords(options.root);
+  const result = await rebuildMemoryIndex(options.root, records);
+  if (!result.ok) {
+    process.stderr.write(`${result.reason}\n`);
+    process.exit(1);
+  }
+
+  process.stdout.write(`Rebuilt project memory index at ${relative(process.cwd(), result.path)} (${result.records} record(s)).\n`);
+}
+
+async function appendNewImportCandidates(options, records) {
+  const result = unwrap(await appendImportCandidates(options.root, records));
+
+  process.stdout.write(`Imported ${result.appended} candidate memory record(s) into ${relative(process.cwd(), memoryPaths(options.root).inbox)}.\n`);
+  if (result.duplicates > 0) {
+    process.stdout.write(`Skipped ${result.duplicates} duplicate candidate record(s).\n`);
+  }
+  for (const item of result.invalid) {
+    process.stdout.write(`Skipped invalid candidate ${item.id}: ${item.codes.join(', ')}.\n`);
+  }
+}
+
+async function commandImport(options) {
+  const subcommand = options.positional[0];
+  const paths = options.positional.slice(1);
+
+  if (subcommand === 'docs') {
+    return appendNewImportCandidates(options, await importDocCandidates(options.root, paths));
+  }
+
+  if (subcommand === 'scripts') {
+    return appendNewImportCandidates(options, await importScriptCandidates(options.root, paths.length > 0 ? paths : ['scripts']));
+  }
+
+  if (subcommand === 'git') {
+    return appendNewImportCandidates(options, await importGitCandidates(options.root, {
+      limit: Number.isInteger(options.limit) && options.limit > 0 ? options.limit : 10,
+    }));
+  }
+
+  if (subcommand === 'bundle') {
+    if (paths.length !== 1) throw new Error('import bundle requires exactly one bundle directory');
+    const result = unwrap(await importMemory(options.root, resolve(paths[0]), { dryRun: Boolean(options.dryRun) }));
+    if (options.json) writeStructured(result);
+    else process.stdout.write(result.text);
+    return undefined;
+  }
+
+  if (subcommand === 'sessions' || subcommand === 'tests') {
+    if (paths.length === 0) throw new Error(`import ${subcommand} requires at least one path`);
+    const importer = subcommand === 'sessions' ? importSessionCandidates : importTestOutputCandidates;
+    return appendNewImportCandidates(options, await importer(options.root, paths));
+  }
+
+  throw new Error('import requires docs, scripts, git, sessions, tests, or bundle');
+}
+
+async function commandReview(options) {
+  const action = options.positional[0];
+  const edits = { ...options.fields };
+  if (edits.tags !== undefined) edits.tags = splitList(edits.tags);
+
+  const result = unwrap(await runReviewAction(options.root, {
+    action,
+    id: options.positional[1],
+    reviewer: options.reviewer ?? 'agent',
+    supersedes: splitList(options.supersedes),
+    from: splitList(options.from),
+    edits,
+  }));
+
+  if (action === 'list' && options.json) {
+    process.stdout.write(`${JSON.stringify(result.records, null, 2)}\n`);
+    return;
+  }
+  process.stdout.write(result.text);
+}
+
+function splitList(value) {
+  return (value ?? '')
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function renderDoctorText(report) {
+  const lines = [
+    'Project memory doctor',
+    `conflicts: ${report.conflicts.length}`,
+    `stale accepted records: ${report.stale.length}`,
+    `candidate records: ${report.candidates.length}`,
+  ];
+
+  for (const conflict of report.conflicts) {
+    lines.push(
+      `conflict ${conflict.type}/${conflict.scope}/${conflict.subject}: ${
+        conflict.records.map((record) => record.id).join(', ')
+      }`,
+    );
+  }
+
+  for (const record of report.stale) {
+    lines.push(`stale ${record.id}: ${record.type}/${record.scope}/${record.subject}`);
+  }
+
+  return `${lines.join('\n')}\n`;
+}
+
+async function commandDoctor(options) {
+  const records = await readValidatedLedgerRecords(options.root);
+  const report = memoryDoctorReport(records);
+
+  if (options.json) {
+    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    return;
+  }
+
+  process.stdout.write(renderDoctorText(report));
+}
+
+function writeStructured(result) {
+  const { ok: _ok, text: _text, ...structured } = result;
+  process.stdout.write(`${JSON.stringify(structured, null, 2)}\n`);
+}
+
+// Doc paths on the command line are relative to the working directory; the
+// shared operation confines them to the project root.
+function docPathArgs(options) {
+  return options.positional.slice(1).map((path) => resolve(path));
+}
+
+async function commandProject(options) {
+  const subcommand = options.positional[0];
+  if (subcommand !== 'docs') throw new Error('project requires the docs subcommand');
+
+  if (options.syncBlocks) {
+    const result = unwrap(await syncDocBlocks(options.root, { paths: docPathArgs(options), check: Boolean(options.check) }));
+    if (options.json) writeStructured(result);
+    else process.stdout.write(result.text);
+    if (result.drift) process.exitCode = DOCS_DRIFT_EXIT_CODE;
+    return;
+  }
+
+  if (options.positional.length > 1) throw new Error('project docs takes doc paths only with --sync-blocks');
+
+  if (options.check) {
+    const result = unwrap(await checkProjectionFiles(options.root, { includeCandidates: options.includeCandidates }));
+    if (options.json) writeStructured(result);
+    else process.stdout.write(result.text);
+    if (result.drift) process.exitCode = DOCS_DRIFT_EXIT_CODE;
+    return;
+  }
+
+  const records = await readValidatedLedgerRecords(options.root);
+  const written = await writeMemoryProjections(options.root, records, {
+    includeCandidates: Boolean(options.includeCandidates),
+  });
+
+  for (const path of written) {
+    process.stdout.write(`Wrote ${relative(process.cwd(), path)}.\n`);
+  }
+}
+
+// Exit status lets CI fail on drift; informational findings never fail it.
+async function commandDocs(options) {
+  const subcommand = options.positional[0];
+  if (subcommand !== 'drift') throw new Error('docs requires the drift subcommand');
+
+  const result = unwrap(await checkDocsDrift(options.root, { paths: docPathArgs(options) }));
+  if (options.json) writeStructured(result);
+  else process.stdout.write(result.text);
+  if (result.drift) process.exitCode = DOCS_DRIFT_EXIT_CODE;
+}
+
+async function commandReport(options) {
+  const result = unwrap(await memoryReport(options.root, { asOf: options.asOf }));
+  if (options.json) process.stdout.write(`${JSON.stringify(reportPayload(result), null, 2)}\n`);
+  else process.stdout.write(result.text);
+  if (options.html) {
+    const path = await writeReportHtml(options.root, reportPayload(result));
+    process.stderr.write(`Wrote ${relative(process.cwd(), path)}.\n`);
+  }
+}
+
+// Exit status lets cron or CI fail on problems; informational items never fail it.
+async function commandMaintain(options) {
+  const result = unwrap(await runMaintenance(options.root, { check: Boolean(options.check), asOf: options.asOf }));
+  if (options.json) writeStructured(result);
+  else process.stdout.write(result.text);
+  if (result.problems > 0) process.exitCode = MAINTAIN_PROBLEM_EXIT_CODE;
+}
+
+async function commandCompact(options) {
+  const result = unwrap(await compactMemory(options.root, { dryRun: Boolean(options.dryRun), asOf: options.asOf }));
+  if (options.json) writeStructured(result);
+  else process.stdout.write(result.text);
+}
+
+async function commandExport(options) {
+  const out = options.positional[0];
+  if (!out || options.positional.length > 1) throw new Error('export requires exactly one output directory');
+  const result = unwrap(await exportMemory(options.root, resolve(out)));
+  if (options.json) writeStructured(result);
+  else process.stdout.write(result.text);
+}
+
+// Shared memory: propose, review, and registry export. CLI only; project
+// memory is never written by these commands.
+async function commandShare(options) {
+  const [subcommand, ...args] = options.positional;
+  const fields = options.fields ?? {};
+  let result;
+  if (subcommand === 'propose') {
+    if (args.length !== 1) throw new Error('share propose requires exactly one memory record id');
+    result = unwrap(await proposeSharedLesson(options.root, args[0], {
+      subject: fields.subject,
+      statement: fields.statement,
+      tags: fields.tags === undefined ? undefined : splitList(fields.tags),
+      store: options.store,
+      createdBy: options.createdBy ?? 'agent',
+    }));
+  } else if (subcommand === 'review') {
+    result = unwrap(await reviewSharedLesson(options.root, {
+      action: args[0],
+      id: args[1],
+      reviewer: options.reviewer ?? 'agent',
+      store: options.store,
+    }));
+  } else if (subcommand === 'export') {
+    if (args.length !== 1) throw new Error('share export requires exactly one draft directory');
+    result = unwrap(await exportSharedLessons(options.root, resolve(args[0]), { store: options.store }));
+  } else {
+    throw new Error('share requires propose, review, or export');
+  }
+
+  if (options.json) writeStructured(result);
+  else process.stdout.write(result.text);
+}
+
+// Scaffolds project memory in an existing or new project. CLI only: it writes
+// files across the project, which the MCP server never does.
+async function commandScaffold(options) {
+  if (options.positional.length !== 1) throw new Error('scaffold requires exactly one mode: adopt-existing or create-new');
+  const result = unwrap(await scaffoldProject(options.root, {
+    mode: options.positional[0],
+    dryRun: Boolean(options.dryRun),
+    imports: options.imports,
+    guardMode: options.guardMode,
+    humanOnly: options.humanOnly ?? [],
+  }));
+  if (options.json) writeStructured(result);
+  else process.stdout.write(result.text);
+}
+
+async function main() {
+  const { command, options } = parseArgs(process.argv.slice(2));
+
+  if (options.help || !command) {
+    process.stdout.write(`${usage()}\n`);
+    return;
+  }
+
+  if (command === 'init') return commandInit(options);
+  if (command === 'append') return commandAppend(options);
+  if (command === 'validate') return commandValidate(options);
+  if (command === 'list') return commandList(options);
+  if (command === 'show') return commandShow(options);
+  if (command === 'boot') return commandBoot(options);
+  if (command === 'search') return commandSearch(options);
+  if (command === 'tool') return commandTool(options);
+  if (command === 'guard') return commandGuard(options);
+  if (command === 'index') return commandIndex(options);
+  if (command === 'import') return commandImport(options);
+  if (command === 'record') return commandRecord(options);
+  if (command === 'review') return commandReview(options);
+  if (command === 'close-session') return commandCloseSession(options);
+  if (command === 'doctor') return commandDoctor(options);
+  if (command === 'project') return commandProject(options);
+  if (command === 'docs') return commandDocs(options);
+  if (command === 'report') return commandReport(options);
+  if (command === 'maintain') return commandMaintain(options);
+  if (command === 'compact') return commandCompact(options);
+  if (command === 'export') return commandExport(options);
+  if (command === 'share') return commandShare(options);
+  if (command === 'scaffold') return commandScaffold(options);
+
+  throw new Error(`Unknown command: ${command}`);
+}
+
+try {
+  await main();
+} catch (error) {
+  process.stderr.write(`${error.message}\n\n${usage()}\n`);
+  process.exit(1);
+}

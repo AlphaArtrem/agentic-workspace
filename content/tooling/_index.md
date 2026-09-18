@@ -86,6 +86,26 @@ node scripts/sync-skills.mjs --check
 
 Canonical skill names stay namespaced by domain. The generated mirror is flat, and every folder in it is named `aw-<category>-<slug>` so one prefix selects the whole workspace in a tool's skill picker and a category prefix narrows it to one area. Categories are derived from the entry's `domain`; `mirrorSlug` overrides only the segment after the category prefix, which is how stuttering names are shortened and same-domain collisions are broken. `.agents/skills/README.md` is a generated catalog of every skill, grouped by category and by task phase.
 
+## Project Memory
+
+Project memory tooling (`scripts/aw-memory.mjs` CLI and `scripts/aw-memory-mcp.mjs` MCP server) gives a consuming project a local, cited, reviewable memory under `.aw/memory/`. The design and phase status live in [project-memory-system-plan](project-memory-system-plan.md). Optional MCP registration for Claude Code, Codex, and Cursor, and the pre-action guard with its hook snippets, are described in [project-memory-mcp](project-memory-mcp.md). The installers print the server path but do not register it. Existing docs-scaffold projects can adopt memory in stages; see [Adopting Project Memory](../project-onboarding/project-memory-adoption.md). The health report, the `maintain` command with a sample schedule, compaction, and export/import between projects are covered in [project-memory-maintenance](project-memory-maintenance.md). Opt-in team sharing (a reviewed shared store, federated search, and registry drafts) is described in the `workspace:project-memory-sharing` reference and Phase 10 of the plan.
+
+### Scaffolding Project Memory
+
+The `workspace:project-memory-scaffold` skill (mirror `aw-workspace-project-memory-scaffold`) adds memory to a repository in one pass through `aw-memory scaffold`. The command is CLI-only; the MCP server does not expose it, because it writes files across the project.
+
+| Skill step | Command |
+| --- | --- |
+| Inspect and plan | `aw-memory scaffold adopt-existing --dry-run` (or `create-new`); prints the inventory and file plan, writes nothing |
+| Initialize memory and policy | `aw-memory scaffold <mode> [--guard-mode warn-only\|block-capable] [--human-only "<pattern>"]...`; runs `init` and writes `policy.yaml` only when it is missing |
+| Import existing facts | `--import docs,scripts,git` or `--import none`; imports land in the review queue as candidates |
+| Record open setup choices | automatic; unanswered choices become candidate `open_question` records tagged `scaffold` |
+| Generate projections | automatic; later `aw-memory project docs` |
+| Wire the agent protocol | `create-new` creates missing `AGENTS.md` and `CLAUDE.md`; otherwise `.aw/memory/proposals/agent-instructions.patch.md` |
+| Validate | `aw-memory validate`, `aw-memory project docs --check`, `aw-memory boot --task "<task>"`, `aw-memory guard --cmd "<command>"`, `aw-memory docs drift` |
+
+The command never overwrites an existing file other than projections, accepts nothing, and can be re-run safely. The instruction text, the files each mode writes, and the setup checklist are in the `workspace:project-memory-scaffold-template` reference.
+
 ## Codex
 
 - Keep reusable skills in the appropriate `.aw_registry/**/skills/` subtree.
@@ -195,3 +215,7 @@ Canonical skill names stay namespaced by domain. The generated mirror is flat, a
 - Identify assumptions
 - Prioritize features
 - Pre-mortem
+- Project memory boot
+- Project memory capture
+- Project memory maintenance
+- Project memory scaffold

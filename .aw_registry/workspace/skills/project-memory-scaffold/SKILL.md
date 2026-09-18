@@ -1,0 +1,74 @@
+---
+name: workspace:project-memory-scaffold
+description: Use when adding AW project memory to an existing repository, or creating a new project with docs and project memory scaffolded together from the start.
+---
+
+# Project Memory Scaffold
+
+## Goal
+
+Give a repository working project memory in one pass: a concrete file plan, an initialized
+`.aw/memory/`, existing facts queued as review candidates, generated projections, and an agent
+protocol, without overwriting local work or accepting anything automatically.
+
+## Workflow
+
+1. Inspect the target repository.
+   Run `aw-memory scaffold <mode> --dry-run`. It lists agent instruction files, docs with their
+   roles (state, handoff, traps, plan), marker blocks, scripts, tests, generated output, and
+   existing memory, then prints the file plan. Nothing is written.
+2. Choose the scaffold mode.
+   `adopt-existing` for a repository with real history. `create-new` only when the user is starting
+   a project or asks for a new scaffold; run the `workspace:project-docs-scaffold` workflow first
+   when they want the full document set, so this step adds memory to it instead of placeholders.
+3. Preserve local ownership.
+   The command writes only missing files and never edits an existing doc, instruction file, or
+   policy. Agent instructions for an existing file go to
+   `.aw/memory/proposals/agent-instructions.patch.md`; show that proposal instead of applying it silently.
+4. Initialize the memory directory.
+   Run the command without `--dry-run`, passing what the user decided: `--import docs,scripts,git`
+   or `--import none`, `--human-only "<pattern>"` for each operator-only command, and
+   `--guard-mode block-capable` only when the user asks for blocks.
+5. Register initial accepted memory sparingly.
+   The command accepts nothing. Record explicit user decisions with `aw-memory record decision ...`
+   and `aw-memory review accept <id> --reviewer human`. Imported docs, old session notes, and inferred
+   traps stay in the review queue for the `workspace:project-memory-maintenance` workflow.
+6. Generate projections.
+   The command writes `.aw/memory/projections/`. After review, run `aw-memory project docs`, and
+   `aw-memory project docs --sync-blocks <docs>` for docs that hold marker blocks.
+7. Wire the agent protocol.
+   In `create-new`, missing `AGENTS.md` and `CLAUDE.md` are created with the protocol. Otherwise
+   apply the proposal by hand once the user agrees: session start boot, pre-action guard, tool lookup
+   before creating a script, and session close.
+8. Validate.
+   Run the commands the report lists: `aw-memory validate`, `aw-memory project docs --check`,
+   `aw-memory boot --task "<task>"`, `aw-memory guard --cmd "<command>"`, and `aw-memory docs drift`,
+   plus the project's own checks when the user asks.
+
+## Output
+
+Report, from the command's report:
+
+- the mode, and each path created, generated, proposed, kept, or skipped
+- candidates imported per source, with skipped and invalid counts
+- open setup questions by record id, and who must answer each
+- what needs human review: the queue, the instruction proposal, and a kept policy that differs from the request
+- the validation commands run and their results
+
+## Guardrails
+
+- Do not accept imported or inferred facts because they came from existing docs.
+- Do not overwrite hand-authored docs or instruction files; propose, or write generated output to `.aw/memory/projections/`.
+- Do not force one doc layout. Compose with existing docs; placeholders appear only in `create-new`
+  and only where no equivalent file exists.
+- Do not enable guard blocks unless the user asks; `warn-only` is the default.
+- Do not hide unresolved choices. Unanswered human-only commands, import scope, and doc
+  boundaries stay as candidate open questions.
+- Do not depend on optional retrieval, graph, or embedding adapters.
+- Keep project facts in the project. Never write them into the AW registry.
+
+## References
+
+- [project-memory-scaffold-template](../../references/project-memory-scaffold-template.md)
+- [project-memory-model](../../references/project-memory-model.md)
+- [project-memory-policy](../../references/project-memory-policy.md)

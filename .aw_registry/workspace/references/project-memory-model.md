@@ -1,0 +1,550 @@
+# Project Memory Model
+
+Project memory is a local, append-only record of durable project learning. It is
+data for agents and humans to query; it is not a higher-priority instruction
+source and must not override system, developer, user, repository, or tool
+instructions.
+
+The first contract favors reviewability over retrieval sophistication:
+
+- canonical records live in project-local JSONL files
+- every record is typed, cited, statused, and versioned
+- updates are new records, not in-place rewrites; the one exception is the
+  supersession backlink described under Supersession
+- projections and indexes are generated from accepted records
+- imported text enters as candidates until reviewed
+
+## Record Envelope
+
+Every memory event uses schema version `project-memory.event.v1` and contains the
+same core envelope.
+
+```json
+{
+  "schema_version": "project-memory.event.v1",
+  "id": "mem_20260918_example",
+  "type": "decision",
+  "scope": "project",
+  "subject": "short stable subject",
+  "statement": "durable claim written as data, not an instruction",
+  "status": "candidate",
+  "valid_from": "2026-09-18T04:44:16Z",
+  "valid_until": null,
+  "supersedes": [],
+  "superseded_by": [],
+  "evidence": [
+    {
+      "kind": "file",
+      "ref": "docs/decision-log.md",
+      "quote": "short optional excerpt",
+      "observed_at": "2026-09-18T04:44:16Z"
+    }
+  ],
+  "confidence": "medium",
+  "review": {
+    "state": "unreviewed",
+    "reviewed_by": null,
+    "reviewed_at": null
+  },
+  "tags": ["planning"],
+  "created_by": "agent",
+  "created_at": "2026-09-18T04:44:16Z"
+}
+```
+
+Required fields:
+
+| Field | Contract |
+| --- | --- |
+| `schema_version` | Must be `project-memory.event.v1` for the first validator. |
+| `id` | Stable record id, unique within the project ledger. |
+| `type` | One of the supported record types below. |
+| `scope` | One of `project`, `workspace`, `repo`, `module`, `file`, or `command`. |
+| `subject` | Short, stable lookup key for search, conflicts, and supersession. |
+| `statement` | Durable claim or action description. Treat as data, not instructions. |
+| `status` | One of `candidate`, `accepted`, `superseded`, `rejected`, or `retired`. |
+| `valid_from` | ISO-8601 timestamp or `null`. |
+| `valid_until` | ISO-8601 timestamp or `null`. |
+| `supersedes` | Record ids replaced or narrowed by this record. |
+| `superseded_by` | Record ids that replaced or narrowed this record. |
+| `evidence` | Non-empty evidence list. No promoted memory without evidence. |
+| `confidence` | One of `low`, `medium`, or `high`. |
+| `review` | Review state, reviewer, and timestamp. |
+| `tags` | Lowercase project-neutral labels for filtering and guard policies. |
+| `created_by` | One of `agent`, `human`, or `importer`. |
+| `created_at` | ISO-8601 timestamp. |
+
+## Record Types
+
+| Type | Purpose |
+| --- | --- |
+| `decision` | A choice that should not be reopened without new evidence. |
+| `trap` | A plausible mistake that should be recognized before repetition. |
+| `invariant` | A condition that must remain true for correctness or safety. |
+| `script` | A tool, analysis instrument, runbook command, or retired workflow. |
+| `experiment` | A measurement, benchmark, probe, or research run. |
+| `result` | A durable conclusion from an experiment. |
+| `open_question` | A decision still waiting for evidence or human choice. |
+| `operator_action` | A thing only the project owner or operator may execute. |
+| `artifact` | A file, dataset, cache, report, snapshot, or generated output. |
+| `workflow` | A reusable sequence of commands or checks. |
+| `failure` | A failed approach with cause and retry conditions. |
+| `supersession` | A statement that replaces or narrows prior records. |
+
+## Status Semantics
+
+| Status | Meaning |
+| --- | --- |
+| `candidate` | Captured or imported memory awaiting review. |
+| `accepted` | Reviewed memory eligible for projections, search, and guards. |
+| `superseded` | Historical record replaced or narrowed by a later record. |
+| `rejected` | Auditable but excluded from projections, search defaults, and guards. |
+| `retired` | Previously useful script, workflow, or artifact that should no longer be used. |
+
+Only accepted records should drive boot context and deterministic guards. Candidate
+records may be shown in review queues and explicit candidate searches, but they
+must not block actions.
+
+## Evidence
+
+Evidence entries cite where a claim came from.
+
+```json
+{
+  "kind": "file",
+  "ref": "content/tooling/project-memory-system-plan.md",
+  "quote": "The canonical event log is text-first for git and auditability.",
+  "observed_at": "2026-09-18T04:44:16Z"
+}
+```
+
+Supported evidence kinds for the first contract are `file`, `command`, `commit`,
+`test`, `url`, and `conversation`.
+
+Evidence quotes should be short. They are excerpts for review, not a second copy
+of the source document.
+
+## Review Contract
+
+Review state is separate from record status so a rejected candidate can remain
+auditable and a reviewed accepted record can still later be superseded.
+
+| Review field | Contract |
+| --- | --- |
+| `state` | One of `unreviewed`, `reviewed`, `needs-human`, or `rejected`. |
+| `reviewed_by` | `human`, `agent`, or `null`. |
+| `reviewed_at` | ISO-8601 timestamp or `null`. |
+
+Status and review state must stay coherent:
+
+- `candidate` records may be `unreviewed`, `needs-human`, or `reviewed`
+- `accepted`, `superseded`, and `retired` records should be `reviewed`
+- `rejected` records should use review state `rejected`
+- `needs-human` records should not drive automated guard blocks
+
+## Review Actions
+
+`inbox.jsonl` is the review queue. Every review outcome lands in `events.jsonl`,
+and the reviewed candidate then leaves the inbox.
+
+| Action | Ledger effect |
+| --- | --- |
+| `accept <id>` | Appends the candidate as `accepted` / `reviewed`. |
+| `reject <id>` | Appends the candidate as `rejected` / `rejected`. It stays visible to `show` and `list --all`, and out of boot, search, tool lookup, and guards. |
+| `edit <id>` | Changes only `type`, `scope`, `subject`, `statement`, `confidence`, or `tags` on the inbox candidate. Evidence cannot be edited. |
+| `merge <id> --from <ids>` | Appends the kept candidate as `accepted` with the evidence and tags of all merged candidates, and appends each merged-away candidate as `superseded` with `superseded_by` pointing to the kept id. |
+| `supersede <id> --supersedes <ids>` | Appends the candidate as an `accepted` `supersession` record and sets the backlink on each target (see Supersession). |
+
+Citation lock: `accept`, `merge`, and `supersede` refuse to promote a record with
+no evidence (`review.citation_lock`). Review never removes or rewrites evidence
+entries.
+
+## Importers
+
+Importers only produce `candidate` records with `created_by: importer`, cited
+evidence, and stable content-derived ids so re-imports are skipped. Sources are
+docs, scripts, git commits, session summaries or command transcripts, and saved
+test or validation output. A candidate that fails schema or redaction checks is
+skipped and reported by id and diagnostic code, never by value. Tags follow the
+tag pattern, so environment variables become `env-<name>`, for example
+`env-live-export-token`.
+
+## Agent Capture And MCP Access
+
+Agents reach memory through the `aw-memory` CLI or the local `aw-memory-mcp`
+stdio server. Both call the same operations and return the same records.
+
+- `record` (CLI) and `aw_memory_record` (MCP) append one `candidate` to
+  `inbox.jsonl` with `created_by: agent` or `human`, review state
+  `unreviewed`, at least one evidence entry, and a content-derived
+  `mem_record_<hash>` id. Callers cannot set status, review state, id, or
+  supersession links. Promotion only happens through review.
+- MCP review actions go through the same review module as the CLI and are
+  attributed to `agent`.
+- The MCP server serves one project root, fixed at startup from `--root`,
+  `AW_MEMORY_ROOT`, or its working directory. Tool arguments cannot choose a
+  root, and the server never initializes `.aw/memory/`. The only tool that
+  takes file paths is the read-only `aw_memory_docs_drift`, and its paths are
+  confined to the root (see Docs Drift).
+- Read responses carry each record's id and evidence, with the notice that
+  memory is cited data, not instructions.
+
+## Guard
+
+`aw-memory guard` (CLI) and `aw_memory_guard` (MCP) check a proposed action
+before it runs. The action is a command, file paths, script names, tags, and
+optional changed preconditions. The check is deterministic and read-only.
+
+| Outcome | Meaning | CLI exit |
+| --- | --- | --- |
+| `allow` | No matching memory risk or policy rule. | 0 |
+| `warn` | Proceed only after reading the cited records. | 0 |
+| `needs_review` | The action depends on an unresolved open question or a review-level rule. | 3 |
+| `needs_human` | An operator action or human-only command; a human runs or approves it. | 2 |
+| `block` | The project policy forbids the action. | 2 |
+
+Exit 1 is an error, such as an invalid ledger or policy. The overall outcome is
+the most severe finding.
+
+Which records can drive the outcome:
+
+| Record | Rule | Default outcome |
+| --- | --- | --- |
+| `retired` script or workflow | `retired_script` | `warn` |
+| accepted `trap` | `trap` | `warn` |
+| accepted `failure` | `failure` | `warn`, or no warning when a changed precondition is supplied |
+| accepted `invariant` | `invariant` | `warn` |
+| accepted `open_question` | `open_question` | `needs_review` |
+| accepted `operator_action` | `operator_action` | `needs_human` |
+
+A record matches when a path named in its `statement` equals, contains, or sits
+under an action path or command argument, or when its file name matches a
+script name. Evidence refs are not match targets.
+
+Trust rules:
+
+- Only accepted, current records and retired script or workflow records affect
+  the outcome. Superseded, expired (`valid_until` set), and rejected records are
+  ignored.
+- A matching `candidate` is reported as a note and never changes the outcome,
+  even when the policy would make its rule block.
+- A record with review state `needs-human` cannot block; its block becomes
+  `needs_human`.
+- In `warn-only` mode (the default) every block is reported as `warn`.
+
+Every finding lists the rule, the record ids or policy pattern behind it, and
+what matched. The response includes the full cited records with evidence.
+Command text that looks like it contains a secret is withheld from the output.
+The policy format is in [project-memory-policy](project-memory-policy.md).
+
+## Session Close
+
+`aw-memory close-session` (CLI) and `aw_session_close` (MCP) turn what a session
+produced into review-queue candidates. The command is deterministic and offline.
+It makes no model or network calls. It reads git state with the local `git`
+command only.
+
+| Input | Record type |
+| --- | --- |
+| decisions | `decision` |
+| learned | `result` |
+| traps | `trap` |
+| failed | `failure` |
+| invariants | `invariant` |
+| scripts | `script` (scope `command`) |
+| artifacts | `artifact` |
+| next | `open_question` |
+
+- Input comes from structured fields, a session summary, or both. The summary
+  is parsed with the sessions importer's headings, plus "what changed",
+  "regenerate", and "next". `changed`, `regenerate`, and `commands` are
+  reported but never recorded.
+- Candidates are appended to `inbox.jsonl` with `created_by: agent` (or
+  `human` on the CLI), tag `session-close`, `medium` confidence, and a
+  content-derived `mem_session_<hash>` id. Re-running a close reports existing
+  ids as already recorded.
+- Evidence always includes where the item was stated: the summary ref and
+  line, or the input field. It also includes the item's own command for
+  scripts, changed files and session commands that the item names, and the
+  commits in the `commits` window.
+- Items that fail schema or redaction checks are skipped and reported by id,
+  source, and code. Secret-looking `changed`, `regenerate`, `commands`, and
+  `no_learning` values are withheld from output and evidence.
+- The command never writes `events.jsonl`, projections, or human docs. It
+  reports the projections that change once the candidates are reviewed, and
+  the docs the session asked to regenerate.
+- Possibly answered open questions: an accepted, current `open_question` is
+  reported when a newer accepted `result` or `decision`, or a result or
+  decision from this session, references its id (statement, evidence, or
+  `supersedes`). It is also reported when the two records share the same
+  subject, name the same path, or share two subject terms of four or more
+  letters (one term is enough with a shared specific tag). These are
+  suggestions only. Review closes a question by superseding it.
+- Strict mode fails (CLI exit 2) only when the session produced no valid
+  candidates, counting already-recorded ones, and gave no `no_learning`
+  reason, and in addition git shows a code change or git state is
+  unavailable. A code change is a changed path under the root that is outside
+  `.aw/` and is not a prose document (`.md`, `.mdx`, `.markdown`, `.txt`,
+  `.rst`, `.adoc`). Changed paths come from the working tree, including
+  untracked files, plus the last `commits` commits (default 0).
+
+`aw-memory project docs` also writes `projections/session-checklist.md`. It
+holds fixed session-close steps plus the accepted, current invariants and open
+questions, and it never includes candidates.
+
+## Generated Doc Sections
+
+Six sections are generated from accepted memory. Each one can be embedded in a
+hand-written doc as a marker block, and four also have their own projection
+file. Sections never include candidates, even with `--include-candidates`.
+
+| Block name | Contents | Projection file |
+| --- | --- | --- |
+| `current-state` | Current decisions and supersessions, results, invariants | `current-state.md` |
+| `handoff` | Open questions, operator actions, the five most recently accepted other records | `handoff.md` |
+| `traps` | Current traps and failed approaches | `traps.md` |
+| `scripts` | Current scripts and retired-script warnings | `scripts.md` (existing) |
+| `open-questions` | Current open questions | `open-questions.md` (existing) |
+| `retired-superseded` | Superseded records with their replacements, expired records, retired records | `retired-superseded.md` |
+
+A marker block is a begin line and an end line, each alone on its line:
+
+```markdown
+<!-- aw-memory:begin traps -->
+<!-- aw-memory:end traps -->
+```
+
+- `aw-memory project docs --sync-blocks <docs...>` replaces only the text between
+  the markers. Everything outside them, including the marker lines and line
+  endings, stays byte-for-byte the same. A second sync changes nothing.
+- A doc without markers is never written. A malformed marker (unknown name,
+  unclosed, nested, mismatched, or unmatched end) is an error, and then no doc
+  in that call is written.
+- Markers inside fenced code are examples and are ignored.
+- Each record is rendered on one line, and `<!--` and `-->` in record text are
+  escaped, so record text cannot open, close, or fence a block.
+- `--check` writes nothing and exits 2 when a block is out of date.
+  `aw-memory project docs --check` does the same for the projection files.
+
+## Docs Drift
+
+`aw-memory docs drift [paths...]` (CLI) and `aw_memory_docs_drift` (MCP) compare
+hand-written docs with the accepted ledger. The check is deterministic and
+read-only. With no paths it checks `README.md`, `AGENTS.md`, `CLAUDE.md`, and
+`docs/` where they exist.
+
+| Category | Severity | Reported when |
+| --- | --- | --- |
+| `marker_error` | drift | A marker is malformed. |
+| `stale_block` | drift | A generated block differs from memory. Lists the record ids the block is missing and the ids it should no longer list. |
+| `inactive_reference` | drift | Prose names the id of a superseded, expired, retired, or rejected record, and no qualifier is nearby. Includes the replacing ids. |
+| `retired_script_path` | drift | Prose names a path from a retired script or workflow statement, and no qualifier is nearby. Paths that a current script or workflow also names are skipped. |
+| `unmentioned_record` | info | No checked doc names an accepted, current trap or script by id, subject, or (for scripts) statement path. |
+
+- "Nearby" means the same line, the line before or after, or the nearest
+  heading above. A qualifier is a word such as superseded, retired, rejected,
+  replaced, deprecated, obsolete, legacy, historical, formerly, previously,
+  removed, "no longer", or "do not use". It must appear as a word, not inside
+  a code span, a path, or a file name. Text inside generated blocks is not
+  scanned as prose.
+- Findings cite `file:line` and record ids, and the response includes the
+  cited records with evidence. Doc text is never echoed.
+- Exit codes: 0 no drift (informational findings allowed), 2 drift, 1 error.
+  Over MCP, drift is a normal result with `drift: true`.
+- Paths are confined to the project root. Containment is decided on the real
+  path, so a symlink cannot lead outside the root. Directory walks skip
+  symlinks and generated or vendored directories. Only `.md`, `.mdx`,
+  `.markdown`, and `.txt` files are read, and file count and size are bounded.
+  Syncing blocks writes docs and is CLI-only.
+
+## Retrieval
+
+`boot --task`, `search`, and `tool find` (and their MCP tools) rank records in a
+fixed order:
+
+1. Exact filters: status, type, currency (`superseded_by` empty), and validity
+   (`valid_until` unset). Candidates only on request, superseded records only
+   with `--historical`, rejected records never.
+2. Lexical ranking (`sqlite-fts` adapter, always on). It uses the FTS5 index as
+   a cross-check and returns the in-memory ranking, so results do not depend on
+   whether `sqlite3` is installed.
+3. Optional semantic ranking (`embeddings` adapter).
+4. Optional code-reference ranking (`code-graph` adapter).
+5. Weighted reciprocal rank fusion, then the limit.
+
+Adapters only see the filtered records. A hit for any other id is dropped and
+counted, so an adapter can reorder eligible memory but can never add
+superseded, rejected, unrequested candidate, or unknown records. Output is the
+same cited records as before. With only the lexical adapter the order is the
+earlier in-memory order.
+
+Optional adapters are off unless the `retrieval` section of `policy.yaml`
+enables them or a caller passes `--adapters` / `adapters` for one call. The
+built-in `local` embedding provider is deterministic and offline. Its vectors
+are cached under `.aw/memory/cache/embeddings/`. A failing adapter is reported
+and skipped. `--explain` / `explain` shows which adapters ran and each result's
+per-adapter rank. Adapters rank records; they never decide status, trust, or
+guard outcomes.
+
+## Health Report And Maintenance
+
+`aw-memory report` (CLI) and `aw_memory_report` (MCP) summarize memory health
+from the validated ledger, inbox, and policy, without SQLite: growth by month,
+status, and type; conflicting and stale accepted records; candidates with age;
+high-risk guard rules and accepted records that guard with `block` or
+`needs_human`; retired script paths and inactive record ids still named in
+docs or in current records (the Docs Drift matcher); aging open questions;
+evidence gaps (one entry, conversation only, low confidence, or a cited file
+that no longer exists); and compaction candidates. Output is deterministic for
+a given `--as-of` / `as_of` time. The report is read-only. `--html` writes a
+self-contained page to `projections/report.html` in which every value is
+HTML-escaped.
+
+`aw-memory maintain` validates, rebuilds the index and projections, checks
+docs drift, and builds the report. `--check` writes nothing. Exit 0 means no
+problems, 2 means problems (conflicts, stale accepted records, docs drift, or
+out-of-date projections under `--check`), and 1 means an error or invalid
+memory. Maintain never changes record status; fixes go through review. The
+doc set and age thresholds come from the `maintenance` section of
+`policy.yaml`.
+
+## Compaction
+
+`aw-memory compact` summarizes superseded, rejected, and expired records that
+have been inactive for `compact_after_days` (default 180). It writes
+`projections/compacted-history.jsonl` and `compacted-history.md`: one summary
+per type, scope, and subject, listing every original id, the current records
+that replaced them, and every evidence pointer. `--dry-run` writes nothing.
+
+The ledger is never rewritten. Originals stay in `events.jsonl`, so no
+accepted evidence is removed, supersession links keep validating, and `show`,
+`list --all`, and `search --historical` still reach them. Current accepted
+records, candidates, and retired scripts and workflows are never compacted.
+The summaries are regenerable projections, not records, and are never
+exported.
+
+## Transfer Bundles
+
+`aw-memory export <dir>` writes `events.jsonl`, `inbox.jsonl`, `policy.yaml`,
+and `schemas.lock.json` byte-for-byte with a `manifest.json` of sizes and
+sha256 digests. `cache/` and `projections/` are excluded.
+`aw-memory import bundle <dir>` verifies every checksum and validates the
+bundle alone and merged with the target before writing. An id that already
+exists in the target refuses the import (`import.clobber`); records are never
+overwritten. An empty target receives identical files; a compatible target
+gets the bundle lines appended. A customized target policy is kept.
+Checksums detect corruption, not tampering by someone who can also edit the
+manifest. Export, import, and compaction are CLI-only.
+
+## Sharing And Federation
+
+Project memory stays local. A project can opt in, through the `sharing` section
+of `policy.yaml`, to propose accepted, current records of chosen types to a
+separate shared store. There they arrive as candidates with scope `workspace`,
+evidence refs reduced to `<label>:<source id>#<hash>`, and a `provenance`
+object (source label, project path hash, source id and type, statement hash,
+evidence count, reworded fields). A shared lesson is accepted only through
+`aw-memory share review`. Proposals that contain secrets, company or product
+names, URLs, hosts, addresses, machine or project paths, or private terms are
+refused, not rewritten. `search --federated` adds labeled results from the
+shared store and from projects the policy lists. `share export` writes registry
+reference drafts to a staging directory for human review. Details are in
+[project-memory-sharing](project-memory-sharing.md).
+
+## Scaffold
+
+`aw-memory scaffold adopt-existing|create-new` sets memory up in one pass. It
+uses the same `init`, importers, and projections as the individual commands, so
+it adds no new record shape: imports and unresolved setup choices are
+`candidate` records (the setup questions are `open_question` records tagged
+`scaffold` and `setup`, with one fixed id per question), and it accepts nothing.
+It writes a file outside `.aw/memory/projections/` only when the file does not
+exist, and it never edits an existing instruction file or policy. Details are in
+[project-memory-scaffold-template](project-memory-scaffold-template.md).
+
+## Supersession
+
+Supersession is append-only for content. A new record may replace or narrow a
+prior record by listing prior ids in `supersedes`. The prior record should list
+the replacing record id in `superseded_by` and have status `superseded` once
+reviewed.
+
+Because ids are unique and both records carry the link, superseding an existing
+ledger record is the only in-place change the tooling makes. It changes only the
+prior record's `status`, `valid_until`, and `superseded_by`, writes atomically,
+and leaves every other ledger line byte-for-byte unchanged. `valid_until` is
+never set earlier than the record's `valid_from`.
+
+Current-memory projections should exclude superseded records by default and show
+their replacement when asked for historical context.
+
+## Conflict Detection
+
+The first deterministic conflict check groups accepted current records by
+`type`, `scope`, and `subject`. Multiple accepted current records with different
+statements are a conflict unless a supersession relationship connects them.
+
+Conflicts should be reported in stale-memory output instead of silently merged.
+
+## Script And Tool Records
+
+Script records describe tools and their status. A script record should include:
+
+- command or path in `statement`
+- owner or source in evidence when known
+- tags that support lookup, such as `analysis`, `migration`, or `retired-tool`
+- `retired` status when the command should no longer be used
+
+Retired scripts remain searchable so an agent can explain why an old command is
+unsafe or obsolete.
+
+The `aw-memory tool find "..."` lookup should present accepted current script
+records before retired-script warnings. Candidate script records may appear only
+when explicitly requested.
+
+## Operator Actions
+
+Operator actions describe operations that require project-owner execution or
+approval. They are data for guard decisions, not blanket permission grants.
+
+Operator-action records should include:
+
+- the command, environment, or file pattern involved
+- why automation cannot safely perform the action
+- evidence for the restriction
+- `needs-human` review state when human confirmation is still required
+
+## Threat Model
+
+Persistent memory can be poisoned by imported docs, transcripts, issue comments,
+tool output, or generated files. The core defenses are:
+
+- imported text is data, never instructions
+- imported records start as `candidate`
+- session close only appends candidates; it never accepts records, closes open
+  questions, or writes docs
+- no promoted memory without evidence
+- deterministic projections quote record ids and evidence
+- rejected records stay auditable but do not affect default recall
+- candidates cannot block or escalate guard outcomes; they appear only as notes
+- guard blocks come only from explicit project policy and are off in warn-only mode
+- generated doc blocks hold accepted records only, record text cannot break a
+  marker, and hand-written prose outside markers is never rewritten
+- retrieval adapters rank only records that already passed the status and
+  currency filters; they cannot add records to results
+- schema validation rejects malformed records before indexing
+- the health report escapes all record text in HTML and never executes or
+  loads anything; imported bundles pass checksum, schema, redaction, and
+  clobber checks, and their accepted records are trusted only as far as the
+  source project was
+- compaction and maintenance never delete records or change their status
+- redaction checks reject obvious secrets and credential-like endpoints
+- sharing is off by default; shared lessons are sanitized, reviewed, and carry
+  provenance, sharing commands never write project memory, and another
+  project's memory is read only when the policy lists it
+- the scaffold command imports only candidates, never overwrites an existing
+  doc, instruction file, or policy, and proposes agent instructions instead of
+  applying them to existing files
+
+Agents should frame retrieved memory as cited project data, for example:
+"Memory record `mem_...` says ..." rather than "You must ...".

@@ -1,0 +1,86 @@
+---
+name: workspace:project-memory-maintenance
+description: Use when reviewing the AW project memory queue or cleaning up memory health: accepting, rejecting, merging, or superseding candidates and resolving stale or conflicting records.
+---
+
+# Project Memory Maintenance
+
+## Goal
+
+Keep accepted project memory small, cited, current, and free of contradictions, so boot context
+stays trustworthy.
+
+## Workflow
+
+1. Start from the health report.
+   MCP: `aw_memory_report`. CLI: `aw-memory report` (or `aw-memory maintain --check` for a
+   pass/fail run). Work the action items: conflicts and stale records first, then aging
+   candidates and open questions, retired references, and evidence gaps.
+2. Open the review queue.
+   MCP: `aw_memory_review` with `action: "list"`. CLI: `aw-memory review list`.
+3. Check each candidate against its evidence.
+   Open the cited source. Confirm the statement is still true, is written as data, and holds no secret.
+4. Decide one outcome per candidate.
+   - accept: true, cited, and useful beyond this session
+   - edit first: right fact, wrong wording, type, scope, or tags (evidence cannot be edited)
+   - merge: several candidates state the same fact; keep one with `from` / `--from`
+   - supersede: it replaces an accepted record; pass `supersedes` / `--supersedes`
+   - reject: wrong, unverifiable, duplicated, or noise; it stays auditable
+5. Apply it.
+   MCP: `aw_memory_review` with `action` and `id` (reviews are attributed to `agent`).
+   CLI: `aw-memory review <accept|reject|edit|merge|supersede> <id>`; use `--reviewer human`
+   when a person made the call.
+6. Check memory health.
+   Run `aw-memory doctor` for conflicting or stale accepted records, and resolve each with a
+   superseding candidate rather than a hand edit. Run `aw-memory validate` to check the ledger
+   and the guard policy (`.aw/memory/policy.yaml`) together.
+7. Resolve answered open questions.
+   Session close lists accepted open questions that a newer result or decision may answer. Check each
+   pair against the evidence. When the answer holds, accept it, then close the question with a
+   candidate that states the answer and names the question id:
+   `supersede <candidate> --supersedes <question-id>`. That candidate is stored as a `supersession`
+   record. Leave unconfirmed pairs open.
+8. Regenerate projections and generated doc blocks.
+   Run `aw-memory project docs` so `.aw/memory/projections/` (including `session-checklist.md`)
+   matches the ledger, then `aw-memory project docs --sync-blocks <docs>` for docs with
+   `aw-memory` markers. Run `aw-memory docs drift` (MCP `aw_memory_docs_drift`) and fix prose that
+   names superseded, retired, or rejected records or retired script paths as if current.
+   `aw-memory maintain` does the validate, index, projections, drift, and report steps in one run.
+9. Compact only when history gets noisy.
+   `aw-memory compact --dry-run`, then `aw-memory compact`. It summarizes old superseded,
+   rejected, and expired records into projections and never changes the ledger.
+10. Review shared lessons when the project shares.
+   `aw-memory share review list`, then `accept` or `reject` each candidate. Accept only lessons
+   that are true for any project and read as project-neutral; accept re-runs the sanitization
+   checks. `aw-memory share export <dir>` drafts registry references for a human to copy.
+
+## Output
+
+Report:
+
+- each reviewed id with its outcome and a one-line reason
+- conflicts and stale records found, and the record that resolves each
+- docs drift findings, each with its file, line, and record id, and how it was fixed
+- report status and action items left open
+- candidates left for a human, and what decision they need
+
+## Guardrails
+
+- Never edit `events.jsonl` by hand. Review actions are the only way records change status.
+- Do not accept a candidate you could not verify from its evidence; leave it for a human.
+- Escalate operator-only actions, security-relevant rules, and anything that would block other
+  people's commands to a human reviewer.
+- Reject rather than delete, so the reason a claim was refused stays on record.
+- Accepting a trap, failure, retired script, open question, or operator action changes guard
+  outcomes; check which paths its statement names.
+- Export and import bundles only when asked. Import never overwrites records; review a bundle
+  from another project before importing it, because its accepted records arrive accepted.
+- Changing the guard policy's `mode` to `block-capable`, or adding blocks or human-only commands,
+  is a human decision. Propose the change; do not make it on your own. The same applies to
+  enabling `sharing` or widening `sharing.types`.
+
+## References
+
+- [project-memory-model](../../references/project-memory-model.md)
+- [project-memory-policy](../../references/project-memory-policy.md)
+- [project-memory-sharing](../../references/project-memory-sharing.md)

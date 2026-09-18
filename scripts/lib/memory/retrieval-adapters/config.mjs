@@ -1,0 +1,210 @@
+// Retrieval configuration: the optional `retrieval` section of
+// .aw/memory/policy.yaml. Validation is strict like the rest of the policy, so
+// a typo cannot silently enable or disable an adapter. Optional adapters are
+// off unless the section enables them or a caller names them for one call.
+//
+// {
+//   "retrieval": {
+//     "rrf_k": 60,
+//     "adapters": {
+//       "embeddings": { "enabled": true, "provider": "local", "weight": 0.5, "min_score": 0.2 },
+//       "code-graph": { "enabled": true, "files": "git", "weight": 0.5 }
+//     }
+//   }
+// }
+
+export const LEXICAL_ADAPTER = 'sqlite-fts';
+export const OPTIONAL_ADAPTERS = Object.freeze(['embeddings', 'code-graph']);
+export const EMBEDDING_PROVIDERS = Object.freeze(['local', 'command']);
+export const CODE_GRAPH_FILE_SOURCES = Object.freeze(['records', 'git']);
+
+const RETRIEVAL_FIELDS = Object.freeze(['rrf_k', 'adapters']);
+const ADAPTER_FIELDS = Object.freeze({
+  embeddings: Object.freeze(['enabled', 'provider', 'command', 'model', 'timeout_ms', 'weight', 'min_score']),
+  'code-graph': Object.freeze(['enabled', 'files', 'command', 'timeout_ms', 'weight']),
+});
+const MAX_COMMAND_ARGS = 20;
+const MAX_ARG_LENGTH = 300;
+
+export function defaultRetrievalConfig() {
+  return {
+    rrf_k: 60,
+    adapters: {
+      embeddings: {
+        enabled: false,
+        provider: 'local',
+        command: null,
+        model: null,
+        timeout_ms: 10000,
+        weight: 0.5,
+        min_score: 0.2,
+      },
+      'code-graph': {
+        enabled: false,
+        files: 'records',
+        command: null,
+        timeout_ms: 10000,
+        weight: 0.5,
+      },
+    },
+  };
+}
+
+function diagnostic(code, path, message) {
+  return { code, path, message };
+}
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function checkKnownFields(diagnostics, value, allowed, path) {
+  for (const key of Object.keys(value)) {
+    if (!allowed.includes(key)) {
+      diagnostics.push(diagnostic('policy.unknown_field', `${path}.${key}`, `is not a retrieval field; allowed fields: ${allowed.join(', ')}`));
+    }
+  }
+}
+
+function checkNumber(diagnostics, value, path, { min, max, integer = false, exclusiveMin = false }) {
+  if (value === undefined) return;
+  const typeOk = integer ? Number.isInteger(value) : typeof value === 'number' && Number.isFinite(value);
+  const lowOk = exclusiveMin ? value > min : value >= min;
+  if (!typeOk || !lowOk || value > max) {
+    const range = `${exclusiveMin ? 'greater than' : 'at least'} ${min} and at most ${max}`;
+    diagnostics.push(diagnostic('policy.type', path, `must be ${integer ? 'an integer' : 'a number'} ${range}`));
+  }
+}
+
+function checkEnum(diagnostics, value, allowed, path) {
+  if (value !== undefined && !allowed.includes(value)) {
+    diagnostics.push(diagnostic('policy.enum', path, `must be one of: ${allowed.join(', ')} (got ${JSON.stringify(value)})`));
+  }
+}
+
+// A command is an argv array run without a shell, so no quoting or expansion
+// applies and the project decides exactly what executes.
+function checkCommand(diagnostics, value, path) {
+  if (value === undefined || value === null) return;
+  const valid = Array.isArray(value)
+    && value.length > 0
+    && value.length <= MAX_COMMAND_ARGS
+    && value.every((arg) => typeof arg === 'string' && arg !== '' && arg.length <= MAX_ARG_LENGTH && !/[\r\n\0]/.test(arg));
+  if (!valid) {
+    diagnostics.push(diagnostic('policy.command', path, `must be an argv array of 1 to ${MAX_COMMAND_ARGS} single-line strings, like ["node", "tools/embed.mjs"]; it runs without a shell`));
+  }
+}
+
+function validateEmbeddings(diagnostics, value, path) {
+  checkKnownFields(diagnostics, value, ADAPTER_FIELDS.embeddings, path);
+  if (value.enabled !== undefined && typeof value.enabled !== 'boolean') diagnostics.push(diagnostic('policy.type', `${path}.enabled`, 'must be a boolean'));
+  checkEnum(diagnostics, value.provider, EMBEDDING_PROVIDERS, `${path}.provider`);
+  checkCommand(diagnostics, value.command, `${path}.command`);
+  if (value.provider === 'command' && (value.command === undefined || value.command === null)) {
+    diagnostics.push(diagnostic('policy.required', `${path}.command`, 'is required when provider is "command"'));
+  }
+  if (value.provider !== 'command' && value.command !== undefined && value.command !== null) {
+    diagnostics.push(diagnostic('policy.command', `${path}.command`, 'is only used when provider is "command"'));
+  }
+  if (value.model !== undefined && value.model !== null
+    && (typeof value.model !== 'string' || value.model.trim() === '' || value.model.length > 200 || /[\r\n]/.test(value.model))) {
+    diagnostics.push(diagnostic('policy.type', `${path}.model`, 'must be a single-line string of at most 200 characters'));
+  }
+  checkNumber(diagnostics, value.timeout_ms, `${path}.timeout_ms`, { min: 100, max: 120000, integer: true });
+  checkNumber(diagnostics, value.weight, `${path}.weight`, { min: 0, max: 1, exclusiveMin: true });
+  checkNumber(diagnostics, value.min_score, `${path}.min_score`, { min: 0, max: 1 });
+}
+
+function validateCodeGraph(diagnostics, value, path) {
+  checkKnownFields(diagnostics, value, ADAPTER_FIELDS['code-graph'], path);
+  if (value.enabled !== undefined && typeof value.enabled !== 'boolean') diagnostics.push(diagnostic('policy.type', `${path}.enabled`, 'must be a boolean'));
+  checkEnum(diagnostics, value.files, CODE_GRAPH_FILE_SOURCES, `${path}.files`);
+  checkCommand(diagnostics, value.command, `${path}.command`);
+  checkNumber(diagnostics, value.timeout_ms, `${path}.timeout_ms`, { min: 100, max: 120000, integer: true });
+  checkNumber(diagnostics, value.weight, `${path}.weight`, { min: 0, max: 1, exclusiveMin: true });
+}
+
+// Returns policy-style diagnostics for the `retrieval` section. `path` is the
+// JSON path of the section, for example `policy.yaml:$.retrieval`.
+export function validateRetrievalConfig(raw, path) {
+  if (raw === undefined) return [];
+  if (!isPlainObject(raw)) return [diagnostic('policy.type', path, 'must be an object with rrf_k and adapters')];
+
+  const diagnostics = [];
+  checkKnownFields(diagnostics, raw, RETRIEVAL_FIELDS, path);
+  checkNumber(diagnostics, raw.rrf_k, `${path}.rrf_k`, { min: 1, max: 1000, integer: true });
+
+  if (raw.adapters !== undefined) {
+    if (!isPlainObject(raw.adapters)) {
+      diagnostics.push(diagnostic('policy.type', `${path}.adapters`, `must be an object keyed by adapter name: ${OPTIONAL_ADAPTERS.join(', ')}`));
+    } else {
+      checkKnownFields(diagnostics, raw.adapters, OPTIONAL_ADAPTERS, `${path}.adapters`);
+      for (const name of OPTIONAL_ADAPTERS) {
+        const value = raw.adapters[name];
+        const adapterPath = `${path}.adapters.${name}`;
+        if (value === undefined) continue;
+        if (!isPlainObject(value)) {
+          diagnostics.push(diagnostic('policy.type', adapterPath, 'must be an object'));
+        } else if (name === 'embeddings') {
+          validateEmbeddings(diagnostics, value, adapterPath);
+        } else {
+          validateCodeGraph(diagnostics, value, adapterPath);
+        }
+      }
+    }
+  }
+  return diagnostics;
+}
+
+// Fills defaults. Call only on a validated section (or undefined).
+export function normalizeRetrievalConfig(raw) {
+  const config = defaultRetrievalConfig();
+  if (raw === undefined) return config;
+  if (raw.rrf_k !== undefined) config.rrf_k = raw.rrf_k;
+  for (const name of OPTIONAL_ADAPTERS) {
+    const value = raw.adapters?.[name];
+    if (!value) continue;
+    config.adapters[name] = {
+      ...config.adapters[name],
+      ...value,
+      command: value.command ? [...value.command] : null,
+    };
+  }
+  return config;
+}
+
+// Parses a per-call adapter selection such as "embeddings,code-graph" or
+// "none". The lexical adapter always runs, so naming it is allowed and has no
+// effect. Returns { names } or { diagnostics }.
+export function parseAdapterSelection(value) {
+  const items = Array.isArray(value)
+    ? value
+    : String(value ?? '').split(',').map((item) => item.trim()).filter(Boolean);
+  if (items.length === 0) {
+    return { diagnostics: [diagnostic('input.invalid', 'adapters', `must name at least one adapter: ${[...OPTIONAL_ADAPTERS, 'none'].join(', ')}`)] };
+  }
+  if (items.includes('none')) {
+    return items.length === 1
+      ? { names: [] }
+      : { diagnostics: [diagnostic('input.invalid', 'adapters', '"none" cannot be combined with adapter names')] };
+  }
+  const known = new Set([LEXICAL_ADAPTER, ...OPTIONAL_ADAPTERS]);
+  const unknown = items.filter((item) => !known.has(item));
+  if (unknown.length > 0) {
+    return { diagnostics: [diagnostic('retrieval.adapter', 'adapters', `unknown adapter(s): ${unknown.join(', ')}; known: ${[...known].join(', ')}`)] };
+  }
+  return { names: [...new Set(items.filter((item) => item !== LEXICAL_ADAPTER))] };
+}
+
+// Applies a per-call selection to a normalized config: named optional adapters
+// run for this call (with their configured or default settings) and the others
+// do not. With no selection the config's enabled flags stand.
+export function applyAdapterSelection(config, names) {
+  if (names === undefined || names === null) return config;
+  const selected = new Set(names);
+  const adapters = {};
+  for (const name of OPTIONAL_ADAPTERS) {
+    adapters[name] = { ...config.adapters[name], enabled: selected.has(name) };
+  }
+  return { ...config, adapters };
+}

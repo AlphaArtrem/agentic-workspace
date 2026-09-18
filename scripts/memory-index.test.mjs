@@ -1,0 +1,110 @@
+import { execFile as execFileCallback } from 'node:child_process';
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildMemoryIndexSql,
+  indexedMemoryRecordIds,
+  rebuildMemoryIndex,
+} from './lib/memory/indexer.mjs';
+import {
+  findToolRecords,
+  findToolRecordsWithIndex,
+  searchMemoryRecords,
+  searchMemoryRecordsWithIndex,
+} from './lib/memory/search.mjs';
+import { readMemoryCorpus } from './lib/memory/store.mjs';
+import { fromRepoRoot } from './lib/paths.mjs';
+
+const execFile = promisify(execFileCallback);
+const cliPath = fromRepoRoot('scripts', 'aw-memory.mjs');
+const researchFixture = fromRepoRoot(
+  '.aw_registry',
+  'evals',
+  'fixtures',
+  'project-memory',
+  'research-heavy.events.jsonl',
+);
+
+async function tempProject() {
+  return mkdtemp(join(tmpdir(), 'aw-memory-index-'));
+}
+
+async function runCli(args) {
+  return execFile(process.execPath, [cliPath, ...args]);
+}
+
+async function loadFixtureRecords() {
+  const contents = await readFile(researchFixture, 'utf8');
+  return contents.trim().split('\n').map((line) => JSON.parse(line));
+}
+
+async function writeSplitCorpus(projectRoot, records) {
+  await runCli(['init', '--root', projectRoot]);
+  const events = records.filter((record) => record.status !== 'candidate');
+  const inbox = records.filter((record) => record.status === 'candidate');
+  await writeFile(
+    join(projectRoot, '.aw', 'memory', 'events.jsonl'),
+    `${events.map((record) => JSON.stringify(record)).join('\n')}\n`,
+    'utf8',
+  );
+  await writeFile(
+    join(projectRoot, '.aw', 'memory', 'inbox.jsonl'),
+    `${inbox.map((record) => JSON.stringify(record)).join('\n')}\n`,
+    'utf8',
+  );
+}
+
+test('memory index SQL is deterministic for the same ordered corpus', async () => {
+  const records = await loadFixtureRecords();
+
+  assert.equal(buildMemoryIndexSql(records), buildMemoryIndexSql(records));
+  assert.match(buildMemoryIndexSql(records), /CREATE VIRTUAL TABLE memory_fts USING fts5/);
+});
+
+test('memory index rebuild includes events and inbox records for explicit candidate search', async () => {
+  const projectRoot = await tempProject();
+  await writeSplitCorpus(projectRoot, await loadFixtureRecords());
+
+  const corpus = await readMemoryCorpus(projectRoot);
+  const rebuild = await rebuildMemoryIndex(projectRoot, corpus.records);
+
+  assert.equal(rebuild.ok, true);
+  assert.equal(rebuild.records, 9);
+
+  const candidateIds = await indexedMemoryRecordIds(projectRoot, 'production drift', {
+    statuses: new Set(['candidate']),
+    limit: 10,
+  });
+  assert.deepEqual(candidateIds, ['mem_research_0009']);
+});
+
+test('index-backed search and tool lookup preserve in-memory ranking parity', async () => {
+  const projectRoot = await tempProject();
+  await writeSplitCorpus(projectRoot, await loadFixtureRecords());
+  const { records } = await readMemoryCorpus(projectRoot);
+
+  const searchOptions = { includeCandidates: true, includeHistorical: true, limit: 10 };
+  const indexedSearch = await searchMemoryRecordsWithIndex(projectRoot, records, 'wallet qualification', searchOptions);
+  const memorySearch = searchMemoryRecords(records, 'wallet qualification', searchOptions);
+  assert.deepEqual(indexedSearch.map((record) => record.id), memorySearch.map((record) => record.id));
+
+  const toolOptions = { includeCandidates: true, limit: 5 };
+  const indexedTools = await findToolRecordsWithIndex(projectRoot, records, 'legacy wallet', toolOptions);
+  const memoryTools = findToolRecords(records, 'legacy wallet', toolOptions);
+  assert.deepEqual(
+    {
+      current: indexedTools.current.map((record) => record.id),
+      candidates: indexedTools.candidates.map((record) => record.id),
+      retiredWarnings: indexedTools.retiredWarnings.map((record) => record.id),
+    },
+    {
+      current: memoryTools.current.map((record) => record.id),
+      candidates: memoryTools.candidates.map((record) => record.id),
+      retiredWarnings: memoryTools.retiredWarnings.map((record) => record.id),
+    },
+  );
+});

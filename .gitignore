@@ -17,3 +17,4 @@ content/agent-registry/fidelity-report.md
 coverage/
 *.log
 docs/superpowers/
+.aw/shared-memory/

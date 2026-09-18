@@ -1,0 +1,111 @@
+---
+title: "Adopting Project Memory"
+weight: 61
+draft: false
+---
+
+# Adopting Project Memory
+
+This guide is for projects that already use the `workspace:project-docs-scaffold` document set (a README, a root agent instruction file, and `docs/` with an index, state tracker, plan, external-fact reference, and hazards file) and want AW project memory under `.aw/memory/`. Each stage works without the ones after it, and every stage can be undone by deleting what it added.
+
+`<aw>` is the path of your clone of this workspace. The CLI is `node <aw>/scripts/aw-memory.mjs`, shortened to `aw-memory` below.
+
+## Shortcut: One Scaffold Command
+
+`aw-memory scaffold adopt-existing` runs stages 1 and 2 in one pass and prepares stage 5. Start with a dry run to see the file plan:
+
+```bash
+aw-memory scaffold adopt-existing --dry-run
+aw-memory scaffold adopt-existing --import docs,scripts --human-only "<operator-only command>"
+```
+
+It initializes `.aw/memory/`, writes a warn-only policy only when none exists, imports the chosen sources as candidates, regenerates projections, and writes the stage 5 protocol to `.aw/memory/proposals/agent-instructions.patch.md` instead of editing `AGENTS.md` or `CLAUDE.md`. Choices it cannot make (human-only commands, import scope, which sections become generated blocks) are recorded as candidate open questions. It never overwrites an existing file other than projections, so re-running it is safe. The `workspace:project-memory-scaffold` skill walks through it; the stages below still apply for blocks, drift checks, and review.
+
+## What Moves And What Stays
+
+Memory holds discrete facts that are cited and can each be superseded. Prose keeps whatever needs narrative.
+
+| Scaffold file | Facts that move into memory | Stays prose |
+| --- | --- | --- |
+| State tracker | Decisions and why (`decision`), invariants (`invariant`), the next action and open questions (`open_question`) | What exists today, the story of how it got there |
+| Hazards file | Traps (`trap`), failed approaches (`failure`) | Predicted hazards that have not happened yet |
+| Plan | Settled phase decisions | The phased build order and acceptance criteria |
+| External-fact reference | Verified facts a decision depends on (`result` with `url` evidence) | Sources, check dates, and confidence grades |
+| Agent instruction file | Script catalog (`script`), retired scripts, operator-only actions (`operator_action`) | Session protocol, validation commands, routing rules |
+
+The rule from the scaffold still holds: one home per fact. Once a fact is in memory, prose shows it only through a generated block or by citing its record id.
+
+## Stage 1: Initialize And Boot Alongside The Docs
+
+```bash
+aw-memory init
+aw-memory boot --task "the task you are about to start"
+```
+
+`init` creates `.aw/memory/` with an empty ledger, an empty review queue, and a warn-only guard policy. Nothing else changes, and the existing read order still applies. The boot output is empty until records are accepted.
+
+## Stage 2: Import Existing Docs As Candidates
+
+```bash
+aw-memory import docs README.md docs
+aw-memory import scripts scripts
+aw-memory review list
+```
+
+Imports only add candidates to `.aw/memory/inbox.jsonl`. Nothing is accepted automatically. An imported doc becomes one `artifact` candidate that points back at its file, so the reviewer records the individual facts in it with `aw-memory record <type>` and rejects the placeholder, or edits it into a specific fact and accepts it. Start with the hazards file and the invariant list, because accepted traps and invariants also feed the pre-action guard. The review workflow is in the `workspace:project-memory-maintenance` skill.
+
+## Stage 3: Put Generated Blocks In The Docs
+
+Where a doc lists facts that now live in memory, replace the hand-kept list with a marker block:
+
+```markdown
+## Known Traps
+
+Hand-written context about this area stays here and is never touched.
+
+<!-- aw-memory:begin traps -->
+<!-- aw-memory:end traps -->
+```
+
+```bash
+aw-memory project docs --sync-blocks docs/hazards.md docs/state.md
+```
+
+| Block | Typical home |
+| --- | --- |
+| `current-state` | State tracker |
+| `handoff` | State tracker, "next action" section |
+| `traps` | Hazards file |
+| `scripts` | Agent instruction file or README |
+| `open-questions` | State tracker or plan |
+| `retired-superseded` | Index or an appendix, so old conclusions stay findable without reading as current |
+
+The sync rewrites only the text between markers, holds accepted records only, and leaves a doc without markers untouched. A malformed marker stops the whole call before anything is written. Re-run the sync after each review. `aw-memory project docs` also writes the same sections to `.aw/memory/projections/` for projects that prefer not to embed them.
+
+## Stage 4: Check Drift In CI
+
+```bash
+aw-memory docs drift
+aw-memory project docs --sync-blocks docs/hazards.md docs/state.md --check
+```
+
+`docs drift` checks `README.md`, `AGENTS.md`, `CLAUDE.md`, and `docs/` by default, or the paths you pass. It exits 2 when a generated block is stale or a marker is malformed. It also exits 2 when prose names a superseded, expired, retired, or rejected record id, or a retired script path, with no qualifier such as "superseded" or "retired" on the same line, an adjacent line, or the nearest heading. Accepted traps and scripts that no doc mentions are listed as informational and do not fail the check. Every finding cites `file:line` and the record ids.
+
+## Stage 5: Replace The Read-First List With Boot Context
+
+Replace the "read these docs first" list in the agent instruction file with a short protocol:
+
+```markdown
+At session start, run `aw-memory boot --task "<task>"` (or call `aw_memory_boot`) and read
+the docs its records cite. Before writing a new script, run `aw-memory tool find "<intent>"`.
+Before a risky command, run `aw-memory guard --cmd "<command>"`. At session end, run
+`aw-memory close-session`.
+```
+
+Boot context is budgeted and cites each record's evidence, so an agent can load the facts it needs for a normal task without reading every doc, and open the full doc only when a cited record points to it. Keep the plan and architecture docs as prose that the boot records cite. MCP registration is optional; see [Project Memory MCP Server](../tooling/project-memory-mcp.md).
+
+## Rolling Back
+
+- Delete a marker pair and the text between them to return that section to hand-written prose.
+- Delete `.aw/memory/` to remove memory entirely. The docs keep their last synced text.
+- Guard blocks stay off unless someone switches the policy to `block-capable` and adds rules, so nothing else needs to be undone.

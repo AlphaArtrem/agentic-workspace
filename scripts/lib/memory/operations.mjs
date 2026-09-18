@@ -1,0 +1,932 @@
+// Shared memory operations behind both the aw-memory CLI and the MCP server.
+// Each function returns `{ ok: true, ... }` or `{ ok: false, diagnostics }` and
+// never writes to stdout, so the CLI and MCP only differ in how they present
+// results. Keep new logic here rather than in either entry point.
+import { chmod, mkdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import {
+  appendInboxRecords,
+  memoryPaths,
+  readMemoryCorpus,
+  readMemoryInbox,
+  readMemoryLedger,
+} from './store.mjs';
+import { validateMemoryRecord, validateMemoryRecords } from './validate.mjs';
+import {
+  BOOT_TASK_LIMIT,
+  MEMORY_DATA_NOTICE,
+  buildBootContext,
+  findStaleProjections,
+  recordLine,
+  writeMemoryProjections,
+  renderReviewList,
+  renderSearchMatches,
+  renderToolFindMatches,
+} from './projections.mjs';
+import {
+  findToolRecordsFused,
+  searchFilter,
+  searchRecordsFused,
+} from './search.mjs';
+import {
+  applyAdapterSelection,
+  normalizeRetrievalConfig,
+  parseAdapterSelection,
+} from './retrieval-adapters/config.mjs';
+import { createRetrievalSession, renderRetrievalExplain } from './retrieval-adapters/index.mjs';
+import {
+  editCandidate,
+  listReviewCandidates,
+  mergeCandidates,
+  reviewCandidate,
+} from './review.mjs';
+import { candidateRecord, isoNow, stableMemoryId } from './importers/common.mjs';
+import { loadPolicy } from './policy.mjs';
+import { evaluateGuard, renderGuardResult } from './guard.mjs';
+import {
+  SESSION_CLOSE_LIMITS,
+  SESSION_LIST_FIELDS,
+  planSessionClose,
+  readSessionGitState,
+  renderSessionClose,
+} from './session-close.mjs';
+import { loadProjectDocs } from './doc-files.mjs';
+import { syncDocBlockContents } from './doc-blocks.mjs';
+import { analyzeDocsDrift, renderDocsDrift } from './docs-drift.mjs';
+import { normalizeMaintenanceConfig } from './maintenance-config.mjs';
+import {
+  REPORT_HTML_FILENAME,
+  buildMemoryReport,
+  evidenceFilePath,
+  renderReportHtml,
+  renderReportMarkdown,
+  reportStatus,
+} from './report.mjs';
+import {
+  COMPACTION_FILENAMES,
+  planCompaction,
+  renderCompactionJsonl,
+  renderCompactionMarkdown,
+} from './compaction.mjs';
+import { importMemoryBundle, writeMemoryBundle } from './bundle.mjs';
+import { rebuildMemoryIndex } from './indexer.mjs';
+import { searchFederatedSources } from './federation.mjs';
+
+export const DEFAULT_BOOT_BUDGET = 4000;
+export const DEFAULT_SEARCH_LIMIT = 10;
+export const DEFAULT_TOOL_LIMIT = 5;
+export const REVIEW_ACTIONS = Object.freeze(['list', 'accept', 'reject', 'supersede', 'merge', 'edit']);
+
+// Bounds for agent-authored candidates. The schema validator still checks
+// enums, tags, quote length, and redaction after these.
+export const GUARD_LIMITS = Object.freeze({
+  command: 4000,
+  item: 500,
+  paths: 100,
+  scripts: 50,
+  tags: 20,
+  preconditions: 10,
+});
+
+export const RECORD_LIMITS = Object.freeze({
+  subject: 200,
+  statement: 2000,
+  evidence: 20,
+  tags: 20,
+});
+
+function diagnostic(code, path, message) {
+  return { code, path, message };
+}
+
+function failure(diagnostics) {
+  return { ok: false, diagnostics };
+}
+
+function positiveInteger(value, fallback) {
+  return Number.isInteger(value) && value > 0 ? value : fallback;
+}
+
+export async function loadValidatedLedger(root) {
+  const ledger = await readMemoryLedger(root);
+  if (ledger.diagnostics.length > 0) return failure(ledger.diagnostics);
+
+  const diagnostics = validateMemoryRecords(ledger.records);
+  if (diagnostics.length > 0) return failure(diagnostics);
+
+  return { ok: true, records: ledger.records };
+}
+
+// The corpus is ledger plus inbox. Inbox candidates may reference ledger records
+// before review, so supersession backlinks are not required here.
+export async function loadValidatedCorpus(root) {
+  const corpus = await readMemoryCorpus(root);
+  if (corpus.diagnostics.length > 0) return failure(corpus.diagnostics);
+
+  const diagnostics = validateMemoryRecords(corpus.records, {
+    requireSupersessionBacklinks: false,
+    requireSupersededStatus: false,
+  });
+  if (diagnostics.length > 0) return failure(diagnostics);
+
+  return { ok: true, records: corpus.records };
+}
+
+// ---------------------------------------------------------------------------
+// Retrieval: boot, search, and tool lookup
+
+// Effective retrieval config: the policy's `retrieval` section (defaults when
+// absent), with an optional per-call adapter selection applied. An invalid
+// policy is an error here as it is for guard; a missing one means defaults.
+export async function loadRetrievalConfig(root, { adapters } = {}) {
+  let names;
+  if (adapters !== undefined && adapters !== null) {
+    const selection = parseAdapterSelection(adapters);
+    if (selection.diagnostics) return failure(selection.diagnostics);
+    names = selection.names;
+  }
+
+  const policy = await loadPolicy(root);
+  if (!policy.ok) return policy;
+  return { ok: true, config: applyAdapterSelection(normalizeRetrievalConfig(policy.policy.retrieval), names) };
+}
+
+// The explain text is appended only on request; `retrieval` is always returned
+// so callers can decide what to show.
+function withExplain(text, sections, explain) {
+  return explain ? `${text}\n${renderRetrievalExplain(sections)}` : text;
+}
+
+export async function bootMemory(root, {
+  task = '',
+  includeCandidates = false,
+  budget,
+  adapters,
+  explain = false,
+} = {}) {
+  const ledger = await loadValidatedLedger(root);
+  if (!ledger.ok) return ledger;
+
+  let matches = null;
+  let retrieval = null;
+  if (task) {
+    const retrievalConfig = await loadRetrievalConfig(root, { adapters });
+    if (!retrievalConfig.ok) return retrievalConfig;
+    // Boot reads the ledger only, so it does not rebuild the corpus index.
+    const session = createRetrievalSession({ root, corpus: ledger.records, config: retrievalConfig.config, useIndex: false });
+    const ranked = await session.rank(task, ledger.records, {
+      filter: searchFilter({ includeCandidates: Boolean(includeCandidates) }),
+      limit: BOOT_TASK_LIMIT,
+    });
+    matches = ranked.records;
+    retrieval = ranked.explain;
+  }
+
+  const boot = buildBootContext(ledger.records, {
+    task,
+    includeCandidates: Boolean(includeCandidates),
+    budget: positiveInteger(budget, DEFAULT_BOOT_BUDGET),
+    matches,
+  });
+  const text = retrieval ? withExplain(boot.text, { 'Boot task': retrieval }, explain) : boot.text;
+  return { ok: true, task, notice: MEMORY_DATA_NOTICE, records: boot.records, retrieval, text };
+}
+
+// With `federated`, results from the shared store and the projects listed in
+// `sharing.federated_projects` follow the project results as separately
+// labeled sources (federation.mjs). Without it nothing outside this project is
+// read, and the result has no `federated` field. `sharedStore` (CLI --store)
+// overrides `sharing.store`; MCP never passes a path.
+export async function searchMemory(root, query, {
+  includeCandidates = false,
+  historical = false,
+  limit,
+  useIndex = true,
+  adapters,
+  explain = false,
+  federated = false,
+  sharedStore,
+} = {}) {
+  if (typeof query !== 'string' || query.trim() === '') {
+    return failure([diagnostic('input.required', 'query', 'search requires a non-empty query')]);
+  }
+
+  const corpus = await loadValidatedCorpus(root);
+  if (!corpus.ok) return corpus;
+
+  const retrievalConfig = await loadRetrievalConfig(root, { adapters });
+  if (!retrievalConfig.ok) return retrievalConfig;
+
+  const session = createRetrievalSession({ root, corpus: corpus.records, config: retrievalConfig.config, useIndex });
+  const ranked = await searchRecordsFused(session, corpus.records, query, {
+    includeCandidates: Boolean(includeCandidates),
+    includeHistorical: Boolean(historical),
+    limit: positiveInteger(limit, DEFAULT_SEARCH_LIMIT),
+  });
+  const text = withExplain(renderSearchMatches(query, ranked.records), { Search: ranked.explain }, explain);
+  const result = { ok: true, query, notice: MEMORY_DATA_NOTICE, records: ranked.records, retrieval: ranked.explain, text };
+  if (!federated) return result;
+
+  const sources = await searchFederatedSources(root, query, { limit: positiveInteger(limit, DEFAULT_SEARCH_LIMIT), store: sharedStore });
+  if (!sources.ok) return sources;
+  return { ...result, federated: sources.sources, text: `${text}\n${sources.text}` };
+}
+
+const TOOL_GROUP_HEADINGS = Object.freeze({
+  current: 'Current scripts',
+  candidates: 'Candidate scripts',
+  retiredWarnings: 'Retired scripts',
+});
+
+export async function findMemoryTools(root, query, {
+  includeCandidates = false,
+  limit,
+  useIndex = true,
+  adapters,
+  explain = false,
+} = {}) {
+  if (typeof query !== 'string' || query.trim() === '') {
+    return failure([diagnostic('input.required', 'query', 'tool lookup requires a non-empty query')]);
+  }
+
+  const corpus = await loadValidatedCorpus(root);
+  if (!corpus.ok) return corpus;
+
+  const retrievalConfig = await loadRetrievalConfig(root, { adapters });
+  if (!retrievalConfig.ok) return retrievalConfig;
+
+  const options = {
+    includeCandidates: Boolean(includeCandidates),
+    limit: positiveInteger(limit, DEFAULT_TOOL_LIMIT),
+  };
+  const session = createRetrievalSession({ root, corpus: corpus.records, config: retrievalConfig.config, useIndex });
+  const { matches, explain: groups } = await findToolRecordsFused(session, corpus.records, query, options);
+  const sections = Object.fromEntries(Object.entries(groups).map(([group, value]) => [TOOL_GROUP_HEADINGS[group], value]));
+
+  return {
+    ok: true,
+    query,
+    notice: MEMORY_DATA_NOTICE,
+    matches,
+    retrieval: groups,
+    text: withExplain(renderToolFindMatches(query, matches, options), sections, explain),
+  };
+}
+
+export async function listReviewQueue(root) {
+  const queue = await listReviewCandidates(root);
+  if (queue.diagnostics.length > 0) return failure(queue.diagnostics);
+  return { ok: true, records: queue.records, text: renderReviewList(queue.records) };
+}
+
+function describeReviewOutcome(action, id, result) {
+  if (action === 'edit') return `Edited candidate ${id} (${result.changed.join(', ')}); evidence preserved.`;
+  if (action === 'merge') {
+    return `Merged ${result.merged.join(', ')} into ${id} and accepted it; ${result.remaining} candidate record(s) remain in inbox.`;
+  }
+  return `Reviewed ${result.record.id} as ${result.record.status}; ${result.remaining} candidate record(s) remain in inbox.`;
+}
+
+// Dispatches one review action to review.mjs, the only module that writes
+// review outcomes. Callers decide who the reviewer is.
+export async function runReviewAction(root, {
+  action,
+  id,
+  reviewer = 'agent',
+  supersedes = [],
+  from = [],
+  edits = {},
+  now,
+} = {}) {
+  if (action === 'list') return listReviewQueue(root);
+  if (!REVIEW_ACTIONS.includes(action)) {
+    return failure([diagnostic('review.action', String(action), `action must be one of: ${REVIEW_ACTIONS.join(', ')}`)]);
+  }
+  if (typeof id !== 'string' || id === '') {
+    return failure([diagnostic('input.required', 'id', `review ${action} requires a candidate id`)]);
+  }
+
+  let result;
+  if (action === 'edit') result = await editCandidate(root, id, edits);
+  else if (action === 'merge') result = await mergeCandidates(root, id, { from, reviewer, now });
+  else result = await reviewCandidate(root, id, { action, reviewer, supersedes, now });
+
+  if (!result.ok) return result;
+  return { ...result, action, text: `${describeReviewOutcome(action, id, result)}\n` };
+}
+
+function checkRecordInput(input) {
+  const diagnostics = [];
+  for (const field of ['subject', 'statement']) {
+    const value = input[field];
+    if (typeof value === 'string' && value.length > RECORD_LIMITS[field]) {
+      diagnostics.push(diagnostic('input.too_long', field, `must be at most ${RECORD_LIMITS[field]} characters`));
+    }
+  }
+  if (!Array.isArray(input.evidence) || input.evidence.length === 0) {
+    diagnostics.push(diagnostic('schema.evidence', 'evidence', 'record requires at least one evidence entry'));
+  } else if (input.evidence.length > RECORD_LIMITS.evidence) {
+    diagnostics.push(diagnostic('input.too_many', 'evidence', `must include at most ${RECORD_LIMITS.evidence} entries`));
+  }
+  if (input.tags !== undefined && (!Array.isArray(input.tags) || input.tags.length > RECORD_LIMITS.tags)) {
+    diagnostics.push(diagnostic('input.tags', 'tags', `must be an array of at most ${RECORD_LIMITS.tags} tags`));
+  }
+  return diagnostics;
+}
+
+// Builds a candidate from agent or human input. Only known fields are copied,
+// so status, review state, ids, and supersession links cannot be supplied.
+export function buildCandidateFromInput(input, { createdBy = 'agent', now = new Date() } = {}) {
+  const scope = input.scope ?? 'project';
+  const evidence = input.evidence.map((entry) => {
+    const item = { kind: entry?.kind, ref: entry?.ref };
+    if (entry?.quote !== undefined) item.quote = entry.quote;
+    item.observed_at = entry?.observed_at ?? isoNow(now);
+    return item;
+  });
+
+  return candidateRecord({
+    id: stableMemoryId('record', [input.type, scope, input.subject, input.statement]),
+    type: input.type,
+    scope,
+    subject: input.subject,
+    statement: input.statement,
+    evidence,
+    tags: input.tags ?? [],
+    confidence: input.confidence ?? 'medium',
+    createdBy,
+    now,
+  });
+}
+
+// Appends one agent- or human-authored candidate to inbox.jsonl. It never
+// writes events.jsonl, so nothing recorded here is accepted until reviewed.
+// The project must already be initialized; recording never creates .aw/memory.
+export async function recordMemoryCandidate(root, input, { createdBy = 'agent', now = new Date() } = {}) {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    return failure([diagnostic('schema.type', '$', 'record input must be an object')]);
+  }
+
+  const inputIssues = checkRecordInput(input);
+  if (inputIssues.length > 0) return failure(inputIssues);
+
+  const record = buildCandidateFromInput(input, { createdBy, now });
+  const validation = validateMemoryRecord(record, { path: 'record' });
+  if (validation.length > 0) return failure(validation);
+
+  const corpus = await loadValidatedCorpus(root);
+  if (!corpus.ok) return corpus;
+
+  if (corpus.records.some((existing) => existing.id === record.id)) {
+    return failure([diagnostic('record.duplicate', record.id, 'an identical memory record already exists')]);
+  }
+
+  const result = await appendInboxRecords(root, [record]);
+  if (result.diagnostics.length > 0) return failure(result.diagnostics);
+
+  return {
+    ok: true,
+    record,
+    inbox: memoryPaths(root).inbox,
+    text: [
+      `Recorded candidate ${record.id} in the review queue. It stays out of boot context and default search until reviewed.`,
+      recordLine(record),
+      '',
+    ].join('\n'),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Importer output
+
+// Splits importer candidates into valid ones and ones that fail schema or
+// redaction checks, so one secret-looking line cannot block a whole import.
+// Invalid ones are reported by id and diagnostic code only, never by value.
+export function partitionValidCandidates(records) {
+  const valid = [];
+  const invalid = [];
+  for (const record of records) {
+    const diagnostics = validateMemoryRecord(record, { path: record.id });
+    if (diagnostics.length === 0) valid.push(record);
+    else invalid.push({ id: record.id, codes: [...new Set(diagnostics.map((item) => item.code))] });
+  }
+  return { valid, invalid };
+}
+
+// Appends importer candidates to inbox.jsonl, skipping ids already in the
+// ledger or inbox (re-imports are no-ops) and invalid candidates. With
+// `dryRun` nothing is written and `appended` is what would be added.
+// Used by `aw-memory import` and `aw-memory scaffold`.
+export async function appendImportCandidates(root, records, { dryRun = false } = {}) {
+  const corpus = await readMemoryCorpus(root);
+  if (corpus.diagnostics.length > 0) return failure(corpus.diagnostics);
+
+  const existingIds = new Set(corpus.records.map((record) => record.id));
+  const unique = records.filter((record) => !existingIds.has(record.id));
+  const { valid, invalid } = partitionValidCandidates(unique);
+  const duplicates = records.length - unique.length;
+  if (dryRun) return { ok: true, appended: valid.length, duplicates, invalid, records: valid };
+
+  const result = await appendInboxRecords(root, valid);
+  if (result.diagnostics.length > 0) return failure(result.diagnostics);
+  return { ok: true, appended: result.appended, duplicates, invalid, records: valid };
+}
+
+const TAG_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
+
+function checkGuardList(diagnostics, value, field, limit) {
+  if (value === undefined) return;
+  if (!Array.isArray(value) || value.length > limit) {
+    diagnostics.push(diagnostic('input.invalid', field, `must be an array of at most ${limit} strings`));
+    return;
+  }
+  value.forEach((item, index) => {
+    if (typeof item !== 'string' || item.trim() === '' || item.length > GUARD_LIMITS.item) {
+      diagnostics.push(diagnostic('input.invalid', `${field}[${index}]`, `must be a non-empty string of at most ${GUARD_LIMITS.item} characters`));
+    } else if (field === 'tags' && !TAG_PATTERN.test(item)) {
+      diagnostics.push(diagnostic('input.invalid', `${field}[${index}]`, 'must be a lowercase tag with optional hyphens'));
+    }
+  });
+}
+
+function checkGuardInput(input) {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    return [diagnostic('schema.type', '$', 'guard input must be an object')];
+  }
+  const diagnostics = [];
+  if (input.command !== undefined && (typeof input.command !== 'string' || input.command.length > GUARD_LIMITS.command)) {
+    diagnostics.push(diagnostic('input.invalid', 'command', `must be a string of at most ${GUARD_LIMITS.command} characters`));
+  }
+  checkGuardList(diagnostics, input.paths, 'paths', GUARD_LIMITS.paths);
+  checkGuardList(diagnostics, input.scripts, 'scripts', GUARD_LIMITS.scripts);
+  checkGuardList(diagnostics, input.tags, 'tags', GUARD_LIMITS.tags);
+  checkGuardList(diagnostics, input.preconditions, 'preconditions', GUARD_LIMITS.preconditions);
+  if (diagnostics.length > 0) return diagnostics;
+
+  const described = (input.command ?? '').trim() !== ''
+    || ['paths', 'scripts', 'tags'].some((field) => (input[field] ?? []).length > 0);
+  if (!described) {
+    diagnostics.push(diagnostic('input.required', 'command', 'guard requires a command, or at least one path, script, or tag'));
+  }
+  return diagnostics;
+}
+
+// Checks one proposed action against accepted memory and the project policy.
+// Read-only: it never writes the ledger, inbox, policy, or index. Candidates in
+// the inbox are read only so they can be reported as notes.
+export async function guardAction(root, input) {
+  const inputIssues = checkGuardInput(input);
+  if (inputIssues.length > 0) return failure(inputIssues);
+
+  const policy = await loadPolicy(root);
+  if (!policy.ok) return policy;
+
+  const corpus = await loadValidatedCorpus(root);
+  if (!corpus.ok) return corpus;
+
+  const result = evaluateGuard(corpus.records, policy.policy, {
+    command: input.command ?? '',
+    paths: input.paths ?? [],
+    scripts: input.scripts ?? [],
+    tags: input.tags ?? [],
+    preconditions: input.preconditions ?? [],
+  }, { root, policySource: policy.source });
+
+  return { ok: true, notice: MEMORY_DATA_NOTICE, ...result, text: renderGuardResult(result) };
+}
+
+const SESSION_FLAG_FIELDS = Object.freeze(['strict', 'dry_run']);
+const SESSION_INPUT_FIELDS = new Set([...SESSION_LIST_FIELDS, ...SESSION_FLAG_FIELDS, 'summary', 'no_learning', 'commits']);
+
+function checkSessionCloseInput(input) {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    return [diagnostic('schema.type', '$', 'session close input must be an object')];
+  }
+  const diagnostics = [];
+  for (const key of Object.keys(input)) {
+    if (!SESSION_INPUT_FIELDS.has(key)) diagnostics.push(diagnostic('input.unknown_field', key, 'is not a session close field'));
+  }
+  for (const field of SESSION_LIST_FIELDS) {
+    const value = input[field];
+    if (value === undefined) continue;
+    if (!Array.isArray(value) || value.length > SESSION_CLOSE_LIMITS.items) {
+      diagnostics.push(diagnostic('input.invalid', field, `must be an array of at most ${SESSION_CLOSE_LIMITS.items} strings`));
+      continue;
+    }
+    value.forEach((item, index) => {
+      if (typeof item !== 'string' || item.trim() === '' || item.length > SESSION_CLOSE_LIMITS.item) {
+        diagnostics.push(diagnostic('input.invalid', `${field}[${index}]`, `must be a non-empty string of at most ${SESSION_CLOSE_LIMITS.item} characters`));
+      }
+    });
+  }
+  if (input.summary !== undefined && (typeof input.summary !== 'string' || input.summary.length > SESSION_CLOSE_LIMITS.summary)) {
+    diagnostics.push(diagnostic('input.invalid', 'summary', `must be a string of at most ${SESSION_CLOSE_LIMITS.summary} characters`));
+  }
+  if (input.no_learning !== undefined
+    && (typeof input.no_learning !== 'string' || input.no_learning.trim() === '' || input.no_learning.length > SESSION_CLOSE_LIMITS.noLearning)) {
+    diagnostics.push(diagnostic('input.invalid', 'no_learning', `must be a non-empty reason of at most ${SESSION_CLOSE_LIMITS.noLearning} characters`));
+  }
+  if (input.commits !== undefined
+    && (!Number.isInteger(input.commits) || input.commits < 0 || input.commits > SESSION_CLOSE_LIMITS.commits)) {
+    diagnostics.push(diagnostic('input.invalid', 'commits', `must be an integer from 0 to ${SESSION_CLOSE_LIMITS.commits}`));
+  }
+  for (const field of SESSION_FLAG_FIELDS) {
+    if (input[field] !== undefined && typeof input[field] !== 'boolean') {
+      diagnostics.push(diagnostic('input.invalid', field, 'must be a boolean'));
+    }
+  }
+  return diagnostics;
+}
+
+// Closes a session: plans typed candidates from the structured input and the
+// optional summary text, then appends them to inbox.jsonl unless `dry_run`.
+// It never writes events.jsonl, projections, or human docs, and needs an
+// initialized .aw/memory. `summaryRef` names the summary in evidence (a file
+// path from the CLI, `session-close:summary` from MCP). A failed strict check
+// is a result (`strict.passed: false`), not an error.
+export async function closeSession(root, input, {
+  createdBy = 'agent',
+  now = new Date(),
+  summaryRef = 'session-close:summary',
+} = {}) {
+  const inputIssues = checkSessionCloseInput(input);
+  if (inputIssues.length > 0) return failure(inputIssues);
+
+  const corpus = await loadValidatedCorpus(root);
+  if (!corpus.ok) return corpus;
+
+  const git = await readSessionGitState(root, { commits: input.commits ?? 0 });
+  const report = planSessionClose(corpus.records, input, { git, summaryRef, createdBy, now });
+
+  if (!report.dry_run && report.candidates.length > 0) {
+    const result = await appendInboxRecords(root, report.candidates);
+    if (result.diagnostics.length > 0) return failure(result.diagnostics);
+  }
+
+  return { ok: true, ...report, text: renderSessionClose(report) };
+}
+
+// ---------------------------------------------------------------------------
+// Generated docs and drift
+
+// Checks hand-written docs against accepted memory. Read-only: it reads the
+// ledger and the docs (confined to the root by loadProjectDocs) and writes
+// nothing. Drift is a result (`drift: true`), not an error. With no paths it
+// checks README.md, AGENTS.md, CLAUDE.md, and docs/ when they exist.
+export async function checkDocsDrift(root, { paths = [] } = {}) {
+  const ledger = await loadValidatedLedger(root);
+  if (!ledger.ok) return ledger;
+
+  const docs = await loadProjectDocs(root, paths);
+  if (!docs.ok) return docs;
+
+  const report = analyzeDocsDrift(ledger.records, docs.docs);
+  return { ok: true, ...report, text: renderDocsDrift(report) };
+}
+
+// Replaces a file through a temp file and rename, keeping its permissions.
+async function replaceFileContents(path, contents) {
+  const { mode } = await stat(path);
+  const tempPath = `${path}.aw-memory.tmp`;
+  try {
+    await writeFile(tempPath, contents, { encoding: 'utf8', flag: 'wx' });
+    await chmod(tempPath, mode);
+    await rename(tempPath, path);
+  } catch (error) {
+    await rm(tempPath, { force: true });
+    throw error;
+  }
+}
+
+function describeSyncFile(file, check) {
+  if (file.state === 'no_markers') return `${file.path}: no aw-memory blocks; left unchanged.`;
+  const blocks = file.blocks.map((block) => `${block.name} (line ${block.line}) ${block.state}`).join(', ');
+  const verb = { updated: 'updated', current: 'up to date', stale: 'out of date' }[file.state];
+  const hint = check && file.state === 'stale' ? ' Run without --check to refresh.' : '';
+  return `${file.path}: ${verb}; ${blocks}.${hint}`;
+}
+
+// Refreshes aw-memory marker blocks in the given docs from accepted memory.
+// Only text between markers changes; a doc without markers is never written,
+// and if any doc has a malformed marker nothing is written at all. With
+// `check`, nothing is written and stale blocks are reported (`drift: true`).
+// CLI only: MCP does not write hand-written docs.
+export async function syncDocBlocks(root, { paths = [], check = false } = {}) {
+  if (!Array.isArray(paths) || paths.length === 0) {
+    return failure([diagnostic('input.required', 'paths', 'sync-blocks requires at least one doc path')]);
+  }
+
+  const ledger = await loadValidatedLedger(root);
+  if (!ledger.ok) return ledger;
+
+  const docs = await loadProjectDocs(root, paths, { useDefaults: false });
+  if (!docs.ok) return docs;
+
+  const planned = docs.docs.map((doc) => ({ doc, sync: syncDocBlockContents(doc.contents, ledger.records) }));
+  const invalid = planned.flatMap(({ doc, sync }) => sync.diagnostics.map((item) => (
+    diagnostic(item.code, `${doc.path}:${item.line}`, item.message)
+  )));
+  if (invalid.length > 0) return failure(invalid);
+
+  const files = [];
+  for (const { doc, sync } of planned) {
+    let state = 'no_markers';
+    if (sync.blocks.length > 0) state = sync.changed ? (check ? 'stale' : 'updated') : 'current';
+    if (state === 'updated') await replaceFileContents(doc.absolute, sync.contents);
+    files.push({ path: doc.path, state, blocks: sync.blocks.map(({ name, line, state: blockState }) => ({ name, line, state: blockState })) });
+  }
+
+  const drift = files.some((file) => file.state === 'stale');
+  const text = [
+    `# Project Memory Doc Blocks${check ? ' Check' : ''}`,
+    '',
+    ...files.map((file) => `- ${describeSyncFile(file, check)}`),
+    '',
+    `Result: ${check ? (drift ? 'blocks out of date' : 'blocks up to date') : `${files.filter((file) => file.state === 'updated').length} file(s) updated`}.`,
+    '',
+  ].join('\n');
+  return { ok: true, check, drift, files, text };
+}
+
+// Reports projection files that differ from what `project docs` would write.
+export async function checkProjectionFiles(root, { includeCandidates = false } = {}) {
+  const ledger = await loadValidatedLedger(root);
+  if (!ledger.ok) return ledger;
+
+  const stale = await findStaleProjections(root, ledger.records, { includeCandidates: Boolean(includeCandidates) });
+  const text = stale.length === 0
+    ? 'Project memory projections are up to date.\n'
+    : `${stale.map((item) => `${item.filename}: ${item.state}`).join('\n')}\nRun aw-memory project docs to regenerate.\n`;
+  return { ok: true, drift: stale.length > 0, stale, text };
+}
+
+// ---------------------------------------------------------------------------
+// Health report, maintenance, compaction, and transfer bundles
+
+const ISO_SECONDS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+
+// The reference time for age-based checks. `asOf` makes a report reproducible
+// (tests, or "as of the release date"); without it the current time is used.
+export function resolveAsOf(asOf, now = new Date()) {
+  if (asOf === undefined || asOf === null) return { ok: true, now };
+  if (typeof asOf !== 'string' || !ISO_SECONDS.test(asOf) || Number.isNaN(Date.parse(asOf))) {
+    return failure([diagnostic('input.invalid', 'as_of', 'must be a UTC timestamp like 2026-09-18T00:00:00Z')]);
+  }
+  return { ok: true, now: new Date(asOf) };
+}
+
+// Ledger, inbox, and policy, each validated; the inbox is validated together
+// with the ledger as the corpus is elsewhere.
+async function loadValidatedMemory(root) {
+  const ledger = await loadValidatedLedger(root);
+  if (!ledger.ok) return ledger;
+
+  const inbox = await readMemoryInbox(root);
+  if (inbox.diagnostics.length > 0) return failure(inbox.diagnostics);
+  const corpusIssues = validateMemoryRecords([...ledger.records, ...inbox.records], {
+    requireSupersessionBacklinks: false,
+    requireSupersededStatus: false,
+  });
+  if (corpusIssues.length > 0) return failure(corpusIssues);
+
+  const policy = await loadPolicy(root);
+  if (!policy.ok) return policy;
+
+  return {
+    ok: true,
+    ledger: ledger.records,
+    inbox: inbox.records,
+    policy: policy.policy,
+    policySource: policy.source,
+    config: normalizeMaintenanceConfig(policy.policy.maintenance),
+  };
+}
+
+const EVIDENCE_FILE_CHECK_LIMIT = 2000;
+
+// File evidence refs of current accepted records that do not exist under the
+// root. Only project-relative paths are checked (see evidenceFilePath), and at
+// most EVIDENCE_FILE_CHECK_LIMIT distinct paths.
+async function findMissingEvidenceFiles(root, records) {
+  const paths = [...new Set(records
+    .filter((record) => record.status === 'accepted')
+    .flatMap((record) => record.evidence)
+    .filter((item) => item.kind === 'file')
+    .map((item) => evidenceFilePath(item.ref))
+    .filter((path) => path !== null))].sort().slice(0, EVIDENCE_FILE_CHECK_LIMIT);
+
+  const missing = new Set();
+  for (const path of paths) {
+    try {
+      await stat(join(root, path));
+    } catch (error) {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') missing.add(path);
+      else throw error;
+    }
+  }
+  return { missing, checked: paths.length };
+}
+
+// Builds the health report from validated memory. Read-only: it reads the
+// ledger, inbox, policy, and the configured docs, and stats evidence files.
+export async function memoryReport(root, { asOf, now: clock } = {}) {
+  const time = resolveAsOf(asOf, clock);
+  if (!time.ok) return time;
+
+  const memory = await loadValidatedMemory(root);
+  if (!memory.ok) return memory;
+
+  const docs = await loadProjectDocs(root, memory.config.docs ?? []);
+  if (!docs.ok) return docs;
+  const drift = analyzeDocsDrift(memory.ledger, docs.docs);
+  const evidenceFiles = await findMissingEvidenceFiles(root, memory.ledger);
+
+  const report = buildMemoryReport({
+    ledger: memory.ledger,
+    inbox: memory.inbox,
+    policy: memory.policy,
+    policySource: memory.policySource,
+    config: memory.config,
+    drift,
+    missingFiles: evidenceFiles.missing,
+    checkedFiles: evidenceFiles.checked,
+    now: time.now,
+  });
+  return { ok: true, ...report, text: renderReportMarkdown(report) };
+}
+
+// Structured report without the operation envelope (what --json and MCP return).
+export function reportPayload(result) {
+  const { ok: _ok, text: _text, ...report } = result;
+  return report;
+}
+
+async function writeProjectionFile(root, filename, contents) {
+  const paths = memoryPaths(root);
+  await mkdir(paths.projections, { recursive: true });
+  const path = join(paths.projections, filename);
+  const tempPath = `${path}.tmp`;
+  try {
+    await writeFile(tempPath, contents, 'utf8');
+    await rename(tempPath, path);
+  } catch (error) {
+    await rm(tempPath, { force: true });
+    throw error;
+  }
+  return path;
+}
+
+// Writes the report as static HTML to projections/report.html. CLI only.
+export async function writeReportHtml(root, report) {
+  return writeProjectionFile(root, REPORT_HTML_FILENAME, renderReportHtml(report));
+}
+
+function maintenanceStep(name, status, detail) {
+  return { name, status, detail };
+}
+
+function renderMaintenance(result) {
+  const lines = [
+    `# Project Memory Maintenance${result.check ? ' Check' : ''}`,
+    '',
+    MEMORY_DATA_NOTICE,
+    '',
+    `As of ${result.report.generated_at}. Status: ${result.status}.`,
+    '',
+    '## Steps',
+    '',
+    ...result.steps.map((step) => `- ${step.name}: ${step.status}${step.detail ? ` (${step.detail})` : ''}`),
+    '',
+    '## Action Items',
+    '',
+  ];
+  if (result.action_items.length === 0) lines.push('No action items.');
+  for (const item of result.action_items) lines.push(`- ${item.severity}: ${item.count} ${item.message} (\`${item.code}\`).`);
+  lines.push('', `Result: ${result.problems} problem(s), ${result.action_items.length - result.problems} informational item(s). Run aw-memory report for details.`, '');
+  return lines.join('\n');
+}
+
+// One maintenance pass: validate, rebuild the index and projections, check
+// docs drift, and build the health report. With `check`, nothing is written:
+// the index is skipped and projections are compared instead of rewritten.
+// Invalid memory is an error (ok: false). Problems found are a result:
+// `problems` counts problem-severity action items.
+export async function runMaintenance(root, { check = false, asOf, now: clock } = {}) {
+  const time = resolveAsOf(asOf, clock);
+  if (!time.ok) return time;
+
+  const memory = await loadValidatedMemory(root);
+  if (!memory.ok) return memory;
+
+  const steps = [maintenanceStep('validate', 'ok', `${memory.ledger.length} ledger record(s), ${memory.inbox.length} inbox candidate(s), policy ${memory.policySource}`)];
+  const extraItems = [];
+
+  if (check) {
+    steps.push(maintenanceStep('index', 'skipped', 'check mode writes nothing'));
+  } else {
+    try {
+      const index = await rebuildMemoryIndex(root, [...memory.ledger, ...memory.inbox]);
+      if (index.ok) steps.push(maintenanceStep('index', 'rebuilt', `${index.records} record(s)`));
+      else {
+        steps.push(maintenanceStep('index', 'skipped', index.reason));
+        extraItems.push({ severity: 'info', code: 'index_unavailable', count: 1, message: `SQLite index was not rebuilt (${index.reason}); search falls back to in-memory ranking` });
+      }
+    } catch (error) {
+      steps.push(maintenanceStep('index', 'failed', error.message.split('\n')[0]));
+      extraItems.push({ severity: 'info', code: 'index_unavailable', count: 1, message: 'SQLite index rebuild failed; search falls back to in-memory ranking' });
+    }
+  }
+
+  if (check) {
+    const stale = await findStaleProjections(root, memory.ledger);
+    steps.push(maintenanceStep('projections', stale.length === 0 ? 'current' : 'out of date', stale.map((item) => `${item.filename} ${item.state}`).join(', ')));
+    if (stale.length > 0) {
+      extraItems.push({ severity: 'problem', code: 'projections_stale', count: stale.length, message: 'projection files differ from the ledger; run aw-memory project docs' });
+    }
+  } else {
+    const written = await writeMemoryProjections(root, memory.ledger);
+    steps.push(maintenanceStep('projections', 'written', `${written.length} file(s)`));
+  }
+
+  const report = await memoryReport(root, { asOf, now: time.now });
+  if (!report.ok) return report;
+  const payload = reportPayload(report);
+  steps.push(maintenanceStep('docs drift', payload.docs_drift.drift ? 'drift' : 'no drift', `${payload.docs_drift.docs.length} doc file(s)`));
+  if (check) steps.push(maintenanceStep('report', 'built', 'not written in check mode'));
+  else {
+    await writeReportHtml(root, payload);
+    steps.push(maintenanceStep('report', 'written', `.aw/memory/projections/${REPORT_HTML_FILENAME}`));
+  }
+
+  const actionItems = [...extraItems.filter((item) => item.severity === 'problem'), ...payload.action_items, ...extraItems.filter((item) => item.severity !== 'problem')];
+  const result = {
+    check,
+    status: reportStatus(actionItems),
+    problems: actionItems.filter((item) => item.severity === 'problem').length,
+    steps,
+    action_items: actionItems,
+    report: payload,
+  };
+  return { ok: true, ...result, text: renderMaintenance(result) };
+}
+
+// Plans compaction of old superseded, rejected, and expired records and, unless
+// `dryRun`, writes the summaries to projections/compacted-history.{jsonl,md}.
+// The ledger is never written (see compaction.mjs for the rationale).
+export async function compactMemory(root, { dryRun = false, asOf, now: clock } = {}) {
+  const time = resolveAsOf(asOf, clock);
+  if (!time.ok) return time;
+
+  const memory = await loadValidatedMemory(root);
+  if (!memory.ok) return memory;
+
+  const plan = planCompaction(memory.ledger, { now: time.now, afterDays: memory.config.compact_after_days });
+  const written = [];
+  if (!dryRun) {
+    written.push(await writeProjectionFile(root, COMPACTION_FILENAMES.jsonl, renderCompactionJsonl(plan)));
+    written.push(await writeProjectionFile(root, COMPACTION_FILENAMES.markdown, renderCompactionMarkdown(plan)));
+  }
+  const files = Object.values(COMPACTION_FILENAMES).map((name) => `.aw/memory/projections/${name}`);
+  const text = [
+    renderCompactionMarkdown(plan).trimEnd(),
+    '',
+    dryRun ? `Dry run: nothing written. Without --dry-run this writes ${files.join(' and ')}.` : `Wrote ${files.join(' and ')}. events.jsonl was not changed.`,
+    '',
+  ].join('\n');
+  return { ok: true, dry_run: dryRun, ...plan, written: written.length > 0 ? files : [], text };
+}
+
+// Exports validated memory as a bundle directory. CLI only.
+export async function exportMemory(root, outDir, { now = new Date() } = {}) {
+  if (typeof outDir !== 'string' || outDir.trim() === '') {
+    return failure([diagnostic('input.required', 'out', 'export requires an output directory')]);
+  }
+  const memory = await loadValidatedMemory(root);
+  if (!memory.ok) return memory;
+
+  const result = await writeMemoryBundle(root, outDir, { now });
+  if (!result.ok) return result;
+  const lines = [
+    `Exported project memory bundle to ${outDir}.`,
+    ...result.manifest.files.map((file) => `- ${file.path}: ${file.bytes} byte(s)${file.records === undefined ? '' : `, ${file.records} record(s)`}, sha256 ${file.sha256}`),
+    'Excluded: cache/ and projections/ (regenerate with aw-memory maintain).',
+    '',
+  ];
+  return { ok: true, path: result.path, manifest: result.manifest, text: lines.join('\n') };
+}
+
+// Imports a bundle directory into the project. CLI only.
+export async function importMemory(root, bundleDir, { dryRun = false } = {}) {
+  if (typeof bundleDir !== 'string' || bundleDir.trim() === '') {
+    return failure([diagnostic('input.required', 'bundle', 'import bundle requires a bundle directory')]);
+  }
+  const result = await importMemoryBundle(root, bundleDir, { dryRun });
+  if (!result.ok) return result;
+  const lines = [
+    `${dryRun ? 'Checked' : 'Imported'} bundle ${bundleDir}: checksums verified, ${result.records.events} ledger record(s) and ${result.records.inbox} inbox candidate(s) valid.`,
+    ...Object.entries(result.files).map(([file, state]) => `- ${file}: ${dryRun && state !== 'unchanged' && state !== 'kept_existing' ? `would be ${state}` : state.replace('_', ' ')}`),
+    dryRun ? 'Dry run: nothing written.' : 'Run aw-memory maintain to rebuild the index and projections.',
+    '',
+  ];
+  return { ok: true, ...result, text: lines.join('\n') };
+}
