@@ -216,6 +216,7 @@ stages only. `aw-memory scaffold` writes
   "auto_review": {
     "trigger": ["session-end", "post-commit"],
     "low_risk_types": ["script", "workflow", "result", "experiment", "failure"],
+    "low_risk_commit_artifacts": true,
     "min_confidence": 0.8,
     "allow_auto_block": false,
     "limit": 25,
@@ -237,6 +238,7 @@ stages only. `aw-memory scaffold` writes
 | --- | --- | --- |
 | `trigger` | `[]` | Hook events that start a background run: `session-end` (the Stop and SessionEnd hooks) and `post-commit`. |
 | `low_risk_types` | `script`, `workflow`, `result`, `experiment`, `failure` | Types that may be accepted on machine verification alone. `decision`, `invariant`, `operator_action`, and `supersession` are always high risk and cannot be listed. A listed type is still high risk when, once accepted, the guard would answer `block` or `needs_human` for it, or when it supersedes accepted memory. |
+| `low_risk_commit_artifacts` | `true` | Treat commit artifacts created by the git importer (type `artifact`, `created_by: importer`, tag `git`, a `mem_import_git_` id, and only commit evidence) as low risk when every commit entry is machine-verified. They only state that a commit exists, an `artifact` never drives a guard rule, and an automatically accepted record cannot block anyway; without this every commit lands on the human digest. Artifacts recorded by an agent or a person do not qualify. Set `false` to escalate them like other high-risk items. |
 | `min_confidence` | `0.8` | AI confidence (0.5 to 1) a high-risk item needs to be accepted. |
 | `allow_auto_block` | `false` | When false, the guard caps every record accepted by reviewer `auto` at `warn`. Set true only when the project owner accepts that an automatically reviewed record can stop an action. |
 | `limit` | `25` | Candidates per run (1 to 500); the rest wait for the next run. |
@@ -257,6 +259,41 @@ runs the review and never stores, logs, or prints it. Choosing `anthropic` or
 records to the Anthropic API; `command` sends them wherever the command does.
 Leave `provider` at `none` when project content must not leave the machine.
 
+## Freshness
+
+`freshness` controls evidence freshness checks (see
+[project-memory-model](project-memory-model.md), Evidence Freshness). Without
+the section, `aw-memory freshness check` and `maintain` still check when run
+and possibly stale records are still labeled, but no hook starts a check and
+nothing is rechecked automatically. `aw-memory scaffold` writes
+`{"trigger": ["post-commit"], "auto_recheck": true}`.
+
+```json
+{
+  "version": 1,
+  "freshness": {
+    "enabled": true,
+    "trigger": ["post-commit"],
+    "auto_recheck": true,
+    "max_age_days": 90,
+    "limit": 50,
+    "timeout_ms": 60000
+  }
+}
+```
+
+| Field | Default | Contract |
+| --- | --- | --- |
+| `enabled` | `true` | When false, `freshness check` and `recheck` do nothing, `maintain` skips the step, the hook does not start a check, and session start shows no stale note. Records already flagged stay labeled until a recheck or a later check clears them. |
+| `trigger` | `[]` | `post-commit`: the git post-commit hook starts a background incremental check of the records whose evidence cites a path the commit changed. |
+| `auto_recheck` | `false` | After a background check flags records, recheck them in the same run (the auto-review pipeline and tier rules, with `auto_review.ai`) and refresh the review digest. |
+| `max_age_days` | `90` | A full check verifies a record again from scratch when its last verification is older than this (1 to 3650), even if its fingerprints still match. |
+| `limit` | `50` | Records per recheck run (1 to 500); the rest wait for the next run. |
+| `timeout_ms` | `60000` | Time box of a background run (1000 to 600000). No new record starts after it, and AI calls are cut to the time left. |
+
+Unknown fields are errors. The AI reviewer settings, confidence threshold, and
+risk tiers used by a recheck come from `auto_review`.
+
 ## Adoption Guidance
 
 - Start in `warn-only`. Move to `block-capable` only after the warnings have
@@ -267,5 +304,8 @@ Leave `provider` at `none` when project content must not leave the machine.
 - Keep `auto_review.allow_auto_block` false unless the owner has reviewed how
   auto-review behaved for a while; automatically accepted records then warn
   instead of block until a human reviews them.
+- Keep `freshness` on. Turning it off hides changed evidence instead of fixing
+  it. If rechecks escalate too often, cite short line ranges with a quote, so
+  moved text is re-anchored instead of flagged.
 - Keep the policy project-neutral in shared templates. Project-specific paths
   and commands belong in the consuming project's own `policy.yaml`.

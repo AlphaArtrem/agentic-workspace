@@ -27,7 +27,9 @@ decisions, or rewriting a script that already exists.
    only when you need to know what a superseded record used to say.
    If a record you expected is missing, `explain` / `--explain` shows which retrieval adapters ran.
 5. Check evidence before relying on a record.
-   Open the cited file, commit, or test when the claim drives a risky or expensive step.
+   Open the cited file, commit, or test when the claim drives a risky or expensive step. A record
+   marked `POSSIBLY STALE` had its cited evidence change after review: verify it against the
+   current source before acting on it, and never treat it as settled.
 6. Guard risky actions before running them.
    Before a destructive, data-touching, or previously failed command, or an edit to a fragile file:
    MCP `aw_memory_guard` with `command` and `paths`; CLI `aw-memory guard --cmd "..." --path <p>`.

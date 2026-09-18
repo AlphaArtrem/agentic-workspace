@@ -29,10 +29,17 @@ function evidenceSummary(record) {
     .join('; ');
 }
 
+// A record labeled possibly stale (read-time `freshness`, see
+// freshness-state.mjs) says so before its text, in every view built from
+// recordLine: boot, search, tool lookup, guard output, projections, and doc
+// blocks.
 export function recordLine(record) {
   const evidence = evidenceSummary(record);
   const suffix = evidence ? ` Evidence: ${evidence}.` : '';
-  return `- \`${record.id}\` [${record.type}/${record.scope}/${record.status}] ${record.subject}: ${record.statement}${suffix}`;
+  const stale = record.freshness?.state === 'needs_recheck'
+    ? ` POSSIBLY STALE (cited evidence changed on ${record.freshness.since}; recheck pending):`
+    : '';
+  return `- \`${record.id}\` [${record.type}/${record.scope}/${record.status}]${stale} ${record.subject}: ${record.statement}${suffix}`;
 }
 
 function renderRecordSection(title, records, emptyText) {

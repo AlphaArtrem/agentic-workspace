@@ -21,6 +21,12 @@
 //   `auto_review.trigger` enables it, `aw-memory review auto --background` is
 //   started detached (auto-review.mjs triggerAutoReview), so the hook itself
 //   returns at once.
+// - After a post-commit import, when `freshness.trigger` lists post-commit,
+//   `aw-memory freshness check --head --background` is started detached the
+//   same way (freshness.mjs triggerFreshness): an incremental check of the
+//   records whose evidence the commit touched, then an automatic recheck.
+// - session-start adds a one-line "N memories may be stale" note when current
+//   records are labeled possibly stale.
 //
 // Fail-open: an internal error, bad input, or an unscaffolded project never
 // breaks the harness. Errors are logged to `.aw/memory/cache/hook.log` (when
@@ -36,6 +42,9 @@ import { importGitCandidates } from './importers/git.mjs';
 import { parseTranscript, patchPaths, readTranscriptTail, sessionCloseInputFromTranscript } from './transcript.mjs';
 import { HOOK_STATE_FILENAME, HOOK_STATE_SESSIONS, readHookState, transcriptLabel, writeHookState } from './hook-state.mjs';
 import { triggerAutoReview } from './auto-review.mjs';
+import { staleNote, triggerFreshness } from './freshness.mjs';
+import { loadPolicy } from './policy.mjs';
+import { normalizeFreshnessConfig } from './freshness-config.mjs';
 
 const execFile = promisify(execFileCallback);
 
@@ -151,6 +160,13 @@ async function countLines(path) {
   }
 }
 
+// The stale note follows freshness.enabled; an invalid policy hides it (the
+// hook still fails open elsewhere).
+async function freshnessNoteEnabled(root) {
+  const policy = await loadPolicy(root);
+  return policy.ok && normalizeFreshnessConfig(policy.policy.freshness).enabled;
+}
+
 export async function sessionStartHook(root, input) {
   const boot = await bootMemory(root, { budget: HOOK_LIMITS.bootBudget });
   if (!boot.ok) return respond({ log: `boot failed: ${boot.diagnostics.map((item) => item.code).join(', ')}` });
@@ -167,6 +183,8 @@ export async function sessionStartHook(root, input) {
     '`aw-memory tool find "<intent>"`; for task-specific memory, run `aw-memory boot --task "<task>"`.',
   ];
   if (pending > 0) lines.push(`${pending} candidate(s) wait for review: \`aw-memory review list\`.`);
+  const stale = await freshnessNoteEnabled(root) ? staleNote(boot.possibly_stale) : null;
+  if (stale) lines.push(stale);
   return respond({ stdout: hookJson('SessionStart', clip(`${lines.join('\n')}\n`, HOOK_LIMITS.contextChars)) });
 }
 
@@ -333,6 +351,17 @@ async function startAutoReview(root, event, { env, now, spawnImpl }) {
   }
 }
 
+// Starts the background freshness check after a commit when the policy
+// enables it. A failure to start is logged and never changes the hook result.
+async function startFreshness(root, event, { env, now, spawnImpl }) {
+  try {
+    const started = await triggerFreshness(root, event, { env, ...(spawnImpl ? { spawnImpl } : {}) });
+    if (started.triggered) await writeHookLog(root, event, 'info', started.reason, { now });
+  } catch (error) {
+    await writeHookLog(root, event, 'warn', `freshness trigger failed: ${error.message}`, { now });
+  }
+}
+
 // Parses hook stdin. Empty input is `{}`; anything else must be a JSON object.
 export function parseHookInput(raw) {
   const text = String(raw ?? '').trim();
@@ -369,6 +398,7 @@ export async function runHook(event, rawInput, { root: rootOption, env = process
 
     if (response.log) await writeHookLog(root, event, response.level, response.log, { now });
     if (response.trigger) await startAutoReview(root, event, { env, now, spawnImpl });
+    if (response.trigger && event === 'post-commit') await startFreshness(root, event, { env, now, spawnImpl });
     return { exitCode: response.exitCode, stdout: response.stdout, stderr: response.stderr };
   } catch (error) {
     const message = `${error.message}${error.stack ? ` | ${error.stack.split('\n').slice(1, 3).map((line) => line.trim()).join(' | ')}` : ''}`;

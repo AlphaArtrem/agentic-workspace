@@ -1,0 +1,242 @@
+// Freshness state: the append-only log `.aw/memory/freshness.jsonl` and the
+// per-record state folded from it. Pure apart from reading the log; the checks
+// that write events live in freshness.mjs.
+//
+// A record's starting anchors are the fingerprints its review stored
+// (`review.verification`, Phase 13): one per verified `file`, `test`, or
+// `commit` entry. Events then move the state forward, in log order:
+//
+//   baseline      first verification of a record reviewed without one
+//   verify        a check found everything unchanged (a periodic re-verify, or
+//                 content that came back after a needs_recheck)
+//   reanchor      cited lines moved (same file or a renamed one); new refs
+//   needs_recheck cited content changed or is gone
+//   reconfirm     the automatic recheck found the claim still supported
+//   escalate      the automatic recheck could not decide; the digest lists it
+//
+// Anchors (ref and fingerprint) change only on fresh or moved entries of
+// check events and on reconfirm, so a record stays `needs_recheck` until a
+// recheck reconfirms it or the original content returns. Escalate events never
+// move anchors. A contradicted recheck retires the record in the ledger
+// instead (review.mjs retireAcceptedRecord), so it leaves current memory.
+import { createHash } from 'node:crypto';
+import { FRESHNESS_SCHEMA_VERSION } from './schema.mjs';
+import { appendJsonlRecords, memoryPaths, readJsonlFile } from './store.mjs';
+import { validateFreshnessEvents } from './validate.mjs';
+import { currentAcceptedRecords } from './search.mjs';
+
+export const FRESHNESS_FILENAME = 'freshness.jsonl';
+const CHECKABLE_KINDS = new Set(['file', 'test', 'commit']);
+const CHECK_EVENTS = new Set(['baseline', 'verify', 'reanchor', 'needs_recheck']);
+const ANCHOR_EVENTS = new Set(['baseline', 'verify', 'reanchor', 'needs_recheck', 'reconfirm']);
+const STALE_CLASSES = new Set(['changed', 'gone']);
+const DAY_MS = 86_400_000;
+
+function failure(diagnostics) {
+  return { ok: false, diagnostics };
+}
+
+// ---------------------------------------------------------------------------
+// Log
+
+// Reads and validates the log against `ledger`. A missing log is empty.
+export async function loadFreshnessEvents(root, ledger) {
+  const log = await readJsonlFile(memoryPaths(root).freshness);
+  if (log.diagnostics.length > 0) return failure(log.diagnostics);
+  const issues = validateFreshnessEvents(log.records, ledger);
+  if (issues.length > 0) return failure(issues);
+  return { ok: true, events: log.records };
+}
+
+// Content-derived id: the same event at the same time gets the same id.
+export function freshnessEventId(event) {
+  const { id: _id, ...content } = event;
+  return `fresh_${createHash('sha256').update(JSON.stringify(content), 'utf8').digest('hex').slice(0, 24)}`;
+}
+
+export function buildFreshnessEvent({ recordId, event, at, head, reason, evidence, recheck }) {
+  const value = {
+    schema_version: FRESHNESS_SCHEMA_VERSION,
+    record_id: recordId,
+    event,
+    at,
+    head: head ?? null,
+    reviewed_by: 'auto',
+    reason,
+    evidence,
+  };
+  if (recheck) value.recheck = recheck;
+  return { schema_version: value.schema_version, id: freshnessEventId(value), ...value };
+}
+
+// Validates the whole log with the new events, then appends them. Existing
+// lines are never rewritten.
+export async function appendFreshnessEvents(root, ledger, existing, events) {
+  if (events.length === 0) return { ok: true, appended: 0 };
+  const issues = validateFreshnessEvents([...existing, ...events], ledger);
+  if (issues.length > 0) return failure(issues);
+  await appendJsonlRecords(memoryPaths(root).freshness, events);
+  return { ok: true, appended: events.length };
+}
+
+// ---------------------------------------------------------------------------
+// Fold
+
+// Anchors from the fingerprints stored at review time.
+export function reviewAnchors(record) {
+  const anchors = new Map();
+  for (const entry of record.review?.verification?.evidence ?? []) {
+    if (entry.status !== 'verified' || !CHECKABLE_KINDS.has(entry.kind)) continue;
+    if (entry.kind !== 'commit' && !entry.fingerprint) continue;
+    anchors.set(entry.index, { kind: entry.kind, fingerprint: entry.fingerprint ?? null });
+  }
+  return anchors;
+}
+
+function initialState(record) {
+  const verification = record.review?.verification;
+  return {
+    record_id: record.id,
+    state: 'fresh',
+    verified: Boolean(verification),
+    verified_at: verification?.verified_at ?? null,
+    head: verification?.head ?? null,
+    anchors: reviewAnchors(record),
+    refs: new Map(),
+    // The class each entry had at the last check or reconfirm.
+    classes: new Map(),
+    last_event: null,
+    last_at: null,
+    reason: null,
+    check_key: null,
+    escalation_hash: null,
+  };
+}
+
+// A stable key for the classes and refs a check found, so an unchanged
+// needs_recheck is not written again.
+export function checkKey(entries) {
+  return JSON.stringify(entries.map((entry) => [entry.index, entry.class, entry.ref]));
+}
+
+function applyEvent(state, event) {
+  for (const entry of event.evidence) {
+    state.refs.set(entry.index, entry.ref);
+    if (!ANCHOR_EVENTS.has(event.event)) continue;
+    state.classes.set(entry.index, entry.class);
+    if (entry.class === 'fresh' || entry.class === 'moved') {
+      state.anchors.set(entry.index, { kind: entry.kind, fingerprint: entry.fingerprint });
+    }
+  }
+  const stale = event.event === 'needs_recheck'
+    || event.event === 'escalate'
+    || (event.event === 'baseline' && event.evidence.some((entry) => STALE_CLASSES.has(entry.class)));
+  state.state = stale ? 'needs_recheck' : 'fresh';
+  state.verified = true;
+  if (event.event !== 'escalate') {
+    state.verified_at = event.at;
+    state.head = event.head;
+  }
+  if (CHECK_EVENTS.has(event.event)) state.check_key = checkKey(event.evidence);
+  state.escalation_hash = event.event === 'escalate' ? event.recheck.input_hash : null;
+  state.last_event = event.event;
+  state.last_at = event.at;
+  state.reason = event.reason;
+}
+
+// Map of record id -> freshness state for every ledger record.
+export function foldFreshness(ledger, events = []) {
+  const states = new Map(ledger.map((record) => [record.id, initialState(record)]));
+  for (const event of events) {
+    const state = states.get(event.record_id);
+    if (state) applyEvent(state, event);
+  }
+  return states;
+}
+
+// True when the last check found this entry changed or gone.
+export function wasStale(state, index) {
+  return STALE_CLASSES.has(state.classes.get(index));
+}
+
+// An anchor can be compared: a commit id, or a stored fingerprint.
+export function isCheckableAnchor(anchor) {
+  return Boolean(anchor) && (anchor.kind === 'commit' || typeof anchor.fingerprint === 'string');
+}
+
+// The record with its evidence refs moved to their re-anchored locations.
+export function effectiveRecord(record, state) {
+  if (!state || state.refs.size === 0) return record;
+  return {
+    ...record,
+    evidence: record.evidence.map((entry, index) => (state.refs.has(index) ? { ...entry, ref: state.refs.get(index) } : entry)),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Read-time labels
+
+// Current accepted records that need a recheck, as read-time `freshness`
+// fields on shallow copies. Stored records never carry the field
+// (validate.mjs rejects it), and every other record is returned unchanged.
+export function annotateFreshness(records, states) {
+  const current = new Set(currentAcceptedRecords(records).map((record) => record.id));
+  return records.map((record) => {
+    const state = states.get(record.id);
+    if (!current.has(record.id) || state?.state !== 'needs_recheck') return record;
+    return {
+      ...record,
+      freshness: { state: 'needs_recheck', since: state.last_at, event: state.last_event, reason: state.reason },
+    };
+  });
+}
+
+export function withoutFreshness(record) {
+  if (!Object.hasOwn(record, 'freshness')) return record;
+  const { freshness: _freshness, ...stored } = record;
+  return stored;
+}
+
+// Validates the log against the ledger records in `records` and annotates
+// them. Returns { ok, records } or a failure with the log's diagnostics.
+export async function annotateWithFreshness(root, records) {
+  const ledger = records.filter((record) => record.status !== 'candidate');
+  const loaded = await loadFreshnessEvents(root, records);
+  if (!loaded.ok) return loaded;
+  if (loaded.events.length === 0) return { ok: true, records };
+  return { ok: true, records: annotateFreshness(records, foldFreshness(ledger, loaded.events)) };
+}
+
+// ---------------------------------------------------------------------------
+// Summaries (report, doctor, digest, session start)
+
+function brief(record, state) {
+  return { id: record.id, type: record.type, status: record.status, subject: record.subject, since: state.last_at, event: state.last_event, reason: state.reason };
+}
+
+// Freshness of current accepted memory at `now`: possibly stale records,
+// records never verified, and records whose last verification is older than
+// `maxAgeDays`. Deterministic for the same inputs.
+export function summarizeFreshness(ledger, states, { now, maxAgeDays }) {
+  const current = currentAcceptedRecords(ledger);
+  const stale = [];
+  let unverified = 0;
+  let overdue = 0;
+  let lastCheck = null;
+  for (const record of current) {
+    const state = states.get(record.id) ?? initialState(record);
+    if (state.state === 'needs_recheck') stale.push(brief(record, state));
+    if (!state.verified) unverified += 1;
+    else if (state.verified_at && now.getTime() - Date.parse(state.verified_at) > maxAgeDays * DAY_MS) overdue += 1;
+    if (state.last_at && (lastCheck === null || state.last_at > lastCheck)) lastCheck = state.last_at;
+  }
+  return {
+    current: current.length,
+    possibly_stale: stale,
+    escalated: stale.filter((item) => item.event === 'escalate').map((item) => item.id),
+    unverified,
+    overdue,
+    max_age_days: maxAgeDays,
+    last_check_at: lastCheck,
+  };
+}

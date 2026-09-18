@@ -25,6 +25,7 @@ export function memoryPaths(root = process.cwd()) {
     dir: layoutPath(projectRoot, 'dir'),
     events: layoutPath(projectRoot, 'events'),
     inbox: layoutPath(projectRoot, 'inbox'),
+    freshness: layoutPath(projectRoot, 'freshness'),
     schemasLock: layoutPath(projectRoot, 'schemasLock'),
     policy: layoutPath(projectRoot, 'policy'),
     projections: layoutPath(projectRoot, 'projections'),

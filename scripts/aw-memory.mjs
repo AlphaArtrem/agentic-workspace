@@ -11,13 +11,17 @@ import {
   readMemoryLedger,
 } from './lib/memory/store.mjs';
 import { rebuildMemoryIndex } from './lib/memory/indexer.mjs';
-import { formatDiagnostics, validateMemoryRecords } from './lib/memory/validate.mjs';
+import { formatDiagnostics, validateFreshnessEvents, validateMemoryRecords } from './lib/memory/validate.mjs';
 import { memoryDoctorReport, writeMemoryProjections } from './lib/memory/projections.mjs';
 import {
   appendImportCandidates,
   autoReviewPayload,
   bootMemory,
   checkDocsDrift,
+  checkFreshness,
+  freshnessPayload,
+  freshnessStatus,
+  recheckFreshness,
   checkProjectionFiles,
   closeSession,
   compactMemory,
@@ -51,6 +55,8 @@ import { exportSharedLessons, proposeSharedLesson, reviewSharedLesson } from './
 import { scaffoldProject } from './lib/memory/scaffold.mjs';
 import { runHookCli, writeHookLog } from './lib/memory/hooks.mjs';
 import { runBackgroundAutoReview } from './lib/memory/auto-review.mjs';
+import { runBackgroundFreshness } from './lib/memory/freshness.mjs';
+import { readJsonlFile } from './lib/memory/store.mjs';
 import {
   applyHooks,
   hookStatus,
@@ -104,6 +110,13 @@ function usage() {
     '                 accepts, rejects, merges, or escalates each unreviewed candidate as reviewer auto',
     '  aw-memory review digest [--since <iso|24h|7d>] [--root <dir>] [--json]',
     '                 escalated items and what auto-review did; writes .aw/memory/projections/review-digest.md',
+    '  aw-memory freshness check [--dry-run] [--root <dir>] [--json]',
+    '                 re-fingerprints the evidence of accepted records: fresh, moved (re-anchored), changed, or',
+    '                 gone; baselines records reviewed without a fingerprint; appends to .aw/memory/freshness.jsonl',
+    '  aw-memory freshness recheck [--dry-run] [--limit <n>] [--no-ai] [--root <dir>] [--json]',
+    '                 reruns possibly stale records through auto-review: reconfirm, retire, or escalate',
+    '  aw-memory freshness status [--root <dir>] [--json]',
+    '                 recorded freshness plus what a check would find now; writes nothing',
     '  aw-memory close-session [--summary <file|->] [--decision <text>]... [--learned <text>]...',
     '                  [--trap <text>]... [--failed <text>]... [--invariant <text>]... [--script <text>]...',
     '                  [--artifact <text>]... [--next <text>]... [--changed <text>]... [--regenerate <text>]...',
@@ -336,6 +349,11 @@ function parseArgs(argv) {
       continue;
     }
 
+    if (arg === '--head') {
+      options.head = true;
+      continue;
+    }
+
     if (arg === '--background') {
       options.background = true;
       continue;
@@ -493,6 +511,12 @@ async function commandValidate(options) {
   if (parseDiagnostics.length > 0) printDiagnosticsAndExit(parseDiagnostics);
 
   const diagnostics = validateMemoryRecords(records);
+
+  // The freshness log is validated against the ledger it annotates.
+  if (!options.file) {
+    const log = await readJsonlFile(memoryPaths(options.root).freshness);
+    diagnostics.push(...log.diagnostics, ...validateFreshnessEvents(log.records, records));
+  }
 
   // The project policy is validated with the ledger; --file checks records only.
   const policy = options.file ? null : await loadPolicy(options.root);
@@ -764,6 +788,40 @@ async function commandReviewDigest(options) {
   else process.stdout.write(result.text);
 }
 
+// `freshness check --background` is what the post-commit hook starts
+// detached: no stdout, a one-line summary in hook.log, never a non-zero exit.
+async function commandFreshnessBackground(options) {
+  try {
+    const result = await runBackgroundFreshness(options.root, { head: Boolean(options.head) });
+    await writeHookLog(options.root, 'freshness', result.ok ? 'info' : 'warn', result.summary);
+  } catch (error) {
+    await writeHookLog(options.root, 'freshness', 'error', error.message).catch((logError) => {
+      process.stderr.write(`aw-memory freshness: ${error.message}; hook.log not written: ${logError.message}\n`);
+    });
+  }
+}
+
+async function commandFreshness(options) {
+  const [action, ...extra] = options.positional;
+  if (extra.length > 0 || !['check', 'recheck', 'status'].includes(action)) {
+    throw new Error('freshness requires check, recheck, or status');
+  }
+  let result;
+  if (action === 'check') {
+    if (options.background) return commandFreshnessBackground(options);
+    if (options.head) throw new Error('--head is only used with --background');
+    result = unwrap(await checkFreshness(options.root, { dryRun: Boolean(options.dryRun) }));
+  } else if (action === 'recheck') {
+    if (options.limit !== undefined && Number.isNaN(options.limit)) throw new Error('--limit requires an integer');
+    result = unwrap(await recheckFreshness(options.root, { dryRun: Boolean(options.dryRun), limit: options.limit, noAi: Boolean(options.noAi) }));
+  } else {
+    result = unwrap(await freshnessStatus(options.root));
+  }
+  if (options.json) process.stdout.write(`${JSON.stringify(freshnessPayload(result), null, 2)}\n`);
+  else process.stdout.write(result.text);
+  return undefined;
+}
+
 async function commandReview(options) {
   const action = options.positional[0];
   if (action === 'auto') return commandReviewAuto(options);
@@ -799,6 +857,7 @@ function renderDoctorText(report) {
     'Project memory doctor',
     `conflicts: ${report.conflicts.length}`,
     `stale accepted records: ${report.stale.length}`,
+    `possibly stale records (evidence changed after review): ${report.possibly_stale.length}`,
     `candidate records: ${report.candidates.length}`,
   ];
 
@@ -814,12 +873,16 @@ function renderDoctorText(report) {
     lines.push(`stale ${record.id}: ${record.type}/${record.scope}/${record.subject}`);
   }
 
+  for (const record of report.possibly_stale) {
+    lines.push(`possibly stale ${record.id}: ${record.type}/${record.scope}/${record.subject} (since ${record.freshness.since}; run aw-memory freshness recheck)`);
+  }
+
   return `${lines.join('\n')}\n`;
 }
 
 async function commandDoctor(options) {
   const records = await readValidatedLedgerRecords(options.root);
-  const report = memoryDoctorReport(records);
+  const report = { ...memoryDoctorReport(records), possibly_stale: records.filter((record) => record.freshness?.state === 'needs_recheck') };
 
   if (options.json) {
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
@@ -1004,6 +1067,7 @@ async function main() {
   if (command === 'record') return commandRecord(options);
   if (command === 'review') return commandReview(options);
   if (command === 'close-session') return commandCloseSession(options);
+  if (command === 'freshness') return commandFreshness(options);
   if (command === 'doctor') return commandDoctor(options);
   if (command === 'project') return commandProject(options);
   if (command === 'docs') return commandDocs(options);

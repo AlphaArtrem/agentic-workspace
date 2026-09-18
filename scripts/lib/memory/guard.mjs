@@ -14,6 +14,9 @@
 // - A record accepted by the automatic reviewer (reviewed_by `auto`) is capped
 //   at warn unless the policy sets `auto_review.allow_auto_block`, so an
 //   automatically accepted record can inform but never stop an action.
+// - A record whose cited evidence changed after review (read-time freshness
+//   state needs_recheck, freshness-state.mjs) is capped at warn with a "may be
+//   stale" note, so possibly stale memory never blocks or gates an action.
 // - In warn-only mode every block is downgraded to warn.
 import { basename, isAbsolute, relative } from 'node:path';
 import { GUARD_OUTCOMES } from './policy.mjs';
@@ -217,7 +220,10 @@ function candidateRecordRule(record) {
 
 // Applies the auto-review cap, the needs-human cap, and the warn-only
 // downgrade to a configured outcome, recording why it changed.
-function adjustOutcome(configured, { mode, needsHumanReview = false, autoReviewCap = false }) {
+function adjustOutcome(configured, { mode, needsHumanReview = false, autoReviewCap = false, staleCap = false }) {
+  if (staleCap && outcomeSeverity(configured) > outcomeSeverity('warn')) {
+    return { outcome: 'warn', configured, adjusted: 'freshness.needs_recheck' };
+  }
   if (autoReviewCap && outcomeSeverity(configured) > outcomeSeverity('warn')) {
     return { outcome: 'warn', configured, adjusted: 'review.auto' };
   }
@@ -233,6 +239,7 @@ function recordAdjustment(record, policy) {
     mode: policy.mode,
     needsHumanReview: record.review?.state === 'needs-human',
     autoReviewCap: record.review?.reviewed_by === 'auto' && policy.auto_review?.allow_auto_block !== true,
+    staleCap: record.freshness?.state === 'needs_recheck',
   };
 }
 
@@ -400,6 +407,15 @@ export function evaluateGuard(records, policy, input, { root, policySource = 'de
       kind: 'auto_review',
       record_ids: [],
       message: 'A matching record was accepted by the automatic reviewer, so its outcome was capped at warn. A human review (aw-memory review) or "auto_review.allow_auto_block": true in the policy lifts the cap.',
+    });
+  }
+  const staleIds = [...new Set(findings.flatMap((finding) => finding.record_ids)
+    .filter((id) => records.find((record) => record.id === id)?.freshness?.state === 'needs_recheck'))].sort();
+  if (staleIds.length > 0) {
+    notes.push({
+      kind: 'freshness',
+      record_ids: [],
+      message: `Matching record(s) ${staleIds.map((id) => `\`${id}\``).join(', ')} may be stale: their cited evidence changed after review, so they warn at most until \`aw-memory freshness recheck\` confirms or retires them.`,
     });
   }
   if (findings.some((finding) => finding.adjusted === 'mode.warn_only')) {

@@ -6,6 +6,7 @@
 //   "auto_review": {
 //     "trigger": ["session-end", "post-commit"],
 //     "low_risk_types": ["script", "workflow", "result", "experiment", "failure"],
+//     "low_risk_commit_artifacts": true,
 //     "min_confidence": 0.8,
 //     "allow_auto_block": false,
 //     "limit": 25,
@@ -33,7 +34,7 @@ export const DEFAULT_LOW_RISK_TYPES = Object.freeze(['script', 'workflow', 'resu
 export const DEFAULT_AI_MODEL = 'claude-haiku-4-5-20251001';
 export const DEFAULT_AI_ESCALATION_MODEL = 'claude-opus-5';
 
-const AUTO_REVIEW_FIELDS = Object.freeze(['trigger', 'low_risk_types', 'min_confidence', 'allow_auto_block', 'limit', 'timeout_ms', 'ai']);
+const AUTO_REVIEW_FIELDS = Object.freeze(['trigger', 'low_risk_types', 'low_risk_commit_artifacts', 'min_confidence', 'allow_auto_block', 'limit', 'timeout_ms', 'ai']);
 const AI_FIELDS = Object.freeze(['provider', 'model', 'escalation_model', 'command', 'timeout_ms', 'max_retries', 'max_response_bytes', 'max_evidence_chars']);
 const MAX_COMMAND_ARGS = 20;
 const MAX_ARG_LENGTH = 300;
@@ -42,6 +43,12 @@ export function defaultAutoReviewConfig() {
   return {
     trigger: [],
     low_risk_types: [...DEFAULT_LOW_RISK_TYPES],
+    // Commit artifacts from the git importer (the post-commit hook) are low
+    // risk once their commit evidence is machine-verified: they state only
+    // that a commit exists, an `artifact` never drives a guard rule, and a
+    // record accepted by `auto` cannot block anyway. Without this every
+    // commit would land on the human digest. See isImportedCommitArtifact.
+    low_risk_commit_artifacts: true,
     min_confidence: 0.8,
     allow_auto_block: false,
     limit: 25,
@@ -161,8 +168,10 @@ export function validateAutoReviewConfig(raw, path) {
     && (typeof raw.min_confidence !== 'number' || !(raw.min_confidence >= 0.5 && raw.min_confidence <= 1))) {
     diagnostics.push(diagnostic('policy.range', `${path}.min_confidence`, 'must be a number from 0.5 to 1'));
   }
-  if (raw.allow_auto_block !== undefined && typeof raw.allow_auto_block !== 'boolean') {
-    diagnostics.push(diagnostic('policy.type', `${path}.allow_auto_block`, 'must be a boolean'));
+  for (const field of ['allow_auto_block', 'low_risk_commit_artifacts']) {
+    if (raw[field] !== undefined && typeof raw[field] !== 'boolean') {
+      diagnostics.push(diagnostic('policy.type', `${path}.${field}`, 'must be a boolean'));
+    }
   }
   checkInteger(diagnostics, raw.limit, `${path}.limit`, 1, 500);
   checkInteger(diagnostics, raw.timeout_ms, `${path}.timeout_ms`, 1000, 600000);
@@ -174,7 +183,7 @@ export function validateAutoReviewConfig(raw, path) {
 export function normalizeAutoReviewConfig(raw) {
   const config = defaultAutoReviewConfig();
   if (raw === undefined) return config;
-  for (const field of ['min_confidence', 'allow_auto_block', 'limit', 'timeout_ms']) {
+  for (const field of ['min_confidence', 'allow_auto_block', 'low_risk_commit_artifacts', 'limit', 'timeout_ms']) {
     if (raw[field] !== undefined) config[field] = raw[field];
   }
   if (raw.trigger !== undefined) config.trigger = [...raw.trigger];
@@ -183,4 +192,17 @@ export function normalizeAutoReviewConfig(raw) {
     config.ai = { ...config.ai, ...raw.ai, command: raw.ai.command ? [...raw.ai.command] : null };
   }
   return config;
+}
+
+// A commit artifact exactly as the git importer creates it: type `artifact`,
+// created by the importer with its `git` tag and `mem_import_git_` id, and
+// only commit evidence. Agent- or human-recorded artifacts never qualify.
+export function isImportedCommitArtifact(candidate) {
+  return candidate.type === 'artifact'
+    && candidate.created_by === 'importer'
+    && typeof candidate.id === 'string'
+    && candidate.id.startsWith('mem_import_git_')
+    && Array.isArray(candidate.tags) && candidate.tags.includes('git')
+    && Array.isArray(candidate.evidence) && candidate.evidence.length > 0
+    && candidate.evidence.every((entry) => entry.kind === 'commit');
 }

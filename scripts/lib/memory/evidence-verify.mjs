@@ -56,7 +56,7 @@ function outcome(status, reason, { fingerprint = null, excerpt = '' } = {}) {
 }
 
 // Splits file text into lines without the empty element a final newline adds.
-function fileLines(text) {
+export function fileLines(text) {
   const lines = text.split(/\r?\n/);
   if (lines.length > 0 && lines.at(-1) === '') lines.pop();
   return lines;
@@ -87,7 +87,7 @@ export function parseFileRef(ref) {
 
 // Reads a project file, refusing anything that resolves outside the root.
 // Returns { text } or { problem } with a short reason.
-async function readRootFile(root, path) {
+export async function readRootFile(root, path) {
   let real;
   try {
     real = await realpath(resolve(root, path));
@@ -104,7 +104,7 @@ async function readRootFile(root, path) {
   return { text: await readFile(real, 'utf8') };
 }
 
-const FILE_PROBLEMS = Object.freeze({
+export const FILE_PROBLEMS = Object.freeze({
   missing: 'cited file does not exist',
   outside: 'cited file resolves outside the project root',
   directory: 'cited path is a directory, not a file',
@@ -114,7 +114,7 @@ const FILE_PROBLEMS = Object.freeze({
 
 // Where the quote appears: 'near' the cited lines, elsewhere in the 'file',
 // or null when it is not there.
-function locateQuote(lines, quote, start, end) {
+export function locateQuote(lines, quote, start, end) {
   const needle = normalizeText(quote);
   if (needle === '') return 'file';
   if (start !== null) {

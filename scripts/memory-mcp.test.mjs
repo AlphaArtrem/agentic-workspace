@@ -129,6 +129,7 @@ test('MCP server completes the handshake and lists memory tools with input schem
     assert.deepEqual(listed.map((tool) => tool.name).sort(), [
       'aw_memory_boot',
       'aw_memory_docs_drift',
+      'aw_memory_freshness_status',
       'aw_memory_guard',
       'aw_memory_record',
       'aw_memory_report',

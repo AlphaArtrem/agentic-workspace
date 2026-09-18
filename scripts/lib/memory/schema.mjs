@@ -52,17 +52,34 @@ export const REVIEWERS = Object.freeze(['human', 'agent', 'auto', null]);
 export const VERIFICATION_STATUSES = Object.freeze(['verified', 'unverifiable', 'contradicted']);
 
 // Automatic review (auto-review.mjs), stored as `review.auto_review`.
-export const AUTO_REVIEW_DECISIONS = Object.freeze(['accept', 'reject', 'merge', 'escalate']);
+// `retire` is written only by the freshness recheck (freshness.mjs) on the
+// tombstone record that retires an accepted record whose evidence no longer
+// supports it.
+export const AUTO_REVIEW_DECISIONS = Object.freeze(['accept', 'reject', 'merge', 'escalate', 'retire']);
 export const AUTO_REVIEW_STAGES = Object.freeze(['schema', 'evidence', 'duplicates', 'risk', 'ai']);
 export const AUTO_REVIEW_STAGE_STATUSES = Object.freeze(['pass', 'fail', 'skip', 'escalate']);
 export const RISK_TIERS = Object.freeze(['low', 'high']);
 export const AI_VERDICTS = Object.freeze(['supports', 'contradicts', 'insufficient']);
+// Evidence freshness (freshness.mjs): an append-only sidecar log of checks
+// against the fingerprints stored at review time. Events never rewrite a
+// ledger record; they are folded into a per-record state at read time.
+export const FRESHNESS_SCHEMA_VERSION = 'project-memory.freshness.v1';
+export const FRESHNESS_EVENTS = Object.freeze(['baseline', 'verify', 'reanchor', 'needs_recheck', 'reconfirm', 'escalate']);
+// Per evidence entry: fresh (unchanged), moved (found elsewhere and
+// re-anchored), changed (content differs), gone (file or commit missing),
+// unchecked (not machine-checkable, or no stored fingerprint to compare).
+export const FRESHNESS_CLASSES = Object.freeze(['fresh', 'moved', 'changed', 'gone', 'unchecked']);
+export const RECHECK_DECISIONS = Object.freeze(['reconfirm', 'escalate']);
+// Fields computed at read time that a stored record must never carry.
+export const RESERVED_RECORD_FIELDS = Object.freeze(['freshness']);
+
 export const MEMORY_CREATORS = Object.freeze(['agent', 'human', 'importer']);
 
 export const MEMORY_LAYOUT = Object.freeze({
   dir: ['.aw', 'memory'],
   events: ['.aw', 'memory', 'events.jsonl'],
   inbox: ['.aw', 'memory', 'inbox.jsonl'],
+  freshness: ['.aw', 'memory', 'freshness.jsonl'],
   schemasLock: ['.aw', 'memory', 'schemas.lock.json'],
   policy: ['.aw', 'memory', 'policy.yaml'],
   projections: ['.aw', 'memory', 'projections'],

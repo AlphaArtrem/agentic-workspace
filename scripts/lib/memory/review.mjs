@@ -141,7 +141,8 @@ async function commitReview(queue, state, { appended, replacements = new Map(), 
   }
 
   const remainingInbox = state.inbox.filter((record) => !reviewedIds.has(record.id));
-  await writeJsonlRecords(queue.inbox, remainingInbox);
+  // Nothing left the inbox (a freshness retirement), so it is not rewritten.
+  if (reviewedIds.size > 0) await writeJsonlRecords(queue.inbox, remainingInbox);
   return { ok: true, remaining: remainingInbox.length, diagnostics: [] };
 }
 
@@ -329,6 +330,34 @@ export async function mergeCandidateIntoRecord(queue, id, targetId, { now = new 
     reviewedIds: new Set([id]),
   });
   return result.ok ? { ...result, record: mergedAway, merged_into: targetId } : result;
+}
+
+// Retires an accepted ledger record whose cited evidence no longer supports
+// it (the freshness recheck in freshness.mjs is the only caller). `tombstone`
+// is a new `retired` record with reviewer `auto` that lists the target in
+// `supersedes`; it is appended, and the target gets the supersession backlink
+// (status `superseded`, `valid_until`, `superseded_by`), which is the one
+// in-place change the ledger contract allows. The inbox is not touched.
+export async function retireAcceptedRecord(queue, targetId, tombstone, { now = new Date() } = {}) {
+  const state = await loadReviewState(queue);
+  if (state.diagnostics.length > 0) return failure(...state.diagnostics);
+
+  const target = state.ledger.find((record) => record.id === targetId);
+  if (!target || target.status !== 'accepted' || (target.superseded_by ?? []).length > 0) {
+    return failure(diagnostic('review.missing_target', targetId, 'retirement target is not a current accepted ledger record'));
+  }
+  if (tombstone?.status !== 'retired' || tombstone.review?.reviewed_by !== 'auto' || !(tombstone.supersedes ?? []).includes(targetId)) {
+    return failure(diagnostic('review.retire', String(tombstone?.id), 'a retirement record must be retired, reviewed by auto, and supersede its target'));
+  }
+  const lock = citationLock(tombstone);
+  if (lock.length > 0) return failure(...lock);
+
+  const result = await commitReview(queue, state, {
+    appended: [tombstone],
+    replacements: new Map([[targetId, withSupersededBy(target, tombstone.id, now)]]),
+    reviewedIds: new Set(),
+  });
+  return result.ok ? { ...result, record: tombstone, retired: targetId } : result;
 }
 
 // Marks an inbox candidate as escalated to a human by the automatic reviewer:

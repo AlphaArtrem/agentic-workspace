@@ -6,7 +6,8 @@
 //
 // Sections: growth, stale facts, unresolved candidates, high-risk guards,
 // retired or inactive records still referenced, open questions aging, evidence
-// gaps, and compaction candidates, followed by action items. Record text is
+// gaps, evidence freshness, and compaction candidates, followed by action
+// items. Record text is
 // untrusted data: Markdown output keeps it on one line, and HTML output
 // escapes every value.
 import { MEMORY_STATUSES, MEMORY_TYPES } from './schema.mjs';
@@ -229,6 +230,7 @@ function actionItems(report) {
   add('info', 'memory_references', report.retired_references.records.length, 'current records name retired script paths or inactive record ids');
   add('info', 'missing_evidence_files', report.evidence_gaps.filter((item) => item.issues.includes('missing_file')).length, 'accepted records cite files that no longer exist; re-cite or supersede them');
   add('info', 'weak_evidence', report.evidence_gaps.filter((item) => item.issues.includes('conversation_only') || item.issues.includes('low_confidence')).length, 'accepted records rest on conversation-only or low-confidence evidence');
+  add('problem', 'possibly_stale', report.freshness.possibly_stale.length, 'accepted records may be stale (cited evidence changed after review); run aw-memory freshness recheck');
   add('info', 'compactable_records', report.compaction.eligible_records, `records have been inactive ${report.thresholds.compact_after_days}+ days; run aw-memory compact --dry-run`);
   return items;
 }
@@ -247,6 +249,7 @@ export function buildMemoryReport({
   drift,
   missingFiles = new Set(),
   checkedFiles = 0,
+  freshness = null,
   now,
 }) {
   const compaction = planCompaction(ledger, { now, afterDays: config.compact_after_days });
@@ -273,6 +276,7 @@ export function buildMemoryReport({
     open_questions: openQuestionsSection(ledger, now, config),
     evidence_gaps: evidenceGapsSection(ledger, missingFiles),
     evidence_files_checked: checkedFiles,
+    freshness: freshness ?? { current: 0, possibly_stale: [], escalated: [], unverified: 0, overdue: 0, max_age_days: null, last_check_at: null },
     compaction: {
       after_days: compaction.after_days,
       cutoff: compaction.cutoff,
@@ -383,6 +387,13 @@ export function renderReportMarkdown(report) {
 
   mdSection(lines, 'Evidence Gaps', report.evidence_gaps, 'No evidence gaps in current accepted records.',
     (item) => `${mdItem(item)}: ${item.issues.join(', ')}${item.missing_files.length > 0 ? `; missing ${item.missing_files.map(oneLine).join(', ')}` : ''}`);
+
+  const { freshness } = report;
+  lines.push('## Evidence Freshness', '');
+  lines.push(`${freshness.possibly_stale.length} of ${freshness.current} current record(s) may be stale (${freshness.escalated.length} escalated to a human). ${freshness.unverified} never verified; ${freshness.overdue} last verified more than ${freshness.max_age_days ?? 'the configured'} days ago. Last check: ${freshness.last_check_at ?? 'never'}.`);
+  if (freshness.possibly_stale.length > 0) lines.push('');
+  for (const item of freshness.possibly_stale) lines.push(`- possibly stale since ${item.since}: ${mdItem(item)}: ${oneLine(item.reason)}`);
+  lines.push('');
 
   const { compaction } = report;
   lines.push('## Compaction', '');
@@ -499,6 +510,12 @@ export function renderReportHtml(report) {
       report.evidence_gaps.map((item) => [item.id, statusText(item), item.subject, item.issues.join(', '), item.missing_files.join(', ')]),
       'No evidence gaps in current accepted records.',
     )),
+    htmlSection('freshness', 'Evidence freshness', [
+      `<p>${escapeHtml(`${report.freshness.possibly_stale.length} of ${report.freshness.current} current record(s) may be stale (${report.freshness.escalated.length} escalated to a human). ${report.freshness.unverified} never verified; ${report.freshness.overdue} due for re-verification. Last check: ${report.freshness.last_check_at ?? 'never'}.`)}</p>`,
+      htmlTable(['Record', 'Kind', 'Subject', 'Since', 'Why'],
+        report.freshness.possibly_stale.map((item) => [item.id, statusText(item), item.subject, item.since, item.reason]),
+        'No possibly stale records.'),
+    ].join('\n')),
     htmlSection('compaction', 'Compaction', `<p>${escapeHtml(`${compaction.eligible_records} record(s) in ${compaction.groups} group(s) have been inactive since ${compaction.cutoff} or earlier (${compaction.after_days} days).`)}</p>`),
   ];
 

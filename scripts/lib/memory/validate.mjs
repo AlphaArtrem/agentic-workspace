@@ -5,12 +5,17 @@ import {
   AUTO_REVIEW_STAGE_STATUSES,
   CONFIDENCE_LEVELS,
   EVIDENCE_KINDS,
+  FRESHNESS_CLASSES,
+  FRESHNESS_EVENTS,
+  FRESHNESS_SCHEMA_VERSION,
   MEMORY_CREATORS,
   MEMORY_SCOPES,
   MEMORY_SCHEMA_VERSION,
   MEMORY_STATUSES,
   MEMORY_TYPES,
   REVIEW_STATES,
+  RECHECK_DECISIONS,
+  RESERVED_RECORD_FIELDS,
   REVIEWERS,
   RISK_TIERS,
   VERIFICATION_STATUSES,
@@ -32,6 +37,9 @@ const enumSets = Object.freeze({
   stageStatuses: new Set(AUTO_REVIEW_STAGE_STATUSES),
   tiers: new Set(RISK_TIERS),
   verdicts: new Set(AI_VERDICTS),
+  freshnessEvents: new Set(FRESHNESS_EVENTS),
+  freshnessClasses: new Set(FRESHNESS_CLASSES),
+  recheckDecisions: new Set(RECHECK_DECISIONS),
 });
 
 const REVIEW_FIELDS = Object.freeze(['state', 'reviewed_by', 'reviewed_at', 'verification', 'auto_review']);
@@ -185,14 +193,15 @@ function validateVerification(errors, verification, path, evidenceCount) {
   });
 }
 
-// review.auto_review: what the automatic reviewer decided and why.
-function validateAutoReview(errors, autoReview, path) {
+// review.auto_review: what the automatic reviewer decided and why. The
+// freshness recheck stores the same shape with its own decision set.
+function validateAutoReview(errors, autoReview, path, decisions = enumSets.decisions) {
   if (!isPlainObject(autoReview)) {
     errors.push(diagnostic('schema.type', path, 'must be an object'));
     return;
   }
   checkKnownFields(errors, autoReview, AUTO_REVIEW_FIELDS, path);
-  assertEnum(errors, autoReview.decision, enumSets.decisions, fieldPath(path, 'decision'));
+  assertEnum(errors, autoReview.decision, decisions, fieldPath(path, 'decision'));
   if (autoReview.tier !== null) assertEnum(errors, autoReview.tier, enumSets.tiers, fieldPath(path, 'tier'));
   assertReviewText(errors, autoReview.reason, fieldPath(path, 'reason'));
   if (!Array.isArray(autoReview.stages) || autoReview.stages.length > AUTO_REVIEW_STAGES.length) {
@@ -338,6 +347,12 @@ export function validateMemoryRecord(record, { path = '$' } = {}) {
   assertEnum(errors, record.created_by, enumSets.creators, fieldPath(path, 'created_by'));
   assertIsoTimestamp(errors, record.created_at, fieldPath(path, 'created_at'));
 
+  for (const field of RESERVED_RECORD_FIELDS) {
+    if (Object.hasOwn(record, field)) {
+      errors.push(diagnostic('schema.reserved_field', fieldPath(path, field), 'is computed at read time and must not be stored on a record'));
+    }
+  }
+
   for (const issue of findRedactionIssues(record, path)) {
     errors.push(diagnostic(issue.code, issue.path, issue.message));
   }
@@ -475,4 +490,113 @@ export function formatDiagnostics(diagnostics) {
   return diagnostics
     .map(({ code, path, message }) => `${code} ${path}: ${message}`)
     .join('\n');
+}
+
+// ---------------------------------------------------------------------------
+// Freshness log (.aw/memory/freshness.jsonl, see freshness.mjs)
+
+const FRESHNESS_EVENT_FIELDS = Object.freeze(['schema_version', 'id', 'record_id', 'event', 'at', 'head', 'reviewed_by', 'reason', 'evidence', 'recheck']);
+const FRESHNESS_ENTRY_FIELDS = Object.freeze(['index', 'kind', 'class', 'ref', 'fingerprint', 'reason']);
+const FRESHNESS_ID = /^fresh_[0-9a-f]{24}$/;
+const MAX_FRESHNESS_REF = 1000;
+
+// Re-anchored refs for file and test evidence stay project-relative.
+function isSafeEvidenceRef(kind, ref) {
+  if (typeof ref !== 'string' || ref.trim() === '' || ref.length > MAX_FRESHNESS_REF || /[\r\n\0]/.test(ref)) return false;
+  if (kind !== 'file' && kind !== 'test') return true;
+  const path = ref.replace(/\\/g, '/').replace(/#.*$/, '');
+  return !path.startsWith('/') && !/^[A-Za-z]:/.test(path) && !path.includes('://') && !path.split('/').includes('..');
+}
+
+function validateFreshnessEntries(errors, entries, path, record) {
+  if (!Array.isArray(entries)) {
+    errors.push(diagnostic('schema.type', path, 'must be an array'));
+    return;
+  }
+  const evidence = Array.isArray(record?.evidence) ? record.evidence : [];
+  const seen = new Set();
+  entries.forEach((entry, position) => {
+    const entryPath = indexedPath(path, position);
+    if (!isPlainObject(entry)) {
+      errors.push(diagnostic('schema.type', entryPath, 'must be an object'));
+      return;
+    }
+    checkKnownFields(errors, entry, FRESHNESS_ENTRY_FIELDS, entryPath);
+    if (!Number.isInteger(entry.index) || entry.index < 0 || entry.index >= evidence.length || seen.has(entry.index)) {
+      errors.push(diagnostic('schema.freshness', fieldPath(entryPath, 'index'), 'must be the unique index of an evidence entry on the record'));
+    } else if (entry.kind !== evidence[entry.index].kind) {
+      errors.push(diagnostic('schema.freshness', fieldPath(entryPath, 'kind'), 'must match the kind of the evidence entry it checks'));
+    }
+    seen.add(entry.index);
+    assertEnum(errors, entry.kind, enumSets.evidenceKinds, fieldPath(entryPath, 'kind'));
+    assertEnum(errors, entry.class, enumSets.freshnessClasses, fieldPath(entryPath, 'class'));
+    if (!isSafeEvidenceRef(entry.kind, entry.ref)) {
+      errors.push(diagnostic('schema.freshness', fieldPath(entryPath, 'ref'), `must be one line of at most ${MAX_FRESHNESS_REF} characters, project-relative for file and test evidence`));
+    }
+    if (entry.fingerprint !== null && !(typeof entry.fingerprint === 'string' && SHA256_FINGERPRINT.test(entry.fingerprint))) {
+      errors.push(diagnostic('schema.freshness', fieldPath(entryPath, 'fingerprint'), 'must be sha256:<64 hex> or null'));
+    }
+    assertReviewText(errors, entry.reason, fieldPath(entryPath, 'reason'));
+  });
+}
+
+// Validates one freshness event against the ledger record it annotates.
+export function validateFreshnessEvent(event, { path = '$', recordsById = new Map() } = {}) {
+  const errors = [];
+  if (!isPlainObject(event)) return [diagnostic('schema.type', path, 'must be an object')];
+  checkKnownFields(errors, event, FRESHNESS_EVENT_FIELDS, path);
+  if (event.schema_version !== FRESHNESS_SCHEMA_VERSION) {
+    errors.push(diagnostic('schema.version', fieldPath(path, 'schema_version'), `must be ${FRESHNESS_SCHEMA_VERSION}`));
+  }
+  if (typeof event.id !== 'string' || !FRESHNESS_ID.test(event.id)) {
+    errors.push(diagnostic('schema.id', fieldPath(path, 'id'), 'must be a freshness event id like fresh_<24 hex>'));
+  }
+  const record = recordsById.get(event.record_id);
+  if (typeof event.record_id !== 'string' || !/^mem_[a-z0-9_]+$/.test(event.record_id)) {
+    errors.push(diagnostic('schema.id', fieldPath(path, 'record_id'), 'must be a memory id'));
+  } else if (!record) {
+    errors.push(diagnostic('freshness.missing_record', fieldPath(path, 'record_id'), `references ${event.record_id}, which is not in the ledger`));
+  }
+  assertEnum(errors, event.event, enumSets.freshnessEvents, fieldPath(path, 'event'));
+  assertIsoTimestamp(errors, event.at, fieldPath(path, 'at'));
+  if (event.head !== null && !(typeof event.head === 'string' && GIT_OBJECT_ID.test(event.head))) {
+    errors.push(diagnostic('schema.freshness', fieldPath(path, 'head'), 'must be a full git commit id or null'));
+  }
+  if (event.reviewed_by !== 'auto') {
+    errors.push(diagnostic('schema.enum', fieldPath(path, 'reviewed_by'), 'must be auto'));
+  }
+  assertReviewText(errors, event.reason, fieldPath(path, 'reason'));
+  validateFreshnessEntries(errors, event.evidence, fieldPath(path, 'evidence'), record);
+
+  const needsRecheck = event.event === 'reconfirm' || event.event === 'escalate';
+  if (needsRecheck && event.recheck === undefined) {
+    errors.push(diagnostic('schema.freshness', fieldPath(path, 'recheck'), `is required for ${event.event} events`));
+  } else if (!needsRecheck && event.recheck !== undefined) {
+    errors.push(diagnostic('schema.freshness', fieldPath(path, 'recheck'), 'is only allowed on reconfirm and escalate events'));
+  } else if (event.recheck !== undefined) {
+    validateAutoReview(errors, event.recheck, fieldPath(path, 'recheck'), enumSets.recheckDecisions);
+    if (isPlainObject(event.recheck) && event.recheck.decision !== event.event) {
+      errors.push(diagnostic('schema.freshness', fieldPath(path, 'recheck.decision'), 'must match the event'));
+    }
+  }
+  for (const issue of findRedactionIssues(event, path)) errors.push(diagnostic(issue.code, issue.path, issue.message));
+  return errors;
+}
+
+// Validates the whole freshness log against the ledger: every event must be
+// valid and ids must be unique.
+export function validateFreshnessEvents(events, ledger, { path = 'freshness.jsonl' } = {}) {
+  if (!Array.isArray(events)) return [diagnostic('schema.type', path, 'must be an array of freshness events')];
+  const recordsById = new Map((ledger ?? []).map((record) => [record.id, record]));
+  const errors = [];
+  const ids = new Set();
+  events.forEach((event, index) => {
+    const eventPath = `${path}[${index}]`;
+    errors.push(...validateFreshnessEvent(event, { path: eventPath, recordsById }));
+    if (isPlainObject(event) && typeof event.id === 'string') {
+      if (ids.has(event.id)) errors.push(diagnostic('ledger.duplicate_id', fieldPath(eventPath, 'id'), 'duplicates another freshness event'));
+      ids.add(event.id);
+    }
+  });
+  return errors;
 }

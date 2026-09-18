@@ -29,7 +29,9 @@ protocol, without overwriting local work or accepting anything automatically.
    A new policy turns on automatic review from the stop and post-commit hooks with AI provider
    `auto`: machine checks only, unless `ANTHROPIC_API_KEY` is set when a review runs, in which case
    redacted evidence excerpts go to the Anthropic API. Tell the user, and set `auto_review.ai.provider`
-   to `none` when project content must stay on the machine.
+   to `none` when project content must stay on the machine. It also turns on the post-commit
+   freshness check with automatic recheck (`freshness`), which re-fingerprints the evidence of
+   records a commit touched.
 4. Initialize the memory directory.
    Run the command without `--dry-run`, passing what the user decided: `--import docs,scripts,git`
    or `--import none`, `--human-only "<pattern>"` for each operator-only command, and

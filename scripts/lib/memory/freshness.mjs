@@ -1,0 +1,929 @@
+// Evidence freshness: `aw-memory freshness check|recheck|status`.
+//
+// A check re-fingerprints the evidence of every current accepted record
+// against the anchors stored at review time (freshness-state.mjs) and gives
+// each checkable entry one class:
+//
+//   fresh    the cited lines (or file, or commit) are unchanged
+//   moved    the same lines, or the quote, now sit elsewhere in the file or in
+//            a file git reports as renamed; the entry is re-anchored
+//   changed  the file exists but the cited content differs
+//   gone     the file or commit no longer exists
+//
+// Records reviewed without a stored verification (before Phase 13, or by hand)
+// get one baseline verification. Results are appended to freshness.jsonl; the
+// ledger is never edited by a check. A record with changed or gone evidence is
+// `needs_recheck`: boot, search, tool lookup, guard output, projections, and
+// doc blocks label it possibly stale, and the guard never blocks on it.
+//
+// A recheck runs needs_recheck records through the Phase 13 pipeline (machine
+// verification of the current content, the risk tier, the optional AI
+// reviewer): still supported reconfirms with new fingerprints, contradicted
+// retires the record (a `retired` tombstone with reviewer `auto` supersedes
+// it), and anything unclear is escalated to the review digest.
+import { createHash } from 'node:crypto';
+import { execFile as execFileCallback } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { readMemoryLedger } from './store.mjs';
+import { validateMemoryRecords } from './validate.mjs';
+import { loadPolicy } from './policy.mjs';
+import { normalizeAutoReviewConfig } from './auto-review-config.mjs';
+import { normalizeFreshnessConfig } from './freshness-config.mjs';
+import {
+  FILE_PROBLEMS,
+  createGitRunner,
+  fileLines,
+  normalizeText,
+  parseFileRef,
+  readRootFile,
+  sha256Fingerprint,
+  storedVerification,
+  verifyCommitEvidence,
+  verifyFileEvidence,
+  verifyRecordEvidence,
+  verifyTestEvidence,
+} from './evidence-verify.mjs';
+import { buildReviewRequest, createAiReviewer, resolveAiProvider } from './ai-reviewer.mjs';
+import { acquireLock, oneLine, releaseLock, reviewDigest, riskTier, stage } from './auto-review.mjs';
+import { readHookState } from './hook-state.mjs';
+import { projectReviewQueue, retireAcceptedRecord } from './review.mjs';
+import { MEMORY_DATA_NOTICE } from './projections.mjs';
+import { currentAcceptedRecords, searchMemoryRecords } from './search.mjs';
+import { stableMemoryId } from './importers/common.mjs';
+import {
+  appendFreshnessEvents,
+  buildFreshnessEvent,
+  checkKey,
+  effectiveRecord,
+  foldFreshness,
+  isCheckableAnchor,
+  loadFreshnessEvents,
+  summarizeFreshness,
+  wasStale,
+} from './freshness-state.mjs';
+
+const execFile = promisify(execFileCallback);
+const CLI_PATH = fileURLToPath(new URL('../../aw-memory.mjs', import.meta.url));
+
+export const FRESHNESS_LIMITS = Object.freeze({
+  // Upper bound on line comparisons when searching a file for moved lines.
+  blockSearchCost: 2_000_000,
+  renameLogCommits: 200,
+  renameChain: 10,
+  gitTimeoutMs: 10000,
+  changedPaths: 2000,
+});
+
+const CLASS_ORDER = Object.freeze(['unchecked', 'fresh', 'moved', 'changed', 'gone']);
+const STALE_CLASSES = new Set(['changed', 'gone']);
+const RETIRABLE_TYPES = new Set(['script', 'workflow']);
+const LOCK_POLL_MS = 250;
+
+function diagnostic(code, path, message) {
+  return { code, path, message };
+}
+
+function failure(diagnostics) {
+  return { ok: false, diagnostics };
+}
+
+function isoSeconds(date) {
+  return date.toISOString().replace(/\.\d{3}Z$/, 'Z');
+}
+
+function worstClass(entries) {
+  return entries.reduce((worst, entry) => (CLASS_ORDER.indexOf(entry.class) > CLASS_ORDER.indexOf(worst) ? entry.class : worst), 'unchecked');
+}
+
+// ---------------------------------------------------------------------------
+// Inputs
+
+async function loadInputs(root) {
+  const ledger = await readMemoryLedger(root);
+  if (ledger.diagnostics.length > 0) return failure(ledger.diagnostics);
+  const issues = validateMemoryRecords(ledger.records);
+  if (issues.length > 0) return failure(issues);
+  const log = await loadFreshnessEvents(root, ledger.records);
+  if (!log.ok) return log;
+  const policy = await loadPolicy(root);
+  if (!policy.ok) return policy;
+  return {
+    ok: true,
+    ledger: ledger.records,
+    events: log.events,
+    policy: policy.policy,
+    config: normalizeFreshnessConfig(policy.policy.freshness),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Git: renames and changed paths (no shell, validated arguments)
+
+async function gitOutput(root, args) {
+  const { stdout } = await execFile('git', ['-c', 'core.quotePath=false', ...args], {
+    cwd: root,
+    timeout: FRESHNESS_LIMITS.gitTimeoutMs,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  return stdout;
+}
+
+// Parses `--name-status -z` output into [{ status, path, from }].
+export function parseNameStatus(output) {
+  const tokens = output.split('\0').map((token) => token.replace(/^\n+/, '')).filter((token) => token !== '');
+  const changes = [];
+  for (let index = 0; index < tokens.length; index += 1) {
+    const status = tokens[index];
+    if (/^[RC]\d*$/.test(status)) {
+      const from = tokens[index + 1];
+      const path = tokens[index + 2];
+      if (from !== undefined && path !== undefined) changes.push({ status: status[0], from, path });
+      index += 2;
+    } else if (/^[AMDTUXB]$/.test(status)) {
+      if (tokens[index + 1] !== undefined) changes.push({ status, path: tokens[index + 1] });
+      index += 1;
+    }
+  }
+  return changes;
+}
+
+// Rename lookups for one run, cached. From a known commit (the head recorded
+// at the last verification) renames come from `git diff -M <head>` against the
+// working tree, which also sees staged renames; without one, from the last
+// FRESHNESS_LIMITS.renameLogCommits commits of `git log -M`. Chains are
+// followed. Any git failure means "no rename found".
+export function createRenameFinder(root, git) {
+  const maps = new Map();
+  async function renameMap(base) {
+    const key = base ?? 'log';
+    if (!maps.has(key)) {
+      maps.set(key, (async () => {
+        const map = new Map();
+        try {
+          if (!await git.available()) return map;
+          let output;
+          if (base && /^[0-9a-f]{40,64}$/.test(base) && await git.exists(base)) {
+            output = await gitOutput(root, ['diff', '-M', '--name-status', '-z', base, '--']);
+          } else {
+            output = await gitOutput(root, ['log', '-M', '--diff-filter=R', '--name-status', '-z', '--format=', `-n${FRESHNESS_LIMITS.renameLogCommits}`, '--reverse', 'HEAD']);
+          }
+          for (const change of parseNameStatus(output)) {
+            if (change.status === 'R') map.set(change.from, change.path);
+          }
+        } catch (error) {
+          // No repository, no HEAD, or git failed: no renames are known, and
+          // a missing file is then classified as gone.
+          if (typeof error.code !== 'number' && error.code !== 'ENOENT' && !error.killed) throw error;
+          return new Map();
+        }
+        return map;
+      })());
+    }
+    return maps.get(key);
+  }
+  return async (path, base) => {
+    const map = await renameMap(base);
+    let current = path;
+    for (let hop = 0; hop < FRESHNESS_LIMITS.renameChain && map.has(current); hop += 1) current = map.get(current);
+    return current === path ? null : current;
+  };
+}
+
+// Paths the HEAD commit changed, both sides of a rename included.
+export async function headChangedPaths(root) {
+  const output = await gitOutput(root, ['diff-tree', '--no-commit-id', '--root', '-r', '-M', '--name-status', '-z', 'HEAD']);
+  const paths = new Set();
+  for (const change of parseNameStatus(output)) {
+    paths.add(change.path);
+    if (change.from) paths.add(change.from);
+  }
+  return [...paths].slice(0, FRESHNESS_LIMITS.changedPaths);
+}
+
+// ---------------------------------------------------------------------------
+// Entry classification
+
+function refStyle(ref) {
+  if (/#L\d+(?:-L?\d+)?$/.test(ref)) return 'anchor';
+  if (/:\d+(?:-\d+)?$/.test(ref)) return 'colon';
+  return 'none';
+}
+
+function buildRef(style, path, start, end) {
+  if (start === null) return path;
+  if (style === 'anchor') return start === end ? `${path}#L${start}` : `${path}#L${start}-L${end}`;
+  return start === end ? `${path}:${start}` : `${path}:${start}-${end}`;
+}
+
+function nearest(positions, target) {
+  let best = null;
+  for (const position of positions) {
+    if (best === null || Math.abs(position - target) < Math.abs(best - target)) best = position;
+  }
+  return best;
+}
+
+// Start indexes (0-based) of `length`-line windows whose fingerprint equals
+// `fingerprint`, bounded by FRESHNESS_LIMITS.blockSearchCost.
+function blockPositions(lines, length, fingerprint) {
+  if (length < 1 || lines.length < length || (lines.length - length + 1) * length > FRESHNESS_LIMITS.blockSearchCost) return [];
+  const positions = [];
+  for (let index = 0; index + length <= lines.length; index += 1) {
+    if (sha256Fingerprint(lines.slice(index, index + length).join('\n')) === fingerprint) positions.push(index);
+  }
+  return positions;
+}
+
+function quotePositions(lines, length, quote) {
+  const needle = normalizeText(quote);
+  if (needle === '' || length < 1 || (lines.length * length) > FRESHNESS_LIMITS.blockSearchCost) return [];
+  const positions = [];
+  for (let index = 0; index + length <= Math.max(lines.length, length); index += 1) {
+    if (normalizeText(lines.slice(index, index + length).join('\n')).includes(needle)) positions.push(index);
+  }
+  return positions;
+}
+
+function result(klass, ref, fingerprint, reason) {
+  return { class: klass, ref, fingerprint, reason };
+}
+
+// Compares the current text of a cited file with the anchor. `renamed` is the
+// new path when the file was found through a rename.
+function compareFileContent(text, parsed, { kind, anchor, quote, style, renamed }) {
+  const path = renamed ?? parsed.path;
+  const via = renamed ? ` (renamed to ${renamed})` : '';
+  const lines = fileLines(text);
+
+  if (kind === 'test' || parsed.start === null) {
+    const fingerprint = sha256Fingerprint(text);
+    if (fingerprint === anchor.fingerprint) {
+      return result(renamed ? 'moved' : 'fresh', buildRef(style, path, parsed.start, parsed.end), fingerprint, renamed ? `the file moved${via}; content unchanged` : 'file content unchanged');
+    }
+    return result('changed', buildRef(style, path, parsed.start, parsed.end), fingerprint, `the cited file changed${via}`);
+  }
+
+  const length = parsed.end - parsed.start + 1;
+  const inRange = parsed.end <= lines.length;
+  if (inRange) {
+    const fingerprint = sha256Fingerprint(lines.slice(parsed.start - 1, parsed.end).join('\n'));
+    if (fingerprint === anchor.fingerprint) {
+      return result(renamed ? 'moved' : 'fresh', buildRef(style, path, parsed.start, parsed.end), fingerprint, renamed ? `the file moved${via}; cited lines unchanged` : 'cited lines unchanged');
+    }
+  }
+
+  const block = nearest(blockPositions(lines, length, anchor.fingerprint), parsed.start - 1);
+  if (block !== null) {
+    return result('moved', buildRef(style, path, block + 1, block + length), anchor.fingerprint, `the cited lines moved to lines ${block + 1}-${block + length}${via}`);
+  }
+
+  if (typeof quote === 'string' && quote.trim() !== '') {
+    const positions = quotePositions(lines, length, quote);
+    if (positions.length > 0 && !(inRange && positions.includes(parsed.start - 1))) {
+      const start = nearest(positions, parsed.start - 1);
+      const window = lines.slice(start, start + length);
+      return result('moved', buildRef(style, path, start + 1, start + window.length), sha256Fingerprint(window.join('\n')), `the quote moved to lines ${start + 1}-${start + window.length}${via}; surrounding lines differ`);
+    }
+  }
+
+  const current = inRange ? sha256Fingerprint(lines.slice(parsed.start - 1, parsed.end).join('\n')) : null;
+  const reason = inRange ? `the cited lines changed${via}` : `the cited lines are past the end of the file (${lines.length} lines)${via}`;
+  return result('changed', buildRef(style, path, parsed.start, parsed.end), current, reason);
+}
+
+// Reads a project file once per run.
+function cachedReader(root) {
+  const cache = new Map();
+  return (path) => {
+    if (!cache.has(path)) cache.set(path, readRootFile(root, path));
+    return cache.get(path);
+  };
+}
+
+async function classifyFileEntry(ctx, { kind, ref, anchor, quote, base }) {
+  const parsed = parseFileRef(ref);
+  if (!parsed) return result('unchecked', ref, null, 'ref is not a project-relative path');
+  const style = refStyle(ref);
+  const file = await ctx.read(parsed.path);
+  if (!file.problem) return compareFileContent(file.text, parsed, { kind, anchor, quote, style });
+  if (file.problem !== 'missing') return result('gone', ref, null, FILE_PROBLEMS[file.problem]);
+
+  const renamed = await ctx.findRename(parsed.path, base);
+  if (renamed) {
+    const moved = await ctx.read(renamed);
+    if (!moved.problem) return compareFileContent(moved.text, parsed, { kind, anchor, quote, style, renamed });
+  }
+  return result('gone', ref, null, 'the cited file no longer exists and git reports no rename');
+}
+
+async function classifyCommitEntry(ctx, ref) {
+  const sha = String(ref).trim().match(/^([0-9a-f]{7,64})(?::.+)?$/i)?.[1]?.toLowerCase();
+  if (!sha) return result('unchecked', ref, null, 'ref is not a commit id');
+  if (!await ctx.git.available()) return result('unchecked', ref, null, 'the project is not a git repository');
+  if (await ctx.git.exists(sha)) return result('fresh', ref, null, 'commit exists');
+  if (await ctx.git.shallow()) return result('unchecked', ref, null, 'commit not found, and the repository is shallow');
+  return result('gone', ref, null, 'commit no longer exists in this repository');
+}
+
+// Full machine verification of one entry at its current ref (the baseline
+// and the periodic re-verify use this).
+async function verifyEntry(root, ctx, entry) {
+  if (entry.kind === 'file') return verifyFileEvidence(root, entry);
+  if (entry.kind === 'test') return verifyTestEvidence(root, entry);
+  if (entry.kind === 'commit') return verifyCommitEvidence(entry, ctx.git);
+  return { status: 'unverifiable', reason: `${entry.kind} evidence is not re-checked`, fingerprint: null };
+}
+
+// Maps a full verification to a freshness class. A missing file is looked up
+// through git renames and verified again at the new path.
+async function classifyByVerification(root, ctx, entry, base) {
+  const verified = await verifyEntry(root, ctx, entry);
+  if (verified.status === 'verified') {
+    const checkable = entry.kind === 'commit' || typeof verified.fingerprint === 'string';
+    return result(checkable ? 'fresh' : 'unchecked', entry.ref, verified.fingerprint ?? null, verified.reason);
+  }
+  if (verified.status === 'contradicted') {
+    const gone = entry.kind === 'commit' && /does not exist/.test(verified.reason);
+    return result(gone ? 'gone' : 'changed', entry.ref, verified.fingerprint ?? null, verified.reason);
+  }
+  if ((entry.kind === 'file' || entry.kind === 'test') && verified.reason === FILE_PROBLEMS.missing) {
+    const parsed = parseFileRef(entry.ref);
+    const renamed = parsed ? await ctx.findRename(parsed.path, base) : null;
+    if (renamed) {
+      const ref = buildRef(refStyle(entry.ref), renamed, parsed.start, parsed.end);
+      const again = await verifyEntry(root, ctx, { ...entry, ref });
+      if (again.status === 'verified') return result('moved', ref, again.fingerprint ?? null, `the file moved to ${renamed}; ${again.reason}`);
+      return result('changed', ref, again.fingerprint ?? null, `the file moved to ${renamed}; ${again.reason}`);
+    }
+    return result('gone', entry.ref, null, 'the cited file no longer exists and git reports no rename');
+  }
+  return result('unchecked', entry.ref, null, verified.reason);
+}
+
+// Classifies every evidence entry of one record. `baseline` verifies from
+// scratch; `periodic` adds a full verification to entries that still match
+// their fingerprints, so a claim is re-checked at least every max_age_days.
+async function classifyRecord(root, ctx, record, state, { baseline, periodic }) {
+  const entries = [];
+  for (const [index, evidence] of record.evidence.entries()) {
+    const ref = state.refs.get(index) ?? evidence.ref;
+    const current = { ...evidence, ref };
+    let classified;
+    if (baseline) {
+      classified = await classifyByVerification(root, ctx, current, state.head);
+    } else {
+      const anchor = state.anchors.get(index);
+      // An entry found changed or gone with nothing to compare against (a
+      // baseline that failed) is verified again from scratch, so it stays
+      // flagged until its content supports the claim again.
+      if (!isCheckableAnchor(anchor) && wasStale(state, index)) classified = await classifyByVerification(root, ctx, current, state.head);
+      else if (!isCheckableAnchor(anchor)) classified = result('unchecked', ref, null, 'no stored fingerprint for this entry');
+      else if (anchor.kind === 'commit') classified = await classifyCommitEntry(ctx, ref);
+      else classified = await classifyFileEntry(ctx, { kind: anchor.kind, ref, anchor, quote: evidence.quote, base: state.head });
+
+      if (periodic && (classified.class === 'fresh' || classified.class === 'moved')) {
+        const verified = await verifyEntry(root, ctx, { ...evidence, ref: classified.ref });
+        if (verified.status === 'contradicted') classified = result('changed', classified.ref, classified.fingerprint, `re-verification: ${verified.reason}`);
+      }
+    }
+    entries.push({ index, kind: evidence.kind, class: classified.class, ref: classified.ref, fingerprint: classified.fingerprint, reason: oneLine(classified.reason) });
+  }
+  return entries;
+}
+
+function describeEntries(entries) {
+  const checked = entries.filter((entry) => entry.class !== 'unchecked');
+  const notable = checked.filter((entry) => entry.class !== 'fresh');
+  if (checked.length === 0) return 'no evidence entry can be machine-checked';
+  if (notable.length === 0) return `${checked.length} checked evidence entr${checked.length === 1 ? 'y is' : 'ies are'} unchanged`;
+  return notable.map((entry) => `evidence ${entry.index} (${entry.kind}) ${entry.class}: ${entry.reason}`).join('; ');
+}
+
+// Which event, if any, a check writes for a record.
+function chooseEvent(entries, state, { baseline, periodic }) {
+  if (baseline) return 'baseline';
+  const stale = entries.some((entry) => STALE_CLASSES.has(entry.class));
+  if (stale) return state.state === 'needs_recheck' && state.check_key === checkKey(entries) ? null : 'needs_recheck';
+  if (entries.some((entry) => entry.class === 'moved')) return 'reanchor';
+  if (state.state === 'needs_recheck' || periodic) return 'verify';
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Check
+
+function emptyCheckCounts() {
+  return { fresh: 0, moved: 0, changed: 0, gone: 0, unchecked: 0, baselined: 0, reverified: 0, written: 0 };
+}
+
+function renderCheck(output) {
+  const { counts } = output;
+  const lines = [
+    `# Project Memory Freshness Check${output.dry_run ? ' (dry run)' : ''}`,
+    '',
+    MEMORY_DATA_NOTICE,
+    '',
+  ];
+  if (output.skipped) {
+    lines.push(output.skipped, '');
+    return lines.join('\n');
+  }
+  lines.push(
+    `Checked ${output.checked} current accepted record(s)${output.mode === 'incremental' ? ` whose evidence touches ${output.paths.length} changed path(s)` : ''}: ${counts.fresh} fresh, ${counts.moved} moved (re-anchored), ${counts.changed} changed, ${counts.gone} gone, ${counts.unchecked} without checkable evidence. ${counts.baselined} baselined, ${counts.reverified} re-verified for age.`,
+    '',
+  );
+  for (const item of output.items) {
+    lines.push(`- ${item.class} \`${item.id}\` [${item.type}] ${oneLine(item.subject, 120)}${item.event ? ` (${output.dry_run ? 'would write' : 'wrote'} ${item.event})` : ''}`);
+    for (const entry of item.entries.filter((value) => value.class !== 'fresh' && value.class !== 'unchecked')) {
+      lines.push(`  - evidence ${entry.index} (${entry.kind}) ${entry.class}: ${entry.reason}${entry.ref !== entry.previous_ref ? ` Now ${entry.ref}.` : ''}`);
+    }
+  }
+  if (output.items.length === 0) lines.push('Nothing changed since the last check.');
+  lines.push('', output.possibly_stale.length > 0
+    ? `${output.possibly_stale.length} record(s) may be stale; \`aw-memory freshness recheck\` rechecks them.`
+    : 'No record needs a recheck.', '');
+  if (output.dry_run) lines.push('Dry run: nothing was written.', '');
+  return lines.join('\n');
+}
+
+// Checks current accepted records. Options: `paths` limits the check to
+// records whose file or test evidence cites one of them (the incremental
+// post-commit check; no baselines or age re-verification of other records),
+// `dryRun` writes nothing, `deadline` (epoch ms) stops starting new records,
+// and `now` fixes the clock.
+export async function checkFreshness(root, { paths = null, dryRun = false, deadline = null, now = new Date() } = {}) {
+  const inputs = await loadInputs(root);
+  if (!inputs.ok) return inputs;
+  const { ledger, events, config } = inputs;
+  const mode = paths ? 'incremental' : 'full';
+  const base = { ok: true, dry_run: dryRun, mode, paths: paths ?? [], checked: 0, counts: emptyCheckCounts(), items: [], possibly_stale: [] };
+  if (!config.enabled) {
+    const output = { ...base, skipped: 'Freshness checks are disabled (freshness.enabled is false in the policy).' };
+    return { ...output, text: renderCheck(output) };
+  }
+
+  const states = foldFreshness(ledger, events);
+  const git = createGitRunner(root);
+  const ctx = { git, read: cachedReader(root), findRename: createRenameFinder(root, git) };
+  const head = await git.available() ? await git.head() : null;
+  const at = isoSeconds(now);
+  const touched = paths ? new Set(paths.map((path) => String(path).replace(/\\/g, '/').replace(/^\.\//, ''))) : null;
+
+  const counts = emptyCheckCounts();
+  const items = [];
+  const written = [];
+  let checked = 0;
+  for (const record of currentAcceptedRecords(ledger)) {
+    const state = states.get(record.id);
+    if (touched) {
+      const cites = record.evidence.some((entry, index) => {
+        if (entry.kind !== 'file' && entry.kind !== 'test') return false;
+        const parsed = parseFileRef(state.refs.get(index) ?? entry.ref);
+        return parsed !== null && touched.has(parsed.path);
+      });
+      if (!cites) continue;
+    }
+    if (deadline !== null && Date.now() >= deadline) break;
+    checked += 1;
+
+    const baseline = !state.verified;
+    const periodic = !baseline && !touched && (state.verified_at === null || now.getTime() - Date.parse(state.verified_at) > config.max_age_days * 86_400_000);
+    const entries = await classifyRecord(root, ctx, record, state, { baseline, periodic });
+    const event = chooseEvent(entries, state, { baseline, periodic });
+    const klass = worstClass(entries);
+    counts[klass] += 1;
+    if (baseline) counts.baselined += 1;
+    else if (periodic) counts.reverified += 1;
+
+    if (event) {
+      written.push(buildFreshnessEvent({ recordId: record.id, event, at, head, reason: oneLine(describeEntries(entries)), evidence: entries }));
+    }
+    if (event || (klass !== 'fresh' && klass !== 'unchecked')) {
+      items.push({
+        id: record.id,
+        type: record.type,
+        subject: record.subject,
+        class: klass,
+        event,
+        entries: entries.map((entry) => ({ ...entry, previous_ref: state.refs.get(entry.index) ?? record.evidence[entry.index].ref })),
+      });
+    }
+  }
+  counts.written = written.length;
+
+  if (!dryRun && written.length > 0) {
+    const appended = await appendFreshnessEvents(root, ledger, events, written);
+    if (!appended.ok) return appended;
+  }
+  // Records outside an incremental check keep their recorded state.
+  const after = foldFreshness(ledger, [...events, ...written]);
+  const possiblyStale = currentAcceptedRecords(ledger).filter((record) => after.get(record.id).state === 'needs_recheck').map((record) => record.id);
+  const output = { ...base, checked, counts, items, possibly_stale: possiblyStale };
+  return { ...output, text: renderCheck(output) };
+}
+
+// ---------------------------------------------------------------------------
+// Recheck
+
+// What a recheck decision depends on: the record, the current verification
+// (refs, statuses, fingerprints), and the reviewer settings. An escalated
+// record is re-reviewed only when this changes.
+function recheckInputHash(record, verification, autoConfig, provider) {
+  const context = {
+    provider,
+    model: autoConfig.ai.model,
+    escalation_model: autoConfig.ai.escalation_model,
+    low_risk_types: autoConfig.low_risk_types,
+    min_confidence: autoConfig.min_confidence,
+  };
+  const evidence = verification.evidence.map(({ index, status, fingerprint }) => [index, record.evidence[index].ref, status, fingerprint]);
+  const content = { id: record.id, statement: record.statement, evidence };
+  return `sha256:${createHash('sha256').update(JSON.stringify({ content, context }), 'utf8').digest('hex')}`;
+}
+
+// A cited file that no longer exists does not support the claim any more.
+function recheckVerification(verification) {
+  return {
+    ...verification,
+    evidence: verification.evidence.map((entry) => ((entry.kind === 'file' || entry.kind === 'test') && entry.status === 'unverifiable' && entry.reason === FILE_PROBLEMS.missing
+      ? { ...entry, status: 'contradicted', reason: 'the cited file no longer exists' }
+      : entry)),
+  };
+}
+
+function recheckEvidenceStage(verification) {
+  const contradicted = verification.evidence.filter((entry) => entry.status === 'contradicted');
+  if (contradicted.length > 0) {
+    return stage('evidence', 'fail', `${contradicted.length} contradicted: ${contradicted.map((entry) => `evidence ${entry.index} (${entry.kind}): ${entry.reason}`).join('; ')}`);
+  }
+  const verified = verification.evidence.filter((entry) => entry.status === 'verified').length;
+  if (verified === 0) return stage('evidence', 'escalate', `no evidence entry could be machine-verified (${verification.evidence.length} unverifiable)`);
+  return stage('evidence', 'pass', `${verified} verified, ${verification.evidence.length - verified} unverifiable`);
+}
+
+// The AI stage for a recheck: supports reconfirms (high risk needs the
+// confidence threshold), contradicts with at least that confidence retires,
+// anything else escalates. Without a reviewer, low risk reconfirms on machine
+// verification and high risk escalates, as in Phase 13.
+async function recheckAiStage(reviewer, request, { tier, config, deadline }) {
+  const highRisk = tier === 'high';
+  if (reviewer.provider === 'none') {
+    return highRisk
+      ? { decision: 'escalate', result: stage('ai', 'escalate', 'high risk and no AI reviewer is configured'), model: null, ai: null }
+      : { decision: 'reconfirm', result: stage('ai', 'skip', 'no AI reviewer configured; low risk reconfirms on machine verification'), model: null, ai: null };
+  }
+  const answer = await reviewer.review(request, { highRisk, deadline });
+  if (!answer.ok) return { decision: 'escalate', result: stage('ai', 'escalate', `AI reviewer failed: ${answer.error}`), model: answer.model, ai: null };
+  const { verdict, confidence } = answer.verdict;
+  const label = `AI reviewer (${answer.model}) says ${verdict} with confidence ${confidence}`;
+  const confident = confidence >= config.min_confidence;
+  if (verdict === 'supports' && (!highRisk || confident)) return { decision: 'reconfirm', result: stage('ai', 'pass', label), model: answer.model, ai: answer.verdict };
+  if (verdict === 'contradicts' && confident) return { decision: 'retire', result: stage('ai', 'fail', label), model: answer.model, ai: answer.verdict };
+  const why = verdict === 'insufficient' ? label : `${label}, below ${config.min_confidence}`;
+  return { decision: 'escalate', result: stage('ai', 'escalate', why), model: answer.model, ai: answer.verdict };
+}
+
+async function decideRecheck(root, record, context) {
+  const { ledger, policy, autoConfig, reviewer, provider, git, hookState, now, deadline } = context;
+  const verification = recheckVerification(await verifyRecordEvidence(root, record, { now, git, hookState }));
+  const hash = recheckInputHash(record, verification, autoConfig, provider);
+  const stages = [];
+  const decide = (decision, reason, extra = {}) => ({ decision, reason: oneLine(reason), stages, verification, hash, tier: extra.tier ?? null, model: extra.model ?? null, ai: extra.ai ?? null });
+
+  if (context.escalationHash === hash) return { decision: 'unchanged', hash, verification };
+
+  const evidence = recheckEvidenceStage(verification);
+  stages.push(evidence);
+  if (evidence.status === 'fail') return decide('retire', `evidence contradicted: ${evidence.detail}`);
+  if (evidence.status === 'escalate') return decide('escalate', evidence.detail);
+
+  const risk = riskTier(record, policy, autoConfig, { verification });
+  stages.push(risk.result);
+  const related = searchMemoryRecords(ledger, `${record.subject} ${record.statement}`, { limit: 5 }).filter((item) => item.id !== record.id);
+  const request = buildReviewRequest(record, verification, related, { maxEvidenceChars: autoConfig.ai.max_evidence_chars });
+  const ai = await recheckAiStage(reviewer, request, { tier: risk.tier, config: autoConfig, deadline });
+  stages.push(ai.result);
+  const extra = { tier: risk.tier, model: ai.model, ai: ai.ai };
+  if (ai.decision === 'retire') return decide('retire', `${ai.result.detail}; the current evidence no longer supports the record`, extra);
+  if (ai.decision === 'escalate') return decide('escalate', ai.result.detail, extra);
+  return decide('reconfirm', `${risk.tier} risk, machine-verified current evidence; ${ai.result.detail}`, extra);
+}
+
+function recheckDetails(result) {
+  return {
+    decision: result.decision,
+    tier: result.tier,
+    reason: result.reason,
+    stages: result.stages,
+    model: result.model,
+    ai: result.ai,
+    input_hash: result.hash,
+  };
+}
+
+// Freshness entries for a reconfirm or escalate event from the verification.
+function verificationEntries(record, verification) {
+  return verification.evidence.map((entry) => {
+    const checkable = entry.status === 'verified' && (entry.kind === 'commit' || typeof entry.fingerprint === 'string');
+    return {
+      index: entry.index,
+      kind: entry.kind,
+      class: checkable ? 'fresh' : 'unchecked',
+      ref: record.evidence[entry.index].ref,
+      fingerprint: entry.fingerprint ?? null,
+      reason: oneLine(entry.reason),
+    };
+  });
+}
+
+// The `retired` record that retires `record`. Script and workflow records keep
+// their type, so the guard and tool lookup warn about the retired command;
+// anything else becomes a retired `supersession`. The statement names the
+// record and the machine reason, never the AI reviewer's own text.
+export function buildRetirement(record, result, now) {
+  const at = isoSeconds(now);
+  const why = result.stages.find((item) => item.stage === 'evidence')?.status === 'fail'
+    ? 'its cited evidence is contradicted by the current project'
+    : 'the AI reviewer judged that the current evidence contradicts it';
+  return {
+    schema_version: record.schema_version,
+    id: stableMemoryId('recheck', [record.id, result.hash]),
+    type: RETIRABLE_TYPES.has(record.type) ? record.type : 'supersession',
+    scope: record.scope,
+    subject: record.subject,
+    statement: `Retired by automatic recheck: ${why}, so ${record.id} no longer holds. Previously: ${record.statement}`,
+    status: 'retired',
+    valid_from: at,
+    valid_until: null,
+    supersedes: [record.id],
+    superseded_by: [],
+    evidence: record.evidence.map((entry) => {
+      const item = { kind: entry.kind, ref: entry.ref };
+      if (entry.quote !== undefined && entry.quote !== null) item.quote = entry.quote;
+      item.observed_at = at;
+      return item;
+    }),
+    confidence: record.confidence,
+    review: {
+      state: 'reviewed',
+      reviewed_by: 'auto',
+      reviewed_at: at,
+      verification: storedVerification(result.verification),
+      auto_review: { ...recheckDetails(result), decision: 'retire' },
+    },
+    tags: [...new Set([...(record.tags ?? []), 'auto-recheck'])],
+    created_by: 'agent',
+    created_at: at,
+  };
+}
+
+async function acquireRecheckLock(root, deadline, wait) {
+  for (;;) {
+    if (await acquireLock(root)) return true;
+    if (!wait || deadline === null || Date.now() + LOCK_POLL_MS >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, LOCK_POLL_MS));
+  }
+}
+
+function emptyRecheckCounts() {
+  return { reconfirmed: 0, retired: 0, escalated: 0, unchanged: 0, deferred: 0, failed: 0 };
+}
+
+const RECHECK_COUNT_KEYS = Object.freeze({ reconfirm: 'reconfirmed', retire: 'retired', escalate: 'escalated' });
+
+function renderRecheck(output) {
+  const lines = [
+    `# Project Memory Freshness Recheck${output.dry_run ? ' (dry run)' : ''}`,
+    '',
+    MEMORY_DATA_NOTICE,
+    '',
+    `AI reviewer: ${output.provider === 'none' ? 'none (machine checks only; high-risk records escalate)' : output.provider}.`,
+  ];
+  if (output.skipped) {
+    lines.push('', output.skipped, '');
+    return lines.join('\n');
+  }
+  const { counts } = output;
+  lines.push(`Result: ${counts.reconfirmed} reconfirmed, ${counts.retired} retired, ${counts.escalated} escalated to a human, ${counts.unchanged} already escalated and unchanged, ${counts.deferred} deferred, ${counts.failed} failed.`, '');
+  for (const item of output.items) {
+    const note = item.error ? ` (not written: ${item.error})` : '';
+    lines.push(`- ${item.decision} \`${item.id}\` [${item.type}${item.tier ? `, ${item.tier} risk` : ''}] ${oneLine(item.subject, 120)}: ${item.reason}${item.retired_by ? ` Retired by \`${item.retired_by}\`.` : ''}${note}`);
+  }
+  if (output.items.length === 0) lines.push('No record needed a recheck.');
+  lines.push('', output.dry_run ? 'Dry run: nothing was written.' : 'Escalated records are listed by `aw-memory review digest`.', '');
+  return lines.join('\n');
+}
+
+// Rechecks needs_recheck records. Options: dryRun, limit (default
+// freshness.limit), noAi, deadline (epoch ms), waitForLock (retry the review
+// lock until the deadline; the background run uses it), now, env, fetchImpl,
+// and sleep (AI provider injection for tests).
+export async function recheckFreshness(root, {
+  dryRun = false,
+  limit,
+  noAi = false,
+  deadline = null,
+  waitForLock = false,
+  now = new Date(),
+  env = process.env,
+  fetchImpl,
+  sleep,
+} = {}) {
+  if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 500)) {
+    return failure([diagnostic('input.invalid', 'limit', 'must be an integer from 1 to 500')]);
+  }
+  const inputs = await loadInputs(root);
+  if (!inputs.ok) return inputs;
+  const autoConfig = normalizeAutoReviewConfig(inputs.policy.auto_review);
+  const ai = noAi ? { ...autoConfig.ai, provider: 'none' } : autoConfig.ai;
+  const reviewer = createAiReviewer(ai, { root, env, ...(fetchImpl ? { fetchImpl } : {}), ...(sleep ? { sleep } : {}) });
+  const provider = resolveAiProvider(ai, env);
+  const base = { ok: true, dry_run: dryRun, provider, items: [], counts: emptyRecheckCounts() };
+  if (!inputs.config.enabled) {
+    const output = { ...base, skipped: 'Freshness checks are disabled (freshness.enabled is false in the policy).' };
+    return { ...output, text: renderRecheck(output) };
+  }
+
+  if (!dryRun && !await acquireRecheckLock(root, deadline, waitForLock)) {
+    const output = { ...base, skipped: 'An auto-review or recheck run holds the review lock; nothing was done.' };
+    return { ...output, text: renderRecheck(output) };
+  }
+
+  try {
+    let ledger = inputs.ledger;
+    let events = inputs.events;
+    const states = foldFreshness(ledger, events);
+    const pending = currentAcceptedRecords(ledger).filter((record) => states.get(record.id).state === 'needs_recheck');
+    const max = limit ?? inputs.config.limit;
+    const counts = emptyRecheckCounts();
+    counts.deferred = Math.max(0, pending.length - max);
+    const items = [];
+    const context = {
+      policy: inputs.policy,
+      autoConfig,
+      reviewer,
+      provider,
+      git: createGitRunner(root),
+      hookState: await readHookState(root),
+      now,
+      deadline,
+    };
+
+    for (const [position, stored] of pending.slice(0, max).entries()) {
+      if (deadline !== null && Date.now() >= deadline) {
+        counts.deferred += Math.min(max, pending.length) - position;
+        break;
+      }
+      const state = states.get(stored.id);
+      const record = effectiveRecord(stored, state);
+      const decision = await decideRecheck(root, record, { ...context, ledger, escalationHash: state.escalation_hash });
+      if (decision.decision === 'unchanged') {
+        counts.unchanged += 1;
+        continue;
+      }
+      const item = { id: record.id, type: record.type, subject: record.subject, decision: decision.decision, tier: decision.tier, reason: decision.reason, stages: decision.stages, model: decision.model, written: false };
+
+      if (!dryRun) {
+        let written;
+        if (decision.decision === 'retire') {
+          const retirement = buildRetirement(record, decision, now);
+          written = await retireAcceptedRecord(projectReviewQueue(root), stored.id, retirement, { now });
+          if (written.ok) item.retired_by = retirement.id;
+        } else {
+          const event = buildFreshnessEvent({
+            recordId: record.id,
+            event: decision.decision,
+            at: isoSeconds(now),
+            head: decision.verification.head,
+            reason: decision.reason,
+            evidence: verificationEntries(record, decision.verification),
+            recheck: recheckDetails(decision),
+          });
+          written = await appendFreshnessEvents(root, ledger, events, [event]);
+          if (written.ok) events = [...events, event];
+        }
+        if (written.ok) {
+          item.written = true;
+          if (decision.decision === 'retire') {
+            const reloaded = await readMemoryLedger(root);
+            if (reloaded.diagnostics.length === 0) ledger = reloaded.records;
+          }
+        } else {
+          item.error = oneLine(written.diagnostics.map((entry) => entry.code).join(', '), 200);
+        }
+      } else if (decision.decision === 'retire') {
+        item.retired_by = buildRetirement(record, decision, now).id;
+      }
+      if (item.error) counts.failed += 1;
+      else counts[RECHECK_COUNT_KEYS[decision.decision]] += 1;
+      items.push(item);
+    }
+    const output = { ...base, items, counts };
+    return { ...output, text: renderRecheck(output) };
+  } finally {
+    if (!dryRun) await releaseLock(root);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Status (read-only; CLI `freshness status` and MCP `aw_memory_freshness_status`)
+
+// The recorded state plus a dry-run check of what a check would find now.
+// Never writes.
+export async function freshnessStatus(root, { now = new Date() } = {}) {
+  const inputs = await loadInputs(root);
+  if (!inputs.ok) return inputs;
+  const summary = summarizeFreshness(inputs.ledger, foldFreshness(inputs.ledger, inputs.events), { now, maxAgeDays: inputs.config.max_age_days });
+  const preview = await checkFreshness(root, { dryRun: true, now });
+  if (!preview.ok) return preview;
+  const { ok: _ok, text: previewText, ...check } = preview;
+  const lines = [
+    '# Project Memory Freshness Status',
+    '',
+    MEMORY_DATA_NOTICE,
+    '',
+    `Freshness checks are ${inputs.config.enabled ? 'enabled' : 'disabled'}; hook trigger: ${inputs.config.trigger.join(', ') || 'none'}; automatic recheck: ${inputs.config.auto_recheck ? 'on' : 'off'}; re-verify after ${inputs.config.max_age_days} days.`,
+    `Recorded: ${summary.possibly_stale.length} of ${summary.current} current record(s) may be stale (${summary.escalated.length} escalated to a human), ${summary.unverified} never verified, ${summary.overdue} due for re-verification. Last check: ${summary.last_check_at ?? 'never'}.`,
+    '',
+  ];
+  for (const item of summary.possibly_stale) lines.push(`- possibly stale \`${item.id}\` [${item.type}] ${oneLine(item.subject, 120)} (since ${item.since}): ${item.reason}`);
+  if (summary.possibly_stale.length > 0) lines.push('');
+  lines.push('## What A Check Would Find Now', '', ...previewText.split('\n').slice(4));
+  return { ok: true, config: inputs.config, recorded: summary, check, text: `${lines.join('\n').trimEnd()}\n` };
+}
+
+export function freshnessPayload(result) {
+  const { ok: _ok, text: _text, ...payload } = result;
+  return payload;
+}
+
+// ---------------------------------------------------------------------------
+// Hook trigger and background run
+
+// Starts `aw-memory freshness check --background --head` detached when the
+// policy enables the post-commit trigger. Returns at once; the child is
+// time-boxed by freshness.timeout_ms and logs to hook.log.
+export async function triggerFreshness(root, event, { spawnImpl = spawn, env = process.env } = {}) {
+  if (event !== 'post-commit') return { triggered: false, reason: 'event has no freshness trigger' };
+  const policy = await loadPolicy(root);
+  if (!policy.ok) return { triggered: false, reason: 'policy is invalid' };
+  const config = normalizeFreshnessConfig(policy.policy.freshness);
+  if (!config.enabled) return { triggered: false, reason: 'freshness.enabled is false' };
+  if (!config.trigger.includes('post-commit')) return { triggered: false, reason: 'freshness.trigger does not include post-commit' };
+
+  const child = spawnImpl(process.execPath, [CLI_PATH, 'freshness', 'check', '--root', root, '--head', '--background'], {
+    cwd: root,
+    detached: true,
+    stdio: 'ignore',
+    env,
+  });
+  child.on?.('error', () => {});
+  child.unref?.();
+  return { triggered: true, reason: 'started background freshness check (post-commit)' };
+}
+
+// The background run behind the trigger: an incremental check of the records
+// whose evidence touches the paths HEAD changed (or a full check without
+// `head`), then, with freshness.auto_recheck, a recheck of whatever needs one
+// and a digest refresh. Time-boxed by freshness.timeout_ms. Returns a one-line
+// summary for hook.log.
+export async function runBackgroundFreshness(root, { head = true, now = new Date(), env = process.env } = {}) {
+  const policy = await loadPolicy(root);
+  if (!policy.ok) return { ok: false, summary: `policy invalid: ${policy.diagnostics.map((item) => item.code).join(', ')}` };
+  const config = normalizeFreshnessConfig(policy.policy.freshness);
+  const deadline = Date.now() + config.timeout_ms;
+
+  let paths = null;
+  if (head) {
+    try {
+      paths = await headChangedPaths(root);
+    } catch (error) {
+      return { ok: false, summary: `freshness check skipped: could not read the HEAD commit (${oneLine(error.message, 120)})` };
+    }
+  }
+  const check = await checkFreshness(root, { paths, deadline, now });
+  if (!check.ok) return { ok: false, summary: `freshness check failed: ${check.diagnostics.map((item) => item.code).join(', ')}` };
+  if (check.skipped) return { ok: true, summary: 'freshness check skipped: disabled in the policy' };
+  const { counts } = check;
+  let summary = `freshness check (${check.mode}): ${check.checked} checked, ${counts.moved} re-anchored, ${counts.changed} changed, ${counts.gone} gone; ${check.possibly_stale.length} possibly stale`;
+
+  if (config.auto_recheck && check.possibly_stale.length > 0) {
+    const recheck = await recheckFreshness(root, { deadline, waitForLock: true, now, env });
+    if (!recheck.ok) summary += `; recheck failed: ${recheck.diagnostics.map((item) => item.code).join(', ')}`;
+    else if (recheck.skipped) summary += '; recheck skipped: the review lock stayed busy';
+    else {
+      const digest = await reviewDigest(root, { now });
+      summary += `; recheck (${recheck.provider}): ${recheck.counts.reconfirmed} reconfirmed, ${recheck.counts.retired} retired, ${recheck.counts.escalated} escalated, ${recheck.counts.deferred} deferred${digest.ok ? '; digest refreshed' : ''}`;
+    }
+  }
+  return { ok: true, summary };
+}
+
+// The one-line note the session-start hook shows, or null.
+export function staleNote(count) {
+  if (count === 0) return null;
+  return `${count} ${count === 1 ? 'memory' : 'memories'} may be stale (cited evidence changed after review; labeled POSSIBLY STALE). \`aw-memory freshness recheck\` rechecks them.`;
+}
+

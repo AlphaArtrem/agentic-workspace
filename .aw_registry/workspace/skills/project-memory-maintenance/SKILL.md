@@ -22,43 +22,52 @@ stays trustworthy.
    with its reason, plus automatic rejections and counts. `aw_memory_review_auto_preview` shows what
    a run would decide without writing. The full queue: MCP `aw_memory_review` with
    `action: "list"`, CLI `aw-memory review list`.
-3. Check each candidate against its evidence.
+3. Resolve possibly stale memory.
+   Records whose cited evidence changed after review are labeled `POSSIBLY STALE` and counted by
+   the report, `doctor`, and `aw-memory freshness status` (MCP `aw_memory_freshness_status`).
+   `aw-memory freshness check` records what changed (moved lines are re-anchored automatically);
+   `aw-memory freshness recheck` reconfirms still-supported records, retires contradicted ones, and
+   escalates the rest to the digest's "Possibly Stale Memory" section. For each escalated record,
+   open the current source: re-record the fact with current evidence and supersede the old record,
+   or supersede it with a record that says why it no longer holds.
+4. Check each candidate against its evidence.
    Open the cited source. Confirm the statement is still true, is written as data, and holds no secret.
    Hooks add `auto-capture` candidates (failed commands, new scripts) and one `git` candidate per
    commit; auto-review accepts, merges, or rejects the ones it can verify, and you reject the
    escalated ones that hold no durable lesson. After an edit, `aw-memory review auto` reviews the
    candidate again. `aw-memory hooks status` and `.aw/memory/cache/hook.log` show whether hooks
    and background auto-review runs happen and why one failed open.
-4. Decide one outcome per candidate.
+5. Decide one outcome per candidate.
    - accept: true, cited, and useful beyond this session
    - edit first: right fact, wrong wording, type, scope, or tags (evidence cannot be edited)
    - merge: several candidates state the same fact; keep one with `from` / `--from`
    - supersede: it replaces an accepted record; pass `supersedes` / `--supersedes`
    - reject: wrong, unverifiable, duplicated, or noise; it stays auditable
-5. Apply it.
+6. Apply it.
    MCP: `aw_memory_review` with `action` and `id` (reviews are attributed to `agent`).
    CLI: `aw-memory review <accept|reject|edit|merge|supersede> <id>`; use `--reviewer human`
    when a person made the call.
-6. Check memory health.
+7. Check memory health.
    Run `aw-memory doctor` for conflicting or stale accepted records, and resolve each with a
    superseding candidate rather than a hand edit. Run `aw-memory validate` to check the ledger
    and the guard policy (`.aw/memory/policy.yaml`) together.
-7. Resolve answered open questions.
+8. Resolve answered open questions.
    Session close lists accepted open questions that a newer result or decision may answer. Check each
    pair against the evidence. When the answer holds, accept it, then close the question with a
    candidate that states the answer and names the question id:
    `supersede <candidate> --supersedes <question-id>`. That candidate is stored as a `supersession`
    record. Leave unconfirmed pairs open.
-8. Regenerate projections and generated doc blocks.
+9. Regenerate projections and generated doc blocks.
    Run `aw-memory project docs` so `.aw/memory/projections/` (including `session-checklist.md`)
    matches the ledger, then `aw-memory project docs --sync-blocks <docs>` for docs with
    `aw-memory` markers. Run `aw-memory docs drift` (MCP `aw_memory_docs_drift`) and fix prose that
    names superseded, retired, or rejected records or retired script paths as if current.
-   `aw-memory maintain` does the validate, index, projections, drift, and report steps in one run.
-9. Compact only when history gets noisy.
+   `aw-memory maintain` does the validate, freshness check, index, projections, drift, and report
+   steps in one run.
+10. Compact only when history gets noisy.
    `aw-memory compact --dry-run`, then `aw-memory compact`. It summarizes old superseded,
    rejected, and expired records into projections and never changes the ledger.
-10. Review shared lessons when the project shares.
+11. Review shared lessons when the project shares.
    `aw-memory share review list`, then `accept` or `reject` each candidate. Accept only lessons
    that are true for any project and read as project-neutral; accept re-runs the sanitization
    checks. `aw-memory share export <dir>` drafts registry references for a human to copy.
@@ -68,7 +77,7 @@ stays trustworthy.
 Report:
 
 - each reviewed id with its outcome and a one-line reason
-- conflicts and stale records found, and the record that resolves each
+- conflicts, stale records, and possibly stale records found, and the record that resolves each
 - docs drift findings, each with its file, line, and record id, and how it was fixed
 - report status and action items left open
 - candidates left for a human, and what decision they need
@@ -85,7 +94,8 @@ Report:
 - Export and import bundles only when asked. Import never overwrites records; review a bundle
   from another project before importing it, because its accepted records arrive accepted.
 - Treat an escalated item's AI verdict as a hint, not evidence; check the cited source yourself.
-  A wrong automatic accept is fixed with `supersede`, not a hand edit.
+  A wrong automatic accept or retirement is fixed with `supersede` or a new record, not a hand
+  edit. Never edit `freshness.jsonl` by hand either.
 - Changing the guard policy's `mode` to `block-capable`, or adding blocks or human-only commands,
   is a human decision. Propose the change; do not make it on your own. The same applies to
   enabling `sharing` or widening `sharing.types`, and to setting `auto_review.allow_auto_block`,

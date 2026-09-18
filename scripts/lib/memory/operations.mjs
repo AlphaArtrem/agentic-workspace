@@ -71,11 +71,16 @@ import {
 import { importMemoryBundle, writeMemoryBundle } from './bundle.mjs';
 import { rebuildMemoryIndex } from './indexer.mjs';
 import { searchFederatedSources } from './federation.mjs';
+import { annotateWithFreshness, foldFreshness, loadFreshnessEvents, summarizeFreshness, withoutFreshness } from './freshness-state.mjs';
+import { normalizeFreshnessConfig } from './freshness-config.mjs';
+import { checkFreshness } from './freshness.mjs';
 
 // Automatic review and the escalation digest live in auto-review.mjs and
 // follow the same { ok, ..., text } contract; they are re-exported here so the
 // CLI and MCP reach them through one module.
 export { autoReviewPayload, reviewDigest, runAutoReview } from './auto-review.mjs';
+// Evidence freshness (freshness.mjs) follows the same contract.
+export { checkFreshness, freshnessPayload, freshnessStatus, recheckFreshness } from './freshness.mjs';
 
 export const DEFAULT_BOOT_BUDGET = 4000;
 export const DEFAULT_SEARCH_LIMIT = 10;
@@ -112,6 +117,11 @@ function positiveInteger(value, fallback) {
   return Number.isInteger(value) && value > 0 ? value : fallback;
 }
 
+// Records come back with the read-time freshness label: a current accepted
+// record whose cited evidence changed after review carries `freshness`
+// (freshness-state.mjs), which recordLine and the guard read. The label is
+// never written back; code that writes the ledger reads it raw (store.mjs,
+// review.mjs). An invalid freshness log is an error like an invalid ledger.
 export async function loadValidatedLedger(root) {
   const ledger = await readMemoryLedger(root);
   if (ledger.diagnostics.length > 0) return failure(ledger.diagnostics);
@@ -119,7 +129,7 @@ export async function loadValidatedLedger(root) {
   const diagnostics = validateMemoryRecords(ledger.records);
   if (diagnostics.length > 0) return failure(diagnostics);
 
-  return { ok: true, records: ledger.records };
+  return annotateWithFreshness(root, ledger.records);
 }
 
 // The corpus is ledger plus inbox. Inbox candidates may reference ledger records
@@ -134,7 +144,12 @@ export async function loadValidatedCorpus(root) {
   });
   if (diagnostics.length > 0) return failure(diagnostics);
 
-  return { ok: true, records: corpus.records };
+  return annotateWithFreshness(root, corpus.records);
+}
+
+// Current accepted records labeled possibly stale.
+export function countPossiblyStale(records) {
+  return records.filter((record) => record.freshness?.state === 'needs_recheck').length;
 }
 
 // ---------------------------------------------------------------------------
@@ -194,7 +209,7 @@ export async function bootMemory(root, {
     matches,
   });
   const text = retrieval ? withExplain(boot.text, { 'Boot task': retrieval }, explain) : boot.text;
-  return { ok: true, task, notice: MEMORY_DATA_NOTICE, records: boot.records, retrieval, text };
+  return { ok: true, task, notice: MEMORY_DATA_NOTICE, records: boot.records, possibly_stale: countPossiblyStale(ledger.records), retrieval, text };
 }
 
 // With `federated`, results from the shared store and the projects listed in
@@ -689,7 +704,8 @@ async function loadValidatedMemory(root) {
 
   const inbox = await readMemoryInbox(root);
   if (inbox.diagnostics.length > 0) return failure(inbox.diagnostics);
-  const corpusIssues = validateMemoryRecords([...ledger.records, ...inbox.records], {
+  // The ledger carries read-time freshness labels; validate the stored shape.
+  const corpusIssues = validateMemoryRecords([...ledger.records.map(withoutFreshness), ...inbox.records], {
     requireSupersessionBacklinks: false,
     requireSupersededStatus: false,
   });
@@ -705,7 +721,16 @@ async function loadValidatedMemory(root) {
     policy: policy.policy,
     policySource: policy.source,
     config: normalizeMaintenanceConfig(policy.policy.maintenance),
+    freshnessConfig: normalizeFreshnessConfig(policy.policy.freshness),
   };
+}
+
+// Recorded freshness of current accepted memory (read-only: the log, not the
+// files; `aw-memory freshness check` looks at the files).
+async function recordedFreshness(root, ledger, config, now) {
+  const log = await loadFreshnessEvents(root, ledger);
+  if (!log.ok) return log;
+  return { ok: true, summary: summarizeFreshness(ledger, foldFreshness(ledger, log.events), { now, maxAgeDays: config.max_age_days }) };
 }
 
 const EVIDENCE_FILE_CHECK_LIMIT = 2000;
@@ -746,6 +771,8 @@ export async function memoryReport(root, { asOf, now: clock } = {}) {
   if (!docs.ok) return docs;
   const drift = analyzeDocsDrift(memory.ledger, docs.docs);
   const evidenceFiles = await findMissingEvidenceFiles(root, memory.ledger);
+  const freshness = await recordedFreshness(root, memory.ledger, memory.freshnessConfig, time.now);
+  if (!freshness.ok) return freshness;
 
   const report = buildMemoryReport({
     ledger: memory.ledger,
@@ -756,6 +783,7 @@ export async function memoryReport(root, { asOf, now: clock } = {}) {
     drift,
     missingFiles: evidenceFiles.missing,
     checkedFiles: evidenceFiles.checked,
+    freshness: freshness.summary,
     now: time.now,
   });
   return { ok: true, ...report, text: renderReportMarkdown(report) };
@@ -821,11 +849,29 @@ export async function runMaintenance(root, { check = false, asOf, now: clock } =
   const time = resolveAsOf(asOf, clock);
   if (!time.ok) return time;
 
-  const memory = await loadValidatedMemory(root);
+  let memory = await loadValidatedMemory(root);
   if (!memory.ok) return memory;
 
   const steps = [maintenanceStep('validate', 'ok', `${memory.ledger.length} ledger record(s), ${memory.inbox.length} inbox candidate(s), policy ${memory.policySource}`)];
   const extraItems = [];
+
+  // Freshness first, so projections below carry the current labels. Check
+  // mode classifies without writing; otherwise the results are appended.
+  if (!memory.freshnessConfig.enabled) {
+    steps.push(maintenanceStep('freshness', 'skipped', 'freshness.enabled is false'));
+  } else {
+    const freshness = await checkFreshness(root, { dryRun: check, now: time.now });
+    if (!freshness.ok) return freshness;
+    const { counts } = freshness;
+    steps.push(maintenanceStep('freshness', check ? 'checked' : 'checked and recorded', `${freshness.checked} record(s): ${counts.moved} moved, ${counts.changed} changed, ${counts.gone} gone, ${counts.baselined} baselined; ${freshness.possibly_stale.length} possibly stale`));
+    if (!check && counts.written > 0) {
+      memory = await loadValidatedMemory(root);
+      if (!memory.ok) return memory;
+    }
+    if (check && counts.written > 0) {
+      extraItems.push({ severity: 'info', code: 'freshness_unrecorded', count: counts.written, message: 'records have freshness results not yet recorded; run aw-memory freshness check' });
+    }
+  }
 
   if (check) {
     steps.push(maintenanceStep('index', 'skipped', 'check mode writes nothing'));

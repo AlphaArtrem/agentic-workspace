@@ -6,7 +6,7 @@ draft: false
 
 # Project Memory Maintenance
 
-This guide covers keeping a project's memory under `.aw/memory/` healthy over months: automatic review and its digest, the health report, the maintenance command and a schedule for it, compaction of old records, and moving memory to another checkout or project. Commands run from the AW checkout (`node <aw>/scripts/aw-memory.mjs ...`) with `--root <project>`, or from the project root without `--root`.
+This guide covers keeping a project's memory under `.aw/memory/` healthy over months: automatic review and its digest, evidence freshness, the health report, the maintenance command and a schedule for it, compaction of old records, and moving memory to another checkout or project. Commands run from the AW checkout (`node <aw>/scripts/aw-memory.mjs ...`) with `--root <project>`, or from the project root without `--root`.
 
 Everything here reads the JSONL ledger directly. SQLite is only a cache and is never needed to review memory health.
 
@@ -27,7 +27,7 @@ For each unreviewed candidate it:
 1. Validates the schema and scans for secrets.
 2. Verifies every evidence entry against the project: cited files and line ranges exist inside the root and the quote is really there, cited commits exist and touch the claimed paths, cited commands appear in the captured session transcript, and cited test output parses to the quoted counts. URLs and conversation notes cannot be checked. Any contradicted entry (a fabricated quote, a line past the end of the file, a commit that does not exist) rejects the candidate; no verified entry escalates it.
 3. Compares it with current accepted memory: an exact duplicate is merged into the accepted record; a conflict (same type, scope, and subject, different statement) escalates.
-4. Tiers the risk. Scripts, workflows, results, experiments, and failures are low risk by default. Decisions, invariants, operator actions, supersessions, anything that would block or need a human in the guard once accepted, and anything superseding accepted memory are high risk.
+4. Tiers the risk. Scripts, workflows, results, experiments, and failures are low risk by default, and so are commit artifacts from the git importer (the post-commit hook) whose commit evidence is machine-verified: they only state that a commit exists, an `artifact` never drives a guard rule, and without this every commit would land on the digest (`auto_review.low_risk_commit_artifacts: false` turns it off). Decisions, invariants, operator actions, supersessions, anything that would block or need a human in the guard once accepted, and anything superseding accepted memory are high risk.
 5. Optionally asks an AI reviewer whether the evidence supports the statement and whether it contradicts current memory.
 
 Low-risk verified candidates are accepted (when an AI reviewer is configured, only if it agrees). High-risk candidates are accepted only when the AI reviewer's escalation model supports them with at least `auto_review.min_confidence`; without an AI reviewer they always escalate. Every decision is recorded as a normal review with reviewer `auto`, each stage's result, the model id, and fingerprints of the cited content, so it can be audited and undone with `review supersede`, `review reject`, or a new record. A record accepted this way only ever warns in the guard unless the policy sets `auto_review.allow_auto_block`.
@@ -51,6 +51,43 @@ The key is read only from `ANTHROPIC_API_KEY` at call time. It cannot be put in 
 
 With `auto_review.trigger` set (the scaffold writes `["session-end", "post-commit"]`), the Stop, SessionEnd, and git post-commit hooks start `review auto --background` detached after capturing, so the hook returns at once. The run is time-boxed by `auto_review.timeout_ms`, never overlaps another run, refreshes `review-digest.md`, and logs a summary line to `.aw/memory/cache/hook.log`. Set `"trigger": []` to run auto-review only by hand or from a schedule.
 
+## Evidence Freshness
+
+Accepted memory cites files, line ranges, and commits that keep changing. A freshness check compares each accepted record's evidence with the fingerprints stored when it was reviewed, so a fact whose source changed is never shown as current without a warning:
+
+```bash
+aw-memory freshness check              # classify and record; appends to .aw/memory/freshness.jsonl
+aw-memory freshness check --dry-run    # classify only
+aw-memory freshness recheck            # reconfirm, retire, or escalate records that may be stale
+aw-memory freshness recheck --dry-run --no-ai
+aw-memory freshness status [--json]    # recorded state plus what a check would find now; writes nothing
+```
+
+Each checkable evidence entry is:
+
+| Class | Meaning | What happens |
+| --- | --- | --- |
+| fresh | The cited lines, file, or commit are unchanged. | Nothing. |
+| moved | The same lines, or the quote, now sit elsewhere in the file, or in a file git reports as renamed (`git diff -M` from the commit recorded at the last verification, else the last 200 commits of `git log -M`). | The entry is re-anchored with a `reanchor` event carrying the new ref, such as `docs/build.md:5` or `docs/handbook.md:2`. |
+| changed | The file exists, but the cited content differs. | The record becomes possibly stale (`needs_recheck`). |
+| gone | The file or commit no longer exists. | The record becomes possibly stale. |
+
+Records reviewed before evidence verification existed (or accepted by hand without it) get one `baseline` verification, which stores their fingerprints. A record last verified more than `freshness.max_age_days` ago (default 90) is verified again in full. Checks never edit `events.jsonl`; they append events to `.aw/memory/freshness.jsonl`, and a record's state is folded from that log when memory is read.
+
+A possibly stale record is labeled `POSSIBLY STALE (cited evidence changed on <time>; recheck pending)` in boot context, search, tool lookup, guard output, projections, and generated doc blocks. The guard caps it at `warn` with a "may be stale" note, so it never blocks or gates an action. Session start adds one line, "N memories may be stale". `report`, `maintain`, and `doctor` count it.
+
+A recheck runs each possibly stale record through the automatic review pipeline against its current evidence:
+
+| Result | Decision | Effect |
+| --- | --- | --- |
+| Machine verification passes, and the AI reviewer (if configured) says `supports` | reconfirm | A `reconfirm` event stores the new fingerprints; the label goes away. High-risk records need the escalation model's `supports` at `auto_review.min_confidence`, as in auto-review. |
+| Any evidence contradicted (a quote that is gone, a missing file or commit), or the AI reviewer says `contradicts` with at least `min_confidence` | retire | A new `retired` record with reviewer `auto` and the reason supersedes the old one, which leaves current memory. Scripts and workflows stay scripts and workflows, so tool lookup and the guard warn about the retired command. |
+| Anything else (no verified evidence, high risk without an AI reviewer, a malformed or failed answer, low confidence) | escalate | The record stays labeled and appears under "Possibly Stale Memory" in `review digest`. A re-run skips it until its evidence or the reviewer settings change. |
+
+Retirement is the only recheck outcome that writes `events.jsonl`, through the same supersession backlink as `review supersede`. It is reversible the same way: record the fact again with current evidence.
+
+With `freshness.trigger` set to `["post-commit"]` (the scaffold does this), the git post-commit hook starts `freshness check --head --background` detached. It checks only the records whose file or test evidence cites a path the commit changed (both sides of a rename), and with `freshness.auto_recheck` it rechecks what it flagged, refreshes the digest, and logs one line to `hook.log`. It is time-boxed by `freshness.timeout_ms` and waits for the auto-review lock rather than overlapping a review run. A full check runs from `maintain` or by hand.
+
 ## Health Report
 
 ```bash
@@ -70,6 +107,7 @@ aw-memory report --as-of 2026-12-01T00:00:00Z
 | Retired or inactive records still referenced | Doc lines that name a retired script path or a superseded, expired, retired, or rejected record id (the `docs drift` rules), and current accepted records whose statement does the same. |
 | Open questions aging | Accepted, current open questions with days open. |
 | Evidence gaps | Current accepted records with one evidence entry, only conversation evidence, low confidence, or a cited project file that no longer exists. |
+| Evidence freshness | Recorded freshness: possibly stale records with the reason, how many a recheck escalated, records never verified, records due for re-verification, and the last check time. It reads `freshness.jsonl`, not the files; `freshness check` looks at the files. |
 | Compaction | How many records `aw-memory compact` would summarize. |
 
 The report is deterministic: the same ledger, inbox, policy, docs, and `--as-of` time give the same output. Without `--as-of` the current time is used, so ages change from day to day. Record text is untrusted: Markdown output keeps each value on one line, and the HTML page escapes every value, has no scripts, loads nothing external, and follows the system light or dark setting.
@@ -88,15 +126,16 @@ aw-memory maintain --check   # same checks, writes nothing (for CI)
 Steps:
 
 1. Validate the ledger, the inbox with the ledger, and the policy. Invalid memory stops here with exit 1.
-2. Rebuild the SQLite index (skipped with `--check`, and reported as information when `sqlite3` is missing).
-3. Write the projections (`project docs`). With `--check`, compare them instead; out-of-date files are a problem.
-4. Check the configured docs for drift.
-5. Build the report and, without `--check`, write `report.html`.
+2. Run a full freshness check and record the results (with `--check`, classify only; unrecorded results are listed as information). Skipped when `freshness.enabled` is false. Maintain does not recheck; run `freshness recheck`.
+3. Rebuild the SQLite index (skipped with `--check`, and reported as information when `sqlite3` is missing).
+4. Write the projections (`project docs`). With `--check`, compare them instead; out-of-date files are a problem.
+5. Check the configured docs for drift.
+6. Build the report and, without `--check`, write `report.html`.
 
 | Exit code | Meaning |
 | --- | --- |
 | 0 | No problems. Informational items (aging candidates, evidence gaps, compaction candidates) may be listed. |
-| 2 | Problems: conflicts, stale accepted records, docs drift, or (with `--check`) out-of-date projections. |
+| 2 | Problems: conflicts, stale accepted records, possibly stale records (evidence changed after review), docs drift, or (with `--check`) out-of-date projections. |
 | 1 | Error, including an invalid ledger, inbox, or policy. |
 
 Maintain never accepts, rejects, or supersedes records. Every fix still goes through review (see the `workspace:project-memory-maintenance` skill).

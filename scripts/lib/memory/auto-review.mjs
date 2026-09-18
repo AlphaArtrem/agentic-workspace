@@ -34,7 +34,7 @@ import { fileURLToPath } from 'node:url';
 import { memoryPaths, readMemoryInbox, readMemoryLedger } from './store.mjs';
 import { validateMemoryRecord, validateMemoryRecords } from './validate.mjs';
 import { loadPolicy } from './policy.mjs';
-import { ALWAYS_HIGH_RISK_TYPES, normalizeAutoReviewConfig } from './auto-review-config.mjs';
+import { ALWAYS_HIGH_RISK_TYPES, isImportedCommitArtifact, normalizeAutoReviewConfig } from './auto-review-config.mjs';
 import {
   createGitRunner,
   normalizeText,
@@ -47,6 +47,7 @@ import { recordGuardOutcome } from './guard.mjs';
 import { findMemoryConflicts, MEMORY_DATA_NOTICE } from './projections.mjs';
 import { currentAcceptedRecords, searchMemoryRecords, sortMemoryRecords } from './search.mjs';
 import { readHookState } from './hook-state.mjs';
+import { foldFreshness, loadFreshnessEvents } from './freshness-state.mjs';
 import {
   applyAutoReview,
   escalateCandidate,
@@ -77,13 +78,13 @@ function isoSeconds(date) {
 }
 
 // One line of at most `limit` characters, as validate.mjs requires for
-// review text.
-function oneLine(text, limit = DETAIL_CHARS) {
+// review text. Shared with the freshness recheck.
+export function oneLine(text, limit = DETAIL_CHARS) {
   const value = String(text ?? '').replace(/\s+/g, ' ').trim() || 'no detail';
   return value.length > limit ? `${value.slice(0, limit - 3)}...` : value;
 }
 
-function stage(name, status, detail) {
+export function stage(name, status, detail) {
   return { stage: name, status, detail: oneLine(detail) };
 }
 
@@ -112,6 +113,7 @@ export function reviewInputHash(candidate, config, provider) {
     model: config.ai.model,
     escalation_model: config.ai.escalation_model,
     low_risk_types: config.low_risk_types,
+    low_risk_commit_artifacts: config.low_risk_commit_artifacts,
     min_confidence: config.min_confidence,
   };
   return `sha256:${createHash('sha256').update(JSON.stringify({ content, context }), 'utf8').digest('hex')}`;
@@ -194,18 +196,30 @@ function duplicateStage(candidate, ledger) {
   return { result: stage('duplicates', 'pass', 'no duplicate or conflicting accepted record'), related, supersedesAccepted };
 }
 
+// True when every evidence entry was machine-verified.
+function allEvidenceVerified(verification) {
+  return Boolean(verification) && verification.evidence.length > 0 && verification.evidence.every((entry) => entry.status === 'verified');
+}
+
 // Low risk only for types in auto_review.low_risk_types that could not block
-// or gate an action once accepted and do not supersede accepted memory.
-export function riskTier(candidate, policy, config, { supersedesAccepted = false } = {}) {
+// or gate an action once accepted and do not supersede accepted memory. The
+// one narrow addition: a git-importer commit artifact whose commit evidence is
+// all machine-verified, when auto_review.low_risk_commit_artifacts is on.
+export function riskTier(candidate, policy, config, { supersedesAccepted = false, verification = null } = {}) {
   const reasons = [];
+  const commitArtifact = config.low_risk_commit_artifacts
+    && isImportedCommitArtifact(candidate)
+    && allEvidenceVerified(verification);
   if (ALWAYS_HIGH_RISK_TYPES.includes(candidate.type)) reasons.push(`type ${candidate.type} is always high risk`);
-  else if (!config.low_risk_types.includes(candidate.type)) reasons.push(`type ${candidate.type} is not in auto_review.low_risk_types`);
+  else if (!config.low_risk_types.includes(candidate.type) && !commitArtifact) reasons.push(`type ${candidate.type} is not in auto_review.low_risk_types`);
   const guard = recordGuardOutcome(asAccepted(candidate), { ...policy, mode: 'block-capable', auto_review: undefined });
   if (guard && ['block', 'needs_human'].includes(guard.configured)) reasons.push(`as accepted memory it would guard with ${guard.configured}`);
   if (supersedesAccepted) reasons.push('it supersedes accepted memory');
   return reasons.length > 0
     ? { tier: 'high', result: stage('risk', 'pass', `high risk: ${reasons.join('; ')}`) }
-    : { tier: 'low', result: stage('risk', 'pass', `low risk: type ${candidate.type} with verified evidence`) };
+    : { tier: 'low', result: stage('risk', 'pass', commitArtifact && !config.low_risk_types.includes(candidate.type)
+      ? 'low risk: imported commit artifact with machine-verified commit evidence'
+      : `low risk: type ${candidate.type} with verified evidence`) };
 }
 
 async function aiStage(reviewer, request, { tier, config, deadline }) {
@@ -259,7 +273,7 @@ async function decideCandidate(root, candidate, context) {
   }
   if (duplicates.result.status === 'escalate') return decision('escalate', duplicates.result.detail, { verification });
 
-  const risk = riskTier(candidate, policy, config, { supersedesAccepted: duplicates.supersedesAccepted });
+  const risk = riskTier(candidate, policy, config, { supersedesAccepted: duplicates.supersedesAccepted, verification });
   stages.push(risk.result);
 
   const request = buildReviewRequest(candidate, verification, duplicates.related, { maxEvidenceChars: config.ai.max_evidence_chars });
@@ -297,13 +311,14 @@ async function commitDecision(root, candidate, result, now) {
 }
 
 // ---------------------------------------------------------------------------
-// Run lock: one auto-review run per project at a time
+// Run lock: one auto-review run per project at a time. The freshness recheck
+// (freshness.mjs) takes the same lock, because both write events.jsonl.
 
 function lockPath(root) {
   return join(memoryPaths(root).cache, AUTO_REVIEW_LOCK_FILENAME);
 }
 
-async function lockIsFresh(root, now = Date.now()) {
+export async function lockIsFresh(root, now = Date.now()) {
   try {
     return now - (await stat(lockPath(root))).mtimeMs < LOCK_STALE_MS;
   } catch (error) {
@@ -312,7 +327,7 @@ async function lockIsFresh(root, now = Date.now()) {
   }
 }
 
-async function acquireLock(root) {
+export async function acquireLock(root) {
   await mkdir(memoryPaths(root).cache, { recursive: true });
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
@@ -329,7 +344,7 @@ async function acquireLock(root) {
   return false;
 }
 
-async function releaseLock(root) {
+export async function releaseLock(root) {
   await rm(lockPath(root), { force: true });
 }
 
@@ -512,8 +527,21 @@ function byReviewedAtDesc(left, right) {
   return right.reviewed_at.localeCompare(left.reviewed_at) || left.id.localeCompare(right.id);
 }
 
-// Pure digest data from the ledger and inbox. Deterministic for the same inputs.
-export function buildReviewDigest(ledger, inbox, { since }) {
+// Current accepted records the freshness recheck escalated (still possibly
+// stale and waiting for a human), newest first.
+function staleEscalations(ledger, states) {
+  return currentAcceptedRecords(ledger)
+    .filter((record) => states.get(record.id)?.last_event === 'escalate')
+    .map((record) => {
+      const state = states.get(record.id);
+      return { id: record.id, type: record.type, subject: record.subject, reason: state.reason, since: state.last_at };
+    })
+    .sort((left, right) => right.since.localeCompare(left.since) || left.id.localeCompare(right.id));
+}
+
+// Pure digest data from the ledger and inbox (and freshness states, when
+// given). Deterministic for the same inputs.
+export function buildReviewDigest(ledger, inbox, { since, freshness = new Map() }) {
   const inWindow = (record) => record.review.reviewed_at >= since;
   const decided = ledger.filter((record) => isAutoReviewed(record) && inWindow(record));
   const decisions = (value) => decided.filter((record) => record.review.auto_review.decision === value);
@@ -528,6 +556,8 @@ export function buildReviewDigest(ledger, inbox, { since }) {
     },
     escalated: escalated.map(digestEntry).sort(byReviewedAtDesc),
     rejected: decisions('reject').map(digestEntry).sort(byReviewedAtDesc),
+    stale: staleEscalations(ledger, freshness),
+    retired: decisions('retire').map(digestEntry).sort(byReviewedAtDesc),
     unreviewed: inbox.filter((record) => record.status === 'candidate' && record.review?.state === 'unreviewed').length,
   };
 }
@@ -563,6 +593,21 @@ export function renderReviewDigest(digest) {
   }
   if (digest.rejected.length > DIGEST_REJECTED_LIMIT) lines.push(`- and ${digest.rejected.length - DIGEST_REJECTED_LIMIT} more (\`aw-memory list --status rejected\`).`);
   if (digest.rejected.length > 0) lines.push('', 'A wrong rejection is undone by recording the fact again with better evidence.');
+  lines.push('', `## Possibly Stale Memory (${digest.stale.length})`, '');
+  if (digest.stale.length === 0) lines.push('No accepted record is waiting for a human after a freshness recheck.');
+  for (const item of digest.stale) {
+    lines.push(`- \`${item.id}\` ${item.type}: ${digestText(item.subject, 120)}. Why: ${digestText(item.reason, 300)}`);
+  }
+  if (digest.stale.length > 0) {
+    lines.push('', 'Their cited evidence changed after review. Re-record the fact with current evidence and supersede the old record, or supersede it with a record saying why it no longer holds.');
+  }
+  lines.push('', `## Retired By Recheck (${digest.retired.length})`, '');
+  if (digest.retired.length === 0) lines.push('None in this window.');
+  for (const item of digest.retired.slice(0, DIGEST_REJECTED_LIMIT)) {
+    lines.push(`- \`${item.id}\` ${item.type}: ${digestText(item.subject, 120)}. Why: ${digestText(item.reason, 300)}`);
+  }
+  if (digest.retired.length > DIGEST_REJECTED_LIMIT) lines.push(`- and ${digest.retired.length - DIGEST_REJECTED_LIMIT} more (\`aw-memory list --status retired\`).`);
+
   lines.push('', '## Not Yet Reviewed', '');
   lines.push(digest.unreviewed === 0
     ? 'Every candidate has been through auto-review.'
@@ -596,7 +641,10 @@ export async function reviewDigest(root, { since, now = new Date(), write = true
   const inbox = await readMemoryInbox(root);
   if (inbox.diagnostics.length > 0) return failure(inbox.diagnostics);
 
-  const digest = buildReviewDigest(ledger.records, inbox.records, { since: window.since });
+  const log = await loadFreshnessEvents(root, ledger.records);
+  if (!log.ok) return log;
+
+  const digest = buildReviewDigest(ledger.records, inbox.records, { since: window.since, freshness: foldFreshness(ledger.records, log.events) });
   const text = renderReviewDigest(digest);
   const written = write ? await writeDigestFile(root, text) : null;
   return { ok: true, ...digest, written, text };

@@ -11,6 +11,8 @@ The first contract favors reviewability over retrieval sophistication:
 - every record is typed, cited, statused, and versioned
 - updates are new records, not in-place rewrites; the one exception is the
   supersession backlink described under Supersession
+- evidence freshness checks append to a separate log, `freshness.jsonl`, and
+  never edit a record (see Evidence Freshness)
 - projections and indexes are generated from accepted records
 - imported text enters as candidates until reviewed
 
@@ -99,7 +101,7 @@ Required fields:
 | `accepted` | Reviewed memory eligible for projections, search, and guards. |
 | `superseded` | Historical record replaced or narrowed by a later record. |
 | `rejected` | Auditable but excluded from projections, search defaults, and guards. |
-| `retired` | Previously useful script, workflow, or artifact that should no longer be used. |
+| `retired` | Previously useful script, workflow, or artifact that should no longer be used, or the record a freshness recheck wrote to retire a record its evidence no longer supports. |
 
 Only accepted records should drive boot context and deterministic guards. Candidate
 records may be shown in review queues and explicit candidate searches, but they
@@ -135,10 +137,10 @@ auditable and a reviewed accepted record can still later be superseded.
 | `reviewed_by` | `human`, `agent`, `auto` (the automatic reviewer), or `null`. |
 | `reviewed_at` | ISO-8601 timestamp or `null`. |
 | `verification` | Optional. The machine evidence check at review time; see Evidence Verification. |
-| `auto_review` | Optional, only with `reviewed_by: auto`. The automatic decision; see Automatic Review. |
+| `auto_review` | Optional, only with `reviewed_by: auto`. The automatic decision; see Automatic Review and, for `retire`, Evidence Freshness. |
 
-Only `aw-memory review auto` writes reviewer `auto`; the review CLI and MCP
-accept `agent` or `human`. Unknown `review` fields are schema errors.
+Only `aw-memory review auto` and `aw-memory freshness recheck` write reviewer
+`auto`; the review CLI and MCP accept `agent` or `human`. Unknown `review` fields are schema errors.
 
 Status and review state must stay coherent:
 
@@ -217,7 +219,12 @@ or tier table). Stages run in order and the first that decides wins:
 High risk is anything whose type is `decision`, `invariant`,
 `operator_action`, or `supersession`, not in `auto_review.low_risk_types`,
 that the guard would answer with `block` or `needs_human` once accepted, or
-that supersedes accepted memory. Decisions:
+that supersedes accepted memory. One narrow exception: a commit artifact
+created by the git importer (type `artifact`, `created_by: importer`, tag
+`git`, a `mem_import_git_` id, and only `commit` evidence) is low risk when
+every commit entry is machine-verified and `auto_review.low_risk_commit_artifacts`
+is on (the default), because it only states that a commit exists and an
+`artifact` never drives a guard rule. Decisions:
 
 - low risk, machine-verified: accept when no AI reviewer is configured or it
   answers `supports`; otherwise escalate
@@ -231,7 +238,7 @@ Each decision is a normal review outcome with `reviewed_by: auto`, the
 
 | Field | Contract |
 | --- | --- |
-| `decision` | `accept`, `reject`, `merge`, or `escalate`. |
+| `decision` | `accept`, `reject`, `merge`, or `escalate`; `retire` on a record written by the freshness recheck. |
 | `tier` | `low`, `high`, or `null` when the run stopped before the risk stage. |
 | `reason` | One line saying why. |
 | `stages` | `{stage, status, detail}` per stage run; status `pass`, `fail`, `skip`, or `escalate`. |
@@ -267,6 +274,102 @@ untrusted data. Its output is parsed strictly: one JSON object with exactly
 `verdict` (`supports`, `contradicts`, or `insufficient`), `confidence` (0 to
 1), and `reason`. A timeout, error status, refusal, truncated or oversized
 answer, or anything else escalates.
+
+## Evidence Freshness
+
+Accepted records cite sources that keep changing. `aw-memory freshness check`
+(`scripts/lib/memory/freshness.mjs`) compares every current accepted record's
+evidence with its anchors: the fingerprints stored on `review.verification`,
+or the latest freshness event. Each `file`, `test`, and `commit` entry that has
+an anchor gets one class; other entries are `unchecked`.
+
+| Class | When |
+| --- | --- |
+| `fresh` | The sha256 of the cited lines (or file, or test output) equals the anchor, or the cited commit exists. |
+| `moved` | The same lines appear elsewhere in the file (nearest match wins), or the quote no longer sits at the cited lines but appears in another window of the same length, or the file was renamed (`git diff -M` from the commit recorded at the last verification, else the last 200 commits of `git log -M`) and matches there. The entry is re-anchored. |
+| `changed` | The file exists, but none of the above holds. |
+| `gone` | The file is missing and git reports no rename, or the commit no longer exists in a full clone. |
+
+A record reviewed without a stored verification gets one `baseline`: a full
+Evidence Verification whose verified entries become anchors, contradicted
+entries `changed` (a missing commit `gone`), and missing files `gone` unless
+renamed. A full check also verifies a record again from scratch once its last
+verification is older than `freshness.max_age_days` (default 90).
+
+Checks write nothing to `events.jsonl`. They append events to
+`.aw/memory/freshness.jsonl`, one JSON object per line:
+
+```json
+{
+  "schema_version": "project-memory.freshness.v1",
+  "id": "fresh_<24 hex, content-derived>",
+  "record_id": "mem_...",
+  "event": "reanchor",
+  "at": "2026-09-19T10:00:00Z",
+  "head": "<40-hex HEAD commit or null>",
+  "reviewed_by": "auto",
+  "reason": "evidence 0 (file) moved: the cited lines moved to lines 5-5",
+  "evidence": [
+    { "index": 0, "kind": "file", "class": "moved", "ref": "docs/build.md:5", "fingerprint": "sha256:<64 hex>", "reason": "the cited lines moved to lines 5-5" }
+  ]
+}
+```
+
+| Event | Written when | State after |
+| --- | --- | --- |
+| `baseline` | first verification of a record without a stored one | `needs_recheck` if any entry is `changed` or `gone`, else fresh |
+| `verify` | a periodic re-verification, or flagged content came back unchanged | fresh |
+| `reanchor` | an entry moved and none changed | fresh, with new refs |
+| `needs_recheck` | an entry is `changed` or `gone` (not written again while nothing differs) | `needs_recheck` |
+| `reconfirm` | a recheck found the record still supported | fresh, with new fingerprints |
+| `escalate` | a recheck could not decide | `needs_recheck`, listed in the review digest |
+
+`reconfirm` and `escalate` carry `recheck`, the same shape as
+`review.auto_review` with decision `reconfirm` or `escalate`. The validator
+checks every event strictly: known fields only, an existing `record_id`,
+reviewer `auto`, indexes and kinds that match the record's evidence,
+project-relative refs for `file` and `test`, `sha256:<64 hex>` fingerprints,
+single-line reasons, and redaction. `aw-memory validate` checks the log with the
+ledger, and every read refuses an invalid log. Anchors move only on `fresh` or
+`moved` entries of check events and on `reconfirm`, so a record stays
+`needs_recheck` until a recheck reconfirms it or its original content returns.
+
+A `needs_recheck` record is possibly stale. When memory is read (boot, search,
+tool lookup, guard, projections, doc blocks, report), it carries a read-time
+`freshness` field, and every rendered line says `POSSIBLY STALE (cited evidence
+changed on <time>; recheck pending)`. `freshness` is a reserved field: a stored
+record that has it fails validation. The guard caps such a record at `warn`
+(finding `adjusted: freshness.needs_recheck`) with a "may be stale" note.
+Session start adds "N memories may be stale". The report and `doctor` list
+possibly stale records, and the report counts them as a problem.
+
+`aw-memory freshness recheck [--dry-run] [--limit N] [--no-ai] [--json]` runs
+each possibly stale record through the Automatic Review stages against its
+current, re-anchored evidence (`evidence`, `risk`, `ai`), with the same AI
+reviewer and tier rules. A cited file that no longer exists counts as
+contradicted.
+
+| Outcome | Decision |
+| --- | --- |
+| machine-verified, and low risk with no AI reviewer, or the AI reviewer says `supports` (high risk: the escalation model at `min_confidence` or more) | `reconfirm`: a freshness event with the new fingerprints |
+| any evidence contradicted, or the AI reviewer says `contradicts` with confidence at `min_confidence` or more | retire (below) |
+| anything else | `escalate`: a freshness event; re-runs skip it until the evidence or reviewer settings change |
+
+Retiring appends a new record with status `retired`, reviewer `auto`,
+`review.verification`, `review.auto_review` with decision `retire`, the old
+record's evidence, and the tag `auto-recheck`. Its `supersedes` lists the old
+record, which gets the supersession backlink, the one in-place change the
+contract already allows. Script and workflow records keep their type, so tool
+lookup and the guard warn about the retired command; other records become a
+retired `supersession`. The statement names the old record and the machine
+reason, never the AI reviewer's words. Recheck holds the auto-review lock.
+
+`aw-memory freshness status [--json]` and MCP `aw_memory_freshness_status`
+return the recorded state and a dry-run check and write nothing. With
+`freshness.trigger` listing `post-commit`, the post-commit hook runs an
+incremental check of the records whose file or test evidence cites a path the
+commit changed, then (with `freshness.auto_recheck`) a recheck, in the
+background. `maintain` runs a full check before it writes projections.
 
 ## Importers
 
@@ -342,6 +445,10 @@ Trust rules:
 - A record accepted by the automatic reviewer (`reviewed_by: auto`) is capped
   at `warn` (finding `adjusted: review.auto`) unless the policy sets
   `auto_review.allow_auto_block`. A human review of the fact lifts the cap.
+- A possibly stale record (its cited evidence changed after review; see
+  Evidence Freshness) is capped at `warn` (finding
+  `adjusted: freshness.needs_recheck`) with a "may be stale" note, whatever
+  the policy says. A recheck that reconfirms it lifts the cap.
 - In `warn-only` mode (the default) every block is reported as `warn`.
 
 Every finding lists the rule, the record ids or policy pattern behind it, and
@@ -507,15 +614,16 @@ high-risk guard rules and accepted records that guard with `block` or
 `needs_human`; retired script paths and inactive record ids still named in
 docs or in current records (the Docs Drift matcher); aging open questions;
 evidence gaps (one entry, conversation only, low confidence, or a cited file
-that no longer exists); and compaction candidates. Output is deterministic for
+that no longer exists); recorded evidence freshness (possibly stale, escalated,
+never verified, and overdue records); and compaction candidates. Output is deterministic for
 a given `--as-of` / `as_of` time. The report is read-only. `--html` writes a
 self-contained page to `projections/report.html` in which every value is
 HTML-escaped.
 
-`aw-memory maintain` validates, rebuilds the index and projections, checks
-docs drift, and builds the report. `--check` writes nothing. Exit 0 means no
-problems, 2 means problems (conflicts, stale accepted records, docs drift, or
-out-of-date projections under `--check`), and 1 means an error or invalid
+`aw-memory maintain` validates, runs a full freshness check, rebuilds the
+index and projections, checks docs drift, and builds the report. `--check` writes nothing. Exit 0 means no
+problems, 2 means problems (conflicts, stale accepted records, possibly stale records, docs
+drift, or out-of-date projections under `--check`), and 1 means an error or invalid
 memory. Maintain never changes record status; fixes go through review. The
 doc set and age thresholds come from the `maintenance` section of
 `policy.yaml`.
@@ -539,7 +647,9 @@ exported.
 
 `aw-memory export <dir>` writes `events.jsonl`, `inbox.jsonl`, `policy.yaml`,
 and `schemas.lock.json` byte-for-byte with a `manifest.json` of sizes and
-sha256 digests. `cache/` and `projections/` are excluded.
+sha256 digests. `cache/`, `projections/`, and `freshness.jsonl` are excluded;
+the importing project starts from the fingerprints stored on each record's
+review and re-anchors on its first check.
 `aw-memory import bundle <dir>` verifies every checksum and validates the
 bundle alone and merged with the target before writing. An id that already
 exists in the target refuses the import (`import.clobber`); records are never
@@ -583,11 +693,11 @@ and git. It adds no record shape:
 
 | Event | Runs | Effect |
 | --- | --- | --- |
-| `session-start` (`startup`, `resume`, `clear`, `compact`) | `boot` with a 3,000-character budget | boot context returned as `additionalContext`; re-injected after compaction |
+| `session-start` (`startup`, `resume`, `clear`, `compact`) | `boot` with a 3,000-character budget | boot context returned as `additionalContext`, with "N memories may be stale" when any are; re-injected after compaction |
 | `pre-tool-use` (shell commands, `Edit`, `Write`, `MultiEdit`, `NotebookEdit`, `apply_patch`) | `guard` on the command or file paths | `block` and `needs_human` exit 2 with the cited guard text on stderr; `warn` and `needs_review` allow the call with the cited text as `additionalContext`; nothing is auto-approved |
 | `stop`, `session-end` | `close-session`, non-strict, from the transcript | failed commands that were never re-run successfully and new files under `scripts/`, `bin/`, or `tools/` become `candidate` records tagged `session-close` and `auto-capture`, citing `transcript:<session>:<line>`; commands and edited files are context only |
 | `pre-commit` (git, opt-in) | `guard` on staged paths | `block` and `needs_human` exit 2 and stop the commit |
-| `post-commit` (git) | the git importer on `HEAD` | one `artifact` candidate per commit, except commits that touch only `.aw/` |
+| `post-commit` (git) | the git importer on `HEAD` | one `artifact` candidate per commit, except commits that touch only `.aw/`; with `freshness.trigger`, a background incremental freshness check |
 
 When the policy's `auto_review.trigger` lists `session-end` (for `stop` and
 `session-end`) or `post-commit`, the hook starts `aw-memory review auto
@@ -613,7 +723,8 @@ the replacing record id in `superseded_by` and have status `superseded` once
 reviewed.
 
 Because ids are unique and both records carry the link, superseding an existing
-ledger record is the only in-place change the tooling makes. It changes only the
+ledger record is the only in-place change the tooling makes. A freshness recheck
+that retires a record uses the same backlink (see Evidence Freshness). It changes only the
 prior record's `status`, `valid_until`, and `superseded_by`, writes atomically,
 and leaves every other ledger line byte-for-byte unchanged. `valid_until` is
 never set earlier than the record's `valid_from`.
@@ -710,6 +821,15 @@ tool output, or generated files. The core defenses are:
 - every automatic decision carries reviewer `auto`, its stage results, model
   id, and evidence fingerprints, and is reversible through supersede, reject,
   or a new record
+- a record whose cited evidence changed after review is labeled possibly stale
+  everywhere it is shown and can only warn; freshness checks append to their
+  own log and never edit a record, the label is computed at read time and
+  cannot be stored, and only a recheck with machine-verified current evidence
+  (and the AI reviewer's agreement where the tier requires it) clears it
+- a recheck retires a record only on machine-contradicted evidence or a
+  confident `contradicts` from the AI reviewer, through a new cited record and
+  the existing supersession backlink, so the retirement is auditable and
+  reversible
 
 Agents should frame retrieved memory as cited project data, for example:
 "Memory record `mem_...` says ..." rather than "You must ...".

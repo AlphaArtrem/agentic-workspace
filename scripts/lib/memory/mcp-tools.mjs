@@ -20,6 +20,8 @@ import {
   bootMemory,
   checkDocsDrift,
   closeSession,
+  freshnessPayload,
+  freshnessStatus,
   findMemoryTools,
   guardAction,
   memoryReport,
@@ -388,6 +390,14 @@ export const MEMORY_TOOLS = Object.freeze([
       await runAutoReview(root, { dryRun: true, noAi: true, limit: args.limit }),
       autoReviewPayload,
     ),
+  },
+  {
+    name: 'aw_memory_freshness_status',
+    title: 'Project memory evidence freshness',
+    description: 'Read-only freshness status: which accepted records may be stale because their cited evidence changed after review (recorded state from .aw/memory/freshness.jsonl, including records a recheck escalated to a human), how many were never verified or are due for re-verification, and a dry run of what `aw-memory freshness check` would find now (per record: fresh, moved, changed, gone). It never writes and never calls an AI reviewer. Run `aw-memory freshness check` or `freshness recheck` from the CLI to record results.',
+    annotations: READ_ONLY,
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: async (root) => fromResult(await freshnessStatus(root), freshnessPayload),
   },
 ]);
 

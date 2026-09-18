@@ -46,7 +46,8 @@ function insertRecordSql(record, source, sourceOrder) {
     sqlString(record.valid_until ?? ''),
     String(supersededByCount),
     sqlString(record.created_at ?? ''),
-    sqlString(JSON.stringify(record)),
+    // The read-time `freshness` label (freshness-state.mjs) is not stored.
+    sqlString(JSON.stringify({ ...record, freshness: undefined })),
   ];
   const ftsValues = [
     sqlString(record.id),

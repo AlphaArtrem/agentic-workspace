@@ -252,7 +252,13 @@ test('evidence file refs are checked only when they are safe project paths', () 
 });
 
 test('maintain rebuilds projections and exits 0, 2, or 1 by result', async () => {
-  const clean = await project({ records: await fixtureRecords(['research-heavy.events.jsonl']) });
+  // The fixture cites files this temporary project does not have, so a
+  // freshness baseline would flag those records as possibly stale (covered in
+  // memory-freshness.test.mjs); this test keeps freshness off.
+  const clean = await project({
+    records: await fixtureRecords(['research-heavy.events.jsonl']),
+    policy: { version: 1, freshness: { enabled: false } },
+  });
 
   const before = await runCli(['maintain', '--check', '--root', clean, '--as-of', AS_OF, '--json']);
   assert.equal(before.code, 2, 'missing projections are a problem in check mode');
@@ -263,7 +269,8 @@ test('maintain rebuilds projections and exits 0, 2, or 1 by result', async () =>
   const run = await runCli(['maintain', '--root', clean, '--as-of', AS_OF, '--json']);
   assert.equal(run.code, 0, run.stderr);
   const runJson = JSON.parse(run.stdout);
-  assert.deepEqual(runJson.steps.map((step) => step.name), ['validate', 'index', 'projections', 'docs drift', 'report']);
+  assert.deepEqual(runJson.steps.map((step) => step.name), ['validate', 'freshness', 'index', 'projections', 'docs drift', 'report']);
+  assert.equal(runJson.steps[1].status, 'skipped');
   assert.equal(runJson.problems, 0);
   assert.equal(runJson.report.generated_at, AS_OF);
   const written = await readdir(join(clean, '.aw', 'memory', 'projections'));
