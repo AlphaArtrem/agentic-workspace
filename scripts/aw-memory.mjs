@@ -46,6 +46,14 @@ import { importSessionCandidates } from './lib/memory/importers/sessions.mjs';
 import { importTestOutputCandidates } from './lib/memory/importers/tests.mjs';
 import { exportSharedLessons, proposeSharedLesson, reviewSharedLesson } from './lib/memory/federation.mjs';
 import { scaffoldProject } from './lib/memory/scaffold.mjs';
+import { runHookCli } from './lib/memory/hooks.mjs';
+import {
+  applyHooks,
+  hookStatus,
+  normalizeHookTargets,
+  renderHookChanges,
+  renderHookStatus,
+} from './lib/memory/hook-install.mjs';
 
 // `maintain` exit code when problems are found (1 stays "error").
 const MAINTAIN_PROBLEM_EXIT_CODE = 2;
@@ -114,8 +122,17 @@ function usage() {
     '                 writes reference drafts for accepted shared lessons; never writes .aw_registry/',
     '  aw-memory scaffold adopt-existing|create-new [--dry-run] [--import <docs,scripts,git|none>]',
     '                 [--guard-mode warn-only|block-capable] [--human-only <command>]... [--root <dir>] [--json]',
+    '                 [--hooks <claude,codex,git,pre-commit|none>]',
     '                 inspects the repo, initializes memory, imports candidates only, writes projections,',
-    '                 and proposes agent instructions; never overwrites an existing file',
+    '                 proposes agent instructions, and installs hooks (default claude,git); never overwrites',
+    '                 an existing file except to merge aw-memory hooks into .claude/settings.json',
+    '  aw-memory hooks install|uninstall [--hooks <claude,codex,git,pre-commit>] [--dry-run] [--root <dir>] [--json]',
+    '  aw-memory hooks status [--root <dir>] [--json]',
+    '                 merges hooks into .claude/settings.json or .codex/hooks.json, keeping user hooks;',
+    '                 git hooks honour core.hooksPath and chain an existing hook',
+    '  aw-memory hook session-start|pre-tool-use|stop|session-end|pre-commit|post-commit [--root <dir>]',
+    '                 harness hook entrypoint: reads hook JSON on stdin; fails open (exit 0) on errors;',
+    '                 exit 2 only when the guard blocks',
   ].join('\n');
 }
 
@@ -320,6 +337,12 @@ function parseArgs(argv) {
       const value = rest[++index];
       if (value === undefined) throw new Error('--import requires a list, like docs,scripts,git or none');
       options.imports = splitList(value);
+      continue;
+    }
+
+    if (arg === '--hooks') {
+      options.hooks = rest[++index];
+      if (options.hooks === undefined) throw new Error('--hooks requires a list, like claude,git or none');
       continue;
     }
 
@@ -878,9 +901,28 @@ async function commandScaffold(options) {
     imports: options.imports,
     guardMode: options.guardMode,
     humanOnly: options.humanOnly ?? [],
+    hooks: options.hooks,
   }));
   if (options.json) writeStructured(result);
   else process.stdout.write(result.text);
+}
+
+// Installs, removes, or reports harness and git hooks for an existing project.
+async function commandHooks(options) {
+  const [action, ...extra] = options.positional;
+  if (extra.length > 0 || !['install', 'uninstall', 'status'].includes(action)) {
+    throw new Error('hooks requires install, uninstall, or status');
+  }
+  if (action === 'status') {
+    const status = await hookStatus(options.root);
+    if (options.json) writeStructured(status);
+    else process.stdout.write(renderHookStatus(status));
+    return;
+  }
+  const targets = unwrap(normalizeHookTargets(options.hooks)).targets;
+  const result = await applyHooks(options.root, { action, targets, dryRun: Boolean(options.dryRun) });
+  if (options.json) writeStructured(result);
+  else process.stdout.write(renderHookChanges(result, { heading: `# Project Memory Hooks (${action}${result.dry_run ? ', dry run' : ''})` }));
 }
 
 async function main() {
@@ -914,13 +956,26 @@ async function main() {
   if (command === 'export') return commandExport(options);
   if (command === 'share') return commandShare(options);
   if (command === 'scaffold') return commandScaffold(options);
+  if (command === 'hooks') return commandHooks(options);
 
   throw new Error(`Unknown command: ${command}`);
 }
 
-try {
-  await main();
-} catch (error) {
-  process.stderr.write(`${error.message}\n\n${usage()}\n`);
-  process.exit(1);
+// `hook` is called by harnesses and git, so it bypasses normal argument
+// parsing and never exits non-zero on its own errors (fail-open).
+const argv = process.argv.slice(2);
+if (argv[0] === 'hook') {
+  try {
+    await runHookCli(argv.slice(1));
+  } catch (error) {
+    process.stderr.write(`aw-memory hook: ${error.message} (continuing)\n`);
+    process.exitCode = 0;
+  }
+} else {
+  try {
+    await main();
+  } catch (error) {
+    process.stderr.write(`${error.message}\n\n${usage()}\n`);
+    process.exit(1);
+  }
 }

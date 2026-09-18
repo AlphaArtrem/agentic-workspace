@@ -273,7 +273,7 @@ function sessionCandidate(item, options) {
     subject,
     statement,
     evidence: itemEvidence(item, options),
-    tags: ['session-close'],
+    tags: ['session-close', ...options.tags],
     confidence: 'medium',
     createdBy: options.createdBy,
     now: options.now,
@@ -354,7 +354,7 @@ export function findAnsweredOpenQuestions(records, sessionCandidates = []) {
       });
     }
   }
-  return suggestions.sort((left, right) => `${left.question_id} ${left.answer_id}`.localeCompare(`${right.question_id} ${right.answer_id}`));
+  return suggestions.sort((left, right) => `${left.question_id}\u0000${left.answer_id}`.localeCompare(`${right.question_id}\u0000${right.answer_id}`));
 }
 
 // ---------------------------------------------------------------------------
@@ -403,17 +403,20 @@ export function projectionsToRegenerate(candidates, staleQuestions) {
 // Pure: from the current corpus, validated input, and git state, decides which
 // candidates to append and what to report. Candidates that fail schema or
 // redaction checks are skipped and reported by id, source, and code only.
+// `tags` are added after `session-close` (the hooks pass `auto-capture`); they
+// do not change candidate ids, which derive from content only.
 export function planSessionClose(records, input, {
   git,
   summaryRef = 'session-close:summary',
   createdBy = 'agent',
   now = new Date(),
+  tags = [],
 } = {}) {
   const { items, context } = collectSessionItems(input);
   const commands = partitionSecrets(context.commands);
   const changed = partitionSecrets(context.changed);
   const regenerate = partitionSecrets(context.regenerate);
-  const options = { summaryRef, git, commands: commands.kept, createdBy, now, observedAt: isoNow(now) };
+  const options = { summaryRef, git, commands: commands.kept, createdBy, now, observedAt: isoNow(now), tags };
 
   const existingIds = new Set(records.map((record) => record.id));
   const seen = new Set();

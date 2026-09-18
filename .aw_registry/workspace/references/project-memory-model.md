@@ -459,8 +459,32 @@ it adds no new record shape: imports and unresolved setup choices are
 `candidate` records (the setup questions are `open_question` records tagged
 `scaffold` and `setup`, with one fixed id per question), and it accepts nothing.
 It writes a file outside `.aw/memory/projections/` only when the file does not
-exist, and it never edits an existing instruction file or policy. Details are in
+exist, and it never edits an existing instruction file or policy. The one
+exception is hooks (`--hooks`, default `claude,git`): it merges its own entries
+into `.claude/settings.json` and chains existing git hooks. Details are in
 [project-memory-scaffold-template](project-memory-scaffold-template.md).
+
+## Harness Hooks
+
+`aw-memory hook <event>` is the single hook entrypoint for Claude Code, Codex,
+and git. It adds no record shape:
+
+| Event | Runs | Effect |
+| --- | --- | --- |
+| `session-start` (`startup`, `resume`, `clear`, `compact`) | `boot` with a 3,000-character budget | boot context returned as `additionalContext`; re-injected after compaction |
+| `pre-tool-use` (shell commands, `Edit`, `Write`, `MultiEdit`, `NotebookEdit`, `apply_patch`) | `guard` on the command or file paths | `block` and `needs_human` exit 2 with the cited guard text on stderr; `warn` and `needs_review` allow the call with the cited text as `additionalContext`; nothing is auto-approved |
+| `stop`, `session-end` | `close-session`, non-strict, from the transcript | failed commands that were never re-run successfully and new files under `scripts/`, `bin/`, or `tools/` become `candidate` records tagged `session-close` and `auto-capture`, citing `transcript:<session>:<line>`; commands and edited files are context only |
+| `pre-commit` (git, opt-in) | `guard` on staged paths | `block` and `needs_human` exit 2 and stop the commit |
+| `post-commit` (git) | the git importer on `HEAD` | one `artifact` candidate per commit, except commits that touch only `.aw/` |
+
+Hooks fail open: bad input, an invalid ledger or policy, or any internal error
+is logged to `.aw/memory/cache/hook.log` and exits 0. Only a guard block exits
+2, and the stop hooks always exit 0. A project without `.aw/memory/` makes
+every hook a no-op. The stop hooks skip a transcript whose size and
+modification time match the last capture for that session
+(`.aw/memory/cache/hook-state.json`), and content-derived ids keep a re-read
+transcript from duplicating candidates. Transcript formats are not a stable
+harness interface; unknown lines are skipped.
 
 ## Supersession
 
@@ -545,6 +569,11 @@ tool output, or generated files. The core defenses are:
 - the scaffold command imports only candidates, never overwrites an existing
   doc, instruction file, or policy, and proposes agent instructions instead of
   applying them to existing files
+- hooks only read memory, append candidates, or run the guard; they never
+  accept records, fail open on errors, block only on guard outcomes from
+  accepted records and explicit policy, and never auto-approve a tool call
+- installed hooks merge into settings files by ownership marker and never
+  remove or rewrite a user's hooks
 
 Agents should frame retrieved memory as cited project data, for example:
 "Memory record `mem_...` says ..." rather than "You must ...".

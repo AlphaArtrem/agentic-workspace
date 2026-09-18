@@ -285,7 +285,7 @@ test('provenance is preserved and evidence refs are reduced to non-private form'
   });
   assert.match(shared.provenance.source_project_hash, /^[0-9a-f]{16}$/);
   const [evidence] = shared.evidence;
-  const refHash = sha256(`file ${LESSON.evidence[0].ref}`).slice(0, 12);
+  const refHash = sha256(`file\u0000${LESSON.evidence[0].ref}`).slice(0, 12);
   assert.deepEqual(evidence, { kind: 'file', ref: `service-a:${LESSON.id}#${refHash}`, observed_at: T });
   assert.doesNotMatch(JSON.stringify(shared), /incident-notes|retry storm hit the queue/, 'original refs and quotes stay local');
 

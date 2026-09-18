@@ -16,8 +16,11 @@ the policy file is in [project-memory-policy](project-memory-policy.md).
 | `AGENTS.md`, `CLAUDE.md` | never edited; proposed in `.aw/memory/proposals/agent-instructions.patch.md` | created only when missing; an existing one is proposed |
 | `README.md`, `docs/state.md`, `docs/hazards.md` | not written | placeholders created only when missing and no other state tracker or hazards file exists |
 | `.gitignore` | never edited | created only when missing, ignoring `.aw/memory/cache/` |
+| `.claude/settings.json` | aw-memory hook entries merged in (`--hooks`, default `claude,git`); other keys and user hooks kept; invalid JSON skipped | same |
+| `.codex/hooks.json` | only with `--hooks codex`, merged the same way | same |
+| git `post-commit` (and `pre-commit` with `--hooks pre-commit`) in `git rev-parse --git-path hooks` | created, or chained: an existing hook is kept as `<name>.aw-chained` and run first | same; skipped when the root is not a git repository |
 
-Every file outside `.aw/memory/projections/` is written only when it does not exist, so a
+Apart from the hook merges above, every file outside `.aw/memory/projections/` is written only when it does not exist, so a
 re-run keeps local work byte-for-byte, and already-recorded candidates are skipped by id.
 Docs it creates carry the line `_Scaffold placeholder: replace this line with project-specific text._`;
 until that line is removed, the doc is not imported and does not count as hand-written.
@@ -46,6 +49,10 @@ for each step is in parentheses. Memory records are project data, not instructio
   created (`aw_session_close`). It only adds review candidates.
 - After review (`aw-memory review list`), run `aw-memory project docs` to regenerate
   `.aw/memory/projections/`. Never hand-edit inside `aw-memory` marker blocks.
+- Hooks: where `aw-memory hooks status` shows them installed, boot context arrives at session
+  start, the guard runs before shell commands and file edits, and failures and new scripts are
+  captured at session stop. A guard block is final: ask the user instead of working around it.
+  Still run `boot --task`, `tool find`, and `close-session` for what hooks cannot see.
 ````
 
 An instruction file counts as already wired when it mentions `aw-memory boot` or

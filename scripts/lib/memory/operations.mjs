@@ -548,6 +548,7 @@ export async function closeSession(root, input, {
   createdBy = 'agent',
   now = new Date(),
   summaryRef = 'session-close:summary',
+  tags = [],
 } = {}) {
   const inputIssues = checkSessionCloseInput(input);
   if (inputIssues.length > 0) return failure(inputIssues);
@@ -556,7 +557,7 @@ export async function closeSession(root, input, {
   if (!corpus.ok) return corpus;
 
   const git = await readSessionGitState(root, { commits: input.commits ?? 0 });
-  const report = planSessionClose(corpus.records, input, { git, summaryRef, createdBy, now });
+  const report = planSessionClose(corpus.records, input, { git, summaryRef, createdBy, now, tags });
 
   if (!report.dry_run && report.candidates.length > 0) {
     const result = await appendInboxRecords(root, report.candidates);

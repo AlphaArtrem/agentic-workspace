@@ -250,7 +250,7 @@ test('close-session suggests open questions a newer result or decision may answe
     ['mem_close_q_retention', 'mem_close_new_result', 'accepted'],
     ['mem_close_q_retention', 'mem_close_ref_decision', 'accepted'],
     ['mem_close_q_retention', sessionId, 'session-candidate'],
-  ].sort((left, right) => `${left[0]} ${left[1]}`.localeCompare(`${right[0]} ${right[1]}`)));
+  ].sort((left, right) => `${left[0]}\u0000${left[1]}`.localeCompare(`${right[0]}\u0000${right[1]}`)));
   const reasons = new Map(result.json.stale_questions.map((item) => [item.answer_id, item.reasons]));
   assert.ok(reasons.get('mem_close_new_result').includes('subject'));
   assert.ok(reasons.get('mem_close_ref_decision').includes('reference'));

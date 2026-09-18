@@ -222,7 +222,7 @@ function checkOverrides(overrides) {
 function sharedEvidence(record, identity) {
   return record.evidence.map((item) => ({
     kind: item.kind,
-    ref: `${identity.label}:${record.id}#${sha256(`${item.kind} ${item.ref}`).slice(0, 12)}`,
+    ref: `${identity.label}:${record.id}#${sha256(`${item.kind}\u0000${item.ref}`).slice(0, 12)}`,
     observed_at: item.observed_at,
   }));
 }

@@ -37,6 +37,9 @@ next session does not rediscover it.
    Each item becomes a typed, cited candidate. Pass `no_learning` / `--no-learning "<reason>"` when
    nothing durable came out of a session that changed code, which `strict` / `--strict` requires.
    Pass the "possibly answered open questions" it reports to the reviewer.
+   With session hooks installed, each stop already captures failed commands and new scripts from
+   the transcript as `auto-capture` candidates; still close with decisions, learnings, and next
+   steps, which the transcript alone cannot supply.
 7. Leave promotion to review.
    Candidates stay out of boot context and default search until project memory maintenance reviews them.
 

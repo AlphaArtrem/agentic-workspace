@@ -23,7 +23,8 @@ protocol, without overwriting local work or accepting anything automatically.
    when they want the full document set, so this step adds memory to it instead of placeholders.
 3. Preserve local ownership.
    The command writes only missing files and never edits an existing doc, instruction file, or
-   policy. Agent instructions for an existing file go to
+   policy. The one merge is hooks: it adds aw-memory entries to `.claude/settings.json` and
+   chains existing git hooks, keeping user hooks. Agent instructions for an existing file go to
    `.aw/memory/proposals/agent-instructions.patch.md`; show that proposal instead of applying it silently.
 4. Initialize the memory directory.
    Run the command without `--dry-run`, passing what the user decided: `--import docs,scripts,git`
@@ -39,7 +40,9 @@ protocol, without overwriting local work or accepting anything automatically.
 7. Wire the agent protocol.
    In `create-new`, missing `AGENTS.md` and `CLAUDE.md` are created with the protocol. Otherwise
    apply the proposal by hand once the user agrees: session start boot, pre-action guard, tool lookup
-   before creating a script, and session close.
+   before creating a script, and session close. Hooks automate boot, guard, and capture:
+   `--hooks claude,git` is the default, `codex` and `pre-commit` are opt-in, and `--hooks none`
+   skips them. For an existing project, use `aw-memory hooks install|status`.
 8. Validate.
    Run the commands the report lists: `aw-memory validate`, `aw-memory project docs --check`,
    `aw-memory boot --task "<task>"`, `aw-memory guard --cmd "<command>"`, and `aw-memory docs drift`,
@@ -50,6 +53,7 @@ protocol, without overwriting local work or accepting anything automatically.
 Report, from the command's report:
 
 - the mode, and each path created, generated, proposed, kept, or skipped
+- each hook created, updated, chained, unchanged, or skipped, and the CLI path it calls
 - candidates imported per source, with skipped and invalid counts
 - open setup questions by record id, and who must answer each
 - what needs human review: the queue, the instruction proposal, and a kept policy that differs from the request
@@ -62,6 +66,8 @@ Report, from the command's report:
 - Do not force one doc layout. Compose with existing docs; placeholders appear only in `create-new`
   and only where no equivalent file exists.
 - Do not enable guard blocks unless the user asks; `warn-only` is the default.
+- Hooks are persistent project configuration. Tell the user they were installed, and pass
+  `--hooks none` when they do not want them.
 - Do not hide unresolved choices. Unanswered human-only commands, import scope, and doc
   boundaries stay as candidate open questions.
 - Do not depend on optional retrieval, graph, or embedding adapters.

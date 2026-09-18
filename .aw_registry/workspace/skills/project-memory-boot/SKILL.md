@@ -14,7 +14,8 @@ decisions, or rewriting a script that already exists.
 
 1. Confirm the project has memory.
    Look for `.aw/memory/events.jsonl`. If it is missing, say so and continue without memory; do not
-   initialize it unless the user asks.
+   initialize it unless the user asks. When session hooks are installed, general boot context is
+   already in your context at session start and again after compaction.
 2. Load boot context for the task.
    MCP: call `aw_memory_boot` with a one-line `task`. CLI: `aw-memory boot --task "<task>"`.
    Pass a budget (`budget` / `--budget`) when context is tight.
@@ -30,6 +31,8 @@ decisions, or rewriting a script that already exists.
 6. Guard risky actions before running them.
    Before a destructive, data-touching, or previously failed command, or an edit to a fragile file:
    MCP `aw_memory_guard` with `command` and `paths`; CLI `aw-memory guard --cmd "..." --path <p>`.
+   With hooks installed the guard also runs automatically on shell commands and file edits; a
+   hook block is final, and hook warnings arrive as added context.
    Stop on `block` or `needs_human` and hand the action to a human; resolve `needs_review` first;
    read the cited records on `warn`. Pass `preconditions` / `--precondition` only when something
    really changed since the recorded failure.

@@ -88,7 +88,7 @@ Canonical skill names stay namespaced by domain. The generated mirror is flat, a
 
 ## Project Memory
 
-Project memory tooling (`scripts/aw-memory.mjs` CLI and `scripts/aw-memory-mcp.mjs` MCP server) gives a consuming project a local, cited, reviewable memory under `.aw/memory/`. The design and phase status live in [project-memory-system-plan](project-memory-system-plan.md). Optional MCP registration for Claude Code, Codex, and Cursor, and the pre-action guard with its hook snippets, are described in [project-memory-mcp](project-memory-mcp.md). The installers print the server path but do not register it. Existing docs-scaffold projects can adopt memory in stages; see [Adopting Project Memory](../project-onboarding/project-memory-adoption.md). The health report, the `maintain` command with a sample schedule, compaction, and export/import between projects are covered in [project-memory-maintenance](project-memory-maintenance.md). Opt-in team sharing (a reviewed shared store, federated search, and registry drafts) is described in the `workspace:project-memory-sharing` reference and Phase 10 of the plan.
+Project memory tooling (`scripts/aw-memory.mjs` CLI and `scripts/aw-memory-mcp.mjs` MCP server) gives a consuming project a local, cited, reviewable memory under `.aw/memory/`. The design and phase status live in [project-memory-system-plan](project-memory-system-plan.md). Optional MCP registration for Claude Code, Codex, and Cursor, the pre-action guard, and the automatic hooks (`aw-memory hooks install|status`, installed by `aw-memory scaffold` by default) that inject boot context, guard tool calls, and capture session candidates are described in [project-memory-mcp](project-memory-mcp.md). The installers print the server path but do not register it. Existing docs-scaffold projects can adopt memory in stages; see [Adopting Project Memory](../project-onboarding/project-memory-adoption.md). The health report, the `maintain` command with a sample schedule, compaction, and export/import between projects are covered in [project-memory-maintenance](project-memory-maintenance.md). Opt-in team sharing (a reviewed shared store, federated search, and registry drafts) is described in the `workspace:project-memory-sharing` reference and Phase 10 of the plan.
 
 ### Scaffolding Project Memory
 
@@ -102,9 +102,10 @@ The `workspace:project-memory-scaffold` skill (mirror `aw-workspace-project-memo
 | Record open setup choices | automatic; unanswered choices become candidate `open_question` records tagged `scaffold` |
 | Generate projections | automatic; later `aw-memory project docs` |
 | Wire the agent protocol | `create-new` creates missing `AGENTS.md` and `CLAUDE.md`; otherwise `.aw/memory/proposals/agent-instructions.patch.md` |
+| Install hooks | automatic; `--hooks claude,git` by default (`codex` and `pre-commit` opt-in, `none` to skip); later `aw-memory hooks install\|uninstall\|status` |
 | Validate | `aw-memory validate`, `aw-memory project docs --check`, `aw-memory boot --task "<task>"`, `aw-memory guard --cmd "<command>"`, `aw-memory docs drift` |
 
-The command never overwrites an existing file other than projections, accepts nothing, and can be re-run safely. The instruction text, the files each mode writes, and the setup checklist are in the `workspace:project-memory-scaffold-template` reference.
+The command never overwrites an existing file other than projections, except that it merges its own hook entries into `.claude/settings.json` (keeping user hooks) and chains an existing git hook; it accepts nothing and can be re-run safely. The instruction text, the files each mode writes, and the setup checklist are in the `workspace:project-memory-scaffold-template` reference.
 
 ## Codex
 

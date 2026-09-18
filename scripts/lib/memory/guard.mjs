@@ -356,8 +356,8 @@ function evaluateDomains(policy, action) {
 function findingOrder(left, right) {
   const severity = outcomeSeverity(right.outcome) - outcomeSeverity(left.outcome);
   if (severity !== 0) return severity;
-  const leftKey = `${left.rule} ${left.record_ids.join(',')} ${left.domain ?? left.pattern ?? ''}`;
-  const rightKey = `${right.rule} ${right.record_ids.join(',')} ${right.domain ?? right.pattern ?? ''}`;
+  const leftKey = `${left.rule}\u0000${left.record_ids.join(',')}\u0000${left.domain ?? left.pattern ?? ''}`;
+  const rightKey = `${right.rule}\u0000${right.record_ids.join(',')}\u0000${right.domain ?? right.pattern ?? ''}`;
   return leftKey.localeCompare(rightKey);
 }
 

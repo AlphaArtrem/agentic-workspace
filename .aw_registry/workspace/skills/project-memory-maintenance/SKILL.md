@@ -20,6 +20,9 @@ stays trustworthy.
    MCP: `aw_memory_review` with `action: "list"`. CLI: `aw-memory review list`.
 3. Check each candidate against its evidence.
    Open the cited source. Confirm the statement is still true, is written as data, and holds no secret.
+   Hooks add `auto-capture` candidates (failed commands, new scripts) and one `git` candidate per
+   commit; reject the ones that hold no durable lesson. `aw-memory hooks status` and
+   `.aw/memory/cache/hook.log` show whether hooks run and why one failed open.
 4. Decide one outcome per candidate.
    - accept: true, cited, and useful beyond this session
    - edit first: right fact, wrong wording, type, scope, or tags (evidence cannot be edited)

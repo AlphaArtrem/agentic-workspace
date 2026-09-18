@@ -12,9 +12,13 @@
 // - wires the agent protocol: in `create-new` it creates missing instruction
 //   files; otherwise it writes a proposal file and never edits an existing one
 //
-// Every write outside `.aw/memory/projections/` uses the `wx` flag, so a file
-// that exists is kept byte-for-byte, and a re-run only regenerates projections
-// (which are deterministic) and skips already-recorded candidates.
+// - installs harness and git hooks (`--hooks`, default `claude,git`) through
+//   hook-install.mjs, which merges into `.claude/settings.json` and chains
+//   existing git hooks instead of replacing them
+//
+// Every other write outside `.aw/memory/projections/` uses the `wx` flag, so a
+// file that exists is kept byte-for-byte, and a re-run only regenerates
+// projections (which are deterministic) and skips already-recorded candidates.
 //
 // The agent protocol text below is canonical. The reference
 // `.aw_registry/workspace/references/project-memory-scaffold-template.md`
@@ -36,6 +40,7 @@ import {
   loadValidatedLedger,
   partitionValidCandidates,
 } from './operations.mjs';
+import { applyHooks, normalizeHookTargets, renderHookChanges } from './hook-install.mjs';
 
 export const SCAFFOLD_MODES = Object.freeze(['adopt-existing', 'create-new']);
 export const SCAFFOLD_IMPORT_SOURCES = Object.freeze(['docs', 'scripts', 'git']);
@@ -71,6 +76,10 @@ export function renderAgentProtocolSection() {
     '  created (`aw_session_close`). It only adds review candidates.',
     '- After review (`aw-memory review list`), run `aw-memory project docs` to regenerate',
     '  `.aw/memory/projections/`. Never hand-edit inside `aw-memory` marker blocks.',
+    '- Hooks: where `aw-memory hooks status` shows them installed, boot context arrives at session',
+    '  start, the guard runs before shell commands and file edits, and failures and new scripts are',
+    '  captured at session stop. A guard block is final: ask the user instead of working around it.',
+    '  Still run `boot --task`, `tool find`, and `close-session` for what hooks cannot see.',
     '',
   ].join('\n');
 }
@@ -593,12 +602,18 @@ export function normalizeScaffoldOptions(input = {}) {
     imports = [...new Set(list)];
   }
 
+  const hooks = normalizeHookTargets(input.hooks);
+  if (!hooks.ok) diagnostics.push(...hooks.diagnostics);
+
   const humanOnly = [...new Set(input.humanOnly ?? [])];
   const policy = { ...defaultPolicy(), mode: guardMode, human_only_commands: humanOnly };
   if (diagnostics.length === 0) diagnostics.push(...validatePolicy(policy, { file: 'scaffold policy' }));
 
   if (diagnostics.length > 0) return failure(diagnostics);
-  return { ok: true, options: { mode, guardMode, imports, humanOnly, dryRun: Boolean(input.dryRun), policy } };
+  return {
+    ok: true,
+    options: { mode, guardMode, imports, humanOnly, hooks: hooks.targets, dryRun: Boolean(input.dryRun), policy },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -689,6 +704,12 @@ function reviewItems(result, inventory, options, policySummary) {
   if (!inventory.gitignore.ignores_cache && !result.plan.some((entry) => entry.path === '.gitignore' && entry.action === 'create')) {
     items.push(`Consider ignoring the generated ${CACHE_IGNORE_LINE} in .gitignore; the scaffold does not edit an existing .gitignore.`);
   }
+  for (const change of result.hooks.changes.filter((item) => item.result === 'skipped')) {
+    items.push(`The ${change.target} hook was not installed (${change.reason}); run aw-memory hooks install --hooks ${change.target} after fixing it.`);
+  }
+  if (result.hooks.targets.includes('codex')) {
+    items.push('Codex runs project hooks only after you trust them: open /hooks in Codex and approve .codex/hooks.json.');
+  }
   if (options.mode === 'create-new') {
     items.push('Docs with the scaffold placeholder line are skeletons. Write the plan, external facts, hazards, and project purpose with the workspace:project-docs-scaffold workflow.');
   }
@@ -756,6 +777,7 @@ export async function scaffoldProject(root, input, { now = new Date() } = {}) {
   });
 
   const files = options.dryRun ? plan.files.map((entry) => ({ ...entry, result: 'planned' })) : await applyFilePlan(projectRoot, options, plan);
+  const hooks = await applyHooks(projectRoot, { action: 'install', targets: options.hooks, dryRun: options.dryRun });
 
   const result = {
     mode: options.mode,
@@ -768,6 +790,7 @@ export async function scaffoldProject(root, input, { now = new Date() } = {}) {
       human_only_commands: policySummary.human_only_commands,
     },
     plan: files,
+    hooks: { targets: options.hooks, bin: hooks.bin, changes: hooks.changes },
     imports,
     setup_questions: setupQuestions,
     inbox_candidates: options.dryRun
@@ -889,6 +912,7 @@ export function renderScaffoldReport(result) {
     '',
     `Policy: \`${policy.path}\` ${policy.state}; mode ${policy.mode ?? 'unknown (invalid policy)'}; human-only commands: ${policy.human_only_commands.length > 0 ? policy.human_only_commands.map((item) => `\`${item}\``).join(', ') : 'none'}.`,
     '',
+    ...renderHookChanges({ action: 'install', dry_run: result.dry_run, bin: result.hooks.bin, changes: result.hooks.changes }).split('\n'),
     '## Imported As Candidates',
     '',
     ...(result.imports.length > 0 ? result.imports.map(describeImport) : ['- none requested (pass --import docs,scripts,git or --import none)']),

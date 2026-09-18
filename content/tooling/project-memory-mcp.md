@@ -76,6 +76,8 @@ command = "node"
 args = ["<aw>/scripts/aw-memory-mcp.mjs", "--root", "<project>"]
 ```
 
+Codex also runs project lifecycle hooks; `aw-memory hooks install --hooks codex` adds boot, guard, and capture to `<project>/.codex/hooks.json`. See [Codex Hooks](#codex-hooks).
+
 ## Cursor And Other Clients
 
 Any client that launches stdio MCP servers can use the same command. For example, Cursor's `.cursor/mcp.json` takes the same `mcpServers` shape as the Claude Code `.mcp.json` above.
@@ -132,52 +134,69 @@ aw-memory guard --cmd "node scripts/regen.mjs" --precondition "seed data regener
 
 Exit 1 means the guard could not run, for example because the ledger or policy is invalid. `--json` prints the same structure the MCP tool returns in `structuredContent`.
 
-### Claude Code PreToolUse Hook
+### Hooks And Wrappers
 
-A hook can run the guard before every Bash call. Claude Code passes the tool input as JSON on stdin and treats exit code 2 as "block this call and show stderr to Claude". This sketch needs `jq`:
+`aw-memory hooks install` wires the guard into Claude Code, Codex, and git; see [Automatic Hooks](#automatic-hooks). For a human workflow without hooks, the same guard works as a shell wrapper around a risky command: run `aw-memory guard --cmd "$*"` and only run the command when it exits 0.
+
+## Automatic Hooks
+
+`aw-memory scaffold` installs hooks by default, so memory works without anyone remembering to call it. For a project that already has memory:
+
+```bash
+node <aw>/scripts/aw-memory.mjs hooks install            # default: claude,git
+node <aw>/scripts/aw-memory.mjs hooks install --hooks claude,codex,git,pre-commit
+node <aw>/scripts/aw-memory.mjs hooks status
+node <aw>/scripts/aw-memory.mjs hooks uninstall --hooks claude,git
+```
+
+Each target, and what it runs through the single entrypoint `aw-memory hook <event>`:
+
+| Target | Writes | Events |
+| --- | --- | --- |
+| `claude` (default) | merges into `<project>/.claude/settings.json` | `SessionStart` (`startup\|resume\|clear\|compact`) → `session-start`; `PreToolUse` (`Bash\|Edit\|Write\|MultiEdit\|NotebookEdit`) → `pre-tool-use`; `Stop` → `stop`; `SessionEnd` → `session-end` |
+| `git` (default) | `post-commit` in `git rev-parse --git-path hooks` | imports each commit as a candidate |
+| `pre-commit` (opt-in) | `pre-commit` in the same directory | guards the staged paths |
+| `codex` (opt-in) | merges into `<project>/.codex/hooks.json` | `SessionStart`, `PreToolUse` (`Bash\|apply_patch\|Edit\|Write`), `Stop` |
+
+What each event does:
+
+- `session-start`: prints boot context (3,000-character budget, plus the review queue size) as `hookSpecificOutput.additionalContext`. It runs again after `/compact` and `/clear`, so memory survives summarization.
+- `pre-tool-use`: runs the guard on the Bash command, or on the file path of an edit (for Codex `apply_patch`, the paths in the patch). `block` and `needs_human` exit 2 and put the cited guard text on stderr, which Claude Code and Codex show to the model while stopping the call. `warn` and `needs_review` exit 0 with the cited text as `additionalContext`. The hook never returns `permissionDecision`, so it never approves a call the normal permission flow would ask about.
+- `stop` and `session-end`: read the transcript named by `transcript_path` (at most its last 16 MB) and run `close-session` in non-strict mode. Commands that failed and were never re-run successfully (routine failures such as `grep` with no match, user refusals, and hook blocks are ignored) and new files under `scripts/`, `bin/`, or `tools/` become candidates tagged `auto-capture`, citing `transcript:<session>:<line>`. A Stop over an unchanged transcript does nothing, and content-derived ids keep a re-read transcript from adding duplicates. These hooks always exit 0; a Stop hook that exits 2 would force the agent to continue.
+- `post-commit`: imports `HEAD` with the git importer as an `artifact` candidate, except for commits that touch only `.aw/`.
+- `pre-commit`: guards the staged paths (100 per guard call). `block` and `needs_human` exit 2 and git refuses the commit; `git commit --no-verify` is the deliberate override. Warnings print and the commit continues.
+
+Every hook fails open. Bad stdin, an unknown event, an invalid ledger or policy, or any internal error is logged to `.aw/memory/cache/hook.log` (rotated at 256 KB) and exits 0; only a guard block exits 2. A project without `.aw/memory/` makes every hook a silent no-op. Hook input values are never logged.
+
+### How Hooks Find The CLI
+
+The installed commands look like this:
 
 ```sh
-#!/bin/sh
-# <project>/.claude/hooks/aw-memory-guard.sh
-cmd=$(jq -r '.tool_input.command // empty')
-[ -z "$cmd" ] && exit 0
-node <aw>/scripts/aw-memory.mjs guard --root "$CLAUDE_PROJECT_DIR" --cmd "$cmd" >&2
+f="${AW_MEMORY_BIN:-<aw>/scripts/aw-memory.mjs}"; [ -f "$f" ] || exit 0; exec node "$f" hook pre-tool-use
 ```
 
-Register it in `<project>/.claude/settings.json`:
+`<aw>` is the absolute path of the workspace that ran `hooks install`. `AW_MEMORY_BIN` overrides it per machine, which is how a team that checks in `.claude/settings.json` points each clone at its own workspace. When the file is missing (a moved or deleted workspace), the hook exits 0 and does nothing, so a stale path never breaks the harness. `aw-memory hooks status` reports each target, the path it calls, and whether that path exists; reinstalling rewrites the path in place. The commands need a POSIX shell and `node` on `PATH`, which Claude Code and Codex provide on macOS and Linux; on Windows they need Git Bash or WSL.
 
-```json
-{
-  "hooks": {
-    "PreToolUse": [
-      {
-        "matcher": "Bash",
-        "hooks": [{ "type": "command", "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/aw-memory-guard.sh" }]
-      }
-    ]
-  }
-}
-```
+The project root is `--root`, else `CLAUDE_PROJECT_DIR`, else the nearest ancestor of the hook's `cwd` that contains `.aw/memory/`, so the same entries work in every clone.
 
-With this hook, `block` and `needs_human` stop the call and Claude sees the cited records. `needs_review` (exit 3) is shown to the user without stopping the call. `allow` and `warn` let the call run. Warnings on exit 0 are only visible in verbose output, so agents should also call `aw_memory_guard` or `aw-memory guard` themselves before risky steps. Hooks are persistent project configuration, so add one only when the project owner wants it.
+### Merge And Chaining Rules
 
-### Git Pre-Commit Hook Or Wrapper
+- An entry is aw-memory's when its command mentions `AW_MEMORY_BIN` and runs `hook <event>`. Install adds or updates only those entries and appends new groups after the user's; a group shared with user hooks keeps its matcher. Every other key, group, and hook stays as it was. The file is rewritten only when its content changes, so re-running is byte-stable. Uninstall removes only aw-memory entries.
+- A settings file that is not valid JSON, or whose `hooks` is not an object, is never overwritten; the target is reported as skipped.
+- Git hooks honour `core.hooksPath` and worktrees. An existing hook that is not aw-memory's is renamed to `<name>.aw-chained` and runs first; its exit status is kept, and a failing chained `pre-commit` stops the commit before the guard runs. A symlinked hook, or an existing `<name>.aw-chained`, is skipped with a report. Uninstall restores the original.
+- Claude Code may ask you to review new project hooks before they run. Codex runs project hooks only after you trust them in `/hooks`.
 
-For human workflows, a pre-commit hook can guard the staged paths:
+### Codex Hooks
 
-```sh
-#!/bin/sh
-# <project>/.git/hooks/pre-commit
-files=$(git diff --cached --name-only)
-[ -z "$files" ] && exit 0
-set --
-while IFS= read -r file; do set -- "$@" --path "$file"; done <<EOF
-$files
-EOF
-node <aw>/scripts/aw-memory.mjs guard "$@"
-```
+Codex supports lifecycle hooks with the same JSON shape (`<repo>/.codex/hooks.json`, events `SessionStart`, `PreToolUse`, `Stop`, and others), so `--hooks codex` gives it the same boot, guard, and capture. Differences to know:
 
-Any non-zero exit stops the commit, so `needs_review`, `needs_human`, `block`, and guard errors all need attention, and `git commit --no-verify` is the deliberate override. The guard accepts at most 100 paths per call. The same pattern works as a shell wrapper around a risky command: run `aw-memory guard --cmd "$*"` and only run the command when it exits 0.
+- Project hooks load only after you trust the project's `.codex/` layer; approve them with `/hooks`.
+- Codex caps `SessionEnd` at 3 seconds, so aw-memory registers only `Stop` for capture.
+- `apply_patch` puts the patch in `tool_input.command`; the hook guards every path the patch adds, updates, deletes, or moves to.
+- Codex describes the transcript format as unstable. The parser reads today's rollout lines (`exec_command`/`shell` calls, their outputs, and `apply_patch`) and skips anything else, so a format change reduces capture instead of breaking the hook.
+
+Where hooks are not trusted or not wanted, the `AGENTS.md` protocol from the scaffold plus the MCP server registration under [Codex](#codex) remain the fallback: the agent calls boot, guard, and session close itself.
 
 ## Docs Drift
 

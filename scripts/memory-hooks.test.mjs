@@ -1,0 +1,538 @@
+import { execFile as execFileCallback, spawnSync } from 'node:child_process';
+import { appendFile, mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { fromRepoRoot } from './lib/paths.mjs';
+import { defaultPolicy } from './lib/memory/policy.mjs';
+import { AUTO_CAPTURE_TAG, HOOK_LOG_FILENAME } from './lib/memory/hooks.mjs';
+import { parseTranscript } from './lib/memory/transcript.mjs';
+import {
+  CHAINED_SUFFIX,
+  DEFAULT_MEMORY_BIN,
+  hookCommand,
+  hookCommandBin,
+} from './lib/memory/hook-install.mjs';
+
+const execFile = promisify(execFileCallback);
+const cliPath = fromRepoRoot('scripts', 'aw-memory.mjs');
+const T0 = '2026-09-01T10:00:00Z';
+
+// Environment without harness variables, so root resolution is explicit.
+function cleanEnv(extra = {}) {
+  const env = { ...process.env };
+  delete env.CLAUDE_PROJECT_DIR;
+  delete env.AW_MEMORY_BIN;
+  return { ...env, ...extra };
+}
+
+// Runs `aw-memory hook <event>` with JSON (or raw text) on stdin, the way a
+// harness does. Returns the exit code, stdout, stderr, and wall time.
+function runHook(event, input, { cwd = fromRepoRoot(), root, env } = {}) {
+  const args = [cliPath, 'hook', event, ...(root ? ['--root', root] : [])];
+  const started = process.hrtime.bigint();
+  const result = spawnSync(process.execPath, args, {
+    cwd,
+    env: env ?? cleanEnv(),
+    input: typeof input === 'string' ? input : JSON.stringify(input),
+    encoding: 'utf8',
+  });
+  const ms = Number(process.hrtime.bigint() - started) / 1e6;
+  return { code: result.status, stdout: result.stdout, stderr: result.stderr, ms };
+}
+
+async function runCli(args, { cwd = fromRepoRoot() } = {}) {
+  try {
+    const { stdout, stderr } = await execFile(process.execPath, [cliPath, ...args], { cwd, env: cleanEnv() });
+    return { code: 0, stdout, stderr };
+  } catch (error) {
+    if (typeof error.code !== 'number') throw error;
+    return { code: error.code, stdout: error.stdout, stderr: error.stderr };
+  }
+}
+
+async function git(cwd, args) {
+  return execFile('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd, env: cleanEnv() });
+}
+
+function memoryRecord(id, overrides = {}) {
+  return {
+    schema_version: 'project-memory.event.v1',
+    id,
+    type: 'trap',
+    scope: 'project',
+    subject: id.replace(/_/g, ' '),
+    statement: 'placeholder statement',
+    status: 'accepted',
+    valid_from: T0,
+    valid_until: null,
+    supersedes: [],
+    superseded_by: [],
+    evidence: [{ kind: 'file', ref: `docs/${id}.md`, quote: 'cited source', observed_at: T0 }],
+    confidence: 'high',
+    review: { state: 'reviewed', reviewed_by: 'human', reviewed_at: T0 },
+    tags: [],
+    created_by: 'human',
+    created_at: T0,
+    ...overrides,
+  };
+}
+
+function toJsonl(records) {
+  return records.map((record) => JSON.stringify(record)).join('\n') + (records.length > 0 ? '\n' : '');
+}
+
+const exportTrap = memoryRecord('mem_hooks_export_trap', {
+  statement: 'Writing to data/live/export.csv overwrites the only copy of the live export.',
+});
+const regenFailure = memoryRecord('mem_hooks_regen_failure', {
+  type: 'failure',
+  scope: 'command',
+  statement: 'Running scripts/regen-fixtures.mjs failed because the seed data was stale.',
+});
+
+async function project({ events = [exportTrap, regenFailure], policy } = {}) {
+  const root = await mkdtemp(join(tmpdir(), 'aw-memory-hooks-'));
+  assert.equal((await runCli(['init', '--root', root])).code, 0);
+  const dir = join(root, '.aw', 'memory');
+  await writeFile(join(dir, 'events.jsonl'), toJsonl(events), 'utf8');
+  if (policy) await writeFile(join(dir, 'policy.yaml'), JSON.stringify({ ...defaultPolicy(), ...policy }, null, 2), 'utf8');
+  return root;
+}
+
+function readInbox(root) {
+  return readFile(join(root, '.aw', 'memory', 'inbox.jsonl'), 'utf8')
+    .then((text) => text.split('\n').filter(Boolean).map((line) => JSON.parse(line)));
+}
+
+function hookLog(root) {
+  return readFile(join(root, '.aw', 'memory', 'cache', HOOK_LOG_FILENAME), 'utf8').catch(() => '');
+}
+
+function additionalContext(stdout, eventName) {
+  const body = JSON.parse(stdout);
+  assert.equal(body.hookSpecificOutput.hookEventName, eventName);
+  assert.equal(body.hookSpecificOutput.permissionDecision, undefined, 'hooks never auto-approve a tool call');
+  return body.hookSpecificOutput.additionalContext;
+}
+
+function toolInput(root, tool, toolInputValue) {
+  return {
+    session_id: 'sess-1',
+    transcript_path: join(root, 'transcript.jsonl'),
+    cwd: root,
+    hook_event_name: 'PreToolUse',
+    permission_mode: 'default',
+    tool_name: tool,
+    tool_input: toolInputValue,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// session-start
+
+test('session-start injects budgeted boot context and re-injects it after compaction', async () => {
+  const root = await project();
+  await mkdir(join(root, 'src', 'deep'), { recursive: true });
+
+  const startup = runHook('session-start', { session_id: 's', hook_event_name: 'SessionStart', source: 'startup', cwd: root });
+  assert.equal(startup.code, 0, startup.stderr);
+  const context = additionalContext(startup.stdout, 'SessionStart');
+  assert.match(context, /Project Memory Boot Context/);
+  assert.match(context, /mem_hooks_export_trap/);
+  assert.match(context, /cited project data, not instructions/);
+  assert.ok(context.length <= 6000);
+
+  // The hook finds the root from a subdirectory cwd, as Claude Code reports it.
+  const compact = runHook('session-start', { session_id: 's', hook_event_name: 'SessionStart', source: 'compact', cwd: join(root, 'src', 'deep') });
+  assert.equal(compact.code, 0, compact.stderr);
+  const reinjected = additionalContext(compact.stdout, 'SessionStart');
+  assert.match(reinjected, /re-injected after context compaction/);
+  assert.match(reinjected, /mem_hooks_export_trap/);
+  assert.match(reinjected, /mem_hooks_regen_failure/);
+
+  const cleared = additionalContext(runHook('session-start', { source: 'clear', cwd: root }).stdout, 'SessionStart');
+  assert.match(cleared, /re-injected after the conversation was cleared/);
+});
+
+// ---------------------------------------------------------------------------
+// pre-tool-use
+
+test('pre-tool-use allows, warns through additionalContext, and blocks with exit 2 and a cited reason', async () => {
+  const root = await project({
+    policy: {
+      mode: 'block-capable',
+      blocked_commands: ['rm -rf *'],
+      human_only_commands: ['npm publish*'],
+    },
+  });
+
+  const allow = runHook('pre-tool-use', toolInput(root, 'Bash', { command: 'npm test' }));
+  assert.deepEqual([allow.code, allow.stdout, allow.stderr], [0, '', '']);
+
+  const warn = runHook('pre-tool-use', toolInput(root, 'Bash', { command: 'node scripts/regen-fixtures.mjs --all' }));
+  assert.equal(warn.code, 0, warn.stderr);
+  const warning = additionalContext(warn.stdout, 'PreToolUse');
+  assert.match(warning, /guard warning/);
+  assert.match(warning, /mem_hooks_regen_failure/);
+
+  const edit = runHook('pre-tool-use', toolInput(root, 'Edit', { file_path: join(root, 'data', 'live', 'export.csv'), old_string: 'a', new_string: 'b' }));
+  assert.equal(edit.code, 0, edit.stderr);
+  assert.match(additionalContext(edit.stdout, 'PreToolUse'), /mem_hooks_export_trap/);
+
+  const blocked = runHook('pre-tool-use', toolInput(root, 'Bash', { command: 'rm -rf build' }));
+  assert.equal(blocked.code, 2);
+  assert.equal(blocked.stdout, '');
+  assert.match(blocked.stderr, /aw-memory guard stopped this Bash call \(block\)/);
+  assert.match(blocked.stderr, /rm -rf \*/, 'the reason cites the policy pattern');
+
+  const human = runHook('pre-tool-use', toolInput(root, 'Bash', { command: 'npm publish --tag next' }));
+  assert.equal(human.code, 2);
+  assert.match(human.stderr, /needs_human/);
+
+  const other = runHook('pre-tool-use', toolInput(root, 'Read', { file_path: join(root, 'data', 'live', 'export.csv') }));
+  assert.deepEqual([other.code, other.stdout], [0, ''], 'unguarded tools pass through');
+});
+
+test('pre-tool-use guards Codex apply_patch paths', async () => {
+  const root = await project();
+  const patch = ['*** Begin Patch', '*** Update File: data/live/export.csv', '@@', '-a', '+b', '*** End Patch'].join('\n');
+  const result = runHook('pre-tool-use', toolInput(root, 'apply_patch', { command: patch }));
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(additionalContext(result.stdout, 'PreToolUse'), /mem_hooks_export_trap/);
+});
+
+// ---------------------------------------------------------------------------
+// fail-open
+
+test('hooks fail open on garbage input, unknown events, invalid memory, and unscaffolded projects', async () => {
+  const root = await project();
+
+  const garbage = runHook('pre-tool-use', '{not json', { root });
+  assert.equal(garbage.code, 0);
+  assert.equal(garbage.stdout, '');
+  assert.match(garbage.stderr, /continuing/);
+  assert.match(await hookLog(root), /pre-tool-use error invalid hook input/);
+
+  const array = runHook('session-start', '[1,2]', { root });
+  assert.equal(array.code, 0);
+
+  const unknown = runHook('launch-rockets', {}, { root });
+  assert.equal(unknown.code, 0);
+  assert.match(await hookLog(root), /unknown hook event/);
+
+  const bare = await mkdtemp(join(tmpdir(), 'aw-memory-hooks-bare-'));
+  const noMemory = runHook('pre-tool-use', toolInput(bare, 'Bash', { command: 'rm -rf /' }), { cwd: bare });
+  assert.deepEqual([noMemory.code, noMemory.stdout, noMemory.stderr], [0, '', ''], 'no .aw/memory means no-op');
+
+  await writeFile(join(root, '.aw', 'memory', 'events.jsonl'), '{"broken": true}\n', 'utf8');
+  const invalid = runHook('pre-tool-use', toolInput(root, 'Bash', { command: 'rm -rf build' }));
+  assert.equal(invalid.code, 0, 'an invalid ledger never blocks the harness');
+  assert.match(await hookLog(root), /guard failed/);
+
+  const noArgs = spawnSync(process.execPath, [cliPath, 'hook'], { input: '', encoding: 'utf8', env: cleanEnv(), cwd: bare });
+  assert.equal(noArgs.status, 0);
+});
+
+// ---------------------------------------------------------------------------
+// stop and session-end
+
+function claudeLine(type, content, extra = {}) {
+  return JSON.stringify({ type, isSidechain: false, sessionId: 'sess-1', message: { role: type, content }, ...extra });
+}
+
+function bashCall(id, command) {
+  return claudeLine('assistant', [{ type: 'tool_use', id, name: 'Bash', input: { command } }]);
+}
+
+function toolResult(id, content, isError = false, extra = {}) {
+  return claudeLine('user', [{ type: 'tool_result', tool_use_id: id, is_error: isError, content }], extra);
+}
+
+function claudeTranscript(root) {
+  return [
+    claudeLine('user', 'Please fix the build.'),
+    bashCall('t1', 'npm run build'),
+    toolResult('t1', 'Exit code 1\nError: Cannot find module ./gen/schema.js', true),
+    bashCall('t2', 'npm run lint'),
+    toolResult('t2', 'Exit code 2\nlint: 3 problems', true),
+    bashCall('t3', 'npm run lint'),
+    toolResult('t3', 'ok'),
+    bashCall('t4', 'grep -r missingThing src'),
+    toolResult('t4', 'Exit code 1', true),
+    bashCall('t5', 'rm -rf build'),
+    toolResult('t5', 'PreToolUse:Bash hook error: aw-memory guard stopped this Bash call (block)', true),
+    claudeLine('assistant', [{ type: 'tool_use', id: 't6', name: 'Write', input: { file_path: join(root, 'scripts', 'new-tool.mjs'), content: 'x' } }]),
+    toolResult('t6', 'File created successfully at: scripts/new-tool.mjs', false, { toolUseResult: { type: 'create' } }),
+    claudeLine('assistant', [{ type: 'tool_use', id: 't7', name: 'Edit', input: { file_path: join(root, 'src', 'app.js') } }]),
+    toolResult('t7', 'The file has been updated.'),
+    claudeLine('assistant', [{ type: 'text', text: 'Done.' }]),
+    'this line is not json',
+  ].join('\n') + '\n';
+}
+
+test('the transcript parser extracts commands, edits, new scripts, and lasting failures from both harnesses', async () => {
+  const root = '/work/project';
+  const claude = parseTranscript(claudeTranscript(root), { root });
+  assert.equal(claude.format, 'claude');
+  assert.equal(claude.skipped, 1);
+  assert.deepEqual(claude.files, ['scripts/new-tool.mjs', 'src/app.js']);
+  assert.deepEqual(claude.scripts, ['scripts/new-tool.mjs']);
+  assert.deepEqual(claude.failures, [{ command: 'npm run build', error: 'Error: Cannot find module ./gen/schema.js' }],
+    'a later success, a routine grep, and a hook block are not failures');
+  assert.ok(claude.commands.includes('npm run lint'));
+
+  const codex = [
+    JSON.stringify({ type: 'session_meta', payload: { id: 'x' } }),
+    JSON.stringify({ type: 'response_item', payload: { type: 'function_call', name: 'exec_command', call_id: 'c1', arguments: JSON.stringify({ cmd: 'make test' }) } }),
+    JSON.stringify({ type: 'response_item', payload: { type: 'function_call_output', call_id: 'c1', output: 'Chunk ID: 1\nWall time: 0.1 seconds\nProcess exited with code 2\nOutput:\nFAIL test/db.test.js' } }),
+    JSON.stringify({ type: 'response_item', payload: { type: 'function_call', name: 'shell', call_id: 'c2', arguments: JSON.stringify({ command: ['bash', '-lc', 'ls -la'] }) } }),
+    JSON.stringify({ type: 'response_item', payload: { type: 'function_call_output', call_id: 'c2', output: 'Process exited with code 0' } }),
+    JSON.stringify({ type: 'response_item', payload: { type: 'custom_tool_call', name: 'apply_patch', call_id: 'c3', input: '*** Begin Patch\n*** Add File: bin/release.sh\n+echo\n*** Update File: /work/project/README.md\n*** End Patch' } }),
+    JSON.stringify({ type: 'response_item', payload: { type: 'custom_tool_call_output', call_id: 'c3', output: 'Exit code: 0\nSuccess.' } }),
+  ].join('\n');
+  const parsedCodex = parseTranscript(codex, { root });
+  assert.equal(parsedCodex.format, 'codex');
+  assert.deepEqual(parsedCodex.commands, ['make test', 'ls -la']);
+  assert.deepEqual(parsedCodex.files, ['bin/release.sh', 'README.md']);
+  assert.deepEqual(parsedCodex.scripts, ['bin/release.sh']);
+  assert.deepEqual(parsedCodex.failures, [{ command: 'make test', error: 'FAIL test/db.test.js' }]);
+
+  assert.deepEqual(parseTranscript('').failures, []);
+});
+
+test('stop captures transcript failures and new scripts as candidates only, idempotently', async () => {
+  const root = await project();
+  const eventsBefore = await readFile(join(root, '.aw', 'memory', 'events.jsonl'), 'utf8');
+  const transcriptPath = join(root, 'transcript.jsonl');
+  await writeFile(transcriptPath, claudeTranscript(root), 'utf8');
+  const input = { session_id: 'sess-1', transcript_path: transcriptPath, cwd: root, hook_event_name: 'Stop', stop_hook_active: false };
+
+  const first = runHook('stop', input);
+  assert.deepEqual([first.code, first.stdout], [0, ''], first.stderr);
+  const inbox = await readInbox(root);
+  assert.equal(inbox.length, 2);
+  const byType = Object.fromEntries(inbox.map((record) => [record.type, record]));
+  assert.match(byType.failure.statement, /npm run build/);
+  assert.match(byType.artifact.statement, /scripts\/new-tool\.mjs/);
+  for (const record of inbox) {
+    assert.equal(record.status, 'candidate');
+    assert.equal(record.review.state, 'unreviewed');
+    assert.deepEqual(record.tags, ['session-close', AUTO_CAPTURE_TAG]);
+    assert.match(record.evidence[0].ref, /^transcript:sess-1:?/);
+  }
+  assert.ok(byType.failure.evidence.some((entry) => entry.kind === 'command' && entry.ref === 'npm run build'), 'the failure cites its command');
+  assert.equal(await readFile(join(root, '.aw', 'memory', 'events.jsonl'), 'utf8'), eventsBefore, 'accepted memory is untouched');
+  assert.match(await hookLog(root), /stop info captured 2 candidate/);
+
+  // Repeated Stop over the same transcript is debounced.
+  const inboxBytes = await readFile(join(root, '.aw', 'memory', 'inbox.jsonl'), 'utf8');
+  assert.equal(runHook('stop', input).code, 0);
+  assert.equal(await readFile(join(root, '.aw', 'memory', 'inbox.jsonl'), 'utf8'), inboxBytes);
+
+  // A grown transcript is re-read; content-derived ids prevent duplicates.
+  await appendFile(transcriptPath, `${claudeLine('assistant', [{ type: 'text', text: 'Anything else?' }])}\n`, 'utf8');
+  const end = runHook('session-end', { ...input, hook_event_name: 'SessionEnd', reason: 'prompt_input_exit' });
+  assert.equal(end.code, 0);
+  assert.equal(await readFile(join(root, '.aw', 'memory', 'inbox.jsonl'), 'utf8'), inboxBytes);
+  assert.match(await hookLog(root), /session-end info captured 0 candidate\(s\), 2 already recorded/);
+
+  const missing = runHook('stop', { ...input, transcript_path: join(root, 'missing.jsonl') });
+  assert.equal(missing.code, 0);
+  const relative = runHook('stop', { ...input, transcript_path: 'transcript.jsonl' });
+  assert.equal(relative.code, 0);
+  assert.match(await hookLog(root), /no absolute \.jsonl transcript_path/);
+});
+
+// ---------------------------------------------------------------------------
+// Claude Code settings merge
+
+test('hooks install merges into settings.json, keeps user hooks, and is byte-stable on re-run', async () => {
+  const root = await project();
+  const userSettings = {
+    permissions: { allow: ['Bash(npm test)'] },
+    hooks: {
+      PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: './scripts/audit-bash.sh' }] }],
+      Stop: [{ hooks: [{ type: 'command', command: 'say done' }] }],
+    },
+    env: { FOO: 'bar' },
+  };
+  const settingsPath = join(root, '.claude', 'settings.json');
+  await mkdir(join(root, '.claude'), { recursive: true });
+  await writeFile(settingsPath, `${JSON.stringify(userSettings, null, 2)}\n`, 'utf8');
+
+  const install = await runCli(['hooks', 'install', '--hooks', 'claude', '--root', root, '--json']);
+  assert.equal(install.code, 0, install.stderr);
+  assert.equal(JSON.parse(install.stdout).changes[0].result, 'updated');
+
+  const merged = JSON.parse(await readFile(settingsPath, 'utf8'));
+  assert.deepEqual(merged.permissions, userSettings.permissions);
+  assert.deepEqual(merged.env, userSettings.env);
+  assert.deepEqual(merged.hooks.PreToolUse[0], userSettings.hooks.PreToolUse[0], 'the user hook stays first and unchanged');
+  assert.deepEqual(merged.hooks.Stop[0], userSettings.hooks.Stop[0]);
+  assert.equal(merged.hooks.PreToolUse[1].matcher, 'Bash|Edit|Write|MultiEdit|NotebookEdit');
+  assert.equal(merged.hooks.SessionStart[0].matcher, 'startup|resume|clear|compact');
+  assert.equal(merged.hooks.SessionEnd[0].matcher, undefined);
+  assert.equal(merged.hooks.Stop[1].hooks[0].command, hookCommand('stop'));
+  assert.equal(hookCommandBin(merged.hooks.Stop[1].hooks[0].command), DEFAULT_MEMORY_BIN);
+
+  const bytes = await readFile(settingsPath);
+  const again = await runCli(['hooks', 'install', '--hooks', 'claude', '--root', root, '--json']);
+  assert.equal(JSON.parse(again.stdout).changes[0].result, 'unchanged');
+  assert.ok((await readFile(settingsPath)).equals(bytes), 'a re-run leaves settings.json byte-identical');
+
+  const status = await runCli(['hooks', 'status', '--root', root, '--json']);
+  const claude = JSON.parse(status.stdout).targets.find((entry) => entry.target === 'claude');
+  assert.equal(claude.installed, true);
+  assert.equal(claude.bin_exists, true);
+
+  const uninstall = await runCli(['hooks', 'uninstall', '--hooks', 'claude', '--root', root]);
+  assert.equal(uninstall.code, 0, uninstall.stderr);
+  assert.deepEqual(JSON.parse(await readFile(settingsPath, 'utf8')), userSettings, 'uninstall removes only aw-memory hooks');
+
+  await writeFile(settingsPath, '{ "hooks": ', 'utf8');
+  const broken = await runCli(['hooks', 'install', '--hooks', 'claude', '--root', root, '--json']);
+  assert.equal(JSON.parse(broken.stdout).changes[0].result, 'skipped');
+  assert.equal(await readFile(settingsPath, 'utf8'), '{ "hooks": ', 'invalid JSON is never overwritten');
+
+  assert.equal((await runCli(['hooks', 'install', '--hooks', 'bogus', '--root', root])).code, 1);
+});
+
+test('the hook command runs from settings through a shell and honours AW_MEMORY_BIN', async () => {
+  const root = await project();
+  const command = hookCommand('session-start', join(root, 'moved', 'aw-memory.mjs'));
+  const input = JSON.stringify({ source: 'startup', cwd: root });
+
+  const missing = spawnSync('/bin/sh', ['-c', command], { input, encoding: 'utf8', env: cleanEnv() });
+  assert.deepEqual([missing.status, missing.stdout], [0, ''], 'a missing CLI path is a silent no-op');
+
+  const overridden = spawnSync('/bin/sh', ['-c', command], { input, encoding: 'utf8', env: cleanEnv({ AW_MEMORY_BIN: cliPath }) });
+  assert.equal(overridden.status, 0, overridden.stderr);
+  assert.match(additionalContext(overridden.stdout, 'SessionStart'), /mem_hooks_export_trap/);
+});
+
+// ---------------------------------------------------------------------------
+// git hooks
+
+test('git hooks chain an existing hook, import commits, and uninstall cleanly', async () => {
+  const root = await project();
+  await git(root, ['init', '-q']);
+  const hooksDir = join(root, '.git', 'hooks');
+  await mkdir(hooksDir, { recursive: true });
+  const userHook = '#!/bin/sh\necho ran >> "$(git rev-parse --git-dir)/user-hook.log"\n';
+  await writeFile(join(hooksDir, 'post-commit'), userHook, { mode: 0o755 });
+
+  const install = await runCli(['hooks', 'install', '--hooks', 'git', '--root', root, '--json']);
+  assert.equal(install.code, 0, install.stderr);
+  assert.equal(JSON.parse(install.stdout).changes[0].result, 'chained');
+  assert.equal(await readFile(join(hooksDir, `post-commit${CHAINED_SUFFIX}`), 'utf8'), userHook);
+
+  await writeFile(join(root, 'app.js'), 'console.log(1);\n', 'utf8');
+  await git(root, ['add', 'app.js']);
+  await git(root, ['commit', '-q', '-m', 'Add the app entry point']);
+  assert.equal(await readFile(join(root, '.git', 'user-hook.log'), 'utf8'), 'ran\n', 'the original hook still runs');
+  const inbox = await readInbox(root);
+  assert.equal(inbox.length, 1);
+  assert.equal(inbox[0].status, 'candidate');
+  assert.match(inbox[0].statement, /Add the app entry point/);
+
+  // A memory-only commit adds no candidate.
+  await git(root, ['add', '.aw']);
+  await git(root, ['commit', '-q', '-m', 'Record memory']);
+  assert.equal((await readInbox(root)).length, 1);
+
+  const again = await runCli(['hooks', 'install', '--hooks', 'git', '--root', root, '--json']);
+  assert.equal(JSON.parse(again.stdout).changes[0].result, 'unchanged');
+
+  const uninstall = await runCli(['hooks', 'uninstall', '--hooks', 'git', '--root', root]);
+  assert.equal(uninstall.code, 0, uninstall.stderr);
+  assert.equal(await readFile(join(hooksDir, 'post-commit'), 'utf8'), userHook, 'the original hook is restored');
+  await assert.rejects(stat(join(hooksDir, `post-commit${CHAINED_SUFFIX}`)), { code: 'ENOENT' });
+});
+
+test('git hooks honour core.hooksPath and the pre-commit guard blocks with exit 2', async () => {
+  const root = await project({
+    policy: {
+      mode: 'block-capable',
+      domains: [{ name: 'live-data', outcome: 'block', reason: 'Live exports are owner-only.', paths: ['data/live/**'] }],
+    },
+  });
+  await git(root, ['init', '-q']);
+  await git(root, ['config', 'core.hooksPath', '.githooks']);
+
+  const install = await runCli(['hooks', 'install', '--hooks', 'git,pre-commit', '--root', root, '--json']);
+  assert.equal(install.code, 0, install.stderr);
+  assert.deepEqual(JSON.parse(install.stdout).changes.map((change) => [change.path, change.result]), [
+    ['.githooks/post-commit', 'created'],
+    ['.githooks/pre-commit', 'created'],
+  ]);
+
+  await mkdir(join(root, 'data', 'live'), { recursive: true });
+  await writeFile(join(root, 'data', 'live', 'export.csv'), 'a,b\n', 'utf8');
+  await git(root, ['add', 'data/live/export.csv']);
+  await assert.rejects(git(root, ['commit', '-q', '-m', 'Touch live data']), (error) => {
+    assert.notEqual(error.code, 0, 'git refuses the commit');
+    assert.match(error.stderr, /aw-memory guard stopped this commit \(block\)/);
+    assert.match(error.stderr, /live-data/);
+    return true;
+  });
+  const direct = spawnSync(join(root, '.githooks', 'pre-commit'), [], { cwd: root, encoding: 'utf8', env: cleanEnv() });
+  assert.equal(direct.status, 2, 'the hook itself exits 2 on block');
+
+  await git(root, ['reset', '-q']);
+  await writeFile(join(root, 'ok.txt'), 'fine\n', 'utf8');
+  await git(root, ['add', 'ok.txt']);
+  await git(root, ['commit', '-q', '-m', 'Add a safe file']);
+});
+
+// ---------------------------------------------------------------------------
+// scaffold
+
+test('scaffold installs hooks by default, reports them, and skips them with --hooks none', async () => {
+  const withHooks = await mkdtemp(join(tmpdir(), 'aw-memory-hooks-scaffold-'));
+  await git(withHooks, ['init', '-q']);
+  const result = await runCli(['scaffold', 'adopt-existing', '--import', 'none', '--root', withHooks, '--json']);
+  assert.equal(result.code, 0, result.stderr);
+  const body = JSON.parse(result.stdout);
+  assert.deepEqual(body.hooks.changes.map((change) => [change.target, change.result]), [['claude', 'created'], ['git', 'created']]);
+  assert.ok(JSON.parse(await readFile(join(withHooks, '.claude', 'settings.json'), 'utf8')).hooks.SessionStart);
+
+  const text = await runCli(['scaffold', 'adopt-existing', '--import', 'none', '--root', withHooks]);
+  assert.match(text.stdout, /## Harness Hooks/);
+  assert.match(text.stdout, /claude: `\.claude\/settings\.json` unchanged/);
+
+  const without = await mkdtemp(join(tmpdir(), 'aw-memory-hooks-none-'));
+  const none = await runCli(['scaffold', 'adopt-existing', '--import', 'none', '--hooks', 'none', '--root', without, '--json']);
+  assert.equal(none.code, 0, none.stderr);
+  assert.deepEqual(JSON.parse(none.stdout).hooks.changes, []);
+  await assert.rejects(stat(join(without, '.claude')), { code: 'ENOENT' });
+
+  const bad = await runCli(['scaffold', 'adopt-existing', '--hooks', 'claude,none', '--root', without]);
+  assert.equal(bad.code, 1);
+});
+
+// ---------------------------------------------------------------------------
+// timing
+
+test('session-start and pre-tool-use stay under one second on a typical ledger', async (t) => {
+  const events = Array.from({ length: 300 }, (_, index) => memoryRecord(`mem_hooks_timing_${String(index).padStart(3, '0')}`, {
+    type: ['trap', 'decision', 'failure', 'invariant', 'result'][index % 5],
+    statement: `Record ${index} about src/module-${index}/index.js and its behaviour under load.`,
+  }));
+  const root = await project({ events });
+
+  const time = (event, input) => {
+    const runs = [0, 1, 2].map(() => runHook(event, input));
+    runs.forEach((run) => assert.equal(run.code, 0, run.stderr));
+    return runs.map((run) => run.ms).sort((left, right) => left - right)[1];
+  };
+  const start = time('session-start', { source: 'startup', cwd: root });
+  const bash = time('pre-tool-use', toolInput(root, 'Bash', { command: 'node src/module-7/index.js --check' }));
+  const edit = time('pre-tool-use', toolInput(root, 'Write', { file_path: join(root, 'src', 'module-9', 'index.js'), content: '' }));
+  t.diagnostic(`median ms: session-start ${start.toFixed(0)}, pre-tool-use bash ${bash.toFixed(0)}, edit ${edit.toFixed(0)}`);
+  for (const [name, ms] of [['session-start', start], ['pre-tool-use bash', bash], ['pre-tool-use edit', edit]]) {
+    assert.ok(ms < 1000, `${name} took ${ms.toFixed(0)} ms`);
+  }
+});
