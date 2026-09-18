@@ -10,7 +10,7 @@ the policy file is in [project-memory-policy](project-memory-policy.md).
 | Path | adopt-existing | create-new |
 | --- | --- | --- |
 | `.aw/memory/events.jsonl`, `inbox.jsonl`, `schemas.lock.json`, `cache/`, `projections/` | created when missing (`aw-memory init`) | same |
-| `.aw/memory/policy.yaml` | created only when missing, with `--guard-mode` (default `warn-only`), `--human-only` patterns, `auto_review` on from the stop and post-commit hooks (`trigger` both, AI provider `auto`: machine checks only unless `ANTHROPIC_API_KEY` is set when a review runs), and `freshness` on from the post-commit hook with automatic recheck | same |
+| `.aw/memory/policy.yaml` | created only when missing, with `--guard-mode` (default `warn-only`), `--human-only` patterns, `auto_review` on from the stop and post-commit hooks (`trigger` both, AI provider `auto`: machine checks only unless `ANTHROPIC_API_KEY` is set when a review runs), `freshness` on from the post-commit hook with automatic recheck, and `retrieval` with the `embeddings` adapter on (provider `auto`: Ollama, else Voyage AI when `VOYAGE_API_KEY` is set, else the offline local provider) | same |
 | `.aw/memory/projections/*.md` | regenerated from accepted memory | same |
 | `.aw/memory/inbox.jsonl` | `--import` candidates and open setup questions appended | same |
 | `AGENTS.md`, `CLAUDE.md` | never edited; proposed in `.aw/memory/proposals/agent-instructions.patch.md` | created only when missing; an existing one is proposed |

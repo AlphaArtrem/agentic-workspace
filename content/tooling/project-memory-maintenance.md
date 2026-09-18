@@ -81,12 +81,34 @@ A recheck runs each possibly stale record through the automatic review pipeline 
 | Result | Decision | Effect |
 | --- | --- | --- |
 | Machine verification passes, and the AI reviewer (if configured) says `supports` | reconfirm | A `reconfirm` event stores the new fingerprints; the label goes away. High-risk records need the escalation model's `supports` at `auto_review.min_confidence`, as in auto-review. |
-| Any evidence contradicted (a quote that is gone, a missing file or commit), or the AI reviewer says `contradicts` with at least `min_confidence` | retire | A new `retired` record with reviewer `auto` and the reason supersedes the old one, which leaves current memory. Scripts and workflows stay scripts and workflows, so tool lookup and the guard warn about the retired command. |
+| Any evidence contradicted (a quote that is gone, a missing file or commit), or the AI reviewer says `contradicts` with at least `min_confidence`, on a record auto-review accepted (`reviewed_by: auto`) | retire | A new `retired` record with reviewer `auto` and the reason supersedes the old one, which leaves current memory. Scripts and workflows stay scripts and workflows, so tool lookup and the guard warn about the retired command. |
+| The same finding on a record a human or agent reviewed | escalate | Never retired automatically: it stays labeled and appears under "Possibly Stale Memory" with a "possibly stale: ..." reason, so a person decides. |
 | Anything else (no verified evidence, high risk without an AI reviewer, a malformed or failed answer, low confidence) | escalate | The record stays labeled and appears under "Possibly Stale Memory" in `review digest`. A re-run skips it until its evidence or the reviewer settings change. |
 
 Retirement is the only recheck outcome that writes `events.jsonl`, through the same supersession backlink as `review supersede`. It is reversible the same way: record the fact again with current evidence.
 
 With `freshness.trigger` set to `["post-commit"]` (the scaffold does this), the git post-commit hook starts `freshness check --head --background` detached. It checks only the records whose file or test evidence cites a path the commit changed (both sides of a rename), and with `freshness.auto_recheck` it rechecks what it flagged, refreshes the digest, and logs one line to `hook.log`. It is time-boxed by `freshness.timeout_ms` and waits for the auto-review lock rather than overlapping a review run. A full check runs from `maintain` or by hand.
+
+## Semantic Judgement
+
+The scaffold turns on semantic retrieval with provider `auto`: a local Ollama server with `nomic-embed-text` pulled, else the Voyage AI API when `VOYAGE_API_KEY` is set, else the built-in offline `local` provider. Nothing needs configuring, and a provider that fails falls back to `local` for the rest of the call. To pick one explicitly, set `retrieval.adapters.embeddings.provider` to `ollama`, `voyage`, `local`, or `command` (see the policy reference).
+
+```bash
+ollama pull nomic-embed-text          # optional: a local model auto-review and search will use
+export VOYAGE_API_KEY=...             # optional: the Voyage AI API, when no Ollama is running
+aw-memory search "why are the charts slow" --explain   # shows which provider ran
+```
+
+The same provider judges meaning in four places. Similarity alone never changes accepted memory:
+
+| Where | What you see | What it can change |
+| --- | --- | --- |
+| `review auto` | "semantic near-duplicate of `mem_...`" merges; "possible near-duplicate" or "possible semantic conflict" escalations | Merges only with the AI reviewer's confirmation, or without one when the wording also mostly agrees; everything uncertain goes to the digest. |
+| `review auto` after accepting a result or decision | "close open question `mem_...`" lines and a digest section | Closes a question only when the AI reviewer confirms the answer with confidence of at least `semantic.close_min_confidence` (0.9). |
+| `guard` and the pre-tool-use hook | `semantic.similar_record` warnings when no record matched by path | Warn only, never block. In the hook it reads cached vectors only and stays within `semantic.guard_budget_ms` (150 ms), or is skipped; background auto-review and `maintain` keep the cache warm. |
+| `close-session`, `report`, `docs drift` | `semantic:<score>` reasons on possibly answered questions; "Possibly Paraphrased Stale Claims (suggestions)" | Nothing: they are suggestions for a person. |
+
+Tune thresholds in the policy `semantic` section. The defaults depend on the provider, because the offline `local` provider scores paraphrases lower than a model.
 
 ## Health Report
 

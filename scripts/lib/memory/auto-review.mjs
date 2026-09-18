@@ -8,7 +8,13 @@
 //   evidence    machine verification of every entry    any contradicted -> reject;
 //                                                      none verified -> escalate
 //   duplicates  against current accepted memory        exact duplicate -> merge;
-//                                                      conflict -> escalate
+//                                                      conflict -> escalate;
+//               then, when semantic judgement is on    near-duplicate -> merge
+//               (semantic.mjs)                         (AI-confirmed, or high
+//                                                      lexical+semantic agreement);
+//                                                      unconfirmed near-duplicate or
+//                                                      similar subject with a
+//                                                      different claim -> escalate
 //   risk        tier from the policy                   low or high
 //   ai          optional reviewer (untrusted)          see below
 //
@@ -26,6 +32,11 @@
 // the candidate in the inbox with review state needs-human, which is what the
 // digest lists. A re-run skips escalated candidates whose inputs have not
 // changed, so repeated runs are idempotent.
+//
+// After a result or decision is accepted, open questions it may answer are
+// found by similarity and closed only when the AI reviewer (escalation model)
+// confirms with confidence >= semantic.close_min_confidence: a retired
+// `supersession` tombstone with reviewer `auto` and decision `close`.
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
@@ -53,7 +64,9 @@ import {
   escalateCandidate,
   mergeCandidateIntoRecord,
   projectReviewQueue,
+  retireAcceptedRecord,
 } from './review.mjs';
+import { buildQuestionClosure, findClosableQuestions, openSemantic, semanticDuplicateCheck, warmSemanticCache } from './semantic.mjs';
 
 export const REVIEW_DIGEST_FILENAME = 'review-digest.md';
 export const AUTO_REVIEW_LOCK_FILENAME = 'auto-review.lock';
@@ -106,7 +119,9 @@ async function loadInputs(root) {
 // What a decision depends on besides the ledger: the candidate itself and the
 // reviewer settings. An escalated candidate is re-reviewed only when this
 // changes (an edit, a new provider or model, a new tier table).
-export function reviewInputHash(candidate, config, provider) {
+// `semantic` (the embeddings provider key and thresholds, or null) is part of
+// the context only when semantic judgement is on.
+export function reviewInputHash(candidate, config, provider, semantic = null) {
   const { review: _review, ...content } = candidate;
   const context = {
     provider,
@@ -115,6 +130,7 @@ export function reviewInputHash(candidate, config, provider) {
     low_risk_types: config.low_risk_types,
     low_risk_commit_artifacts: config.low_risk_commit_artifacts,
     min_confidence: config.min_confidence,
+    ...(semantic ? { semantic } : {}),
   };
   return `sha256:${createHash('sha256').update(JSON.stringify({ content, context }), 'utf8').digest('hex')}`;
 }
@@ -191,7 +207,7 @@ function duplicateStage(candidate, ledger) {
     .flatMap((conflict) => conflict.records.map((record) => record.id))
     .filter((id) => id !== candidate.id && !targets.includes(id));
   if (conflicting.length > 0) {
-    return { result: stage('duplicates', 'escalate', `conflicts with accepted ${[...new Set(conflicting)].sort().join(', ')} (same type, scope, and subject)`), related, supersedesAccepted };
+    return { result: stage('duplicates', 'escalate', `conflicts with accepted ${[...new Set(conflicting)].sort().join(', ')} (same type, scope, and subject)`), related, supersedesAccepted, conflicting: [...new Set(conflicting)] };
   }
   return { result: stage('duplicates', 'pass', 'no duplicate or conflicting accepted record'), related, supersedesAccepted };
 }
@@ -240,6 +256,16 @@ async function aiStage(reviewer, request, { tier, config, deadline }) {
   return { accept: true, result: stage('ai', 'pass', label), model: answer.model, ai: answer.verdict };
 }
 
+// Semantic near-duplicate and conflict check. A failure (provider down with no
+// fallback) never blocks review: it is reported and the machine stages decide.
+async function semanticStage(semantic, candidate, ledger, { config, deadline }) {
+  try {
+    return await semanticDuplicateCheck(semantic, candidate, ledger, { minConfidence: config.min_confidence, deadline, exclude: candidate.supersedes ?? [] });
+  } catch (error) {
+    return { decision: 'pass', detail: `semantic check unavailable (${oneLine(error.message, 160)})`, model: null, ai: null };
+  }
+}
+
 // Runs the stages for one candidate and returns the decision. Never writes.
 async function decideCandidate(root, candidate, context) {
   const { ledger, policy, config, reviewer, git, hookState, now, deadline, hash } = context;
@@ -271,7 +297,28 @@ async function decideCandidate(root, candidate, context) {
   if (duplicates.duplicateOf) {
     return decision('merge', `duplicate of accepted ${duplicates.duplicateOf}; merged with its evidence kept on the merged record`, { verification, mergedInto: duplicates.duplicateOf });
   }
+  // A same-subject "conflict" may only be a rewording: when semantic judgement
+  // confirms a near-duplicate it merges; anything else still escalates.
+  if (duplicates.result.status === 'escalate' && context.semantic && duplicates.conflicting) {
+    const semantic = await semanticStage(context.semantic, candidate, ledger, { config, deadline });
+    if (semantic.decision === 'merge' && duplicates.conflicting.includes(semantic.mergedInto)) {
+      stages[stages.length - 1] = stage('duplicates', 'pass', `${duplicates.result.detail}; ${semantic.detail}`);
+      return decision('merge', `${semantic.detail}; merged with its evidence kept on the merged record`, { verification, model: semantic.model, ai: semantic.ai, mergedInto: semantic.mergedInto });
+    }
+    stages[stages.length - 1] = stage('duplicates', 'escalate', `${duplicates.result.detail}; ${semantic.detail}`);
+    return decision('escalate', `${duplicates.result.detail}; ${semantic.detail}`, { verification, model: semantic.model, ai: semantic.ai });
+  }
   if (duplicates.result.status === 'escalate') return decision('escalate', duplicates.result.detail, { verification });
+
+  if (context.semantic) {
+    const semantic = await semanticStage(context.semantic, candidate, ledger, { config, deadline });
+    stages[stages.length - 1] = stage('duplicates', semantic.decision === 'escalate' ? 'escalate' : 'pass', `${duplicates.result.detail}; ${semantic.detail}`);
+    const extra = { verification, model: semantic.model, ai: semantic.ai };
+    if (semantic.decision === 'merge') {
+      return decision('merge', `${semantic.detail}; merged with its evidence kept on the merged record`, { ...extra, mergedInto: semantic.mergedInto });
+    }
+    if (semantic.decision === 'escalate') return decision('escalate', semantic.detail, extra);
+  }
 
   const risk = riskTier(candidate, policy, config, { supersedesAccepted: duplicates.supersedesAccepted, verification });
   stages.push(risk.result);
@@ -379,6 +426,10 @@ function renderAutoReview(result) {
     lines.push(`- ${item.decision} \`${item.id}\` [${item.type}${item.tier ? `, ${item.tier} risk` : ''}] ${oneLine(item.subject, 120)}: ${item.reason}${note}`);
   }
   if (result.items.length === 0) lines.push('No candidates needed review.');
+  for (const item of result.closed ?? []) {
+    if (item.error) lines.push(`- close check for \`${item.answer_id}\` failed: ${item.error}`);
+    else lines.push(`- close open question \`${item.question_id}\`: answered by \`${item.answer_id}\` (cosine ${item.score}, AI-confirmed)${item.written ? `; closed by \`${item.closed_by}\`` : ''}${item.error ? ` (not written: ${item.error})` : ''}`);
+  }
   lines.push('', result.dry_run ? 'Dry run: nothing was written.' : 'Escalated items are listed by `aw-memory review digest`.', '');
   return lines.join('\n');
 }
@@ -408,6 +459,10 @@ export async function runAutoReview(root, {
   const reviewer = createAiReviewer(ai, { root, env, ...(fetchImpl ? { fetchImpl } : {}), ...(sleep ? { sleep } : {}) });
   const provider = resolveAiProvider(ai, env);
   const base = { ok: true, dry_run: dryRun, provider, items: [], counts: emptyCounts() };
+  const opened = await openSemantic(root, inputs.policy, { env, ...(fetchImpl ? { fetchImpl } : {}), reviewer });
+  const semantic = opened.off ? null : opened;
+  const semanticHashContext = semantic ? { provider: semantic.provider.key, config: semantic.config } : null;
+  base.semantic = semantic ? semantic.provider.description : `off (${opened.off})`;
 
   if (!dryRun && !await acquireLock(root)) {
     const result = { ...base, skipped: 'Another auto-review run is in progress; nothing was done.' };
@@ -419,7 +474,7 @@ export async function runAutoReview(root, {
     const items = [];
     const pending = [];
     for (const candidate of sortMemoryRecords(inputs.inbox)) {
-      const hash = reviewInputHash(candidate, config, provider);
+      const hash = reviewInputHash(candidate, config, provider, semanticHashContext);
       if (needsReview(candidate, hash)) pending.push({ candidate, hash });
       else if (isUnchangedEscalation(candidate, hash)) counts.unchanged += 1;
     }
@@ -435,7 +490,9 @@ export async function runAutoReview(root, {
       hookState: await readHookState(root),
       now,
       deadline,
+      semantic,
     };
+    const closed = [];
     for (const [position, { candidate, hash }] of pending.slice(0, max).entries()) {
       if (deadline !== null && Date.now() >= deadline) {
         counts.deferred += Math.min(max, pending.length) - position;
@@ -470,16 +527,52 @@ export async function runAutoReview(root, {
         // Later candidates in a dry run see this one as accepted.
         ledger = [...ledger, asAccepted(candidate)];
       }
+      if (semantic && result.decision === 'accept' && (item.written || dryRun)) {
+        const closure = await closeAnsweredQuestions(root, semantic, candidate, ledger, { dryRun, now, deadline });
+        closed.push(...closure.closed);
+        if (closure.ledger) ledger = closure.ledger;
+      }
       if (item.error) counts.failed += 1;
       else counts[COUNT_KEYS[result.decision]] += 1;
       items.push(item);
     }
 
-    const result = { ...base, items, counts };
+    const result = { ...base, items, counts, closed };
     return { ...result, text: renderAutoReview(result) };
   } finally {
     if (!dryRun) await releaseLock(root);
   }
+}
+
+// Closes the open questions the AI reviewer confirms `answer` answers. Writes
+// nothing in a dry run. Returns { closed: [{ question_id, answer_id, closed_by,
+// score, written }], ledger } (the reloaded ledger after writes).
+async function closeAnsweredQuestions(root, semantic, answer, ledger, { dryRun, now, deadline }) {
+  let closable;
+  try {
+    closable = await findClosableQuestions(semantic, answer, ledger, { deadline });
+  } catch (error) {
+    return { closed: [{ answer_id: answer.id, error: oneLine(error.message, 160) }], ledger: null };
+  }
+  const closed = [];
+  let wrote = false;
+  for (const item of closable) {
+    const tombstone = buildQuestionClosure(item.question, answer, { score: item.score, verdict: item.answer }, now);
+    const entry = { question_id: item.question.id, answer_id: answer.id, closed_by: tombstone.id, score: item.score, written: false };
+    if (!dryRun) {
+      const written = await retireAcceptedRecord(projectReviewQueue(root), item.question.id, tombstone, { now });
+      if (written.ok) {
+        entry.written = true;
+        wrote = true;
+      } else {
+        entry.error = oneLine(written.diagnostics.map((diagnosticItem) => diagnosticItem.code).join(', '), 200);
+      }
+    }
+    closed.push(entry);
+  }
+  if (!wrote) return { closed, ledger: null };
+  const reloaded = await readMemoryLedger(root);
+  return { closed, ledger: reloaded.diagnostics.length === 0 ? reloaded.records : null };
 }
 
 // Structured result without the operation envelope (for --json and MCP).
@@ -558,6 +651,7 @@ export function buildReviewDigest(ledger, inbox, { since, freshness = new Map() 
     rejected: decisions('reject').map(digestEntry).sort(byReviewedAtDesc),
     stale: staleEscalations(ledger, freshness),
     retired: decisions('retire').map(digestEntry).sort(byReviewedAtDesc),
+    closed: decisions('close').map(digestEntry).sort(byReviewedAtDesc),
     unreviewed: inbox.filter((record) => record.status === 'candidate' && record.review?.state === 'unreviewed').length,
   };
 }
@@ -607,6 +701,14 @@ export function renderReviewDigest(digest) {
     lines.push(`- \`${item.id}\` ${item.type}: ${digestText(item.subject, 120)}. Why: ${digestText(item.reason, 300)}`);
   }
   if (digest.retired.length > DIGEST_REJECTED_LIMIT) lines.push(`- and ${digest.retired.length - DIGEST_REJECTED_LIMIT} more (\`aw-memory list --status retired\`).`);
+
+  if (digest.closed.length > 0) {
+    lines.push('', `## Open Questions Closed Automatically (${digest.closed.length})`, '');
+    for (const item of digest.closed.slice(0, DIGEST_REJECTED_LIMIT)) {
+      lines.push(`- \`${item.id}\` ${item.type}: ${digestText(item.subject, 120)}. Why: ${digestText(item.reason, 300)}`);
+    }
+    lines.push('', 'Each was confirmed answered by the AI reviewer. Record the question again if it is still open.');
+  }
 
   lines.push('', '## Not Yet Reviewed', '');
   lines.push(digest.unreviewed === 0
@@ -702,8 +804,13 @@ export async function runBackgroundAutoReview(root, { now = new Date(), env = pr
   if (!result.ok) return { ok: false, summary: `auto-review failed: ${result.diagnostics.map((item) => item.code).join(', ')}` };
   if (result.skipped) return { ok: true, summary: 'auto-review skipped: another run is in progress' };
   const digest = await reviewDigest(root, { now });
+  // Embed accepted records now, so the pre-tool-use hook's semantic guard
+  // finds cached vectors and stays inside its time budget.
+  const ledger = await readMemoryLedger(root);
+  const warm = ledger.diagnostics.length === 0 ? await warmSemanticCache(root, policy.policy, { env, ledger: ledger.records }) : { status: 'skipped' };
   const { counts } = result;
-  const tail = digest.ok ? '; digest refreshed' : '; digest not written';
+  const closedCount = (result.closed ?? []).filter((item) => item.written).length;
+  const tail = `${closedCount > 0 ? `, ${closedCount} question(s) closed` : ''}${digest.ok ? '; digest refreshed' : '; digest not written'}${warm.status === 'used' ? '; embeddings warm' : ''}`;
   return {
     ok: true,
     summary: `auto-review (${result.provider}): ${counts.accepted} accepted, ${counts.merged} merged, ${counts.rejected} rejected, ${counts.escalated} escalated, ${counts.deferred} deferred, ${counts.failed} failed${tail}`,

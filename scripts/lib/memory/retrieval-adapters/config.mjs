@@ -7,20 +7,26 @@
 //   "retrieval": {
 //     "rrf_k": 60,
 //     "adapters": {
-//       "embeddings": { "enabled": true, "provider": "local", "weight": 0.5, "min_score": 0.2 },
+//       "embeddings": { "enabled": true, "provider": "auto", "weight": 0.5, "min_score": 0.2 },
 //       "code-graph": { "enabled": true, "files": "git", "weight": 0.5 }
 //     }
 //   }
 // }
+//
+// Embedding providers: `local` (built-in, offline), `command` (a project argv),
+// `ollama` (local HTTP), `voyage` (Voyage AI API, key from VOYAGE_API_KEY), and
+// `auto` (ollama when it answers with the model pulled, else voyage when its
+// key is set, else local). No API key or host is ever configured here: keys
+// come from the environment at call time and OLLAMA_HOST picks the host.
 
 export const LEXICAL_ADAPTER = 'sqlite-fts';
 export const OPTIONAL_ADAPTERS = Object.freeze(['embeddings', 'code-graph']);
-export const EMBEDDING_PROVIDERS = Object.freeze(['local', 'command']);
+export const EMBEDDING_PROVIDERS = Object.freeze(['auto', 'local', 'command', 'ollama', 'voyage']);
 export const CODE_GRAPH_FILE_SOURCES = Object.freeze(['records', 'git']);
 
 const RETRIEVAL_FIELDS = Object.freeze(['rrf_k', 'adapters']);
 const ADAPTER_FIELDS = Object.freeze({
-  embeddings: Object.freeze(['enabled', 'provider', 'command', 'model', 'timeout_ms', 'weight', 'min_score']),
+  embeddings: Object.freeze(['enabled', 'provider', 'command', 'model', 'timeout_ms', 'batch_size', 'max_retries', 'weight', 'min_score']),
   'code-graph': Object.freeze(['enabled', 'files', 'command', 'timeout_ms', 'weight']),
 });
 const MAX_COMMAND_ARGS = 20;
@@ -36,6 +42,8 @@ export function defaultRetrievalConfig() {
         command: null,
         model: null,
         timeout_ms: 10000,
+        batch_size: 64,
+        max_retries: 2,
         weight: 0.5,
         min_score: 0.2,
       },
@@ -48,6 +56,12 @@ export function defaultRetrievalConfig() {
       },
     },
   };
+}
+
+// The section the scaffold writes: semantic retrieval on with the best
+// provider available at run time and the offline `local` fallback.
+export function scaffoldRetrievalSection() {
+  return { adapters: { embeddings: { enabled: true, provider: 'auto' } } };
 }
 
 function diagnostic(code, path, message) {
@@ -110,7 +124,12 @@ function validateEmbeddings(diagnostics, value, path) {
     && (typeof value.model !== 'string' || value.model.trim() === '' || value.model.length > 200 || /[\r\n]/.test(value.model))) {
     diagnostics.push(diagnostic('policy.type', `${path}.model`, 'must be a single-line string of at most 200 characters'));
   }
+  if ((value.provider === 'auto' || value.provider === 'local') && value.model !== undefined && value.model !== null) {
+    diagnostics.push(diagnostic('policy.model', `${path}.model`, `is not used with provider "${value.provider}"; name an explicit provider (ollama, voyage, command) to choose a model`));
+  }
   checkNumber(diagnostics, value.timeout_ms, `${path}.timeout_ms`, { min: 100, max: 120000, integer: true });
+  checkNumber(diagnostics, value.batch_size, `${path}.batch_size`, { min: 1, max: 1000, integer: true });
+  checkNumber(diagnostics, value.max_retries, `${path}.max_retries`, { min: 0, max: 5, integer: true });
   checkNumber(diagnostics, value.weight, `${path}.weight`, { min: 0, max: 1, exclusiveMin: true });
   checkNumber(diagnostics, value.min_score, `${path}.min_score`, { min: 0, max: 1 });
 }

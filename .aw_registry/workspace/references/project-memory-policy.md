@@ -129,7 +129,9 @@ scripts block instead of warn, set `"record_outcomes": {"retired_script": "block
 ## Retrieval
 
 `retrieval` turns on optional ranking adapters. Without it, search uses the
-lexical adapter only and results match earlier releases. Filters for status,
+lexical adapter only and results match earlier releases. `aw-memory scaffold`
+writes `{"adapters": {"embeddings": {"enabled": true, "provider": "auto"}}}`, so
+a project gets the best provider available at run time with no configuration. Filters for status,
 type, currency, and validity always run before any adapter, so an adapter can
 reorder eligible records but cannot add superseded, rejected, candidate, or
 unknown records. See Retrieval in [project-memory-model](project-memory-model.md).
@@ -140,7 +142,7 @@ unknown records. See Retrieval in [project-memory-model](project-memory-model.md
   "retrieval": {
     "rrf_k": 60,
     "adapters": {
-      "embeddings": { "enabled": true, "provider": "local", "weight": 0.5, "min_score": 0.2 },
+      "embeddings": { "enabled": true, "provider": "auto", "weight": 0.5, "min_score": 0.2 },
       "code-graph": { "enabled": true, "files": "git", "weight": 0.5 }
     }
   }
@@ -151,21 +153,51 @@ unknown records. See Retrieval in [project-memory-model](project-memory-model.md
 | --- | --- | --- |
 | `rrf_k` | `60` | Reciprocal rank fusion constant, integer 1 to 1000. |
 | `adapters.embeddings.enabled` | `false` | Turns on semantic ranking. |
-| `adapters.embeddings.provider` | `local` | `local` is a built-in hashed-token model with no network or dependency. `command` runs `command`. |
+| `adapters.embeddings.provider` | `local` | `local` is a built-in hashed-token model with no network or dependency. `command` runs `command`. `ollama` calls a local Ollama server (`OLLAMA_HOST`, default `http://127.0.0.1:11434`). `voyage` calls the Voyage AI API with the key from `VOYAGE_API_KEY`. `auto` picks ollama, then voyage, then local at run time (see Retrieval in the model reference). |
 | `adapters.embeddings.command` | none | Required for `provider: command`. An argv array run without a shell in the project root. It reads `{"model", "texts"}` as JSON on stdin and writes `{"vectors": [[...], ...]}`. |
-| `adapters.embeddings.model` | none | Passed to the command as `model`. |
+| `adapters.embeddings.model` | provider default | Passed to the command as `model`; the model for `ollama` (default `nomic-embed-text`) or `voyage` (default `voyage-4`). Not allowed with `local` or `auto`. Changing it invalidates the vector cache. |
+| `adapters.embeddings.batch_size` | `64` | Texts per HTTP request, 1 to 1000. |
+| `adapters.embeddings.max_retries` | `2` | Retries for retryable statuses and network errors, 0 to 5. |
 | `adapters.embeddings.min_score` | `0.2` | Cosine similarity below this is not a hit. |
 | `adapters.code-graph.enabled` | `false` | Turns on code-reference ranking from paths and symbols in statements and evidence. |
 | `adapters.code-graph.files` | `records` | `git` also resolves query words against `git ls-files`. |
 | `adapters.code-graph.command` | none | Optional argv. It reads `{"query"}` and writes `{"files": [...], "symbols": [...]}`, for example a wrapper around a code-structure tool. |
 | `adapters.*.weight` | `0.5` | Fusion weight, above 0 and at most 1. The lexical adapter always has weight 1. |
-| `adapters.*.timeout_ms` | `10000` | Command timeout, 100 to 120000. |
+| `adapters.*.timeout_ms` | `10000` | Command or HTTP request timeout, 100 to 120000. |
 
 An adapter whose command or git call fails is reported and skipped for that
 call, and the other adapters still answer. An invalid `retrieval` section is a
 policy error, so `boot`, `search`, and `tool find` exit 1 like `guard` does.
 The `command` argv goes through the same secret checks as the rest of the
-policy. Whether a command reaches the network is the project's decision.
+policy. Whether a command reaches the network is the project's decision. There
+is no field for an API key or host: keys come from the environment at call
+time and are never stored, logged, or cached.
+
+## Semantic
+
+`semantic` tunes meaning-based judgement (see Semantic Judgement in
+[project-memory-model](project-memory-model.md)). It runs only when
+`retrieval.adapters.embeddings` is enabled and uses that provider; without the
+section the defaults below apply.
+
+| Field | Default | Contract |
+| --- | --- | --- |
+| `enabled` | `true` | `false` turns every semantic step off while keeping semantic search. |
+| `duplicate_threshold` | `null` | Cosine for a near-duplicate (0.1 to 1). `null`: 0.92 for model providers, 0.9 for `local`. |
+| `conflict_threshold` | `null` | Subject cosine for a possible conflict. `null`: 0.85, or 0.75 for `local`. |
+| `suggest_threshold` | `null` | Cosine for answered-question and paraphrased-drift suggestions and for picking questions to close. `null`: 0.6, or 0.45 for `local`. |
+| `guard_threshold` | `null` | Cosine for a path-less guard warning. `null`: 0.62, or 0.5 for `local`. |
+| `lexical_agreement` | `0.5` | Stemmed-word Jaccard (0 to 1) a near-duplicate needs to merge without an AI reviewer. |
+| `guard_top_k` | `3` | Most semantic guard warnings per action (1 to 10). |
+| `guard_budget_ms` | `150` | Time budget of the semantic step in the pre-tool-use hook (10 to 2000); over budget, it is skipped. |
+| `guard_ai_confirm` | `false` | Ask the AI reviewer to confirm guard matches (CLI and MCP only, never in the hook). |
+| `suggest_ai_confirm` | `false` | Ask the AI reviewer to confirm suggestions; rejected ones are dropped. |
+| `close_questions` | `true` | Let auto-review close an open question the AI reviewer confirms answered. |
+| `close_min_confidence` | `0.9` | Confidence the AI reviewer needs to close a question (0.5 to 1). |
+| `max_ai_checks` | `10` | AI judge calls per run (0 to 50); past it, steps behave as with no AI reviewer. |
+
+Thresholds depend on the provider; tune them against your own records before
+raising `guard_top_k` or lowering a threshold. Unknown fields are errors.
 
 ## Maintenance
 
@@ -304,6 +336,9 @@ risk tiers used by a recheck come from `auto_review`.
 - Keep `auto_review.allow_auto_block` false unless the owner has reviewed how
   auto-review behaved for a while; automatically accepted records then warn
   instead of block until a human reviews them.
+- Keep semantic judgement on. It only merges with confirmation, warns at most,
+  and suggests; if suggestions are noisy, raise `suggest_threshold` rather
+  than turning it off.
 - Keep `freshness` on. Turning it off hides changed evidence instead of fixing
   it. If rechecks escalate too often, cite short line ranges with a quote, so
   moved text is re-anchored instead of flagged.

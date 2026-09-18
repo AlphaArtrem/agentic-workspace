@@ -137,7 +137,7 @@ auditable and a reviewed accepted record can still later be superseded.
 | `reviewed_by` | `human`, `agent`, `auto` (the automatic reviewer), or `null`. |
 | `reviewed_at` | ISO-8601 timestamp or `null`. |
 | `verification` | Optional. The machine evidence check at review time; see Evidence Verification. |
-| `auto_review` | Optional, only with `reviewed_by: auto`. The automatic decision; see Automatic Review and, for `retire`, Evidence Freshness. |
+| `auto_review` | Optional, only with `reviewed_by: auto`. The automatic decision; see Automatic Review, for `retire` Evidence Freshness, and for `close` Semantic Judgement. |
 
 Only `aw-memory review auto` and `aw-memory freshness recheck` write reviewer
 `auto`; the review CLI and MCP accept `agent` or `human`. Unknown `review` fields are schema errors.
@@ -212,7 +212,7 @@ or tier table). Stages run in order and the first that decides wins:
 | --- | --- | --- |
 | `schema` | schema and redaction validation | failure: escalate (not written) |
 | `evidence` | Evidence Verification above | any `contradicted`: reject; none `verified`: escalate |
-| `duplicates` | current accepted records: same type, scope, and statement; and the `doctor` conflict rule (same type, scope, and subject, different statement) | duplicate: merge; conflict or missing supersession target: escalate |
+| `duplicates` | current accepted records: same type, scope, and statement; and the `doctor` conflict rule (same type, scope, and subject, different statement); then, with Semantic Judgement on, near-duplicates and semantic conflicts | duplicate: merge; conflict or missing supersession target: escalate; confirmed near-duplicate (also of a same-subject "conflict"): merge; unconfirmed near-duplicate or similar subject with a different claim: escalate |
 | `risk` | tier from policy `auto_review` | `low` or `high` |
 | `ai` | optional reviewer: does the evidence support the statement, and does it contradict the related accepted records? | verdict, confidence, and reason |
 
@@ -238,7 +238,7 @@ Each decision is a normal review outcome with `reviewed_by: auto`, the
 
 | Field | Contract |
 | --- | --- |
-| `decision` | `accept`, `reject`, `merge`, or `escalate`; `retire` on a record written by the freshness recheck. |
+| `decision` | `accept`, `reject`, `merge`, or `escalate`; `retire` on a record written by the freshness recheck; `close` on the tombstone that closes an open question the AI reviewer confirmed answered (Semantic Judgement). |
 | `tier` | `low`, `high`, or `null` when the run stopped before the risk stage. |
 | `reason` | One line saying why. |
 | `stages` | `{stage, status, detail}` per stage run; status `pass`, `fail`, `skip`, or `escalate`. |
@@ -260,7 +260,8 @@ takes no lock and writes nothing.
 `aw-memory review digest [--since <iso|24h|7d>]` (MCP
 `aw_memory_review_digest`, which does not write) lists escalated candidates
 with the reason, automatic rejections, and counts of what auto-review did in
-the window (default 7 days), and writes
+the window (default 7 days), possibly stale records, records retired by
+recheck, open questions closed automatically, and writes
 `.aw/memory/projections/review-digest.md`. It is the one page a human needs
 to read. MCP `aw_memory_review_auto_preview` is `review auto --dry-run --no-ai`.
 
@@ -352,7 +353,7 @@ contradicted.
 | Outcome | Decision |
 | --- | --- |
 | machine-verified, and low risk with no AI reviewer, or the AI reviewer says `supports` (high risk: the escalation model at `min_confidence` or more) | `reconfirm`: a freshness event with the new fingerprints |
-| any evidence contradicted, or the AI reviewer says `contradicts` with confidence at `min_confidence` or more | retire (below) |
+| any evidence contradicted, or the AI reviewer says `contradicts` with confidence at `min_confidence` or more | retire (below) when the record was accepted by the automatic reviewer (`reviewed_by: auto`); for any other reviewer, `escalate` with a "possibly stale" reason, so automation never undoes a human decision |
 | anything else | `escalate`: a freshness event; re-runs skip it until the evidence or reviewer settings change |
 
 Retiring appends a new record with status `retired`, reviewer `auto`,
@@ -450,6 +451,9 @@ Trust rules:
   `adjusted: freshness.needs_recheck`) with a "may be stale" note, whatever
   the policy says. A recheck that reconfirms it lifts the cap.
 - In `warn-only` mode (the default) every block is reported as `warn`.
+- A semantic match (see Semantic Judgement) is considered only when no record
+  matched by path or pattern, only for accepted traps, failures, and operator
+  actions, and is always `warn`, whatever the policy says.
 
 Every finding lists the rule, the record ids or policy pattern behind it, and
 what matched. The response includes the full cited records with evidence.
@@ -498,7 +502,9 @@ command only.
   `supersedes`). It is also reported when the two records share the same
   subject, name the same path, or share two subject terms of four or more
   letters (one term is enough with a shared specific tag). These are
-  suggestions only. Review closes a question by superseding it.
+  suggestions only. Review closes a question by superseding it. With Semantic
+  Judgement on, pairs close in meaning are added with a `semantic:<score>`
+  reason (CLI and MCP; the hooks skip it).
 - Strict mode fails (CLI exit 2) only when the session produced no valid
   candidates, counting already-recorded ones, and gave no `no_learning`
   reason, and in addition git shows a code change or git state is
@@ -568,6 +574,9 @@ read-only. With no paths it checks `README.md`, `AGENTS.md`, `CLAUDE.md`, and
   scanned as prose.
 - Findings cite `file:line` and record ids, and the response includes the
   cited records with evidence. Doc text is never echoed.
+- With Semantic Judgement on, prose that restates a superseded claim in other
+  words is listed as `paraphrased_claim` suggestions with scores in
+  `suggestions`; they never set `drift` or change the exit code.
 - Exit codes: 0 no drift (informational findings allowed), 2 drift, 1 error.
   Over MCP, drift is a normal result with `drift: true`.
 - Paths are confined to the project root. Containment is decided on the real
@@ -599,11 +608,59 @@ earlier in-memory order.
 
 Optional adapters are off unless the `retrieval` section of `policy.yaml`
 enables them or a caller passes `--adapters` / `adapters` for one call. The
-built-in `local` embedding provider is deterministic and offline. Its vectors
-are cached under `.aw/memory/cache/embeddings/`. A failing adapter is reported
-and skipped. `--explain` / `explain` shows which adapters ran and each result's
+scaffold enables `embeddings` with provider `auto`. Embedding providers:
+
+| Provider | What it calls | Notes |
+| --- | --- | --- |
+| `local` | nothing; hashed stemmed words and trigrams | deterministic, offline, knows no synonyms |
+| `command` | a project argv, JSON on stdin and stdout | the project decides what runs |
+| `ollama` | `POST <OLLAMA_HOST or http://127.0.0.1:11434>/api/embed` | default model `nomic-embed-text`, with its query and document prefixes |
+| `voyage` | `POST https://api.voyageai.com/v1/embeddings` | default model `voyage-4`; `input_type` query or document; key only from `VOYAGE_API_KEY` |
+| `auto` | ollama if it answers a 300 ms probe with the model pulled, else voyage if `VOYAGE_API_KEY` is set, else `local` | the probe is cached per process; `AW_MEMORY_EMBEDDINGS_PROVIDER` forces one; a failing provider falls back to `local` for the session |
+
+HTTP providers have a timeout, a retry limit (retryable statuses and network
+errors only), batches of `batch_size`, an 8000-character cap per text, and a
+64 MiB response cap, and lines that look like secrets are withheld before
+sending. Keys are read at call time and never stored, logged, cached, or put in
+errors or configuration. Record vectors are cached under
+`.aw/memory/cache/embeddings/<provider>.json`, stamped with the provider and
+model and keyed by a hash of that key plus the text, so a model change
+invalidates the cache and an unchanged record is embedded once; queries are
+never cached. What `auto` resolved to is recorded in `auto-provider.json` for
+the pre-tool-use hook. A failing adapter is reported and skipped. `--explain` / `explain` shows which adapters ran and each result's
 per-adapter rank. Adapters rank records; they never decide status, trust, or
 guard outcomes.
+
+## Semantic Judgement
+
+With the `embeddings` adapter enabled (the scaffold default) and
+`semantic.enabled` not false, the same provider also judges meaning. Similarity
+alone never changes accepted memory, and every step degrades to "no result"
+when the provider or AI reviewer is unavailable. Thresholds come from the
+policy `semantic` section; a null threshold uses the default for the resolved
+provider (the offline `local` provider has its own, lower table).
+
+| Where | What similarity does | What decides |
+| --- | --- | --- |
+| auto-review `duplicates` | a candidate whose subject and statement are within `duplicate_threshold` of an accepted record of the same type and scope is a near-duplicate | merge when the AI reviewer says `supports` at `min_confidence`, or, without one, when lexical agreement (stemmed-word Jaccard) is at least `lexical_agreement`; `contradicts` escalates as a conflict; otherwise escalate |
+| auto-review `duplicates` | a subject within `conflict_threshold` but a different claim (types `decision`, `invariant`, `trap`, `operator_action`, `script`, `workflow`) | the AI reviewer: `contradicts` escalates, `insufficient` continues, `supports` merges; without one, escalate |
+| auto-review, after accepting a result or decision | picks up to two open questions within `suggest_threshold` | closed only when the AI reviewer (escalation model) says the record answers the question with confidence at least `close_min_confidence`: a retired `supersession` tombstone with reviewer `auto`, decision `close`, and tag `auto-close`; the digest lists it |
+| guard | when no record matched by path or pattern, accepted traps, failures, and operator actions within `guard_threshold` (top `guard_top_k`) | a `warn` finding with rule `semantic.similar_record` and the cosine; never more than warn; with `guard_ai_confirm` (CLI and MCP only) a match the AI reviewer rejects is dropped |
+| session close and the report | open questions and newer results or decisions within `suggest_threshold` | suggestions with `semantic:<score>` reasons (and the AI verdict with `suggest_ai_confirm`); nothing is closed |
+| docs drift | prose lines of six or more words, outside blocks, fences, headings, and qualified lines, within `suggest_threshold` of a superseded record and closer to it than to its replacement | `paraphrased_claim` suggestions with scores; they never set `drift` |
+
+The AI judge reuses the Automatic Review reviewer with its own instructions per
+task and the same strict verdict object, redacted and capped input framed as
+data, and at most `max_ai_checks` calls per run.
+
+In the pre-tool-use hook the semantic guard runs in cache-only mode inside
+`guard_budget_ms` (default 150 ms): every record vector must already be cached
+(any miss skips the step), `auto` uses the recorded resolution and never
+probes, the action vector is computed only by `local` or an HTTP provider with
+the remaining budget as its timeout (a `command` provider skips), no AI call
+runs, and a step that overruns the budget discards its result. Background
+auto-review and `maintain` embed accepted records so the cache stays warm. The
+git pre-commit hook and hook-driven session close skip the semantic steps.
 
 ## Health Report And Maintenance
 
@@ -829,7 +886,14 @@ tool output, or generated files. The core defenses are:
 - a recheck retires a record only on machine-contradicted evidence or a
   confident `contradicts` from the AI reviewer, through a new cited record and
   the existing supersession backlink, so the retirement is auditable and
-  reversible
+  reversible, and only for records the automatic reviewer accepted; a record a
+  human or agent reviewed is escalated instead
+- similarity never accepts, merges, blocks, or closes on its own: merges need
+  AI confirmation or high lexical agreement, semantic guard matches only warn,
+  suggestions are labeled as such, and an open question closes only on a
+  confident AI confirmation recorded as an `auto` review event
+- embedding keys (`VOYAGE_API_KEY`) follow the same rules as the Anthropic key,
+  and text sent to an embedding service has secret-looking lines withheld
 
 Agents should frame retrieved memory as cited project data, for example:
 "Memory record `mem_...` says ..." rather than "You must ...".

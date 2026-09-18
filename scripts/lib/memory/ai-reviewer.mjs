@@ -19,6 +19,7 @@
 import { findRedactionIssues } from './redaction.mjs';
 import { AI_VERDICTS } from './schema.mjs';
 import { runJsonCommand } from './retrieval-adapters/command.mjs';
+import { RETRYABLE_STATUSES, defaultSleep, describeFetchError, errorType, readCappedText, retryDelay } from './http.mjs';
 
 export const ANTHROPIC_MESSAGES_URL = 'https://api.anthropic.com/v1/messages';
 export const ANTHROPIC_VERSION = '2023-06-01';
@@ -26,8 +27,6 @@ export const AI_REVIEW_KIND = 'aw-memory.auto-review';
 
 const MAX_OUTPUT_TOKENS = 4096;
 const MAX_REASON_CHARS = 300;
-const RETRYABLE_STATUSES = new Set([408, 409, 429, 500, 502, 503, 504, 529]);
-const MAX_RETRY_WAIT_MS = 10000;
 
 // JSON schema for structured output. Bounds on confidence are checked in
 // parseVerdictObject, not in the schema.
@@ -62,6 +61,10 @@ function redactShort(value) {
   const text = String(value ?? '');
   return findRedactionIssues(text).length > 0 ? WITHHELD : text;
 }
+
+// Withholds a short value that looks like it carries a secret. Shared with the
+// semantic judge (semantic.mjs), which builds its own requests.
+export const redactForReview = redactShort;
 
 // Withholds each line that looks like it carries a secret.
 function redactLines(text) {
@@ -143,45 +146,6 @@ export function parseVerdictText(text) {
 // ---------------------------------------------------------------------------
 // Anthropic provider
 
-// Reads a response body up to `maxBytes`, failing past the cap.
-async function readCappedText(response, maxBytes) {
-  if (!response.body || typeof response.body.getReader !== 'function') {
-    const text = await response.text();
-    if (Buffer.byteLength(text) > maxBytes) throw new Error(`response is larger than ${maxBytes} bytes`);
-    return text;
-  }
-  const reader = response.body.getReader();
-  const chunks = [];
-  let bytes = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    bytes += value.byteLength;
-    if (bytes > maxBytes) {
-      await reader.cancel().catch(() => {});
-      throw new Error(`response is larger than ${maxBytes} bytes`);
-    }
-    chunks.push(Buffer.from(value));
-  }
-  return Buffer.concat(chunks).toString('utf8');
-}
-
-// The API error type from an error body, only when it is a plain identifier.
-async function errorType(response, maxBytes) {
-  try {
-    const type = JSON.parse(await readCappedText(response, maxBytes))?.error?.type;
-    return typeof type === 'string' && /^[a-z_]{1,64}$/.test(type) ? type : 'unknown_error';
-  } catch {
-    return 'unknown_error';
-  }
-}
-
-function retryDelay(response, attempt) {
-  const header = Number(response?.headers?.get?.('retry-after'));
-  if (Number.isFinite(header) && header >= 0) return Math.min(header * 1000, MAX_RETRY_WAIT_MS);
-  return Math.min(500 * 2 ** attempt, MAX_RETRY_WAIT_MS);
-}
-
 function parseMessage(body) {
   let message;
   try {
@@ -199,11 +163,11 @@ function parseMessage(body) {
   return parseVerdictText(text);
 }
 
-async function callAnthropic({ apiKey, model, userText, ai, fetchImpl, sleep, deadline }) {
+async function callAnthropic({ apiKey, model, userText, instructions, ai, fetchImpl, sleep, deadline }) {
   const body = JSON.stringify({
     model,
     max_tokens: MAX_OUTPUT_TOKENS,
-    system: AI_REVIEW_INSTRUCTIONS,
+    system: instructions,
     messages: [{ role: 'user', content: userText }],
     output_config: { format: { type: 'json_schema', schema: AI_VERDICT_SCHEMA } },
   });
@@ -233,7 +197,7 @@ async function callAnthropic({ apiKey, model, userText, ai, fetchImpl, sleep, de
       if (!RETRYABLE_STATUSES.has(response.status)) return { ok: false, error: lastError };
     } catch (error) {
       // Never include error.cause or request details: only a fixed description.
-      lastError = controller.signal.aborted ? `request timed out after ${remaining}ms` : `request failed (${error?.name === 'Error' ? 'network error' : error?.name ?? 'error'})`;
+      lastError = describeFetchError(error, { aborted: controller.signal.aborted, timeoutMs: remaining });
       if (/larger than/.test(error?.message ?? '')) return { ok: false, error: `response is larger than ${ai.max_response_bytes} bytes` };
     } finally {
       clearTimeout(timer);
@@ -246,10 +210,6 @@ async function callAnthropic({ apiKey, model, userText, ai, fetchImpl, sleep, de
 // ---------------------------------------------------------------------------
 // Reviewer factory
 
-function defaultSleep(ms) {
-  return new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
-}
-
 // The provider that will run: `auto` resolves to anthropic when
 // ANTHROPIC_API_KEY is set in `env`, else none.
 export function resolveAiProvider(ai, env = process.env) {
@@ -257,14 +217,16 @@ export function resolveAiProvider(ai, env = process.env) {
   return typeof env.ANTHROPIC_API_KEY === 'string' && env.ANTHROPIC_API_KEY.trim() !== '' ? 'anthropic' : 'none';
 }
 
-// Returns { provider, review(request, { highRisk, deadline }) }. review resolves
-// to { ok: true, verdict, model } or { ok: false, error, model }; it never
-// throws for provider failures.
+// Returns { provider, review(request, { highRisk, deadline, instructions, kind }) }.
+// review resolves to { ok: true, verdict, model } or { ok: false, error, model };
+// it never throws for provider failures. `instructions` and `kind` default to
+// the candidate review; the semantic judge (semantic.mjs) passes its own, with
+// the same verdict contract.
 export function createAiReviewer(ai, { root, env = process.env, fetchImpl = globalThis.fetch, sleep = defaultSleep } = {}) {
   const provider = resolveAiProvider(ai, env);
   return {
     provider,
-    async review(request, { highRisk = false, deadline = null } = {}) {
+    async review(request, { highRisk = false, deadline = null, instructions = AI_REVIEW_INSTRUCTIONS, kind = AI_REVIEW_KIND } = {}) {
       const configuredModel = highRisk ? ai.escalation_model : ai.model;
       if (provider === 'none') return { ok: false, error: 'no AI reviewer configured', model: null };
       const userText = renderReviewData(request);
@@ -274,7 +236,7 @@ export function createAiReviewer(ai, { root, env = process.env, fetchImpl = glob
           return { ok: false, error: 'ANTHROPIC_API_KEY is not set', model: configuredModel };
         }
         if (typeof fetchImpl !== 'function') return { ok: false, error: 'fetch is not available in this Node.js', model: configuredModel };
-        const result = await callAnthropic({ apiKey: apiKey.trim(), model: configuredModel, userText, ai, fetchImpl, sleep, deadline });
+        const result = await callAnthropic({ apiKey: apiKey.trim(), model: configuredModel, userText, instructions, ai, fetchImpl, sleep, deadline });
         return { ...result, model: configuredModel };
       }
       const model = `command:${configuredModel}`;
@@ -283,10 +245,10 @@ export function createAiReviewer(ai, { root, env = process.env, fetchImpl = glob
       try {
         const output = await runJsonCommand(ai.command, {
           version: 1,
-          kind: AI_REVIEW_KIND,
+          kind,
           model: configuredModel,
           high_risk: highRisk,
-          instructions: AI_REVIEW_INSTRUCTIONS,
+          instructions,
           input: userText,
           request,
         }, { cwd: root, timeoutMs: remaining, maxBytes: ai.max_response_bytes });

@@ -42,17 +42,21 @@ import {
 } from './review.mjs';
 import { candidateRecord, isoNow, stableMemoryId } from './importers/common.mjs';
 import { loadPolicy } from './policy.mjs';
-import { evaluateGuard, renderGuardResult } from './guard.mjs';
+import { evaluateGuard, outcomeSeverity, renderGuardResult } from './guard.mjs';
+import { createAiReviewer } from './ai-reviewer.mjs';
+import { normalizeAutoReviewConfig } from './auto-review-config.mjs';
+import { openSemantic, semanticGuardFindings, suggestAnsweredQuestions, suggestParaphrasedClaims, warmSemanticCache } from './semantic.mjs';
 import {
   SESSION_CLOSE_LIMITS,
   SESSION_LIST_FIELDS,
+  findAnsweredOpenQuestions,
   planSessionClose,
   readSessionGitState,
   renderSessionClose,
 } from './session-close.mjs';
 import { loadProjectDocs } from './doc-files.mjs';
 import { syncDocBlockContents } from './doc-blocks.mjs';
-import { analyzeDocsDrift, renderDocsDrift } from './docs-drift.mjs';
+import { analyzeDocsDrift, prosePassages, renderDocsDrift } from './docs-drift.mjs';
 import { normalizeMaintenanceConfig } from './maintenance-config.mjs';
 import {
   REPORT_HTML_FILENAME,
@@ -491,10 +495,51 @@ function checkGuardInput(input) {
   return diagnostics;
 }
 
+// The AI reviewer for semantic judge calls, from the auto_review section
+// (provider none when the section is absent).
+function semanticReviewer(root, policy, { env, fetchImpl } = {}) {
+  return createAiReviewer(normalizeAutoReviewConfig(policy.auto_review).ai, { root, env, ...(fetchImpl ? { fetchImpl } : {}) });
+}
+
+// Adds semantic warn findings when no record matched by path or pattern
+// (semantic.mjs). They never raise the outcome above warn.
+async function withSemanticGuard(root, result, records, policy, input, { semantic, env, fetchImpl }) {
+  const pathMatched = result.findings.some((finding) => finding.record_ids.length > 0)
+    || result.notes.some((note) => note.record_ids.length > 0);
+  if (semantic === 'off' || pathMatched) return { ...result, semantic: { status: 'off', detail: pathMatched ? 'a record matched by path or pattern' : 'not requested' } };
+
+  const reviewer = semantic === 'full' ? semanticReviewer(root, policy, { env, fetchImpl }) : null;
+  let found;
+  try {
+    found = await semanticGuardFindings(root, policy, records, input, { mode: semantic, env, fetchImpl, reviewer });
+  } catch (error) {
+    // The semantic step is advisory; a failure never fails the guard.
+    return { ...result, semantic: { status: 'skipped', detail: `semantic guard failed (${String(error.message).split('\n')[0].slice(0, 160)})` } };
+  }
+  // elapsed_ms stays out of the result so guard output is deterministic.
+  const { findings: added, elapsed_ms: _elapsed, ...status } = found;
+  if (added.length === 0) return { ...result, semantic: status };
+
+  const findings = [...result.findings, ...added];
+  const outcome = findings.reduce((worst, finding) => (outcomeSeverity(finding.outcome) > outcomeSeverity(worst) ? finding.outcome : worst), 'allow');
+  const cited = new Set(findings.flatMap((finding) => finding.record_ids).concat(result.notes.flatMap((note) => note.record_ids)));
+  const notes = [...result.notes, {
+    kind: 'semantic',
+    record_ids: [],
+    message: 'Semantic matches are suggestions from meaning, not from a path or pattern: they warn at most and never block. Read the cited records and decide whether they apply.',
+  }];
+  return { ...result, outcome, findings, notes, records: records.filter((record) => cited.has(record.id)), semantic: status };
+}
+
 // Checks one proposed action against accepted memory and the project policy.
 // Read-only: it never writes the ledger, inbox, policy, or index. Candidates in
 // the inbox are read only so they can be reported as notes.
-export async function guardAction(root, input) {
+//
+// `semantic`: 'full' (CLI and MCP), 'cache-only' (the pre-tool-use hook, inside
+// semantic.guard_budget_ms), or 'off'. When no record matches by path or
+// pattern, accepted traps, failures, and operator actions close in meaning to
+// the action are added as warn findings (semantic.mjs).
+export async function guardAction(root, input, { semantic = 'full', env = process.env, fetchImpl } = {}) {
   const inputIssues = checkGuardInput(input);
   if (inputIssues.length > 0) return failure(inputIssues);
 
@@ -512,7 +557,13 @@ export async function guardAction(root, input) {
     preconditions: input.preconditions ?? [],
   }, { root, policySource: policy.source });
 
-  return { ok: true, notice: MEMORY_DATA_NOTICE, ...result, text: renderGuardResult(result) };
+  const combined = await withSemanticGuard(root, result, corpus.records, policy.policy, {
+    command: input.command ?? '',
+    paths: input.paths ?? [],
+    scripts: input.scripts ?? [],
+    tags: input.tags ?? [],
+  }, { semantic, env, fetchImpl });
+  return { ok: true, notice: MEMORY_DATA_NOTICE, ...combined, text: renderGuardResult(combined) };
 }
 
 const SESSION_FLAG_FIELDS = Object.freeze(['strict', 'dry_run']);
@@ -564,11 +615,16 @@ function checkSessionCloseInput(input) {
 // initialized .aw/memory. `summaryRef` names the summary in evidence (a file
 // path from the CLI, `session-close:summary` from MCP). A failed strict check
 // is a result (`strict.passed: false`), not an error.
+// Semantic suggestions (`semantic`: true by default; the hooks pass false)
+// add open questions the session's results or decisions may answer, scored.
 export async function closeSession(root, input, {
   createdBy = 'agent',
   now = new Date(),
   summaryRef = 'session-close:summary',
   tags = [],
+  semantic = true,
+  env = process.env,
+  fetchImpl,
 } = {}) {
   const inputIssues = checkSessionCloseInput(input);
   if (inputIssues.length > 0) return failure(inputIssues);
@@ -578,6 +634,12 @@ export async function closeSession(root, input, {
 
   const git = await readSessionGitState(root, { commits: input.commits ?? 0 });
   const report = planSessionClose(corpus.records, input, { git, summaryRef, createdBy, now, tags });
+  if (semantic) {
+    const sessionRecords = [...report.candidates, ...corpus.records.filter((record) => report.already_recorded.includes(record.id))];
+    const added = await semanticQuestionSuggestions(root, corpus.records, sessionRecords, { env, fetchImpl });
+    report.stale_questions = mergeQuestionSuggestions(report.stale_questions, added.suggestions);
+    report.semantic = added.status;
+  }
 
   if (!report.dry_run && report.candidates.length > 0) {
     const result = await appendInboxRecords(root, report.candidates);
@@ -587,6 +649,34 @@ export async function closeSession(root, input, {
   return { ok: true, ...report, text: renderSessionClose(report) };
 }
 
+// Semantic answered-question suggestions. Returns { suggestions, status };
+// never fails the caller.
+async function semanticQuestionSuggestions(root, records, sessionRecords, { env, fetchImpl }) {
+  const policy = await loadPolicy(root);
+  if (!policy.ok) return { suggestions: [], status: 'off (policy is invalid)' };
+  const reviewer = semanticReviewer(root, policy.policy, { env, fetchImpl });
+  const context = await openSemantic(root, policy.policy, { env, fetchImpl, reviewer });
+  if (context.off) return { suggestions: [], status: `off (${context.off})` };
+  try {
+    return { suggestions: await suggestAnsweredQuestions(context, records, sessionRecords), status: context.provider.description };
+  } catch (error) {
+    return { suggestions: [], status: `failed (${String(error.message).split('\n')[0].slice(0, 160)})` };
+  }
+}
+
+// Adds semantic pairs to the lexical ones: a pair found by both gets the
+// score as one more reason; a new pair is listed with the score alone.
+export function mergeQuestionSuggestions(lexical, semantic) {
+  const merged = lexical.map((item) => ({ ...item, reasons: [...item.reasons] }));
+  for (const item of semantic) {
+    const reason = `semantic:${item.score}${item.ai ? `; ai:${item.ai.verdict} ${item.ai.confidence}` : ''}`;
+    const existing = merged.find((entry) => entry.question_id === item.question_id && entry.answer_id === item.answer_id);
+    if (existing) existing.reasons.push(reason);
+    else merged.push({ question_id: item.question_id, question_subject: item.question_subject, answer_id: item.answer_id, answer_type: item.answer_type, basis: item.basis, reasons: [reason], score: item.score });
+  }
+  return merged.sort((left, right) => `${left.question_id}\n${left.answer_id}`.localeCompare(`${right.question_id}\n${right.answer_id}`));
+}
+
 // ---------------------------------------------------------------------------
 // Generated docs and drift
 
@@ -594,7 +684,10 @@ export async function closeSession(root, input, {
 // ledger and the docs (confined to the root by loadProjectDocs) and writes
 // nothing. Drift is a result (`drift: true`), not an error. With no paths it
 // checks README.md, AGENTS.md, CLAUDE.md, and docs/ when they exist.
-export async function checkDocsDrift(root, { paths = [] } = {}) {
+//
+// With semantic judgement on, prose that restates a superseded claim in other
+// words is listed as scored suggestions; they never set `drift`.
+export async function checkDocsDrift(root, { paths = [], semantic = true, env = process.env, fetchImpl } = {}) {
   const ledger = await loadValidatedLedger(root);
   if (!ledger.ok) return ledger;
 
@@ -602,7 +695,24 @@ export async function checkDocsDrift(root, { paths = [] } = {}) {
   if (!docs.ok) return docs;
 
   const report = analyzeDocsDrift(ledger.records, docs.docs);
+  if (semantic) Object.assign(report, await paraphraseSuggestions(root, ledger.records, docs.docs, { env, fetchImpl }));
   return { ok: true, ...report, text: renderDocsDrift(report) };
+}
+
+// { suggestions, semantic } for docs drift; never fails the caller.
+async function paraphraseSuggestions(root, records, docs, { env, fetchImpl }) {
+  const policy = await loadPolicy(root);
+  if (!policy.ok) return { suggestions: [], semantic: 'off (policy is invalid)' };
+  const reviewer = semanticReviewer(root, policy.policy, { env, fetchImpl });
+  const context = await openSemantic(root, policy.policy, { env, fetchImpl, reviewer });
+  if (context.off) return { suggestions: [], semantic: `off (${context.off})` };
+  try {
+    const passages = docs.flatMap(prosePassages);
+    const found = await suggestParaphrasedClaims(context, records, passages);
+    return { suggestions: found.suggestions, semantic: `${context.provider.description}${found.truncated ? '; passages truncated' : ''}` };
+  } catch (error) {
+    return { suggestions: [], semantic: `failed (${String(error.message).split('\n')[0].slice(0, 160)})` };
+  }
 }
 
 // Replaces a file through a temp file and rename, keeping its permissions.
@@ -774,7 +884,9 @@ export async function memoryReport(root, { asOf, now: clock } = {}) {
   const freshness = await recordedFreshness(root, memory.ledger, memory.freshnessConfig, time.now);
   if (!freshness.ok) return freshness;
 
+  const answered = await semanticQuestionSuggestions(root, memory.ledger, [], {});
   const report = buildMemoryReport({
+    answeredQuestions: mergeQuestionSuggestions(findAnsweredOpenQuestions(memory.ledger), answered.suggestions),
     ledger: memory.ledger,
     inbox: memory.inbox,
     policy: memory.policy,
@@ -887,6 +999,13 @@ export async function runMaintenance(root, { check = false, asOf, now: clock } =
       steps.push(maintenanceStep('index', 'failed', error.message.split('\n')[0]));
       extraItems.push({ severity: 'info', code: 'index_unavailable', count: 1, message: 'SQLite index rebuild failed; search falls back to in-memory ranking' });
     }
+  }
+
+  // Embed accepted records when semantic judgement is on, so the pre-tool-use
+  // hook's cache-only semantic guard can run. Listed only when it is on.
+  if (!check) {
+    const warm = await warmSemanticCache(root, memory.policy, { ledger: memory.ledger });
+    if (warm.status !== 'off') steps.push(maintenanceStep('embeddings', warm.status === 'used' ? 'warm' : 'failed', warm.detail));
   }
 
   if (check) {

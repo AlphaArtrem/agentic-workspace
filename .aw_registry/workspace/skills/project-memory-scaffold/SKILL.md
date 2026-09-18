@@ -31,7 +31,9 @@ protocol, without overwriting local work or accepting anything automatically.
    redacted evidence excerpts go to the Anthropic API. Tell the user, and set `auto_review.ai.provider`
    to `none` when project content must stay on the machine. It also turns on the post-commit
    freshness check with automatic recheck (`freshness`), which re-fingerprints the evidence of
-   records a commit touched.
+   records a commit touched, and semantic retrieval with embeddings provider `auto` (a local
+   Ollama, else Voyage AI when `VOYAGE_API_KEY` is set, else offline); set the provider to `local`
+   when record text must stay on the machine.
 4. Initialize the memory directory.
    Run the command without `--dry-run`, passing what the user decided: `--import docs,scripts,git`
    or `--import none`, `--human-only "<pattern>"` for each operator-only command, and

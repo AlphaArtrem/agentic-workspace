@@ -14,6 +14,11 @@
 //
 // "Nearby" is lexical: the same line, the line before or after, or the nearest
 // heading above. Text inside generated blocks is not scanned as prose.
+//
+// Paraphrased stale claims (prose restating a superseded record in other
+// words) need embeddings, so they are found in semantic.mjs over the passages
+// prosePassages returns, and reported here as scored suggestions that never
+// set `drift`.
 import { MEMORY_DATA_NOTICE, recordLine } from './projections.mjs';
 import { parseDocBlocks, renderBlockInner, splitLines } from './doc-blocks.mjs';
 import { extractPathTokens } from './guard.mjs';
@@ -106,6 +111,31 @@ function isQualified(context, index) {
     .filter((line) => line >= 0 && line < context.lines.length && !context.inBlock[line])
     .map((line) => context.lines[line]);
   return nearby.some(hasQualifier) || hasQualifier(context.headings[index]);
+}
+
+const MIN_PASSAGE_WORDS = 6;
+
+// Prose lines worth comparing by meaning: outside generated blocks and fenced
+// code, not headings, not already qualified as historical, and at least
+// MIN_PASSAGE_WORDS words. Returns [{ path, line, text }].
+export function prosePassages(doc) {
+  const parsed = parseDocBlocks(doc.contents);
+  const context = lineContext(doc.contents, parsed.blocks);
+  const passages = [];
+  let fence = null;
+  context.lines.forEach((text, index) => {
+    const match = FENCE.exec(text);
+    if (match) {
+      if (fence === null) fence = match[1];
+      else if (match[1][0] === fence[0] && match[1].length >= fence.length) fence = null;
+      return;
+    }
+    if (fence !== null || context.inBlock[index] || HEADING.test(text)) return;
+    const words = text.trim().split(/\s+/).filter((word) => /[A-Za-z]/.test(word));
+    if (words.length < MIN_PASSAGE_WORDS || isQualified(context, index)) return;
+    passages.push({ path: doc.path, line: index + 1, text: text.trim() });
+  });
+  return passages;
 }
 
 function finding(category, fields) {
@@ -287,6 +317,17 @@ export function renderDocsDrift(report) {
     const items = report.findings.filter((item) => item.category === category);
     if (items.length === 0) continue;
     lines.push(`## ${SECTION_TITLES[category]}`, '', ...items.map(findingLine), '');
+  }
+
+  if ((report.suggestions ?? []).length > 0) {
+    lines.push('## Possibly Paraphrased Stale Claims (suggestions)', '');
+    lines.push(`Found by meaning (${report.semantic}), not by id or path; they do not count as drift. Check each line and update it or mark it historical.`, '');
+    for (const item of report.suggestions) {
+      const replaced = item.replaced_by.length > 0 ? ` Replaced by ${item.replaced_by.map((id) => `\`${id}\``).join(', ')}.` : '';
+      const ai = item.ai ? ` AI: ${item.ai.verdict} ${item.ai.confidence}.` : '';
+      lines.push(`- ${item.path}:${item.line} ${item.message}.${replaced}${ai}`);
+    }
+    lines.push('');
   }
 
   if (report.records.length > 0) {

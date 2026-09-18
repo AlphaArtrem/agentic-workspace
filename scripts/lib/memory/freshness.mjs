@@ -20,7 +20,11 @@
 // verification of the current content, the risk tier, the optional AI
 // reviewer): still supported reconfirms with new fingerprints, contradicted
 // retires the record (a `retired` tombstone with reviewer `auto` supersedes
-// it), and anything unclear is escalated to the review digest.
+// it), and anything unclear is escalated to the review digest. Only records
+// the automatic reviewer accepted (reviewed_by `auto`) are ever retired: a
+// human- or agent-reviewed record whose evidence is gone or contradicted is
+// escalated to the digest as possibly stale instead, so automation never
+// undoes a human decision.
 import { createHash } from 'node:crypto';
 import { execFile as execFileCallback } from 'node:child_process';
 import { spawn } from 'node:child_process';
@@ -596,7 +600,7 @@ async function decideRecheck(root, record, context) {
 
   const evidence = recheckEvidenceStage(verification);
   stages.push(evidence);
-  if (evidence.status === 'fail') return decide('retire', `evidence contradicted: ${evidence.detail}`);
+  if (evidence.status === 'fail') return retireOrEscalate(record, decide, `evidence contradicted: ${evidence.detail}`);
   if (evidence.status === 'escalate') return decide('escalate', evidence.detail);
 
   const risk = riskTier(record, policy, autoConfig, { verification });
@@ -606,9 +610,23 @@ async function decideRecheck(root, record, context) {
   const ai = await recheckAiStage(reviewer, request, { tier: risk.tier, config: autoConfig, deadline });
   stages.push(ai.result);
   const extra = { tier: risk.tier, model: ai.model, ai: ai.ai };
-  if (ai.decision === 'retire') return decide('retire', `${ai.result.detail}; the current evidence no longer supports the record`, extra);
+  if (ai.decision === 'retire') return retireOrEscalate(record, decide, `${ai.result.detail}; the current evidence no longer supports the record`, extra);
   if (ai.decision === 'escalate') return decide('escalate', ai.result.detail, extra);
   return decide('reconfirm', `${risk.tier} risk, machine-verified current evidence; ${ai.result.detail}`, extra);
+}
+
+// True when the automatic reviewer accepted the record, so the recheck may
+// retire it on its own.
+export function isAutoRetirable(record) {
+  return record.review?.reviewed_by === 'auto';
+}
+
+// A retire decision for an `auto`-reviewed record; for any other reviewer the
+// same finding escalates to the digest, marked possibly stale.
+function retireOrEscalate(record, decide, reason, extra = {}) {
+  if (isAutoRetirable(record)) return decide('retire', reason, extra);
+  const reviewer = record.review?.reviewed_by ?? 'unknown';
+  return decide('escalate', `possibly stale: ${reason}; reviewed by ${reviewer}, so it is escalated to a human instead of retired`, extra);
 }
 
 function recheckDetails(result) {

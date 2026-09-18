@@ -30,6 +30,7 @@ import { initMemoryProject, memoryPaths } from './store.mjs';
 import { defaultPolicy, loadPolicy, POLICY_MODES, renderPolicyFile, validatePolicy } from './policy.mjs';
 import { scaffoldAutoReviewSection } from './auto-review-config.mjs';
 import { scaffoldFreshnessSection } from './freshness-config.mjs';
+import { scaffoldRetrievalSection } from './retrieval-adapters/config.mjs';
 import { PROJECTION_FILENAMES, writeMemoryProjections } from './projections.mjs';
 import { parseDocBlocks, syncDocBlockContents } from './doc-blocks.mjs';
 import { DOC_FILE_EXTENSIONS, DOC_FILE_LIMITS } from './doc-files.mjs';
@@ -610,8 +611,17 @@ export function normalizeScaffoldOptions(input = {}) {
 
   const humanOnly = [...new Set(input.humanOnly ?? [])];
   // Auto-review is on from hooks in machine-only mode unless ANTHROPIC_API_KEY
-  // is set when it runs (provider auto); see auto-review-config.mjs.
-  const policy = { ...defaultPolicy(), mode: guardMode, human_only_commands: humanOnly, auto_review: scaffoldAutoReviewSection(), freshness: scaffoldFreshnessSection() };
+  // is set when it runs (provider auto); see auto-review-config.mjs. Semantic
+  // retrieval is on with the best embeddings provider available at run time
+  // (ollama, then voyage, then the offline local provider).
+  const policy = {
+    ...defaultPolicy(),
+    mode: guardMode,
+    human_only_commands: humanOnly,
+    retrieval: scaffoldRetrievalSection(),
+    auto_review: scaffoldAutoReviewSection(),
+    freshness: scaffoldFreshnessSection(),
+  };
   if (diagnostics.length === 0) diagnostics.push(...validatePolicy(policy, { file: 'scaffold policy' }));
 
   if (diagnostics.length > 0) return failure(diagnostics);

@@ -250,6 +250,7 @@ export function buildMemoryReport({
   missingFiles = new Set(),
   checkedFiles = 0,
   freshness = null,
+  answeredQuestions = [],
   now,
 }) {
   const compaction = planCompaction(ledger, { now, afterDays: config.compact_after_days });
@@ -274,6 +275,8 @@ export function buildMemoryReport({
     },
     retired_references: referencesSection(ledger, drift),
     open_questions: openQuestionsSection(ledger, now, config),
+    // Suggestions only (lexical reasons and semantic scores); nothing is closed.
+    possibly_answered_questions: answeredQuestions,
     evidence_gaps: evidenceGapsSection(ledger, missingFiles),
     evidence_files_checked: checkedFiles,
     freshness: freshness ?? { current: 0, possibly_stale: [], escalated: [], unverified: 0, overdue: 0, max_age_days: null, last_check_at: null },
@@ -384,6 +387,10 @@ export function renderReportMarkdown(report) {
 
   mdSection(lines, 'Open Questions Aging', report.open_questions, 'No accepted open questions.',
     (item) => `${mdItem(item)}, open ${item.age_days} day(s)${item.aging ? ' (aging)' : ''}`);
+  if ((report.possibly_answered_questions ?? []).length > 0) {
+    mdSection(lines, 'Possibly Answered Open Questions (suggestions)', report.possibly_answered_questions, '',
+      (item) => `\`${item.question_id}\` may be answered by \`${item.answer_id}\` [${item.answer_type}]: ${item.reasons.map(oneLine).join('; ')}`);
+  }
 
   mdSection(lines, 'Evidence Gaps', report.evidence_gaps, 'No evidence gaps in current accepted records.',
     (item) => `${mdItem(item)}: ${item.issues.join(', ')}${item.missing_files.length > 0 ? `; missing ${item.missing_files.map(oneLine).join(', ')}` : ''}`);

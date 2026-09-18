@@ -221,7 +221,9 @@ export async function preToolUseHook(root, input) {
   const action = guardInputForTool(input);
   if (!action) return respond();
 
-  const result = await guardAction(root, action);
+  // The semantic step only reads cached record vectors and stays inside
+  // semantic.guard_budget_ms, or it is skipped (semantic.mjs).
+  const result = await guardAction(root, action, { semantic: 'cache-only' });
   if (!result.ok) return respond({ log: `guard failed: ${result.diagnostics.map((item) => item.code).join(', ')}` });
 
   if (GUARD_EXIT_CODES[result.outcome] === HOOK_BLOCK_EXIT_CODE) {
@@ -284,6 +286,8 @@ export async function sessionCaptureHook(root, input, event, { now = new Date() 
       summaryRef: transcriptRef(key),
       tags: [AUTO_CAPTURE_TAG],
       now,
+      // Suggestions are for a reader; the hook skips them to stay fast.
+      semantic: false,
     });
     if (!result.ok) return respond({ log: `close-session failed: ${result.diagnostics.map((item) => item.code).join(', ')}` });
     captured = result.candidates.length;
@@ -314,7 +318,7 @@ export async function preCommitHook(root) {
   let worst = null;
   const reports = [];
   for (let index = 0; index < staged.length; index += GUARD_LIMITS.paths) {
-    const result = await guardAction(root, { paths: staged.slice(index, index + GUARD_LIMITS.paths).map((path) => path.slice(0, GUARD_LIMITS.item)) });
+    const result = await guardAction(root, { paths: staged.slice(index, index + GUARD_LIMITS.paths).map((path) => path.slice(0, GUARD_LIMITS.item)) }, { semantic: 'off' });
     if (!result.ok) return respond({ log: `guard failed: ${result.diagnostics.map((item) => item.code).join(', ')}` });
     if (result.outcome !== 'allow') reports.push(result.text);
     if (!worst || outcomeSeverity(result.outcome) > outcomeSeverity(worst)) worst = result.outcome;

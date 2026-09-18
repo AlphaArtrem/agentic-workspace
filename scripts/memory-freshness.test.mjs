@@ -518,6 +518,50 @@ test('recheck retires on contradicted or missing evidence without an AI reviewer
   assert.equal(retired.review.auto_review.stages[0].status, 'fail');
 });
 
+test('recheck escalates human-reviewed records with gone or contradicted evidence instead of retiring them', async () => {
+  const policy = { auto_review: { ai: COMMAND_AI } };
+  const root = await project({ policy });
+  const gone = await humanAccepted(root, record('mem_human_gone', { evidence: cites('docs/old.md:2', 'scripts/old-export.sh') }));
+  const changed = await humanAccepted(root, record('mem_human_changed', { type: 'trap', statement: 'Clearing the cache by hand corrupts builds.', evidence: cites('docs/cache.md:2', 'scripts/clear-cache.sh') }));
+  const judged = await humanAccepted(root, record('mem_human_judged', { statement: 'scripts/bundle.sh bundles the app.', evidence: cites('docs/tools.md:4', 'scripts/bundle.sh') }));
+  await writeFile(join(root, '.aw', 'memory', 'events.jsonl'), toJsonl([gone, changed, judged]), 'utf8');
+  await autoAccept(root, [record('mem_auto_gone_too', { evidence: cites('docs/guide.md:2', 'scripts/seed.sh') })]);
+
+  await rm(join(root, 'docs', 'old.md'));
+  await rm(join(root, 'docs', 'guide.md'));
+  await writeProjectFile(root, 'docs/cache.md', lines('# Cache', 'The cache is cleared automatically now.'));
+  await writeProjectFile(root, 'docs/tools.md', lines('# Tools', 'Format with scripts/format.sh.', '', 'Bundle for production with scripts/bundle.sh --prod.', '', 'Deploy with scripts/deploy.sh.'));
+  await checkFreshness(root, { now: NOW });
+  await writeFile(join(root, 'ai-mode.txt'), 'contradicts', 'utf8');
+
+  const ledgerBefore = await readText(root, 'events.jsonl');
+  const result = await recheckFreshness(root, { now: LATER, env: cleanEnv() });
+  assert.equal(result.ok, true, JSON.stringify(result.diagnostics));
+  const decisions = Object.fromEntries(result.items.map((item) => [item.id, item]));
+  for (const id of ['mem_human_gone', 'mem_human_changed', 'mem_human_judged']) {
+    assert.equal(decisions[id].decision, 'escalate', `${id} is human-reviewed, so it escalates`);
+    assert.match(decisions[id].reason, /possibly stale: .*reviewed by human, so it is escalated to a human instead of retired/);
+  }
+  assert.match(decisions.mem_human_gone.reason, /no longer exists/);
+  assert.match(decisions.mem_human_judged.reason, /AI reviewer .* says contradicts/);
+  assert.equal(decisions.mem_auto_gone_too.decision, 'retire', 'an auto-reviewed record is still retired');
+
+  // Only the auto record was retired; the human records stay current, labeled
+  // possibly stale, and are listed on the digest.
+  const ledger = await readJsonl(root, 'events.jsonl');
+  assert.deepEqual(validateMemoryRecords(ledger), []);
+  for (const id of ['mem_human_gone', 'mem_human_changed', 'mem_human_judged']) {
+    assert.equal(ledger.find((item) => item.id === id).status, 'accepted');
+  }
+  assert.equal(ledger.find((item) => item.id === 'mem_auto_gone_too').status, 'superseded');
+  assert.equal(ledger.length, ledgerBefore.split('\n').filter(Boolean).length + 1, 'one tombstone, for the auto record only');
+  const digest = await reviewDigest(root, { now: LATER });
+  assert.deepEqual(digest.stale.map((item) => item.id).sort(), ['mem_human_changed', 'mem_human_gone', 'mem_human_judged']);
+  assert.match(digest.text, /## Possibly Stale Memory \(3\)/);
+  const boot = await bootMemory(root);
+  assert.match(boot.text, /`mem_human_gone` [^\n]*POSSIBLY STALE/);
+});
+
 // ---------------------------------------------------------------------------
 // Triggers
 

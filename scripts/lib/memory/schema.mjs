@@ -54,8 +54,9 @@ export const VERIFICATION_STATUSES = Object.freeze(['verified', 'unverifiable', 
 // Automatic review (auto-review.mjs), stored as `review.auto_review`.
 // `retire` is written only by the freshness recheck (freshness.mjs) on the
 // tombstone record that retires an accepted record whose evidence no longer
-// supports it.
-export const AUTO_REVIEW_DECISIONS = Object.freeze(['accept', 'reject', 'merge', 'escalate', 'retire']);
+// supports it. `close` is written only by auto-review (semantic.mjs) on the
+// tombstone that closes an open question the AI reviewer confirmed answered.
+export const AUTO_REVIEW_DECISIONS = Object.freeze(['accept', 'reject', 'merge', 'escalate', 'retire', 'close']);
 export const AUTO_REVIEW_STAGES = Object.freeze(['schema', 'evidence', 'duplicates', 'risk', 'ai']);
 export const AUTO_REVIEW_STAGE_STATUSES = Object.freeze(['pass', 'fail', 'skip', 'escalate']);
 export const RISK_TIERS = Object.freeze(['low', 'high']);

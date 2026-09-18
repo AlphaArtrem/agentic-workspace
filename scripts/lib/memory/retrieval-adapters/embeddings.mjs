@@ -1,5 +1,6 @@
 // Optional semantic retrieval adapter. Off unless `retrieval.adapters.embeddings`
-// enables it (or a caller names it for one call).
+// enables it (or a caller names it for one call). The scaffold enables it with
+// provider `auto`.
 //
 // Providers:
 // - `local` (default): a deterministic hashed bag of stemmed words and
@@ -11,22 +12,33 @@
 //   on stdin and writes {"vectors": [[number, ...], ...]} with one vector per
 //   text, all the same length. Whether it calls a local model or a service is
 //   the project's choice.
+// - `ollama`, `voyage`, `auto`: see embedding-providers.mjs. `auto` falls back
+//   to `local` for the rest of the session when the chosen provider fails.
 //
-// Record vectors are cached under .aw/memory/cache/embeddings/<provider>.json,
-// keyed by a hash of the embedded text, so an unchanged record is embedded
-// once. The cache is disposable: a missing, corrupt, or unwritable cache only
-// costs recomputation.
+// Record vectors are cached under .aw/memory/cache/embeddings/<provider>.json.
+// The file is stamped with the provider key (provider and model, plus the argv
+// for `command`), and each entry is keyed by a hash of that key and the
+// embedded text, so a model change invalidates the whole file and an unchanged
+// record is embedded once. The cache is disposable: a missing, corrupt, or
+// unwritable cache only costs recomputation. Query texts are never cached.
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { memoryPaths } from '../store.mjs';
 import { runJsonCommand } from './command.mjs';
+import {
+  checkVectors,
+  createOllamaProvider,
+  createVoyageProvider,
+  resolveAutoProvider,
+} from './embedding-providers.mjs';
 
 export const LOCAL_DIMENSIONS = 512;
 const LOCAL_PROVIDER_VERSION = 'local-v1';
-const CACHE_SCHEMA = 'project-memory.embeddings.v1';
+const CACHE_SCHEMA = 'project-memory.embeddings.v2';
+const AUTO_SCHEMA = 'project-memory.embeddings-auto.v1';
+export const AUTO_RESOLUTION_FILENAME = 'auto-provider.json';
 const MAX_CACHE_ENTRIES = 10000;
-const MAX_DIMENSIONS = 8192;
 
 const STOPWORDS = new Set([
   'a', 'about', 'after', 'all', 'an', 'and', 'any', 'are', 'as', 'at', 'be', 'because', 'been', 'before', 'but', 'by',
@@ -121,31 +133,14 @@ function sha256(text) {
   return createHash('sha256').update(text).digest('hex');
 }
 
-function checkVectors(vectors, count) {
-  if (!Array.isArray(vectors) || vectors.length !== count) {
-    throw new Error(`embedding command returned ${Array.isArray(vectors) ? vectors.length : 'no'} vectors for ${count} texts`);
-  }
-  const dimensions = vectors[0]?.length;
-  const valid = Number.isInteger(dimensions) && dimensions > 0 && dimensions <= MAX_DIMENSIONS
-    && vectors.every((vector) => Array.isArray(vector) && vector.length === dimensions && vector.every(Number.isFinite));
-  if (!valid) throw new Error(`embedding command vectors must be finite number arrays of one length up to ${MAX_DIMENSIONS}`);
-  return vectors;
-}
 
-export function createEmbeddingProvider(settings, { root }) {
-  if (settings.provider === 'command') {
-    const key = `command-${sha256(JSON.stringify({ command: settings.command, model: settings.model })).slice(0, 16)}`;
-    return {
-      key,
-      description: `command provider (${settings.command[0]})`,
-      async embed(texts) {
-        const output = await runJsonCommand(settings.command, { model: settings.model, texts }, { cwd: root, timeoutMs: settings.timeout_ms });
-        return checkVectors(output.vectors, texts.length);
-      },
-    };
-  }
+export function createLocalProvider() {
   return {
+    name: 'local',
     key: `${LOCAL_PROVIDER_VERSION}-${LOCAL_DIMENSIONS}`,
+    model: LOCAL_PROVIDER_VERSION,
+    remote: false,
+    inputTypes: false,
     description: 'local hashed-token provider',
     async embed(texts) {
       return texts.map(localEmbedding);
@@ -153,8 +148,106 @@ export function createEmbeddingProvider(settings, { root }) {
   };
 }
 
-function cachePath(root, providerKey) {
-  return join(memoryPaths(root).cache, 'embeddings', `${providerKey}.json`);
+function createCommandProvider(settings, { root }) {
+  const key = `command-${sha256(JSON.stringify({ command: settings.command, model: settings.model })).slice(0, 16)}`;
+  return {
+    name: 'command',
+    key,
+    model: settings.model ?? null,
+    remote: true,
+    inputTypes: false,
+    description: `command provider (${settings.command[0]})`,
+    async embed(texts, { deadline = null } = {}) {
+      const timeoutMs = deadline === null ? settings.timeout_ms : Math.min(settings.timeout_ms, deadline - Date.now());
+      if (timeoutMs <= 0) throw new Error('embedding command: time budget reached');
+      const output = await runJsonCommand(settings.command, { model: settings.model, texts }, { cwd: root, timeoutMs });
+      return checkVectors(output.vectors, texts.length, 'embedding command');
+    },
+  };
+}
+
+// The provider for one explicit name (not `auto`).
+function createNamedProvider(name, settings, { root, env, fetchImpl }) {
+  const options = { env, ...(fetchImpl ? { fetchImpl } : {}) };
+  if (name === 'command') return createCommandProvider(settings, { root });
+  if (name === 'ollama') return createOllamaProvider(settings, options);
+  if (name === 'voyage') return createVoyageProvider(settings, options);
+  return createLocalProvider();
+}
+
+function autoPath(root) {
+  return join(memoryPaths(root).cache, 'embeddings', AUTO_RESOLUTION_FILENAME);
+}
+
+// What `auto` last resolved to in this project, or null. The pre-tool-use
+// hook reads this instead of probing, to stay inside its time budget.
+export async function readAutoResolution(root) {
+  let text;
+  try {
+    text = await readFile(autoPath(root), 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+  try {
+    const parsed = JSON.parse(text);
+    return parsed?.schema === AUTO_SCHEMA && ['local', 'ollama', 'voyage'].includes(parsed.provider) ? parsed : null;
+  } catch {
+    // A corrupt record only means the hook skips its semantic step once.
+    return null;
+  }
+}
+
+// Records the resolution when it changed. A failed write only costs the hook
+// its semantic step, so it is reported as a note, never thrown.
+async function writeAutoResolution(root, provider, notes) {
+  try {
+    const previous = await readAutoResolution(root);
+    if (previous?.provider === provider.name && previous?.key === provider.key) return;
+    await mkdir(join(autoPath(root), '..'), { recursive: true });
+    const tempPath = `${autoPath(root)}.tmp`;
+    await writeFile(tempPath, `${JSON.stringify({ schema: AUTO_SCHEMA, provider: provider.name, key: provider.key, resolved_at: new Date().toISOString() })}\n`, 'utf8');
+    await rename(tempPath, autoPath(root));
+  } catch (error) {
+    notes.push(`auto provider resolution not recorded (${error.code ?? error.message})`);
+  }
+}
+
+// Resolves the configured provider. Options: env, fetchImpl (tests), mode
+// ('full', or 'cache-only' for the pre-tool-use hook: `auto` uses the recorded
+// resolution and never probes, and returns null when there is none),
+// probeTimeoutMs, notes (receives notes). `auto` adds `fallback` (the local
+// provider, when something else was chosen) and `resolution`.
+export async function resolveEmbeddingProvider(settings, { root, env = process.env, fetchImpl, mode = 'full', probeTimeoutMs, notes = [] } = {}) {
+  if (settings.provider !== 'auto') return createNamedProvider(settings.provider, settings, { root, env, fetchImpl });
+
+  let choice;
+  if (mode === 'cache-only') {
+    const recorded = await readAutoResolution(root);
+    if (!recorded) return null;
+    choice = { provider: recorded.provider, reason: 'recorded auto resolution' };
+  } else {
+    choice = await resolveAutoProvider({ env, ...(fetchImpl ? { fetchImpl } : {}), ...(probeTimeoutMs ? { probeTimeoutMs } : {}) });
+  }
+  // `model` is not configurable with auto; each provider uses its default.
+  const provider = createNamedProvider(choice.provider, { ...settings, model: null }, { root, env, fetchImpl });
+  if (mode !== 'cache-only') await writeAutoResolution(root, provider, notes);
+  return {
+    ...provider,
+    description: `auto: ${provider.description} (${choice.reason})`,
+    resolution: choice,
+    fallback: provider.name === 'local' ? null : createLocalProvider(),
+  };
+}
+
+function cachePath(root, provider) {
+  return join(memoryPaths(root).cache, 'embeddings', `${provider.name}.json`);
+}
+
+// Entry key: the provider key plus the text, so entries never cross models.
+// Provider keys never contain a newline, so the join is unambiguous.
+export function cacheEntryKey(provider, text) {
+  return sha256(`${provider.key}\n${text}`);
 }
 
 async function readCache(path, providerKey, notes) {
@@ -168,7 +261,7 @@ async function readCache(path, providerKey, notes) {
   try {
     const parsed = JSON.parse(text);
     if (parsed.schema !== CACHE_SCHEMA || parsed.provider !== providerKey || typeof parsed.vectors !== 'object') {
-      notes.push('embedding cache has a different format or provider; recomputing');
+      notes.push('embedding cache has a different format, provider, or model; recomputing');
       return new Map();
     }
     return new Map(Object.entries(parsed.vectors));
@@ -192,17 +285,34 @@ async function writeCache(path, providerKey, entries, notes) {
   }
 }
 
-// Returns one vector per text (cache hits plus one provider call for the rest)
-// and the query vector, which is never cached.
-async function embedWithCache(provider, texts, query, { root, notes }) {
-  const path = cachePath(root, provider.key);
+// One vector per document text (cache hits plus one provider call for the
+// rest) and, unless `query` is null, a query vector, which is never cached.
+// Providers without input types get the missing texts and the query in one
+// call.
+//
+// `cacheOnly`: embed no documents. When any text has no cached vector the
+// result has `missing` > 0, null in its place, and no query vector.
+export async function embedWithCache(provider, texts, query, { root, notes = [], cacheOnly = false, deadline = null } = {}) {
+  const path = cachePath(root, provider);
   const cache = await readCache(path, provider.key, notes);
-  const keys = texts.map(sha256);
+  const keys = texts.map((text) => cacheEntryKey(provider, text));
   const missing = [...new Set(keys.filter((key) => !cache.has(key)))];
   const textByKey = new Map(keys.map((key, index) => [key, texts[index]]));
 
-  const computed = await provider.embed([...missing.map((key) => textByKey.get(key)), query]);
-  const queryVector = computed.pop();
+  if (cacheOnly && missing.length > 0) {
+    return { vectors: keys.map((key) => cache.get(key) ?? null), queryVector: null, computed: 0, missing: missing.length };
+  }
+
+  const missingTexts = missing.map((key) => textByKey.get(key));
+  let computed = [];
+  let queryVector = null;
+  if (provider.inputTypes) {
+    if (missingTexts.length > 0) computed = await provider.embed(missingTexts, { inputType: 'document', deadline });
+    if (query !== null) [queryVector] = await provider.embed([query], { inputType: 'query', deadline });
+  } else if (missingTexts.length > 0 || query !== null) {
+    computed = await provider.embed(query === null ? missingTexts : [...missingTexts, query], { deadline });
+    if (query !== null) queryVector = computed.pop();
+  }
   missing.forEach((key, index) => cache.set(key, computed[index]));
 
   if (missing.length > 0) {
@@ -210,7 +320,25 @@ async function embedWithCache(provider, texts, query, { root, notes }) {
     const entries = cache.size > MAX_CACHE_ENTRIES ? [...cache].filter(([key]) => used.has(key)) : [...cache];
     await writeCache(path, provider.key, entries, notes);
   }
-  return { vectors: keys.map((key) => cache.get(key)), queryVector, computed: missing.length };
+  return { vectors: keys.map((key) => cache.get(key)), queryVector, computed: missing.length, missing: 0 };
+}
+
+// Embeds texts that are not worth caching (doc passages, guard actions).
+export async function embedUncached(provider, texts, { inputType = 'query', deadline = null } = {}) {
+  if (texts.length === 0) return [];
+  return provider.inputTypes ? provider.embed(texts, { inputType, deadline }) : provider.embed(texts, { deadline });
+}
+
+// Runs `task(provider)`; when it throws and the provider has a fallback
+// (`auto`), runs it again with the local provider and notes why.
+export async function withFallback(provider, notes, task) {
+  try {
+    return { provider, value: await task(provider) };
+  } catch (error) {
+    if (!provider.fallback) throw error;
+    notes.push(`${provider.name} failed (${String(error.message).split('\n')[0].slice(0, 160)}); fell back to the local provider`);
+    return { provider: provider.fallback, value: await task(provider.fallback) };
+  }
 }
 
 export function createEmbeddingsAdapter(settings) {
@@ -220,17 +348,17 @@ export function createEmbeddingsAdapter(settings) {
     kind: 'semantic',
     weight: settings.weight,
     async available(context) {
-      provider = createEmbeddingProvider(settings, context);
+      provider = await resolveEmbeddingProvider(settings, { root: context.root });
       return { ok: true, detail: provider.description };
     },
     async search(query, candidates, { context }) {
       const notes = [];
-      const { vectors, queryVector, computed } = await embedWithCache(
-        provider,
-        candidates.map(recordEmbeddingText),
-        query,
-        { root: context.root, notes },
-      );
+      const texts = candidates.map(recordEmbeddingText);
+      // `auto` keeps working offline: after a failure the local provider
+      // answers for the rest of this session.
+      const run = await withFallback(provider, notes, (active) => embedWithCache(active, texts, query, { root: context.root, notes }));
+      provider = run.provider;
+      const { vectors, queryVector, computed } = run.value;
       if (computed > 0) notes.push(`embedded ${computed} record text(s); cache updated`);
 
       const hits = [];

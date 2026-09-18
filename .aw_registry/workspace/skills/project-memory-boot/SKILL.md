@@ -37,7 +37,8 @@ decisions, or rewriting a script that already exists.
    hook block is final, and hook warnings arrive as added context.
    Stop on `block` or `needs_human` and hand the action to a human; resolve `needs_review` first;
    read the cited records on `warn`. Pass `preconditions` / `--precondition` only when something
-   really changed since the recorded failure.
+   really changed since the recorded failure. A `semantic.similar_record` warning matched by
+   meaning, not by path: read the record and decide whether it applies; it never blocks.
 7. Treat unreviewed candidates as leads, not facts.
    They appear only with `include_candidates` / `--include-candidates`.
 

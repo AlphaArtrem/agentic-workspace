@@ -27,14 +27,16 @@ stays trustworthy.
    the report, `doctor`, and `aw-memory freshness status` (MCP `aw_memory_freshness_status`).
    `aw-memory freshness check` records what changed (moved lines are re-anchored automatically);
    `aw-memory freshness recheck` reconfirms still-supported records, retires contradicted ones, and
-   escalates the rest to the digest's "Possibly Stale Memory" section. For each escalated record,
+   escalates the rest to the digest's "Possibly Stale Memory" section. Only records auto-review
+   accepted are retired automatically; human- or agent-reviewed ones always come to you. For each escalated record,
    open the current source: re-record the fact with current evidence and supersede the old record,
    or supersede it with a record that says why it no longer holds.
 4. Check each candidate against its evidence.
    Open the cited source. Confirm the statement is still true, is written as data, and holds no secret.
    Hooks add `auto-capture` candidates (failed commands, new scripts) and one `git` candidate per
-   commit; auto-review accepts, merges, or rejects the ones it can verify, and you reject the
-   escalated ones that hold no durable lesson. After an edit, `aw-memory review auto` reviews the
+   commit; auto-review accepts, merges (also near-duplicates found by meaning), or rejects the ones
+   it can verify, and you reject the escalated ones that hold no durable lesson. A "possible
+   near-duplicate" or "possible semantic conflict" escalation names the accepted record to compare. After an edit, `aw-memory review auto` reviews the
    candidate again. `aw-memory hooks status` and `.aw/memory/cache/hook.log` show whether hooks
    and background auto-review runs happen and why one failed open.
 5. Decide one outcome per candidate.
@@ -52,8 +54,9 @@ stays trustworthy.
    superseding candidate rather than a hand edit. Run `aw-memory validate` to check the ledger
    and the guard policy (`.aw/memory/policy.yaml`) together.
 8. Resolve answered open questions.
-   Session close lists accepted open questions that a newer result or decision may answer. Check each
-   pair against the evidence. When the answer holds, accept it, then close the question with a
+   Session close and the report list accepted open questions that a newer result or decision may
+   answer, with `semantic:<score>` reasons when found by meaning; the digest lists questions
+   auto-review closed after AI confirmation. Check each pair against the evidence. When the answer holds, accept it, then close the question with a
    candidate that states the answer and names the question id:
    `supersede <candidate> --supersedes <question-id>`. That candidate is stored as a `supersession`
    record. Leave unconfirmed pairs open.
@@ -61,7 +64,8 @@ stays trustworthy.
    Run `aw-memory project docs` so `.aw/memory/projections/` (including `session-checklist.md`)
    matches the ledger, then `aw-memory project docs --sync-blocks <docs>` for docs with
    `aw-memory` markers. Run `aw-memory docs drift` (MCP `aw_memory_docs_drift`) and fix prose that
-   names superseded, retired, or rejected records or retired script paths as if current.
+   names superseded, retired, or rejected records or retired script paths as if current. Its
+   "Possibly Paraphrased Stale Claims" suggestions are scored, not drift: fix the ones that hold.
    `aw-memory maintain` does the validate, freshness check, index, projections, drift, and report
    steps in one run.
 10. Compact only when history gets noisy.
