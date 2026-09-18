@@ -43,9 +43,14 @@ function runHook(event, input, { cwd = fromRepoRoot(), root, env } = {}) {
   return { code: result.status, stdout: result.stdout, stderr: result.stderr, ms };
 }
 
+// Scaffold runs never install the user-level upkeep schedule from these tests.
+function withoutSchedule(args) {
+  return args[0] === 'scaffold' && !args.includes('--schedule') ? [...args, '--schedule', 'none'] : args;
+}
+
 async function runCli(args, { cwd = fromRepoRoot() } = {}) {
   try {
-    const { stdout, stderr } = await execFile(process.execPath, [cliPath, ...args], { cwd, env: cleanEnv() });
+    const { stdout, stderr } = await execFile(process.execPath, [cliPath, ...withoutSchedule(args)], { cwd, env: cleanEnv() });
     return { code: 0, stdout, stderr };
   } catch (error) {
     if (typeof error.code !== 'number') throw error;

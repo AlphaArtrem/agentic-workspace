@@ -15,7 +15,10 @@ stays trustworthy.
 1. Start from the health report.
    MCP: `aw_memory_report`. CLI: `aw-memory report` (or `aw-memory maintain --check` for a
    pass/fail run). Work the action items: conflicts and stale records first, then aging
-   candidates and open questions, retired references, and evidence gaps.
+   candidates and open questions, retired references, and evidence gaps. In a scaffolded
+   project the nightly `aw-memory upkeep` has already run auto-review, rechecks, projections,
+   doc blocks, and the report; the session-start line "N items need your review" points at
+   `.aw/memory/projections/review-digest.md`, which is where the human work is.
 2. Open the review queue, starting with what auto-review escalated.
    When auto-review runs (hooks or `aw-memory review auto`), read `aw-memory review digest`
    (MCP `aw_memory_review_digest`) first: it lists only the candidates escalated to a human, each
@@ -67,7 +70,10 @@ stays trustworthy.
    names superseded, retired, or rejected records or retired script paths as if current. Its
    "Possibly Paraphrased Stale Claims" suggestions are scored, not drift: fix the ones that hold.
    `aw-memory maintain` does the validate, freshness check, index, projections, drift, and report
-   steps in one run.
+   steps in one run; `aw-memory upkeep` adds recheck, auto-review, embeddings warm-up, marker
+   doc blocks, compaction, and the digest, and exits 0 unless memory is invalid.
+   `aw-memory schedule status` and `.aw/memory/cache/upkeep-last.json` show whether the nightly
+   run happens and which step failed.
 10. Compact only when history gets noisy.
    `aw-memory compact --dry-run`, then `aw-memory compact`. It summarizes old superseded,
    rejected, and expired records into projections and never changes the ledger.
@@ -104,7 +110,8 @@ Report:
   is a human decision. Propose the change; do not make it on your own. The same applies to
   enabling `sharing` or widening `sharing.types`, and to setting `auto_review.allow_auto_block`,
   widening `auto_review.low_risk_types`, or choosing an AI provider that sends content off the
-  machine.
+  machine. Installing or removing the user-level upkeep schedule or the CI upkeep workflow is the
+  user's call too.
 
 ## References
 

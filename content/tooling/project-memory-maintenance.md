@@ -6,7 +6,7 @@ draft: false
 
 # Project Memory Maintenance
 
-This guide covers keeping a project's memory under `.aw/memory/` healthy over months: automatic review and its digest, evidence freshness, the health report, the maintenance command and a schedule for it, compaction of old records, and moving memory to another checkout or project. Commands run from the AW checkout (`node <aw>/scripts/aw-memory.mjs ...`) with `--root <project>`, or from the project root without `--root`.
+This guide covers keeping a project's memory under `.aw/memory/` healthy over months: automatic review and its digest, evidence freshness, the health report, the maintenance command, the scheduled nightly upkeep, compaction of old records, and moving memory to another checkout or project. Commands run from the AW checkout (`node <aw>/scripts/aw-memory.mjs ...`) with `--root <project>`, or from the project root without `--root`.
 
 Everything here reads the JSONL ledger directly. SQLite is only a cache and is never needed to review memory health.
 
@@ -148,7 +148,7 @@ aw-memory maintain --check   # same checks, writes nothing (for CI)
 Steps:
 
 1. Validate the ledger, the inbox with the ledger, and the policy. Invalid memory stops here with exit 1.
-2. Run a full freshness check and record the results (with `--check`, classify only; unrecorded results are listed as information). Skipped when `freshness.enabled` is false. Maintain does not recheck; run `freshness recheck`.
+2. Run a full freshness check and record the results (with `--check`, classify only; unrecorded results are listed as information). Skipped when `freshness.enabled` is false. Maintain does not recheck; run `freshness recheck` or `upkeep`.
 3. Rebuild the SQLite index (skipped with `--check`, and reported as information when `sqlite3` is missing).
 4. Write the projections (`project docs`). With `--check`, compare them instead; out-of-date files are a problem.
 5. Check the configured docs for drift.
@@ -173,26 +173,17 @@ The `maintenance` section of `.aw/memory/policy.yaml` sets which docs are checke
 }
 ```
 
-### Sample Schedule
+### A Read-Only CI Check
 
-Nothing is installed for you. Pick one of these, adapt the paths, and add it only if the project owner wants a scheduled job.
-
-A weekly cron entry that refreshes projections and the HTML report on a working copy:
-
-```cron
-# m h dom mon dow  command
-0 6 * * 1  cd /path/to/project && node /path/to/aw/scripts/aw-memory.mjs maintain >> .aw/memory/cache/maintain.log 2>&1
-```
-
-A CI job that fails the build when memory has problems. `--check` writes nothing, so it is safe on a read-only checkout:
+`maintain --check` writes nothing, so it can fail a pull request build when memory has problems. This is separate from the nightly upkeep below, which writes.
 
 ```yaml
 # .github/workflows/memory-health.yml (or the equivalent in your CI)
 name: memory-health
 on:
   pull_request:
-  schedule:
-    - cron: "0 6 * * 1"
+permissions:
+  contents: read
 jobs:
   maintain:
     runs-on: ubuntu-latest
@@ -204,13 +195,90 @@ jobs:
           path: .aw-tooling
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
       - run: node .aw-tooling/scripts/aw-memory.mjs maintain --check
-      - run: node .aw-tooling/scripts/aw-memory.mjs report --html
-        if: always()
 ```
 
 If generated projections are not committed, drop `--check` in CI or run `aw-memory project docs` first, otherwise missing projections are reported as a problem.
+
+## Scheduled Upkeep
+
+Once a project is scaffolded, memory keeps itself current with one unattended nightly job. A human only reads the digest when the session-start note says something needs them.
+
+```bash
+aw-memory upkeep                      # the full job; exit 0 for any finding, 1 only for invalid memory
+aw-memory upkeep --dry-run            # what a run would do; writes nothing, not even caches
+aw-memory upkeep --time-budget 300    # bound the slow steps to 5 minutes (default upkeep.time_budget_s, 600)
+aw-memory embeddings warm             # only the embedding warm-up step
+```
+
+Steps, in order (each listed with its status, duration, and counts):
+
+| Step | What it does |
+| --- | --- |
+| validate | Ledger, inbox, freshness log, and policy. Invalid memory records the run as `broken` and exits 1. Always runs. |
+| freshness | A full freshness check, then a recheck of every possibly stale record (up to 500). |
+| auto-review | Auto-review of the whole inbox, in passes of 500 until none is left or the budget is spent. |
+| embeddings | Embeds every current accepted record into the cache, so the pre-tool-use hook's semantic guard has vectors. `off` when semantic judgement is off. |
+| index | Rebuilds the SQLite index (`skipped` without `sqlite3`). |
+| projections | Rewrites every projection. |
+| doc-blocks | Refreshes `aw-memory` marker blocks in the maintenance docs (`maintenance.docs`, else README, AGENTS, CLAUDE, `docs/`) that already contain markers. A doc without markers is never written; a doc with a malformed marker is left unchanged and reported. |
+| docs-drift | Checks the same docs for drift and paraphrase suggestions. |
+| compaction | Writes the compaction summary. |
+| digest | Writes `projections/review-digest.md` and counts what needs a human (escalated candidates plus possibly stale records a recheck escalated). |
+| report | Builds the health report and writes `projections/report.html`. |
+
+Behaviour:
+
+- Routine findings never fail the run: drift, escalations, possibly stale records, a provider that is down, or a step that throws. A failed step is recorded with its error, the later steps still run, and the run status is `degraded`.
+- The time budget bounds freshness, auto-review, and embeddings; once it is spent they are skipped (`time budget used up`) and the local steps after them still run, so projections, the digest, and the report always describe the current ledger.
+- A run holds `.aw/memory/cache/upkeep.lock`. An overlapping run skips with exit 0; a lock older than the budget plus 10 minutes is treated as left by a dead run.
+- Every real run writes `.aw/memory/cache/upkeep-last.json` (`aw-memory.upkeep-run.v1`): start and finish times, duration, per-step status, duration, and counts, headline counts, errors, and `needs_review`.
+- `upkeep --background` (what the scheduler and the catch-up run) prints nothing, writes one summary line to `.aw/memory/cache/hook.log`, and always exits 0.
+- `maintain` is unchanged: it shares the validate, freshness check, index, embeddings, projections, and report steps, but never reviews, rechecks, syncs doc blocks, or writes the digest.
+
+### Local Schedule
+
+The scaffold installs the nightly schedule by default, and prints exactly what it installed and how to remove it. For an existing project:
+
+```bash
+aw-memory schedule install      # --scheduler launchd|systemd|cron to choose; --dry-run to preview
+aw-memory schedule status       # scheduler entry, job script, CLI path, CI workflow, and the last run
+aw-memory schedule uninstall    # removes only this project's entry and script
+```
+
+This writes user-level configuration outside the project and uses no external service:
+
+- The job script `~/.aw-memory/schedule/<id>.sh`, where `<id>` is the first 12 hex characters of sha256 of the project path. It runs `node "${AW_MEMORY_BIN:-<absolute path of scripts/aw-memory.mjs>}" upkeep --root <project> --background`, the same CLI resolution as the harness hooks, and exits quietly when the CLI or the project's `.aw/memory/` is gone.
+- macOS: a per-user launchd agent `~/Library/LaunchAgents/com.aw-memory.upkeep.<id>.plist`, loaded with `launchctl bootstrap gui/<uid>`. launchd runs a calendar job it missed during sleep when the machine wakes.
+- Linux: a systemd user timer (`~/.config/systemd/user/aw-memory-upkeep-<id>.{service,timer}`, `Persistent=true`) when `systemctl --user` works; otherwise one line in the user crontab ending with `# aw-memory-upkeep:<id>`.
+- The time is `upkeep.time` (local, `HH:MM`) or a fixed time between 02:00 and 04:59 derived from the project path, so projects on one machine do not all start at once.
+
+Install is idempotent: files are rewritten and the agent reloaded only when the content changes, other LaunchAgents, units, and crontab lines are never touched, and a changed time replaces this project's crontab line in place. Uninstall removes only this project's entry and script. Scaffold with `--schedule none` to skip it; when the `CI` environment variable is set the scaffold skips it unless `--schedule local` is passed.
+
+### Catch-Up And The Review Note
+
+A laptop that was off at the scheduled time catches up at the next session: when `upkeep.catch_up_hours` is set (the scaffold writes 36) and the last run finished longer ago than that, or never ran, the session-start hook starts `aw-memory upkeep --background` detached (time-boxed, and skipped while a run holds the lock). The hook itself returns at once.
+
+When the last run left items for a human, session-start boot context ends with one line, for example `2 items need your review: see .aw/memory/projections/review-digest.md.` That line is the only human touchpoint; everything else is automatic.
+
+### CI Upkeep (Opt-In)
+
+For a repository where memory should change through pull requests instead of on a laptop:
+
+```bash
+aw-memory schedule install --ci github   # writes .github/workflows/aw-memory-upkeep.yml only if absent
+```
+
+The workflow runs nightly (the derived time, in UTC) and on demand, checks out the project with full history and a clone of the agentic workspace, runs `upkeep --time-budget 900` with the offline `local` embeddings provider, commits what changed, force-pushes the single branch `aw-memory/upkeep`, and opens a pull request with `gh` when none is open (an open one is updated by the push). It never commits `.aw/memory/cache/`, the time-dependent `report.html` and `review-digest.md`, or the workspace checkout. Ledger, inbox, and freshness-log changes are committed with the projections because the projections are derived from them.
+
+- Uses only `actions/checkout@v4`, `actions/setup-node@v4`, and the `gh` CLI preinstalled on GitHub-hosted runners; no third-party action.
+- `permissions: {}` at the top; the job has `contents: write` and `pull-requests: write` only.
+- Needs the repository variable `AW_WORKSPACE_REPOSITORY` (`owner/name` of the workspace; optional `AW_WORKSPACE_REF`, default `main`) and "Allow GitHub Actions to create and approve pull requests" under Settings > Actions > General. A private workspace repository also needs a read token passed to that checkout step.
+- No AI reviewer runs in CI unless you add `ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}` to the upkeep step's `env`; without it auto-review is machine-only.
+- Pull requests opened with the default token do not trigger other workflows; close and reopen the pull request, or use a separate token, to run checks.
+
+The command never overwrites an existing workflow file; delete it to regenerate. It is opt-in because it needs repository settings, and it is not part of the scaffold.
 
 ## Compaction
 

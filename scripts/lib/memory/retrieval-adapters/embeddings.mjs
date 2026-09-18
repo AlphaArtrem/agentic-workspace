@@ -216,9 +216,10 @@ async function writeAutoResolution(root, provider, notes) {
 // Resolves the configured provider. Options: env, fetchImpl (tests), mode
 // ('full', or 'cache-only' for the pre-tool-use hook: `auto` uses the recorded
 // resolution and never probes, and returns null when there is none),
-// probeTimeoutMs, notes (receives notes). `auto` adds `fallback` (the local
-// provider, when something else was chosen) and `resolution`.
-export async function resolveEmbeddingProvider(settings, { root, env = process.env, fetchImpl, mode = 'full', probeTimeoutMs, notes = [] } = {}) {
+// probeTimeoutMs, notes (receives notes), persist (false: do not record the
+// `auto` resolution; dry runs). `auto` adds `fallback` (the local provider,
+// when something else was chosen) and `resolution`.
+export async function resolveEmbeddingProvider(settings, { root, env = process.env, fetchImpl, mode = 'full', probeTimeoutMs, notes = [], persist = true } = {}) {
   if (settings.provider !== 'auto') return createNamedProvider(settings.provider, settings, { root, env, fetchImpl });
 
   let choice;
@@ -231,7 +232,7 @@ export async function resolveEmbeddingProvider(settings, { root, env = process.e
   }
   // `model` is not configurable with auto; each provider uses its default.
   const provider = createNamedProvider(choice.provider, { ...settings, model: null }, { root, env, fetchImpl });
-  if (mode !== 'cache-only') await writeAutoResolution(root, provider, notes);
+  if (mode !== 'cache-only' && persist) await writeAutoResolution(root, provider, notes);
   return {
     ...provider,
     description: `auto: ${provider.description} (${choice.reason})`,
@@ -292,7 +293,8 @@ async function writeCache(path, providerKey, entries, notes) {
 //
 // `cacheOnly`: embed no documents. When any text has no cached vector the
 // result has `missing` > 0, null in its place, and no query vector.
-export async function embedWithCache(provider, texts, query, { root, notes = [], cacheOnly = false, deadline = null } = {}) {
+// `persist: false` computes missing vectors without writing the cache (dry runs).
+export async function embedWithCache(provider, texts, query, { root, notes = [], cacheOnly = false, deadline = null, persist = true } = {}) {
   const path = cachePath(root, provider);
   const cache = await readCache(path, provider.key, notes);
   const keys = texts.map((text) => cacheEntryKey(provider, text));
@@ -315,7 +317,7 @@ export async function embedWithCache(provider, texts, query, { root, notes = [],
   }
   missing.forEach((key, index) => cache.set(key, computed[index]));
 
-  if (missing.length > 0) {
+  if (missing.length > 0 && persist) {
     const used = new Set(keys);
     const entries = cache.size > MAX_CACHE_ENTRIES ? [...cache].filter(([key]) => used.has(key)) : [...cache];
     await writeCache(path, provider.key, entries, notes);

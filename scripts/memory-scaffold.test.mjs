@@ -17,10 +17,16 @@ const execFile = promisify(execFileCallback);
 const cliPath = fromRepoRoot('scripts', 'aw-memory.mjs');
 const templatePath = fromRepoRoot('.aw_registry', 'workspace', 'references', 'project-memory-scaffold-template.md');
 
+// Scaffold runs never install the user-level upkeep schedule from these tests
+// (memory-upkeep.test.mjs covers it with a fake HOME and fake schedulers).
+function withoutSchedule(args) {
+  return args[0] === 'scaffold' && !args.includes('--schedule') ? [...args, '--schedule', 'none'] : args;
+}
+
 // Runs the CLI and returns stdout, stderr, and the exit code without throwing.
 async function runCli(args) {
   try {
-    const { stdout, stderr } = await execFile(process.execPath, [cliPath, ...args], { cwd: fromRepoRoot() });
+    const { stdout, stderr } = await execFile(process.execPath, [cliPath, ...withoutSchedule(args)], { cwd: fromRepoRoot() });
     return { stdout, stderr, code: 0 };
   } catch (error) {
     if (typeof error.code !== 'number') throw error;

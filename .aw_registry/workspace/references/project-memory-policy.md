@@ -62,6 +62,9 @@ existing one.
 | `maintenance` | no | Doc set and age thresholds for `report` and `maintain`. See Maintenance. |
 | `sharing` | no | Shared memory store, shareable record types, private terms, and federated projects. Off by default. See Sharing. |
 | `auto_review` | no | Automatic reviewer: hook triggers, risk tiers, the auto-accept guard cap, and the optional AI reviewer. Off from hooks by default. See Auto Review. |
+| `freshness` | no | Evidence freshness checks, the post-commit trigger, and automatic recheck. See Freshness. |
+| `semantic` | no | Thresholds and AI confirmation for meaning-based judgement. See Semantic. |
+| `upkeep` | no | The nightly upkeep job: enabled, time, time budget, steps, and session-start catch-up. See Upkeep. |
 
 Each domain has:
 
@@ -326,6 +329,40 @@ nothing is rechecked automatically. `aw-memory scaffold` writes
 Unknown fields are errors. The AI reviewer settings, confidence threshold, and
 risk tiers used by a recheck come from `auto_review`.
 
+## Upkeep
+
+`upkeep` controls the nightly `aw-memory upkeep` job and its session-start
+catch-up (see [project-memory-model](project-memory-model.md), Scheduled
+Upkeep). Without the section, `aw-memory upkeep` runs every step when called
+and nothing starts it from a hook. `aw-memory scaffold` writes
+`{"catch_up_hours": 36}` and installs the local schedule.
+
+```json
+{
+  "version": 1,
+  "upkeep": {
+    "enabled": true,
+    "time": "03:17",
+    "time_budget_s": 600,
+    "catch_up_hours": 36,
+    "steps": ["freshness", "auto-review", "embeddings", "index", "projections", "doc-blocks", "docs-drift", "compaction", "digest", "report"]
+  }
+}
+```
+
+| Field | Default | Contract |
+| --- | --- | --- |
+| `enabled` | `true` | When false, `aw-memory upkeep` (scheduled, catch-up, or by hand) does nothing and exits 0, `schedule install` installs nothing, and no catch-up starts. |
+| `time` | `null` | Local time of the nightly run as 24-hour `HH:MM`, written into the schedule by `schedule install`. `null` derives a fixed time between 02:00 and 04:59 from the project path. The CI workflow uses the same time in UTC. Re-run `schedule install` after changing it. |
+| `time_budget_s` | `600` | Seconds for the slow steps (30 to 3600): freshness, auto-review, and embeddings are skipped once it is spent, and AI and embedding calls are cut to the time left. `--time-budget` overrides it for one run (1 to 3600). |
+| `catch_up_hours` | `0` | When above 0 (at most 720), the session-start hook starts a background upkeep run if the last one finished longer ago than this or never ran. `0` turns catch-up off. |
+| `steps` | all | Which steps run, from `freshness`, `auto-review`, `embeddings`, `index`, `projections`, `doc-blocks`, `docs-drift`, `compaction`, `digest`, `report`; they always run in that order. Validation always runs and is not listed. Leaving a step out shows it as `disabled`. |
+
+Unknown fields, a malformed `time`, an out-of-range number, an unknown or
+duplicated step, and `validate` in `steps` are errors. The steps themselves
+follow their own sections: `freshness`, `auto_review`, `semantic` and
+`retrieval` (embeddings), and `maintenance` (the doc set and compaction age).
+
 ## Adoption Guidance
 
 - Start in `warn-only`. Move to `block-capable` only after the warnings have
@@ -342,5 +379,8 @@ risk tiers used by a recheck come from `auto_review`.
 - Keep `freshness` on. Turning it off hides changed evidence instead of fixing
   it. If rechecks escalate too often, cite short line ranges with a quote, so
   moved text is re-anchored instead of flagged.
+- Keep scheduled upkeep on and leave `steps` at the default. If a nightly run
+  is too slow, lower `time_budget_s` rather than dropping steps; skipped
+  review work simply carries over to the next night.
 - Keep the policy project-neutral in shared templates. Project-specific paths
   and commands belong in the consuming project's own `policy.yaml`.

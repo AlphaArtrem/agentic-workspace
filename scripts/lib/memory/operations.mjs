@@ -651,11 +651,11 @@ export async function closeSession(root, input, {
 
 // Semantic answered-question suggestions. Returns { suggestions, status };
 // never fails the caller.
-async function semanticQuestionSuggestions(root, records, sessionRecords, { env, fetchImpl }) {
+async function semanticQuestionSuggestions(root, records, sessionRecords, { env, fetchImpl, persist = true }) {
   const policy = await loadPolicy(root);
   if (!policy.ok) return { suggestions: [], status: 'off (policy is invalid)' };
   const reviewer = semanticReviewer(root, policy.policy, { env, fetchImpl });
-  const context = await openSemantic(root, policy.policy, { env, fetchImpl, reviewer });
+  const context = await openSemantic(root, policy.policy, { env, fetchImpl, reviewer, persist });
   if (context.off) return { suggestions: [], status: `off (${context.off})` };
   try {
     return { suggestions: await suggestAnsweredQuestions(context, records, sessionRecords), status: context.provider.description };
@@ -686,8 +686,9 @@ export function mergeQuestionSuggestions(lexical, semantic) {
 // checks README.md, AGENTS.md, CLAUDE.md, and docs/ when they exist.
 //
 // With semantic judgement on, prose that restates a superseded claim in other
-// words is listed as scored suggestions; they never set `drift`.
-export async function checkDocsDrift(root, { paths = [], semantic = true, env = process.env, fetchImpl } = {}) {
+// words is listed as scored suggestions; they never set `drift`. `persist:
+// false` keeps the semantic step from writing the embedding cache (dry runs).
+export async function checkDocsDrift(root, { paths = [], semantic = true, persist = true, env = process.env, fetchImpl } = {}) {
   const ledger = await loadValidatedLedger(root);
   if (!ledger.ok) return ledger;
 
@@ -695,16 +696,16 @@ export async function checkDocsDrift(root, { paths = [], semantic = true, env = 
   if (!docs.ok) return docs;
 
   const report = analyzeDocsDrift(ledger.records, docs.docs);
-  if (semantic) Object.assign(report, await paraphraseSuggestions(root, ledger.records, docs.docs, { env, fetchImpl }));
+  if (semantic) Object.assign(report, await paraphraseSuggestions(root, ledger.records, docs.docs, { env, fetchImpl, persist }));
   return { ok: true, ...report, text: renderDocsDrift(report) };
 }
 
 // { suggestions, semantic } for docs drift; never fails the caller.
-async function paraphraseSuggestions(root, records, docs, { env, fetchImpl }) {
+async function paraphraseSuggestions(root, records, docs, { env, fetchImpl, persist = true }) {
   const policy = await loadPolicy(root);
   if (!policy.ok) return { suggestions: [], semantic: 'off (policy is invalid)' };
   const reviewer = semanticReviewer(root, policy.policy, { env, fetchImpl });
-  const context = await openSemantic(root, policy.policy, { env, fetchImpl, reviewer });
+  const context = await openSemantic(root, policy.policy, { env, fetchImpl, reviewer, persist });
   if (context.off) return { suggestions: [], semantic: `off (${context.off})` };
   try {
     const passages = docs.flatMap(prosePassages);
@@ -807,8 +808,8 @@ export function resolveAsOf(asOf, now = new Date()) {
 }
 
 // Ledger, inbox, and policy, each validated; the inbox is validated together
-// with the ledger as the corpus is elsewhere.
-async function loadValidatedMemory(root) {
+// with the ledger as the corpus is elsewhere. Exported for upkeep.mjs.
+export async function loadValidatedMemory(root) {
   const ledger = await loadValidatedLedger(root);
   if (!ledger.ok) return ledger;
 
@@ -870,7 +871,9 @@ async function findMissingEvidenceFiles(root, records) {
 
 // Builds the health report from validated memory. Read-only: it reads the
 // ledger, inbox, policy, and the configured docs, and stats evidence files.
-export async function memoryReport(root, { asOf, now: clock } = {}) {
+// The semantic answered-question step may warm the embedding cache unless
+// `persist` is false.
+export async function memoryReport(root, { asOf, now: clock, persist = true } = {}) {
   const time = resolveAsOf(asOf, clock);
   if (!time.ok) return time;
 
@@ -884,7 +887,7 @@ export async function memoryReport(root, { asOf, now: clock } = {}) {
   const freshness = await recordedFreshness(root, memory.ledger, memory.freshnessConfig, time.now);
   if (!freshness.ok) return freshness;
 
-  const answered = await semanticQuestionSuggestions(root, memory.ledger, [], {});
+  const answered = await semanticQuestionSuggestions(root, memory.ledger, [], { persist });
   const report = buildMemoryReport({
     answeredQuestions: mergeQuestionSuggestions(findAnsweredOpenQuestions(memory.ledger), answered.suggestions),
     ledger: memory.ledger,
@@ -927,7 +930,7 @@ export async function writeReportHtml(root, report) {
   return writeProjectionFile(root, REPORT_HTML_FILENAME, renderReportHtml(report));
 }
 
-function maintenanceStep(name, status, detail) {
+export function maintenanceStep(name, status, detail) {
   return { name, status, detail };
 }
 
@@ -952,11 +955,78 @@ function renderMaintenance(result) {
   return lines.join('\n');
 }
 
+// Maintenance steps shared by `maintain` and `upkeep` (upkeep.mjs). Each
+// returns { step, items } where `items` are extra action items; a failure the
+// caller must stop on is { ok: false, diagnostics }.
+
+// A full freshness check. `check` classifies without writing; otherwise the
+// results are appended. `written` tells the caller to reload memory.
+export async function freshnessCheckStep(root, memory, { check = false, now, deadline = null } = {}) {
+  if (!memory.freshnessConfig.enabled) {
+    return { ok: true, step: maintenanceStep('freshness', 'skipped', 'freshness.enabled is false'), items: [], written: false, result: null };
+  }
+  const freshness = await checkFreshness(root, { dryRun: check, now, deadline });
+  if (!freshness.ok) return freshness;
+  const { counts } = freshness;
+  const items = check && counts.written > 0
+    ? [{ severity: 'info', code: 'freshness_unrecorded', count: counts.written, message: 'records have freshness results not yet recorded; run aw-memory freshness check' }]
+    : [];
+  return {
+    ok: true,
+    step: maintenanceStep('freshness', check ? 'checked' : 'checked and recorded', `${freshness.checked} record(s): ${counts.moved} moved, ${counts.changed} changed, ${counts.gone} gone, ${counts.baselined} baselined; ${freshness.possibly_stale.length} possibly stale`),
+    items,
+    written: !check && counts.written > 0,
+    result: freshness,
+  };
+}
+
+// Rebuilds the SQLite index. A missing or failing sqlite3 is informational.
+export async function indexStep(root, records) {
+  try {
+    const index = await rebuildMemoryIndex(root, records);
+    if (index.ok) return { step: maintenanceStep('index', 'rebuilt', `${index.records} record(s)`), items: [] };
+    return {
+      step: maintenanceStep('index', 'skipped', index.reason),
+      items: [{ severity: 'info', code: 'index_unavailable', count: 1, message: `SQLite index was not rebuilt (${index.reason}); search falls back to in-memory ranking` }],
+    };
+  } catch (error) {
+    return {
+      step: maintenanceStep('index', 'failed', error.message.split('\n')[0]),
+      items: [{ severity: 'info', code: 'index_unavailable', count: 1, message: 'SQLite index rebuild failed; search falls back to in-memory ranking' }],
+    };
+  }
+}
+
+// Embeds accepted records when semantic judgement is on, so the pre-tool-use
+// hook's cache-only semantic guard can run. `step` is null when it is off.
+export async function embeddingsStep(root, policy, ledger, { env = process.env, fetchImpl, deadline = null } = {}) {
+  const warm = await warmSemanticCache(root, policy, { env, fetchImpl, ledger, deadline });
+  if (warm.status === 'off') return { step: null, items: [], warm };
+  return { step: maintenanceStep('embeddings', warm.status === 'used' ? 'warm' : 'failed', warm.detail), items: [], warm };
+}
+
+// Writes the projections, or with `check` compares them with the ledger.
+export async function projectionsStep(root, ledger, { check = false } = {}) {
+  if (!check) {
+    const written = await writeMemoryProjections(root, ledger);
+    return { step: maintenanceStep('projections', 'written', `${written.length} file(s)`), items: [] };
+  }
+  const stale = await findStaleProjections(root, ledger);
+  return {
+    step: maintenanceStep('projections', stale.length === 0 ? 'current' : 'out of date', stale.map((item) => `${item.filename} ${item.state}`).join(', ')),
+    items: stale.length > 0
+      ? [{ severity: 'problem', code: 'projections_stale', count: stale.length, message: 'projection files differ from the ledger; run aw-memory project docs' }]
+      : [],
+  };
+}
+
 // One maintenance pass: validate, rebuild the index and projections, check
 // docs drift, and build the health report. With `check`, nothing is written:
 // the index is skipped and projections are compared instead of rewritten.
 // Invalid memory is an error (ok: false). Problems found are a result:
-// `problems` counts problem-severity action items.
+// `problems` counts problem-severity action items. `aw-memory upkeep`
+// (upkeep.mjs) runs the same steps plus recheck, auto-review, doc blocks,
+// compaction, and the digest.
 export async function runMaintenance(root, { check = false, asOf, now: clock } = {}) {
   const time = resolveAsOf(asOf, clock);
   if (!time.ok) return time;
@@ -966,58 +1036,27 @@ export async function runMaintenance(root, { check = false, asOf, now: clock } =
 
   const steps = [maintenanceStep('validate', 'ok', `${memory.ledger.length} ledger record(s), ${memory.inbox.length} inbox candidate(s), policy ${memory.policySource}`)];
   const extraItems = [];
+  const add = (result) => {
+    if (result.step) steps.push(result.step);
+    extraItems.push(...result.items);
+  };
 
-  // Freshness first, so projections below carry the current labels. Check
-  // mode classifies without writing; otherwise the results are appended.
-  if (!memory.freshnessConfig.enabled) {
-    steps.push(maintenanceStep('freshness', 'skipped', 'freshness.enabled is false'));
-  } else {
-    const freshness = await checkFreshness(root, { dryRun: check, now: time.now });
-    if (!freshness.ok) return freshness;
-    const { counts } = freshness;
-    steps.push(maintenanceStep('freshness', check ? 'checked' : 'checked and recorded', `${freshness.checked} record(s): ${counts.moved} moved, ${counts.changed} changed, ${counts.gone} gone, ${counts.baselined} baselined; ${freshness.possibly_stale.length} possibly stale`));
-    if (!check && counts.written > 0) {
-      memory = await loadValidatedMemory(root);
-      if (!memory.ok) return memory;
-    }
-    if (check && counts.written > 0) {
-      extraItems.push({ severity: 'info', code: 'freshness_unrecorded', count: counts.written, message: 'records have freshness results not yet recorded; run aw-memory freshness check' });
-    }
+  // Freshness first, so projections below carry the current labels.
+  const freshness = await freshnessCheckStep(root, memory, { check, now: time.now });
+  if (!freshness.ok) return freshness;
+  add(freshness);
+  if (freshness.written) {
+    memory = await loadValidatedMemory(root);
+    if (!memory.ok) return memory;
   }
 
-  if (check) {
-    steps.push(maintenanceStep('index', 'skipped', 'check mode writes nothing'));
-  } else {
-    try {
-      const index = await rebuildMemoryIndex(root, [...memory.ledger, ...memory.inbox]);
-      if (index.ok) steps.push(maintenanceStep('index', 'rebuilt', `${index.records} record(s)`));
-      else {
-        steps.push(maintenanceStep('index', 'skipped', index.reason));
-        extraItems.push({ severity: 'info', code: 'index_unavailable', count: 1, message: `SQLite index was not rebuilt (${index.reason}); search falls back to in-memory ranking` });
-      }
-    } catch (error) {
-      steps.push(maintenanceStep('index', 'failed', error.message.split('\n')[0]));
-      extraItems.push({ severity: 'info', code: 'index_unavailable', count: 1, message: 'SQLite index rebuild failed; search falls back to in-memory ranking' });
-    }
-  }
+  if (check) steps.push(maintenanceStep('index', 'skipped', 'check mode writes nothing'));
+  else add(await indexStep(root, [...memory.ledger, ...memory.inbox]));
 
-  // Embed accepted records when semantic judgement is on, so the pre-tool-use
-  // hook's cache-only semantic guard can run. Listed only when it is on.
-  if (!check) {
-    const warm = await warmSemanticCache(root, memory.policy, { ledger: memory.ledger });
-    if (warm.status !== 'off') steps.push(maintenanceStep('embeddings', warm.status === 'used' ? 'warm' : 'failed', warm.detail));
-  }
+  // Listed only when semantic judgement is on.
+  if (!check) add(await embeddingsStep(root, memory.policy, memory.ledger));
 
-  if (check) {
-    const stale = await findStaleProjections(root, memory.ledger);
-    steps.push(maintenanceStep('projections', stale.length === 0 ? 'current' : 'out of date', stale.map((item) => `${item.filename} ${item.state}`).join(', ')));
-    if (stale.length > 0) {
-      extraItems.push({ severity: 'problem', code: 'projections_stale', count: stale.length, message: 'projection files differ from the ledger; run aw-memory project docs' });
-    }
-  } else {
-    const written = await writeMemoryProjections(root, memory.ledger);
-    steps.push(maintenanceStep('projections', 'written', `${written.length} file(s)`));
-  }
+  add(await projectionsStep(root, memory.ledger, { check }));
 
   const report = await memoryReport(root, { asOf, now: time.now });
   if (!report.ok) return report;
@@ -1039,6 +1078,26 @@ export async function runMaintenance(root, { check = false, asOf, now: clock } =
     report: payload,
   };
   return { ok: true, ...result, text: renderMaintenance(result) };
+}
+
+// Embeds every current accepted record into the embedding cache, so the
+// pre-tool-use hook's cache-only semantic guard finds their vectors
+// (`aw-memory embeddings warm`, and the upkeep embeddings step). Invalid memory
+// is an error; semantic judgement being off is a result (`status: 'off'`), and
+// so is a provider failure (`status: 'failed'`).
+export async function warmEmbeddings(root, { env = process.env, fetchImpl, deadline = null } = {}) {
+  const ledger = await loadValidatedLedger(root);
+  if (!ledger.ok) return ledger;
+  const policy = await loadPolicy(root);
+  if (!policy.ok) return policy;
+  const warm = await warmSemanticCache(root, policy.policy, { env, fetchImpl, ledger: ledger.records.map(withoutFreshness), deadline });
+  const { ok: _ok, ...result } = warm;
+  const text = {
+    off: `Embeddings not warmed: semantic judgement is off (${warm.detail}).\n`,
+    used: `Embeddings warm (${warm.detail}; cache .aw/memory/cache/embeddings/).\n`,
+    failed: `Embeddings not warmed: the provider failed (${warm.detail}).\n`,
+  }[warm.status];
+  return { ok: true, ...result, text };
 }
 
 // Plans compaction of old superseded, rejected, and expired records and, unless

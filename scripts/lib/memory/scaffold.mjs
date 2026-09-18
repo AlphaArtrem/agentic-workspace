@@ -16,6 +16,10 @@
 // - installs harness and git hooks (`--hooks`, default `claude,git`) through
 //   hook-install.mjs, which merges into `.claude/settings.json` and chains
 //   existing git hooks instead of replacing them
+// - installs the nightly upkeep schedule (`--schedule`, default `local`)
+//   through schedule.mjs: a per-user launchd agent, systemd user timer, or
+//   crontab line outside the project, printed with how to remove it. It is
+//   skipped when the CI environment variable is set unless asked for.
 //
 // Every other write outside `.aw/memory/projections/` uses the `wx` flag, so a
 // file that exists is kept byte-for-byte, and a re-run only regenerates
@@ -45,6 +49,8 @@ import {
   partitionValidCandidates,
 } from './operations.mjs';
 import { applyHooks, normalizeHookTargets, renderHookChanges } from './hook-install.mjs';
+import { scaffoldUpkeepSection } from './upkeep-config.mjs';
+import { installSchedule, renderScheduleChanges, SCHEDULE_MODES } from './schedule.mjs';
 
 export const SCAFFOLD_MODES = Object.freeze(['adopt-existing', 'create-new']);
 export const SCAFFOLD_IMPORT_SOURCES = Object.freeze(['docs', 'scripts', 'git']);
@@ -101,6 +107,8 @@ export const VALIDATE_COMMANDS = Object.freeze([
   'aw-memory guard --cmd "<command>"',
   'aw-memory docs drift',
   'aw-memory review list',
+  'aw-memory schedule status',
+  'aw-memory upkeep --dry-run',
 ]);
 
 const SCRIPT_DIRS = Object.freeze(['scripts', 'bin', 'tools']);
@@ -609,6 +617,11 @@ export function normalizeScaffoldOptions(input = {}) {
   const hooks = normalizeHookTargets(input.hooks);
   if (!hooks.ok) diagnostics.push(...hooks.diagnostics);
 
+  const schedule = input.schedule ?? 'local';
+  if (!SCHEDULE_MODES.includes(schedule)) {
+    diagnostics.push(diagnostic('scaffold.schedule', 'schedule', `must be one of: ${SCHEDULE_MODES.join(', ')}`));
+  }
+
   const humanOnly = [...new Set(input.humanOnly ?? [])];
   // Auto-review is on from hooks in machine-only mode unless ANTHROPIC_API_KEY
   // is set when it runs (provider auto); see auto-review-config.mjs. Semantic
@@ -621,13 +634,14 @@ export function normalizeScaffoldOptions(input = {}) {
     retrieval: scaffoldRetrievalSection(),
     auto_review: scaffoldAutoReviewSection(),
     freshness: scaffoldFreshnessSection(),
+    upkeep: scaffoldUpkeepSection(),
   };
   if (diagnostics.length === 0) diagnostics.push(...validatePolicy(policy, { file: 'scaffold policy' }));
 
   if (diagnostics.length > 0) return failure(diagnostics);
   return {
     ok: true,
-    options: { mode, guardMode, imports, humanOnly, hooks: hooks.targets, dryRun: Boolean(input.dryRun), policy },
+    options: { mode, guardMode, imports, humanOnly, hooks: hooks.targets, schedule, scheduleGiven: input.schedule !== undefined, dryRun: Boolean(input.dryRun), policy },
   };
 }
 
@@ -722,6 +736,9 @@ function reviewItems(result, inventory, options, policySummary) {
   for (const change of result.hooks.changes.filter((item) => item.result === 'skipped')) {
     items.push(`The ${change.target} hook was not installed (${change.reason}); run aw-memory hooks install --hooks ${change.target} after fixing it.`);
   }
+  if (result.schedule.error) {
+    items.push(`The nightly upkeep schedule is not active (${result.schedule.error}); run aw-memory schedule install after fixing it, or rely on the session-start catch-up.`);
+  }
   if (result.hooks.targets.includes('codex')) {
     items.push('Codex runs project hooks only after you trust them: open /hooks in Codex and approve .codex/hooks.json.');
   }
@@ -731,7 +748,22 @@ function reviewItems(result, inventory, options, policySummary) {
   return items;
 }
 
-export async function scaffoldProject(root, input, { now = new Date() } = {}) {
+// Installs the nightly schedule unless `--schedule none`, or unless the CI
+// environment variable is set and no schedule was asked for (a CI runner has
+// no user scheduler worth writing to). Returns the schedule.mjs result.
+async function scaffoldSchedule(root, options, { scheduleContext, env }) {
+  if (options.schedule === 'none') return { ok: true, action: 'install', dry_run: options.dryRun, changes: [], skipped: 'not requested (--schedule none)' };
+  if (!options.scheduleGiven && env.CI) {
+    return { ok: true, action: 'install', dry_run: options.dryRun, changes: [], skipped: 'the CI environment variable is set; pass --schedule local to install anyway' };
+  }
+  const result = await installSchedule(root, { dryRun: options.dryRun, context: scheduleContext });
+  if (!result.ok) return { ok: true, action: 'install', dry_run: options.dryRun, changes: [], skipped: result.diagnostics.map((item) => item.message).join('; ') };
+  return result;
+}
+
+// Options: now, env, and scheduleContext (schedule.mjs context overrides:
+// tests pass a temporary HOME and fake scheduler binaries).
+export async function scaffoldProject(root, input, { now = new Date(), env = process.env, scheduleContext } = {}) {
   const normalized = normalizeScaffoldOptions(input);
   if (!normalized.ok) return normalized;
   const options = { ...normalized.options, guardModeGiven: input.guardMode !== undefined };
@@ -793,6 +825,7 @@ export async function scaffoldProject(root, input, { now = new Date() } = {}) {
 
   const files = options.dryRun ? plan.files.map((entry) => ({ ...entry, result: 'planned' })) : await applyFilePlan(projectRoot, options, plan);
   const hooks = await applyHooks(projectRoot, { action: 'install', targets: options.hooks, dryRun: options.dryRun });
+  const schedule = await scaffoldSchedule(projectRoot, options, { scheduleContext: { env, ...scheduleContext }, env });
 
   const result = {
     mode: options.mode,
@@ -806,6 +839,7 @@ export async function scaffoldProject(root, input, { now = new Date() } = {}) {
     },
     plan: files,
     hooks: { targets: options.hooks, bin: hooks.bin, changes: hooks.changes },
+    schedule: scheduleSummary(schedule),
     imports,
     setup_questions: setupQuestions,
     inbox_candidates: options.dryRun
@@ -815,6 +849,15 @@ export async function scaffoldProject(root, input, { now = new Date() } = {}) {
   };
   result.needs_review = reviewItems(result, inventory, options, policySummary);
   return { ok: true, ...result, text: renderScaffoldReport(result) };
+}
+
+function scheduleSummary(result) {
+  const summary = { mode: result.skipped ? 'none' : 'local', scheduler: result.scheduler ?? null, changes: result.changes, load: result.load ?? null };
+  if (result.time) summary.time = result.time;
+  if (result.remove) summary.remove = result.remove;
+  if (result.skipped) summary.skipped = result.skipped;
+  if (result.error) summary.error = result.error;
+  return summary;
 }
 
 // Applies the non-memory part of the plan and regenerates projections.
@@ -928,6 +971,7 @@ export function renderScaffoldReport(result) {
     `Policy: \`${policy.path}\` ${policy.state}; mode ${policy.mode ?? 'unknown (invalid policy)'}; human-only commands: ${policy.human_only_commands.length > 0 ? policy.human_only_commands.map((item) => `\`${item}\``).join(', ') : 'none'}.`,
     '',
     ...renderHookChanges({ action: 'install', dry_run: result.dry_run, bin: result.hooks.bin, changes: result.hooks.changes }).split('\n'),
+    ...renderScheduleChanges({ action: 'install', dry_run: result.dry_run, ...result.schedule }).split('\n'),
     '## Imported As Candidates',
     '',
     ...(result.imports.length > 0 ? result.imports.map(describeImport) : ['- none requested (pass --import docs,scripts,git or --import none)']),

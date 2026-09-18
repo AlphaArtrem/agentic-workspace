@@ -40,8 +40,18 @@ import {
   runReviewAction,
   searchMemory,
   syncDocBlocks,
+  warmEmbeddings,
   writeReportHtml,
 } from './lib/memory/operations.mjs';
+import { readUpkeepRecord, runBackgroundUpkeep, runUpkeep, upkeepPayload } from './lib/memory/upkeep.mjs';
+import {
+  installCiWorkflow,
+  installSchedule,
+  renderScheduleChanges,
+  renderScheduleStatus,
+  scheduleStatus,
+  uninstallSchedule,
+} from './lib/memory/schedule.mjs';
 import { DOCS_DRIFT_EXIT_CODE } from './lib/memory/docs-drift.mjs';
 import { loadPolicy } from './lib/memory/policy.mjs';
 import { GUARD_EXIT_CODES } from './lib/memory/guard.mjs';
@@ -134,6 +144,17 @@ function usage() {
     '  aw-memory maintain [--check] [--as-of <iso>] [--root <dir>] [--json]',
     '                 validate, index, projections, docs drift, report; --check writes nothing',
     '                 exit 0 no problems, 2 problems found, 1 error or invalid memory',
+    '  aw-memory upkeep [--dry-run] [--time-budget <seconds>] [--root <dir>] [--json]',
+    '                 unattended nightly job: validate, freshness check and recheck, auto-review of the whole',
+    '                 inbox, embeddings warm-up, index, projections, marker doc blocks, docs drift, compaction,',
+    '                 digest, and report; writes .aw/memory/cache/upkeep-last.json; an overlapping run skips',
+    '                 exit 0 for any findings, 1 only when memory is invalid',
+    '  aw-memory embeddings warm [--root <dir>] [--json]',
+    '                 embeds every current accepted record into the embedding cache',
+    '  aw-memory schedule install|uninstall|status [--scheduler <launchd|systemd|cron>] [--dry-run] [--root <dir>] [--json]',
+    '  aw-memory schedule install --ci github [--dry-run] [--root <dir>]',
+    '                 installs a nightly upkeep job in the user scheduler (launchd on macOS, a systemd user',
+    '                 timer or crontab line on Linux), or writes a GitHub Actions workflow only if absent',
     '  aw-memory compact [--dry-run] [--as-of <iso>] [--root <dir>] [--json]',
     '                 summarizes old superseded, rejected, and expired records; never changes events.jsonl',
     '  aw-memory share propose <id> [--subject <text>] [--statement <text>] [--tags <tag[,tag]>]',
@@ -144,9 +165,10 @@ function usage() {
     '                 writes reference drafts for accepted shared lessons; never writes .aw_registry/',
     '  aw-memory scaffold adopt-existing|create-new [--dry-run] [--import <docs,scripts,git|none>]',
     '                 [--guard-mode warn-only|block-capable] [--human-only <command>]... [--root <dir>] [--json]',
-    '                 [--hooks <claude,codex,git,pre-commit|none>]',
+    '                 [--hooks <claude,codex,git,pre-commit|none>] [--schedule <local|none>]',
     '                 inspects the repo, initializes memory, imports candidates only, writes projections,',
-    '                 proposes agent instructions, and installs hooks (default claude,git); never overwrites',
+    '                 proposes agent instructions, installs hooks (default claude,git) and the nightly upkeep',
+    '                 schedule (default local; user-level, printed with how to remove it); never overwrites',
     '                 an existing file except to merge aw-memory hooks into .claude/settings.json',
     '  aw-memory hooks install|uninstall [--hooks <claude,codex,git,pre-commit>] [--dry-run] [--root <dir>] [--json]',
     '  aw-memory hooks status [--root <dir>] [--json]',
@@ -386,6 +408,31 @@ function parseArgs(argv) {
     if (arg === '--hooks') {
       options.hooks = rest[++index];
       if (options.hooks === undefined) throw new Error('--hooks requires a list, like claude,git or none');
+      continue;
+    }
+
+    if (arg === '--schedule') {
+      options.schedule = rest[++index];
+      if (options.schedule === undefined) throw new Error('--schedule requires local or none');
+      continue;
+    }
+
+    if (arg === '--scheduler') {
+      options.scheduler = rest[++index];
+      if (options.scheduler === undefined) throw new Error('--scheduler requires launchd, systemd, or cron');
+      continue;
+    }
+
+    if (arg === '--ci') {
+      options.ci = rest[++index];
+      if (options.ci === undefined) throw new Error('--ci requires a provider, like github');
+      continue;
+    }
+
+    if (arg === '--time-budget') {
+      const value = rest[++index];
+      if (value === undefined || !/^\d+$/.test(value)) throw new Error('--time-budget requires a whole number of seconds');
+      options.timeBudget = Number(value);
       continue;
     }
 
@@ -1022,6 +1069,7 @@ async function commandScaffold(options) {
     guardMode: options.guardMode,
     humanOnly: options.humanOnly ?? [],
     hooks: options.hooks,
+    schedule: options.schedule,
   }));
   if (options.json) writeStructured(result);
   else process.stdout.write(result.text);
@@ -1043,6 +1091,63 @@ async function commandHooks(options) {
   const result = await applyHooks(options.root, { action, targets, dryRun: Boolean(options.dryRun) });
   if (options.json) writeStructured(result);
   else process.stdout.write(renderHookChanges(result, { heading: `# Project Memory Hooks (${action}${result.dry_run ? ', dry run' : ''})` }));
+}
+
+// `upkeep --background` is what the scheduler and the session-start catch-up
+// run: no stdout, a one-line summary in hook.log, never a non-zero exit.
+async function commandUpkeepBackground(options) {
+  try {
+    const result = await runBackgroundUpkeep(options.root);
+    await writeHookLog(options.root, 'upkeep', result.ok ? 'info' : 'warn', result.summary);
+  } catch (error) {
+    await writeHookLog(options.root, 'upkeep', 'error', error.message).catch((logError) => {
+      process.stderr.write(`aw-memory upkeep: ${error.message}; hook.log not written: ${logError.message}\n`);
+    });
+  }
+}
+
+// Exit 0 for every routine finding; 1 only when memory is invalid.
+async function commandUpkeep(options) {
+  if (options.positional.length > 0) throw new Error('upkeep takes no arguments');
+  if (options.background) return commandUpkeepBackground(options);
+  const result = await runUpkeep(options.root, { dryRun: Boolean(options.dryRun), timeBudget: options.timeBudget });
+  if (!result.ok) {
+    if (result.upkeep && options.json) process.stdout.write(`${JSON.stringify(upkeepPayload(result.upkeep), null, 2)}\n`);
+    printDiagnosticsAndExit(result.diagnostics);
+  }
+  if (options.json) process.stdout.write(`${JSON.stringify(upkeepPayload(result), null, 2)}\n`);
+  else process.stdout.write(result.text);
+  return undefined;
+}
+
+async function commandEmbeddings(options) {
+  const [action, ...extra] = options.positional;
+  if (action !== 'warm' || extra.length > 0) throw new Error('embeddings requires the warm subcommand');
+  const result = unwrap(await warmEmbeddings(options.root));
+  if (options.json) writeStructured(result);
+  else process.stdout.write(result.text);
+}
+
+// Installs, removes, or reports the nightly upkeep schedule (user-level), or
+// with --ci writes a CI workflow into the project.
+async function commandSchedule(options) {
+  const [action, ...extra] = options.positional;
+  if (extra.length > 0 || !['install', 'uninstall', 'status'].includes(action)) {
+    throw new Error('schedule requires install, uninstall, or status');
+  }
+  if (options.ci !== undefined && action !== 'install') throw new Error('--ci is only used with schedule install');
+  if (action === 'status') {
+    const status = await scheduleStatus(options.root, { lastRun: await readUpkeepRecord(options.root) });
+    if (options.json) writeStructured(status);
+    else process.stdout.write(renderScheduleStatus(status));
+    return;
+  }
+  let result;
+  if (options.ci !== undefined) result = unwrap(await installCiWorkflow(options.root, { provider: options.ci, dryRun: Boolean(options.dryRun) }));
+  else if (action === 'install') result = unwrap(await installSchedule(options.root, { dryRun: Boolean(options.dryRun), scheduler: options.scheduler ?? 'auto' }));
+  else result = unwrap(await uninstallSchedule(options.root, { dryRun: Boolean(options.dryRun) }));
+  if (options.json) writeStructured(result);
+  else process.stdout.write(renderScheduleChanges(result, { heading: `# Project Memory Upkeep Schedule (${action}${result.dry_run ? ', dry run' : ''})` }));
 }
 
 async function main() {
@@ -1074,6 +1179,9 @@ async function main() {
   if (command === 'report') return commandReport(options);
   if (command === 'maintain') return commandMaintain(options);
   if (command === 'compact') return commandCompact(options);
+  if (command === 'upkeep') return commandUpkeep(options);
+  if (command === 'embeddings') return commandEmbeddings(options);
+  if (command === 'schedule') return commandSchedule(options);
   if (command === 'export') return commandExport(options);
   if (command === 'share') return commandShare(options);
   if (command === 'scaffold') return commandScaffold(options);

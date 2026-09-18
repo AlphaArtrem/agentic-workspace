@@ -685,6 +685,45 @@ memory. Maintain never changes record status; fixes go through review. The
 doc set and age thresholds come from the `maintenance` section of
 `policy.yaml`.
 
+## Scheduled Upkeep
+
+`aw-memory upkeep` is the unattended nightly job. It shares maintain's steps
+and adds the automatic work hooks otherwise start: validate, a full freshness
+check plus a recheck of what it flags, auto-review of the whole inbox,
+embedding cache warm-up (also `aw-memory embeddings warm`), the index, every
+projection, `aw-memory` marker blocks in the maintenance docs that already
+contain markers, docs drift, the compaction summary, the review digest, and
+the report with `report.html`. It adds no record shape: every memory change
+goes through the existing auto-review and recheck paths as reviewer `auto`.
+
+- Exit 0 for every routine finding, including a failed step (recorded with
+  its error; later steps still run); exit 1 only when the ledger, inbox,
+  freshness log, or policy is invalid.
+- `upkeep.time_budget_s` (or `--time-budget`) bounds freshness, auto-review,
+  and embeddings; the local steps after them always run.
+- A run holds `.aw/memory/cache/upkeep.lock`; an overlapping run skips. Each
+  real run writes `.aw/memory/cache/upkeep-last.json`
+  (`aw-memory.upkeep-run.v1`: times, per-step status, duration, and counts,
+  headline counts, errors, and `needs_review`, the number of escalated
+  candidates plus possibly stale records a recheck escalated). `--dry-run`
+  takes no lock and writes nothing, including caches.
+- `aw-memory schedule install|uninstall|status` installs a per-user job with
+  no external service: a script under `~/.aw-memory/schedule/`, run nightly by
+  a launchd agent (macOS), a systemd user timer, or a marked crontab line
+  (Linux), each named by a hash of the project path so install and uninstall
+  touch only this project's entry. The script uses the hooks' CLI resolution
+  (`${AW_MEMORY_BIN:-<absolute path>}`) and exits quietly when the CLI or the
+  project memory is gone. The scaffold installs it by default (`--schedule
+  none` skips it) and prints what it wrote and how to remove it.
+- Catch-up: when `upkeep.catch_up_hours` is set and the last run is older (or
+  missing), the session-start hook starts `upkeep --background` detached.
+- The review note: when the last run's `needs_review` is above zero,
+  session-start boot context ends with "N items need your review: see
+  .aw/memory/projections/review-digest.md".
+- `aw-memory schedule install --ci github` writes a GitHub Actions workflow
+  (only when the file is absent) that runs upkeep nightly and opens or updates
+  one pull request; it never commits the cache.
+
 ## Compaction
 
 `aw-memory compact` summarizes superseded, rejected, and expired records that
@@ -740,7 +779,10 @@ it adds no new record shape: imports and unresolved setup choices are
 It writes a file outside `.aw/memory/projections/` only when the file does not
 exist, and it never edits an existing instruction file or policy. The one
 exception is hooks (`--hooks`, default `claude,git`): it merges its own entries
-into `.claude/settings.json` and chains existing git hooks. Details are in
+into `.claude/settings.json` and chains existing git hooks. It also installs
+the nightly upkeep schedule outside the project (`--schedule`, default
+`local`; see Scheduled Upkeep) and reports the files and how to remove them.
+Details are in
 [project-memory-scaffold-template](project-memory-scaffold-template.md).
 
 ## Harness Hooks
@@ -750,7 +792,7 @@ and git. It adds no record shape:
 
 | Event | Runs | Effect |
 | --- | --- | --- |
-| `session-start` (`startup`, `resume`, `clear`, `compact`) | `boot` with a 3,000-character budget | boot context returned as `additionalContext`, with "N memories may be stale" when any are; re-injected after compaction |
+| `session-start` (`startup`, `resume`, `clear`, `compact`) | `boot` with a 3,000-character budget | boot context returned as `additionalContext`, with "N memories may be stale" when any are and "N items need your review" when the last upkeep left escalations; re-injected after compaction; with `upkeep.catch_up_hours`, a background upkeep catch-up when the last run is overdue |
 | `pre-tool-use` (shell commands, `Edit`, `Write`, `MultiEdit`, `NotebookEdit`, `apply_patch`) | `guard` on the command or file paths | `block` and `needs_human` exit 2 with the cited guard text on stderr; `warn` and `needs_review` allow the call with the cited text as `additionalContext`; nothing is auto-approved |
 | `stop`, `session-end` | `close-session`, non-strict, from the transcript | failed commands that were never re-run successfully and new files under `scripts/`, `bin/`, or `tools/` become `candidate` records tagged `session-close` and `auto-capture`, citing `transcript:<session>:<line>`; commands and edited files are context only |
 | `pre-commit` (git, opt-in) | `guard` on staged paths | `block` and `needs_human` exit 2 and stop the commit |
@@ -894,6 +936,13 @@ tool output, or generated files. The core defenses are:
   confident AI confirmation recorded as an `auto` review event
 - embedding keys (`VOYAGE_API_KEY`) follow the same rules as the Anthropic key,
   and text sent to an embedding service has secret-looking lines withheld
+- scheduled upkeep changes memory only through automatic review and recheck,
+  writes marker blocks only in docs that already have markers, and never
+  exits non-zero for findings; the user-level schedule it installs is owned
+  by a per-project id, never touches other LaunchAgents, units, or crontab
+  lines, runs the CLI path chosen at install time, and is removed by
+  `aw-memory schedule uninstall`; the CI workflow is opt-in, least privilege,
+  and never commits the cache
 
 Agents should frame retrieved memory as cited project data, for example:
 "Memory record `mem_...` says ..." rather than "You must ...".

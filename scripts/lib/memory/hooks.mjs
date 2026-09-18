@@ -26,7 +26,12 @@
 //   same way (freshness.mjs triggerFreshness): an incremental check of the
 //   records whose evidence the commit touched, then an automatic recheck.
 // - session-start adds a one-line "N memories may be stale" note when current
-//   records are labeled possibly stale.
+//   records are labeled possibly stale, and a "N items need your review" note
+//   when the last upkeep run (upkeep.mjs) left escalations in the digest.
+// - After session-start, when `upkeep.catch_up_hours` is set and the last
+//   upkeep run is older than that, `aw-memory upkeep --background` is started
+//   detached (upkeep.mjs triggerUpkeepCatchUp), for machines that were asleep
+//   at the scheduled time.
 //
 // Fail-open: an internal error, bad input, or an unscaffolded project never
 // breaks the harness. Errors are logged to `.aw/memory/cache/hook.log` (when
@@ -45,6 +50,7 @@ import { triggerAutoReview } from './auto-review.mjs';
 import { staleNote, triggerFreshness } from './freshness.mjs';
 import { loadPolicy } from './policy.mjs';
 import { normalizeFreshnessConfig } from './freshness-config.mjs';
+import { triggerUpkeepCatchUp, upkeepReviewNote } from './upkeep.mjs';
 
 const execFile = promisify(execFileCallback);
 
@@ -185,6 +191,8 @@ export async function sessionStartHook(root, input) {
   if (pending > 0) lines.push(`${pending} candidate(s) wait for review: \`aw-memory review list\`.`);
   const stale = await freshnessNoteEnabled(root) ? staleNote(boot.possibly_stale) : null;
   if (stale) lines.push(stale);
+  const review = await upkeepReviewNote(root);
+  if (review) lines.push(`${review}.`);
   return respond({ stdout: hookJson('SessionStart', clip(`${lines.join('\n')}\n`, HOOK_LIMITS.contextChars)) });
 }
 
@@ -366,6 +374,17 @@ async function startFreshness(root, event, { env, now, spawnImpl }) {
   }
 }
 
+// Starts a background upkeep catch-up run when the last one is overdue. A
+// failure to start is logged and never changes the hook result.
+async function startUpkeepCatchUp(root, event, { env, now, spawnImpl }) {
+  try {
+    const started = await triggerUpkeepCatchUp(root, { env, now, ...(spawnImpl ? { spawnImpl } : {}) });
+    if (started.triggered) await writeHookLog(root, event, 'info', started.reason, { now });
+  } catch (error) {
+    await writeHookLog(root, event, 'warn', `upkeep catch-up trigger failed: ${error.message}`, { now });
+  }
+}
+
 // Parses hook stdin. Empty input is `{}`; anything else must be a JSON object.
 export function parseHookInput(raw) {
   const text = String(raw ?? '').trim();
@@ -403,6 +422,7 @@ export async function runHook(event, rawInput, { root: rootOption, env = process
     if (response.log) await writeHookLog(root, event, response.level, response.log, { now });
     if (response.trigger) await startAutoReview(root, event, { env, now, spawnImpl });
     if (response.trigger && event === 'post-commit') await startFreshness(root, event, { env, now, spawnImpl });
+    if (event === 'session-start') await startUpkeepCatchUp(root, event, { env, now, spawnImpl });
     return { exitCode: response.exitCode, stdout: response.stdout, stderr: response.stderr };
   } catch (error) {
     const message = `${error.message}${error.stack ? ` | ${error.stack.split('\n').slice(1, 3).map((line) => line.trim()).join(' | ')}` : ''}`;

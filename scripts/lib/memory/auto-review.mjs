@@ -459,7 +459,7 @@ export async function runAutoReview(root, {
   const reviewer = createAiReviewer(ai, { root, env, ...(fetchImpl ? { fetchImpl } : {}), ...(sleep ? { sleep } : {}) });
   const provider = resolveAiProvider(ai, env);
   const base = { ok: true, dry_run: dryRun, provider, items: [], counts: emptyCounts() };
-  const opened = await openSemantic(root, inputs.policy, { env, ...(fetchImpl ? { fetchImpl } : {}), reviewer });
+  const opened = await openSemantic(root, inputs.policy, { env, ...(fetchImpl ? { fetchImpl } : {}), reviewer, persist: !dryRun });
   const semantic = opened.off ? null : opened;
   const semanticHashContext = semantic ? { provider: semantic.provider.key, config: semantic.config } : null;
   base.semantic = semantic ? semantic.provider.description : `off (${opened.off})`;

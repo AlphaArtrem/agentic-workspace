@@ -83,8 +83,9 @@ export function lexicalAgreement(left, right) {
 
 // Opens semantic judgement for one operation, or returns { off: reason }.
 // Options: mode ('full', or 'cache-only' for the pre-tool-use hook), env and
-// fetchImpl (tests), reviewer (an ai-reviewer, optional).
-export async function openSemantic(root, policy, { mode = 'full', env = process.env, fetchImpl, reviewer = null } = {}) {
+// fetchImpl (tests), reviewer (an ai-reviewer, optional), persist (false: never
+// write the embedding cache or the auto resolution; dry runs).
+export async function openSemantic(root, policy, { mode = 'full', env = process.env, fetchImpl, reviewer = null, persist = true } = {}) {
   const settings = normalizeRetrievalConfig(policy.retrieval).adapters.embeddings;
   if (!settings.enabled) return { off: 'retrieval.adapters.embeddings is disabled' };
   const config = normalizeSemanticConfig(policy.semantic);
@@ -93,7 +94,7 @@ export async function openSemantic(root, policy, { mode = 'full', env = process.
   const notes = [];
   let provider;
   try {
-    provider = await resolveEmbeddingProvider(settings, { root, env, fetchImpl, mode, notes });
+    provider = await resolveEmbeddingProvider(settings, { root, env, fetchImpl, mode, notes, persist });
   } catch (error) {
     return { off: `embeddings provider unavailable (${oneLine(error.message, 160)})` };
   }
@@ -114,7 +115,7 @@ export async function openSemantic(root, policy, { mode = 'full', env = process.
     // `missing` counts texts without a cached vector.
     async documents(texts, { deadline = null } = {}) {
       if (mode === 'cache-only') return embedWithCache(context.provider, texts, null, { root, notes, cacheOnly: true, deadline });
-      const run = await withFallback(context.provider, notes, (active) => embedWithCache(active, texts, null, { root, notes, deadline }));
+      const run = await withFallback(context.provider, notes, (active) => embedWithCache(active, texts, null, { root, notes, deadline, persist }));
       context.provider = run.provider;
       return run.value;
     },
@@ -530,15 +531,17 @@ export async function suggestParaphrasedClaims(context, records, passages) {
 // Cache warming
 
 // Embeds every current accepted record the way search and the guard do, so
-// the pre-tool-use hook (cache-only) finds their vectors. Returns a summary.
-export async function warmSemanticCache(root, policy, { env = process.env, fetchImpl, ledger } = {}) {
+// the pre-tool-use hook (cache-only) finds their vectors. Returns a summary
+// with `records` (current accepted records) and `embedded` (vectors computed
+// now; the rest were cached). `deadline` (epoch ms) cuts provider calls short.
+export async function warmSemanticCache(root, policy, { env = process.env, fetchImpl, ledger, deadline = null } = {}) {
   const context = await openSemantic(root, policy, { env, fetchImpl });
-  if (context.off) return { ok: true, status: 'off', detail: context.off };
+  if (context.off) return { ok: true, status: 'off', detail: context.off, records: 0, embedded: 0 };
   const records = currentAcceptedRecords(ledger);
   try {
-    const docs = await context.documents(records.map(recordEmbeddingText));
-    return { ok: true, status: 'used', detail: `${context.provider.name}: ${records.length} record(s), ${docs.computed} embedded` };
+    const docs = await context.documents(records.map(recordEmbeddingText), { deadline });
+    return { ok: true, status: 'used', provider: context.provider.name, detail: `${context.provider.name}: ${records.length} record(s), ${docs.computed} embedded`, records: records.length, embedded: docs.computed, notes: [...context.notes] };
   } catch (error) {
-    return { ok: false, status: 'failed', detail: oneLine(error.message, 200) };
+    return { ok: false, status: 'failed', detail: oneLine(error.message, 200), records: records.length, embedded: 0 };
   }
 }

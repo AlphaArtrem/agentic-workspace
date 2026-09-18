@@ -10,7 +10,7 @@ the policy file is in [project-memory-policy](project-memory-policy.md).
 | Path | adopt-existing | create-new |
 | --- | --- | --- |
 | `.aw/memory/events.jsonl`, `inbox.jsonl`, `schemas.lock.json`, `cache/`, `projections/` | created when missing (`aw-memory init`) | same |
-| `.aw/memory/policy.yaml` | created only when missing, with `--guard-mode` (default `warn-only`), `--human-only` patterns, `auto_review` on from the stop and post-commit hooks (`trigger` both, AI provider `auto`: machine checks only unless `ANTHROPIC_API_KEY` is set when a review runs), `freshness` on from the post-commit hook with automatic recheck, and `retrieval` with the `embeddings` adapter on (provider `auto`: Ollama, else Voyage AI when `VOYAGE_API_KEY` is set, else the offline local provider) | same |
+| `.aw/memory/policy.yaml` | created only when missing, with `--guard-mode` (default `warn-only`), `--human-only` patterns, `auto_review` on from the stop and post-commit hooks (`trigger` both, AI provider `auto`: machine checks only unless `ANTHROPIC_API_KEY` is set when a review runs), `freshness` on from the post-commit hook with automatic recheck, `upkeep` with `catch_up_hours` 36 (session start starts a background upkeep when the last run is older), and `retrieval` with the `embeddings` adapter on (provider `auto`: Ollama, else Voyage AI when `VOYAGE_API_KEY` is set, else the offline local provider) | same |
 | `.aw/memory/projections/*.md` | regenerated from accepted memory | same |
 | `.aw/memory/inbox.jsonl` | `--import` candidates and open setup questions appended | same |
 | `AGENTS.md`, `CLAUDE.md` | never edited; proposed in `.aw/memory/proposals/agent-instructions.patch.md` | created only when missing; an existing one is proposed |
@@ -19,8 +19,9 @@ the policy file is in [project-memory-policy](project-memory-policy.md).
 | `.claude/settings.json` | aw-memory hook entries merged in (`--hooks`, default `claude,git`); other keys and user hooks kept; invalid JSON skipped | same |
 | `.codex/hooks.json` | only with `--hooks codex`, merged the same way | same |
 | git `post-commit` (and `pre-commit` with `--hooks pre-commit`) in `git rev-parse --git-path hooks` | created, or chained: an existing hook is kept as `<name>.aw-chained` and run first | same; skipped when the root is not a git repository |
+| user-level nightly upkeep, outside the project: `~/.aw-memory/schedule/<id>.sh` plus a launchd agent `~/Library/LaunchAgents/com.aw-memory.upkeep.<id>.plist` (macOS), or a systemd user timer or a crontab line marked `# aw-memory-upkeep:<id>` (Linux) | installed (`--schedule`, default `local`; `--schedule none` skips it; skipped when `CI` is set unless `--schedule local` is passed); the report lists each file and the removal command, `aw-memory schedule uninstall` | same |
 
-Apart from the hook merges above, every file outside `.aw/memory/projections/` is written only when it does not exist, so a
+Apart from the hook merges and the user-level schedule above, every file outside `.aw/memory/projections/` is written only when it does not exist, so a
 re-run keeps local work byte-for-byte, and already-recorded candidates are skipped by id.
 Docs it creates carry the line `_Scaffold placeholder: replace this line with project-specific text._`;
 until that line is removed, the doc is not imported and does not count as hand-written.
@@ -83,4 +84,6 @@ aw-memory boot --task "<task>"
 aw-memory guard --cmd "<command>"
 aw-memory docs drift
 aw-memory review list
+aw-memory schedule status
+aw-memory upkeep --dry-run
 ```

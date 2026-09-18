@@ -1,0 +1,611 @@
+// Scheduled upkeep: `aw-memory upkeep [--dry-run] [--time-budget <s>]`.
+//
+// One unattended job that keeps memory current with nobody watching. It wraps
+// the `maintain` steps (operations.mjs freshnessCheckStep, indexStep,
+// embeddingsStep, projectionsStep) and adds the automatic work that otherwise
+// only runs from hooks. Steps, in order:
+//
+//   validate      ledger, inbox, freshness log, and policy (always runs)
+//   freshness     full freshness check, then a recheck of what it flags
+//   auto-review   the whole inbox, in passes of 500 until done or out of time
+//   embeddings    warms the embedding cache for every current accepted record
+//   index         rebuilds the SQLite index
+//   projections   rewrites every projection
+//   doc-blocks    refreshes aw-memory marker blocks in docs that already have
+//                 markers (a doc without markers is never written)
+//   docs-drift    checks the configured docs against memory
+//   compaction    writes the compaction summary
+//   digest        writes projections/review-digest.md
+//   report        builds the health report and writes projections/report.html
+//
+// Routine findings (drift, escalations, possibly stale records, a provider
+// that is down) never fail the run: `ok` stays true and the CLI exits 0. Only
+// broken memory (an invalid ledger, inbox, freshness log, or policy) is
+// `ok: false`, exit 1. A step that throws is recorded as `failed` with its
+// error, and the later steps still run.
+//
+// Each real run holds `.aw/memory/cache/upkeep.lock` (an overlapping run skips)
+// and writes `.aw/memory/cache/upkeep-last.json`: times, per-step durations and
+// counts, errors, and how many items need a human. The session-start hook reads
+// that record for its review note and to start a catch-up run when the last
+// run is older than `upkeep.catch_up_hours`. A dry run takes no lock, writes
+// nothing (not even the embedding cache or the run record), and reports what
+// a real run would do.
+import { spawn } from 'node:child_process';
+import { mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { memoryPaths } from './store.mjs';
+import { loadPolicy } from './policy.mjs';
+import { normalizeUpkeepConfig, UPKEEP_STEPS } from './upkeep-config.mjs';
+import { normalizeMaintenanceConfig } from './maintenance-config.mjs';
+import { loadProjectDocs } from './doc-files.mjs';
+import { parseDocBlocks } from './doc-blocks.mjs';
+import { REPORT_HTML_FILENAME } from './report.mjs';
+import { REVIEW_DIGEST_FILENAME } from './auto-review.mjs';
+import {
+  checkDocsDrift,
+  compactMemory,
+  embeddingsStep,
+  freshnessCheckStep,
+  indexStep,
+  loadValidatedMemory,
+  maintenanceStep,
+  memoryReport,
+  projectionsStep,
+  recheckFreshness,
+  reportPayload,
+  reviewDigest,
+  runAutoReview,
+  syncDocBlocks,
+  writeReportHtml,
+} from './operations.mjs';
+
+const CLI_PATH = fileURLToPath(new URL('../../aw-memory.mjs', import.meta.url));
+
+export const UPKEEP_RECORD_FILENAME = 'upkeep-last.json';
+export const UPKEEP_LOCK_FILENAME = 'upkeep.lock';
+export const UPKEEP_RECORD_SCHEMA = 'aw-memory.upkeep-run.v1';
+export const DIGEST_PATH = `.aw/memory/projections/${REVIEW_DIGEST_FILENAME}`;
+
+// Steps bounded by the time budget: once it is spent they are skipped. The
+// rest are local and fast, so they always run and the outputs stay coherent.
+const BUDGETED_STEPS = new Set(['freshness', 'auto-review', 'embeddings']);
+// Auto-review runs in passes of this many candidates (its per-call maximum).
+const AUTO_REVIEW_PASS = 500;
+const AUTO_REVIEW_MAX_PASSES = 20;
+// A lock older than the budget plus this margin belongs to a dead run.
+const LOCK_MARGIN_MS = 10 * 60 * 1000;
+const ERROR_CHARS = 300;
+
+function diagnostic(code, path, message) {
+  return { code, path, message };
+}
+
+function oneLine(text, limit = ERROR_CHARS) {
+  const value = String(text ?? '').replace(/\s+/g, ' ').trim();
+  return value.length > limit ? `${value.slice(0, limit - 3)}...` : value;
+}
+
+function isoSeconds(date) {
+  return date.toISOString().replace(/\.\d{3}Z$/, 'Z');
+}
+
+function codes(result) {
+  return (result.diagnostics ?? []).map((item) => item.code).join(', ');
+}
+
+// ---------------------------------------------------------------------------
+// Lock and run record
+
+function lockPath(root) {
+  return join(memoryPaths(root).cache, UPKEEP_LOCK_FILENAME);
+}
+
+function recordPath(root) {
+  return join(memoryPaths(root).cache, UPKEEP_RECORD_FILENAME);
+}
+
+export async function upkeepLockIsFresh(root, { staleMs, now = Date.now() } = {}) {
+  try {
+    return now - (await stat(lockPath(root))).mtimeMs < staleMs;
+  } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+// Takes the lock, replacing one left by a dead run. Returns false when a live
+// run holds it.
+async function acquireUpkeepLock(root, staleMs) {
+  await mkdir(memoryPaths(root).cache, { recursive: true });
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const handle = await open(lockPath(root), 'wx');
+      try {
+        await handle.writeFile(`${process.pid} ${new Date().toISOString()}\n`, 'utf8');
+      } finally {
+        await handle.close();
+      }
+      return true;
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      if (await upkeepLockIsFresh(root, { staleMs })) return false;
+      await rm(lockPath(root), { force: true });
+    }
+  }
+  return false;
+}
+
+async function releaseUpkeepLock(root) {
+  await rm(lockPath(root), { force: true });
+}
+
+function lockStaleMs(budgetS) {
+  return budgetS * 1000 + LOCK_MARGIN_MS;
+}
+
+// The last run record, or null when there is none or it cannot be read (a
+// corrupt record only means the next session starts a catch-up run).
+export async function readUpkeepRecord(root) {
+  let text;
+  try {
+    text = await readFile(recordPath(root), 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
+    throw error;
+  }
+  try {
+    const parsed = JSON.parse(text);
+    return parsed?.schema === UPKEEP_RECORD_SCHEMA && typeof parsed.finished_at === 'string' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+async function writeUpkeepRecord(root, record) {
+  const path = recordPath(root);
+  const tempPath = `${path}.tmp`;
+  await mkdir(memoryPaths(root).cache, { recursive: true });
+  try {
+    await writeFile(tempPath, `${JSON.stringify(record, null, 2)}\n`, 'utf8');
+    await rename(tempPath, path);
+  } catch (error) {
+    await rm(tempPath, { force: true });
+    throw error;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Options
+
+export function resolveTimeBudget(value, config) {
+  if (value === undefined || value === null) return { ok: true, seconds: config.time_budget_s };
+  if (!Number.isInteger(value) || value < 1 || value > 3600) {
+    return { ok: false, diagnostics: [diagnostic('input.invalid', 'time_budget', 'must be an integer number of seconds from 1 to 3600')] };
+  }
+  return { ok: true, seconds: value };
+}
+
+// ---------------------------------------------------------------------------
+// Steps. Each takes the run context and returns { status, detail, counts }.
+// `ctx.memory` is reloaded by the runner after steps that write memory.
+
+async function freshnessUpkeep(ctx) {
+  const check = await freshnessCheckStep(ctx.root, ctx.memory, { check: ctx.dryRun, now: ctx.now, deadline: ctx.deadline });
+  if (!check.ok) throw new Error(`freshness check failed: ${codes(check)}`);
+  if (!check.result) return { status: 'skipped', detail: check.step.detail, counts: {} };
+  const possiblyStale = check.result.possibly_stale.length;
+  const counts = {
+    checked: check.result.checked,
+    moved: check.result.counts.moved,
+    changed: check.result.counts.changed,
+    gone: check.result.counts.gone,
+    possibly_stale: possiblyStale,
+  };
+  let detail = check.step.detail;
+  // A dry-run check records nothing, so the recheck sees only what is
+  // already recorded as possibly stale.
+  const recheck = await recheckFreshness(ctx.root, {
+    dryRun: ctx.dryRun,
+    limit: AUTO_REVIEW_PASS,
+    deadline: ctx.deadline,
+    waitForLock: true,
+    now: ctx.now,
+    env: ctx.env,
+    ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
+  });
+  if (!recheck.ok) throw new Error(`freshness recheck failed: ${codes(recheck)}`);
+  if (recheck.skipped) detail += `; recheck skipped (${oneLine(recheck.skipped, 120)})`;
+  else {
+    Object.assign(counts, {
+      reconfirmed: recheck.counts.reconfirmed,
+      retired: recheck.counts.retired,
+      escalated: recheck.counts.escalated,
+    });
+    detail += `; recheck: ${recheck.counts.reconfirmed} reconfirmed, ${recheck.counts.retired} retired, ${recheck.counts.escalated} escalated, ${recheck.counts.deferred} deferred`;
+  }
+  return { status: ctx.dryRun ? 'checked' : 'checked and recorded', detail, counts, wrote: !ctx.dryRun };
+}
+
+async function autoReviewUpkeep(ctx) {
+  const total = { accepted: 0, merged: 0, rejected: 0, escalated: 0, unchanged: 0, deferred: 0, failed: 0 };
+  let passes = 0;
+  let skipped = null;
+  let provider = null;
+  for (;;) {
+    const result = await runAutoReview(ctx.root, {
+      dryRun: ctx.dryRun,
+      limit: AUTO_REVIEW_PASS,
+      deadline: ctx.deadline,
+      now: ctx.now,
+      env: ctx.env,
+      ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
+    });
+    if (!result.ok) throw new Error(`auto-review failed: ${codes(result)}`);
+    provider = result.provider;
+    passes += 1;
+    if (result.skipped) {
+      skipped = result.skipped;
+      break;
+    }
+    for (const key of ['accepted', 'merged', 'rejected', 'escalated', 'failed']) total[key] += result.counts[key];
+    total.unchanged = result.counts.unchanged;
+    total.deferred = result.counts.deferred;
+    const progressed = result.items.length > 0;
+    // A dry run writes nothing, so a second pass would repeat the first.
+    if (ctx.dryRun || total.deferred === 0 || !progressed || passes >= AUTO_REVIEW_MAX_PASSES) break;
+    if (ctx.deadline !== null && Date.now() >= ctx.deadline) break;
+  }
+  if (skipped) return { status: 'skipped', detail: oneLine(skipped, 160), counts: {} };
+  return {
+    status: ctx.dryRun ? 'previewed' : 'reviewed',
+    detail: `${provider === 'none' ? 'machine checks only' : provider}: ${total.accepted} accepted, ${total.merged} merged, ${total.rejected} rejected, ${total.escalated} escalated, ${total.deferred} deferred, ${total.failed} failed`,
+    counts: total,
+    wrote: !ctx.dryRun,
+  };
+}
+
+async function embeddingsUpkeep(ctx) {
+  if (ctx.dryRun) return { status: 'skipped', detail: 'dry run writes nothing', counts: {} };
+  const result = await embeddingsStep(ctx.root, ctx.memory.policy, ctx.memory.ledger, { env: ctx.env, fetchImpl: ctx.fetchImpl, deadline: ctx.deadline });
+  if (result.warm.status === 'off') return { status: 'off', detail: result.warm.detail, counts: {} };
+  const counts = { records: result.warm.records, embedded: result.warm.embedded };
+  if (result.warm.status === 'failed') return { status: 'failed', detail: result.warm.detail, counts, error: result.warm.detail };
+  return { status: 'warm', detail: result.warm.detail, counts };
+}
+
+async function indexUpkeep(ctx) {
+  if (ctx.dryRun) return { status: 'skipped', detail: 'dry run writes nothing', counts: {} };
+  const result = await indexStep(ctx.root, [...ctx.memory.ledger, ...ctx.memory.inbox]);
+  return { status: result.step.status, detail: result.step.detail, counts: {} };
+}
+
+async function projectionsUpkeep(ctx) {
+  const result = await projectionsStep(ctx.root, ctx.memory.ledger, { check: ctx.dryRun });
+  const status = ctx.dryRun && result.step.status === 'out of date' ? 'would be rewritten' : result.step.status;
+  return { status, detail: result.step.detail, counts: {} };
+}
+
+// Only docs that already contain aw-memory markers are synced; the doc set is
+// maintenance.docs, else README.md, AGENTS.md, CLAUDE.md, and docs/. A doc
+// with a malformed marker is left unchanged and reported as an error; the
+// well-formed docs are still synced.
+async function docBlocksUpkeep(ctx) {
+  const docs = await loadProjectDocs(ctx.root, ctx.maintenance.docs ?? []);
+  if (!docs.ok) throw new Error(`docs could not be read: ${codes(docs)}`);
+  const parsed = docs.docs.map((doc) => ({ doc, parsed: parseDocBlocks(doc.contents) }));
+  const malformed = parsed.filter((item) => item.parsed.diagnostics.length > 0).map((item) => item.doc.path);
+  const marked = parsed.filter((item) => item.parsed.blocks.length > 0 && item.parsed.diagnostics.length === 0).map((item) => item.doc);
+  const error = malformed.length > 0 ? `malformed aw-memory markers left unchanged in ${malformed.join(', ')}; run aw-memory docs drift for the lines` : undefined;
+  if (marked.length === 0) {
+    return malformed.length > 0
+      ? { status: 'failed', detail: error, counts: { docs: 0, updated: 0 }, error }
+      : { status: 'none', detail: 'no doc has aw-memory markers', counts: { docs: 0, updated: 0 } };
+  }
+  const result = await syncDocBlocks(ctx.root, { paths: marked.map((doc) => doc.absolute), check: ctx.dryRun });
+  if (!result.ok) throw new Error(`doc blocks not synced (nothing written): ${oneLine(result.diagnostics.map((item) => `${item.code} ${item.path}`).join(', '), 200)}`);
+  const changed = result.files.filter((file) => file.state === (ctx.dryRun ? 'stale' : 'updated')).map((file) => file.path);
+  return {
+    status: ctx.dryRun ? (changed.length > 0 ? 'would be updated' : 'current') : (changed.length > 0 ? 'updated' : 'current'),
+    detail: `${marked.length} doc(s) with markers${changed.length > 0 ? `; ${ctx.dryRun ? 'out of date' : 'updated'}: ${changed.join(', ')}` : ''}${malformed.length > 0 ? `; ${malformed.length} with malformed markers skipped` : ''}`,
+    counts: { docs: marked.length, updated: changed.length },
+    ...(error ? { error } : {}),
+  };
+}
+
+async function docsDriftUpkeep(ctx) {
+  const semantic = ctx.deadline === null || Date.now() < ctx.deadline;
+  const result = await checkDocsDrift(ctx.root, {
+    paths: ctx.maintenance.docs ?? [],
+    semantic,
+    persist: !ctx.dryRun,
+    env: ctx.env,
+    ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
+  });
+  if (!result.ok) throw new Error(`docs drift failed: ${codes(result)}`);
+  const findings = result.findings.filter((item) => item.severity === 'drift').length;
+  return {
+    status: result.drift ? 'drift' : 'no drift',
+    detail: `${result.docs.length} doc file(s), ${findings} drift finding(s), ${(result.suggestions ?? []).length} suggestion(s)`,
+    counts: { docs: result.docs.length, drift: findings, suggestions: (result.suggestions ?? []).length },
+  };
+}
+
+async function compactionUpkeep(ctx) {
+  const result = await compactMemory(ctx.root, { dryRun: ctx.dryRun, now: ctx.now });
+  if (!result.ok) throw new Error(`compaction failed: ${codes(result)}`);
+  return {
+    status: ctx.dryRun ? 'planned' : 'written',
+    detail: `${result.summaries.length} summary(ies) of ${result.eligible_records} eligible record(s)`,
+    counts: { summaries: result.summaries.length, eligible: result.eligible_records },
+  };
+}
+
+async function digestUpkeep(ctx) {
+  const result = await reviewDigest(ctx.root, { now: ctx.now, write: !ctx.dryRun });
+  if (!result.ok) throw new Error(`digest failed: ${codes(result)}`);
+  ctx.needsReview = result.escalated.length + result.stale.length;
+  return {
+    status: ctx.dryRun ? 'built' : 'written',
+    detail: `${result.escalated.length} escalated candidate(s), ${result.stale.length} possibly stale record(s) need a human; ${result.unreviewed} unreviewed`,
+    counts: { escalated: result.escalated.length, possibly_stale: result.stale.length, unreviewed: result.unreviewed },
+  };
+}
+
+async function reportUpkeep(ctx) {
+  const report = await memoryReport(ctx.root, { now: ctx.now, persist: !ctx.dryRun });
+  if (!report.ok) throw new Error(`report failed: ${codes(report)}`);
+  const payload = reportPayload(report);
+  if (!ctx.dryRun) await writeReportHtml(ctx.root, payload);
+  ctx.reportStatus = payload.status;
+  const problems = payload.action_items.filter((item) => item.severity === 'problem').length;
+  return {
+    status: ctx.dryRun ? 'built' : 'written',
+    detail: `status ${payload.status}, ${problems} problem item(s)${ctx.dryRun ? '' : `; .aw/memory/projections/${REPORT_HTML_FILENAME}`}`,
+    counts: { problems, action_items: payload.action_items.length },
+  };
+}
+
+const STEP_RUNNERS = Object.freeze({
+  freshness: freshnessUpkeep,
+  'auto-review': autoReviewUpkeep,
+  embeddings: embeddingsUpkeep,
+  index: indexUpkeep,
+  projections: projectionsUpkeep,
+  'doc-blocks': docBlocksUpkeep,
+  'docs-drift': docsDriftUpkeep,
+  compaction: compactionUpkeep,
+  digest: digestUpkeep,
+  report: reportUpkeep,
+});
+
+// ---------------------------------------------------------------------------
+// Run
+
+function renderUpkeep(result) {
+  const lines = [`# Project Memory Upkeep${result.dry_run ? ' (dry run)' : ''}`, ''];
+  if (result.skipped) {
+    lines.push(result.skipped, '');
+    return lines.join('\n');
+  }
+  lines.push(`Started ${result.started_at}; ${result.duration_ms} ms of a ${result.time_budget_s} s budget. Status: ${result.status}.`, '', '## Steps', '');
+  for (const step of result.steps) {
+    lines.push(`- ${step.name}: ${step.status}${step.detail ? ` (${step.detail})` : ''}${step.duration_ms === undefined ? '' : ` [${step.duration_ms} ms]`}`);
+  }
+  lines.push('');
+  if (result.errors.length > 0) {
+    lines.push('## Errors', '', ...result.errors.map((item) => `- ${item.step}: ${item.message}`), '');
+  }
+  lines.push(result.needs_review > 0
+    ? `${result.needs_review} item(s) need your review: see ${DIGEST_PATH}.`
+    : 'Nothing needs a human right now.');
+  lines.push(result.dry_run ? 'Dry run: nothing was written.' : `Run record: .aw/memory/cache/${UPKEEP_RECORD_FILENAME}.`, '');
+  return lines.join('\n');
+}
+
+// Runs every enabled step in order. Options: dryRun, timeBudget (seconds,
+// overrides upkeep.time_budget_s), now, env and fetchImpl (providers, tests).
+// Returns { ok: false, diagnostics } only for broken memory (after recording
+// the run), otherwise { ok: true, status, steps, errors, needs_review, ... }.
+export async function runUpkeep(root, { dryRun = false, timeBudget, now = new Date(), env = process.env, fetchImpl } = {}) {
+  const policy = await loadPolicy(root);
+  const config = normalizeUpkeepConfig(policy.ok ? policy.policy.upkeep : undefined);
+  const budget = resolveTimeBudget(timeBudget, config);
+  if (!budget.ok) return budget;
+  const base = { ok: true, dry_run: dryRun, time_budget_s: budget.seconds };
+
+  if (policy.ok && !config.enabled) {
+    const result = { ...base, status: 'disabled', skipped: 'Upkeep is disabled (upkeep.enabled is false in the policy); nothing was done.' };
+    return { ...result, text: renderUpkeep(result) };
+  }
+
+  if (!dryRun && !await acquireUpkeepLock(root, lockStaleMs(budget.seconds))) {
+    const result = { ...base, status: 'skipped', skipped: 'Another upkeep run is in progress; nothing was done.' };
+    return { ...result, text: renderUpkeep(result) };
+  }
+
+  try {
+    return await runSteps(root, { dryRun, config, policy, budget: budget.seconds, now, env, fetchImpl, base });
+  } finally {
+    if (!dryRun) await releaseUpkeepLock(root);
+  }
+}
+
+async function runSteps(root, { dryRun, config, policy, budget, now, env, fetchImpl, base }) {
+  const startedMs = Date.now();
+  const ctx = {
+    root,
+    dryRun,
+    now,
+    env,
+    fetchImpl,
+    deadline: startedMs + budget * 1000,
+    memory: null,
+    maintenance: null,
+    needsReview: 0,
+    reportStatus: null,
+  };
+  const steps = [];
+  const errors = [];
+
+  // validate: broken memory ends the run (recorded, then ok: false).
+  const validateStarted = Date.now();
+  ctx.memory = policy.ok ? await loadValidatedMemory(root) : policy;
+  if (!ctx.memory.ok) {
+    const diagnostics = ctx.memory.diagnostics;
+    steps.push({ ...maintenanceStep('validate', 'failed', `memory is invalid: ${oneLine(diagnostics.map((item) => item.code).join(', '), 200)}`), duration_ms: Date.now() - validateStarted });
+    errors.push({ step: 'validate', message: oneLine(diagnostics.map((item) => `${item.code} ${item.path}`).join('; ')) });
+    const result = finish({ ...base, status: 'broken' }, { steps, errors, startedMs, now, ctx });
+    if (!dryRun) await writeUpkeepRecord(root, recordOf(result));
+    return { ok: false, diagnostics, upkeep: result };
+  }
+  ctx.maintenance = normalizeMaintenanceConfig(ctx.memory.policy.maintenance);
+  steps.push({ ...maintenanceStep('validate', 'ok', `${ctx.memory.ledger.length} ledger record(s), ${ctx.memory.inbox.length} inbox candidate(s), policy ${ctx.memory.policySource}`), duration_ms: Date.now() - validateStarted });
+
+  for (const name of UPKEEP_STEPS) {
+    if (!config.steps.includes(name)) {
+      steps.push({ name, status: 'disabled', detail: 'not in upkeep.steps' });
+      continue;
+    }
+    if (BUDGETED_STEPS.has(name) && Date.now() >= ctx.deadline) {
+      steps.push({ name, status: 'skipped', detail: 'time budget used up' });
+      continue;
+    }
+    const started = Date.now();
+    let outcome;
+    try {
+      outcome = await STEP_RUNNERS[name](ctx);
+    } catch (error) {
+      outcome = { status: 'failed', detail: oneLine(error.message, 200), counts: {}, error: error.message };
+    }
+    steps.push({ name, status: outcome.status, detail: outcome.detail, duration_ms: Date.now() - started, counts: outcome.counts });
+    if (outcome.error !== undefined) errors.push({ step: name, message: oneLine(outcome.error) });
+    // Later steps must see what this one wrote.
+    if (outcome.wrote) {
+      const reloaded = await loadValidatedMemory(root);
+      if (!reloaded.ok) {
+        errors.push({ step: name, message: `memory is invalid after this step: ${oneLine(reloaded.diagnostics.map((item) => item.code).join(', '))}` });
+        const result = finish({ ...base, status: 'broken' }, { steps, errors, startedMs, now, ctx });
+        if (!dryRun) await writeUpkeepRecord(root, recordOf(result));
+        return { ok: false, diagnostics: reloaded.diagnostics, upkeep: result };
+      }
+      ctx.memory = reloaded;
+    }
+  }
+
+  const result = finish({ ...base, status: errors.length > 0 ? 'degraded' : 'ok' }, { steps, errors, startedMs, now, ctx });
+  if (!dryRun) await writeUpkeepRecord(root, recordOf(result));
+  return { ...result, text: renderUpkeep(result) };
+}
+
+// Headline counts across steps, for the run record and status output.
+function aggregateCounts(steps) {
+  const of = (name) => steps.find((step) => step.name === name)?.counts ?? {};
+  const pick = (name, key) => (Number.isInteger(of(name)[key]) ? of(name)[key] : 0);
+  return {
+    records_checked: pick('freshness', 'checked'),
+    possibly_stale: pick('freshness', 'possibly_stale'),
+    reconfirmed: pick('freshness', 'reconfirmed'),
+    retired: pick('freshness', 'retired'),
+    accepted: pick('auto-review', 'accepted'),
+    merged: pick('auto-review', 'merged'),
+    rejected: pick('auto-review', 'rejected'),
+    escalated: pick('auto-review', 'escalated') + pick('freshness', 'escalated'),
+    embedded: pick('embeddings', 'embedded'),
+    docs_updated: pick('doc-blocks', 'updated'),
+    drift_findings: pick('docs-drift', 'drift'),
+    compaction_summaries: pick('compaction', 'summaries'),
+    failed_steps: steps.filter((step) => step.status === 'failed').length,
+  };
+}
+
+function finish(base, { steps, errors, startedMs, now, ctx }) {
+  const durationMs = Date.now() - startedMs;
+  return {
+    ...base,
+    counts: aggregateCounts(steps),
+    started_at: isoSeconds(now),
+    finished_at: isoSeconds(new Date(now.getTime() + durationMs)),
+    duration_ms: durationMs,
+    report_status: ctx.reportStatus,
+    needs_review: ctx.needsReview,
+    steps,
+    errors,
+  };
+}
+
+// The persisted run record: the result without the envelope.
+function recordOf(result) {
+  const { ok: _ok, text: _text, dry_run: _dryRun, ...rest } = result;
+  return { schema: UPKEEP_RECORD_SCHEMA, ...rest };
+}
+
+// Structured result without the operation envelope (for --json).
+export function upkeepPayload(result) {
+  const { ok: _ok, text: _text, ...payload } = result;
+  return payload;
+}
+
+// ---------------------------------------------------------------------------
+// Background runs (scheduler and session-start catch-up)
+
+// What the scheduler and the catch-up trigger run: no stdout, a one-line
+// summary for hook.log. Never throws for memory problems.
+export async function runBackgroundUpkeep(root, { now = new Date(), env = process.env } = {}) {
+  const result = await runUpkeep(root, { now, env });
+  if (!result.ok) {
+    if (result.upkeep) return { ok: false, summary: `upkeep found invalid memory: ${oneLine(codes(result), 200)}` };
+    return { ok: false, summary: `upkeep failed: ${oneLine(codes(result), 200)}` };
+  }
+  if (result.skipped) return { ok: true, summary: `upkeep ${result.status}: ${result.skipped}` };
+  const failed = result.steps.filter((step) => step.status === 'failed').map((step) => step.name);
+  return {
+    ok: true,
+    summary: `upkeep ${result.status} in ${result.duration_ms} ms: ${result.steps.filter((step) => !['disabled', 'skipped'].includes(step.status)).length} step(s) ran${failed.length > 0 ? `, failed: ${failed.join(', ')}` : ''}; ${result.needs_review} item(s) need review`,
+  };
+}
+
+// Whether the last run is older than upkeep.catch_up_hours (or missing).
+export async function upkeepIsDue(root, config, now = new Date()) {
+  const record = await readUpkeepRecord(root);
+  if (!record) return { due: true, reason: 'no upkeep run recorded' };
+  const age = now.getTime() - Date.parse(record.finished_at);
+  if (Number.isNaN(age) || age >= config.catch_up_hours * 3600000) {
+    return { due: true, reason: `last upkeep finished ${record.finished_at}, more than ${config.catch_up_hours} hour(s) ago` };
+  }
+  return { due: false, reason: `last upkeep finished ${record.finished_at}` };
+}
+
+// Starts `aw-memory upkeep --background` detached when catch-up is on, the
+// last run is older than upkeep.catch_up_hours, and no run holds the lock.
+// Returns at once. The environment is inherited, never put on the command line.
+export async function triggerUpkeepCatchUp(root, { spawnImpl = spawn, env = process.env, now = new Date() } = {}) {
+  const policy = await loadPolicy(root);
+  if (!policy.ok) return { triggered: false, reason: 'policy is invalid' };
+  const config = normalizeUpkeepConfig(policy.policy.upkeep);
+  if (!config.enabled) return { triggered: false, reason: 'upkeep.enabled is false' };
+  if (config.catch_up_hours === 0) return { triggered: false, reason: 'upkeep.catch_up_hours is 0 (catch-up off)' };
+  const due = await upkeepIsDue(root, config, now);
+  if (!due.due) return { triggered: false, reason: due.reason };
+  if (await upkeepLockIsFresh(root, { staleMs: lockStaleMs(config.time_budget_s) })) return { triggered: false, reason: 'an upkeep run is in progress' };
+
+  const child = spawnImpl(process.execPath, [CLI_PATH, 'upkeep', '--root', root, '--background'], {
+    cwd: root,
+    detached: true,
+    stdio: 'ignore',
+    env,
+  });
+  child.on?.('error', () => {});
+  child.unref?.();
+  return { triggered: true, reason: `started background upkeep catch-up (${due.reason})` };
+}
+
+// The one-line session-start note when the last upkeep left items for a
+// human, or null.
+export async function upkeepReviewNote(root) {
+  const record = await readUpkeepRecord(root);
+  const count = Number.isInteger(record?.needs_review) ? record.needs_review : 0;
+  if (count === 0) return null;
+  return `${count} ${count === 1 ? 'item needs' : 'items need'} your review: see ${DIGEST_PATH}`;
+}

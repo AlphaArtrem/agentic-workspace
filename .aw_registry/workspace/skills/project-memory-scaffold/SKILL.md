@@ -51,9 +51,16 @@ protocol, without overwriting local work or accepting anything automatically.
    before creating a script, and session close. Hooks automate boot, guard, and capture:
    `--hooks claude,git` is the default, `codex` and `pre-commit` are opt-in, and `--hooks none`
    skips them. For an existing project, use `aw-memory hooks install|status`.
+   The command also installs the nightly upkeep job in the user's own scheduler (launchd on
+   macOS, a systemd user timer or crontab line on Linux) and prints each file and how to remove
+   it; relay that to the user. `--schedule none` skips it, and `aw-memory schedule
+   install|uninstall|status` manages it later. Missed runs catch up at the next session start.
+   The CI workflow (`aw-memory schedule install --ci github`) is opt-in because it needs
+   repository settings.
 8. Validate.
    Run the commands the report lists: `aw-memory validate`, `aw-memory project docs --check`,
-   `aw-memory boot --task "<task>"`, `aw-memory guard --cmd "<command>"`, and `aw-memory docs drift`,
+   `aw-memory boot --task "<task>"`, `aw-memory guard --cmd "<command>"`, `aw-memory docs drift`,
+   `aw-memory schedule status`, and `aw-memory upkeep --dry-run`,
    plus the project's own checks when the user asks.
 
 ## Output
@@ -62,6 +69,7 @@ Report, from the command's report:
 
 - the mode, and each path created, generated, proposed, kept, or skipped
 - each hook created, updated, chained, unchanged, or skipped, and the CLI path it calls
+- the scheduled upkeep entry and job script, the nightly time, and the removal command
 - candidates imported per source, with skipped and invalid counts
 - open setup questions by record id, and who must answer each
 - what needs human review: the queue, the instruction proposal, and a kept policy that differs from the request
@@ -76,6 +84,8 @@ Report, from the command's report:
 - Do not enable guard blocks unless the user asks; `warn-only` is the default.
 - Hooks are persistent project configuration. Tell the user they were installed, and pass
   `--hooks none` when they do not want them.
+- The upkeep schedule is user-level configuration outside the repository. Tell the user what
+  was installed and how to remove it, and pass `--schedule none` when they do not want it.
 - Do not hide unresolved choices. Unanswered human-only commands, import scope, and doc
   boundaries stay as candidate open questions.
 - Do not depend on optional retrieval, graph, or embedding adapters.
