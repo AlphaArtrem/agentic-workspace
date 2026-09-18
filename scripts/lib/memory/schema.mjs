@@ -43,7 +43,20 @@ export const EVIDENCE_KINDS = Object.freeze([
 
 export const CONFIDENCE_LEVELS = Object.freeze(['low', 'medium', 'high']);
 export const REVIEW_STATES = Object.freeze(['unreviewed', 'reviewed', 'needs-human', 'rejected']);
-export const REVIEWERS = Object.freeze(['human', 'agent', null]);
+// `auto` is the automatic reviewer (auto-review.mjs). Only that pipeline writes
+// it; the review CLI and MCP accept `agent` or `human`.
+export const REVIEWERS = Object.freeze(['human', 'agent', 'auto', null]);
+
+// Machine evidence verification (evidence-verify.mjs), stored on the review
+// object as `review.verification` so later freshness checks can detect drift.
+export const VERIFICATION_STATUSES = Object.freeze(['verified', 'unverifiable', 'contradicted']);
+
+// Automatic review (auto-review.mjs), stored as `review.auto_review`.
+export const AUTO_REVIEW_DECISIONS = Object.freeze(['accept', 'reject', 'merge', 'escalate']);
+export const AUTO_REVIEW_STAGES = Object.freeze(['schema', 'evidence', 'duplicates', 'risk', 'ai']);
+export const AUTO_REVIEW_STAGE_STATUSES = Object.freeze(['pass', 'fail', 'skip', 'escalate']);
+export const RISK_TIERS = Object.freeze(['low', 'high']);
+export const AI_VERDICTS = Object.freeze(['supports', 'contradicts', 'insufficient']);
 export const MEMORY_CREATORS = Object.freeze(['agent', 'human', 'importer']);
 
 export const MEMORY_LAYOUT = Object.freeze({

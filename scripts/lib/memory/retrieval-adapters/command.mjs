@@ -6,7 +6,9 @@ import { spawn } from 'node:child_process';
 
 const MAX_OUTPUT_BYTES = 32 * 1024 * 1024;
 
-export function runJsonCommand(argv, input, { cwd, timeoutMs }) {
+// `maxBytes` caps stdout (default MAX_OUTPUT_BYTES); `env` replaces the child
+// environment when given.
+export function runJsonCommand(argv, input, { cwd, timeoutMs, maxBytes = MAX_OUTPUT_BYTES, env } = {}) {
   return new Promise((resolve, reject) => {
     let settled = false;
     const finish = (error, value) => {
@@ -19,7 +21,7 @@ export function runJsonCommand(argv, input, { cwd, timeoutMs }) {
 
     let child;
     try {
-      child = spawn(argv[0], argv.slice(1), { cwd, stdio: ['pipe', 'pipe', 'ignore'], shell: false });
+      child = spawn(argv[0], argv.slice(1), { cwd, stdio: ['pipe', 'pipe', 'ignore'], shell: false, ...(env ? { env } : {}) });
     } catch (error) {
       finish(new Error(`could not start ${argv[0]}: ${error.message}`));
       return;
@@ -34,9 +36,9 @@ export function runJsonCommand(argv, input, { cwd, timeoutMs }) {
 
     child.stdout.on('data', (chunk) => {
       bytes += chunk.length;
-      if (bytes > MAX_OUTPUT_BYTES) {
+      if (bytes > maxBytes) {
         child.kill('SIGTERM');
-        finish(new Error(`${argv[0]} wrote more than ${MAX_OUTPUT_BYTES} bytes`));
+        finish(new Error(`${argv[0]} wrote more than ${maxBytes} bytes`));
         return;
       }
       chunks.push(chunk);

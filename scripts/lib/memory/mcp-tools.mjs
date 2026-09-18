@@ -24,7 +24,10 @@ import {
   guardAction,
   memoryReport,
   recordMemoryCandidate,
+  autoReviewPayload,
   reportPayload,
+  reviewDigest,
+  runAutoReview,
   runReviewAction,
   searchMemory,
 } from './operations.mjs';
@@ -351,6 +354,40 @@ export const MEMORY_TOOLS = Object.freeze([
       additionalProperties: false,
     },
     handler: async (root, args) => fromResult(await memoryReport(root, { asOf: args.as_of }), reportPayload),
+  },
+  {
+    name: 'aw_memory_review_digest',
+    title: 'Project memory review digest',
+    description: 'Plain-language digest of automatic review: candidates escalated to a human with the reason, candidates rejected automatically, counts of what auto-review accepted, merged, rejected, and escalated since a time, and how many candidates have not been reviewed yet. Read-only: it does not write projections/review-digest.md (the CLI does). since is a UTC timestamp or a window like 24h or 7d (default 7d).',
+    annotations: READ_ONLY,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        since: { type: 'string', pattern: '^(?:\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z|\\d{1,4}[hd])$', description: 'Start of the window: a UTC timestamp or 24h, 7d, and so on.' },
+      },
+      additionalProperties: false,
+    },
+    handler: async (root, args) => fromResult(
+      await reviewDigest(root, { since: args.since, write: false }),
+      ({ ok: _ok, text: _text, written: _written, ...structured }) => structured,
+    ),
+  },
+  {
+    name: 'aw_memory_review_auto_preview',
+    title: 'Preview automatic review',
+    description: 'Dry run of automatic review with machine checks only: for each unreviewed inbox candidate, reports what auto-review would decide (accept, reject, merge, or escalate), the risk tier, and each stage result (schema and redaction, evidence verification against files, commits, test output, and session sources, duplicates and conflicts, risk). It never writes anything and never calls an AI reviewer, so high-risk candidates show as escalate. Run `aw-memory review auto` from the CLI to apply decisions.',
+    annotations: READ_ONLY,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        limit: { type: 'integer', minimum: 1, maximum: 500, description: 'Maximum candidates to preview. Defaults to auto_review.limit.' },
+      },
+      additionalProperties: false,
+    },
+    handler: async (root, args) => fromResult(
+      await runAutoReview(root, { dryRun: true, noAi: true, limit: args.limit }),
+      autoReviewPayload,
+    ),
   },
 ]);
 

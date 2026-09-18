@@ -11,6 +11,9 @@
 //   outcome, so unreviewed or poisoned memory cannot block or escalate.
 // - A record whose review state is needs-human cannot produce a block; it is
 //   capped at needs_human.
+// - A record accepted by the automatic reviewer (reviewed_by `auto`) is capped
+//   at warn unless the policy sets `auto_review.allow_auto_block`, so an
+//   automatically accepted record can inform but never stop an action.
 // - In warn-only mode every block is downgraded to warn.
 import { basename, isAbsolute, relative } from 'node:path';
 import { GUARD_OUTCOMES } from './policy.mjs';
@@ -212,23 +215,35 @@ function candidateRecordRule(record) {
   return RECORD_RULE_BY_TYPE[record.type] ?? null;
 }
 
-// Applies the needs-human cap and the warn-only downgrade to a configured
-// outcome, recording why it changed.
-function adjustOutcome(configured, { mode, needsHumanReview = false }) {
+// Applies the auto-review cap, the needs-human cap, and the warn-only
+// downgrade to a configured outcome, recording why it changed.
+function adjustOutcome(configured, { mode, needsHumanReview = false, autoReviewCap = false }) {
+  if (autoReviewCap && outcomeSeverity(configured) > outcomeSeverity('warn')) {
+    return { outcome: 'warn', configured, adjusted: 'review.auto' };
+  }
   if (configured !== 'block') return { outcome: configured };
   if (needsHumanReview) return { outcome: 'needs_human', configured, adjusted: 'review.needs_human' };
   if (mode === 'warn-only') return { outcome: 'warn', configured, adjusted: 'mode.warn_only' };
   return { outcome: 'block' };
 }
 
+// Adjustment inputs for one trusted record under the policy.
+function recordAdjustment(record, policy) {
+  return {
+    mode: policy.mode,
+    needsHumanReview: record.review?.state === 'needs-human',
+    autoReviewCap: record.review?.reviewed_by === 'auto' && policy.auto_review?.allow_auto_block !== true,
+  };
+}
+
 // The outcome a trusted record produces whenever it matches an action, with
-// the same needs-human cap and warn-only downgrade as a guard call, or null
-// when the record cannot guard. Used by the health report.
+// the same caps and warn-only downgrade as a guard call, or null when the
+// record cannot guard. Used by the health report.
 export function recordGuardOutcome(record, policy) {
   const rule = trustedRecordRule(record);
   if (!rule) return null;
   const configured = policy.record_outcomes[rule];
-  const adjustment = adjustOutcome(configured, { mode: policy.mode, needsHumanReview: record.review?.state === 'needs-human' });
+  const adjustment = adjustOutcome(configured, recordAdjustment(record, policy));
   return { rule, configured, outcome: adjustment.outcome, adjusted: adjustment.adjusted ?? null };
 }
 
@@ -285,7 +300,7 @@ function evaluateRecords(records, policy, action, root) {
     }
 
     const configured = policy.record_outcomes[trustedRule];
-    const adjustment = adjustOutcome(configured, { mode: policy.mode, needsHumanReview: record.review?.state === 'needs-human' });
+    const adjustment = adjustOutcome(configured, recordAdjustment(record, policy));
     findings.push({
       ...adjustment,
       rule: `record.${trustedRule}`,
@@ -380,6 +395,13 @@ export function evaluateGuard(records, policy, input, { root, policySource = 'de
   ].sort(findingOrder);
 
   const notes = recordResult.notes;
+  if (findings.some((finding) => finding.adjusted === 'review.auto')) {
+    notes.push({
+      kind: 'auto_review',
+      record_ids: [],
+      message: 'A matching record was accepted by the automatic reviewer, so its outcome was capped at warn. A human review (aw-memory review) or "auto_review.allow_auto_block": true in the policy lifts the cap.',
+    });
+  }
   if (findings.some((finding) => finding.adjusted === 'mode.warn_only')) {
     notes.push({
       kind: 'mode',

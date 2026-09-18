@@ -1,4 +1,8 @@
 import {
+  AI_VERDICTS,
+  AUTO_REVIEW_DECISIONS,
+  AUTO_REVIEW_STAGES,
+  AUTO_REVIEW_STAGE_STATUSES,
   CONFIDENCE_LEVELS,
   EVIDENCE_KINDS,
   MEMORY_CREATORS,
@@ -8,6 +12,8 @@ import {
   MEMORY_TYPES,
   REVIEW_STATES,
   REVIEWERS,
+  RISK_TIERS,
+  VERIFICATION_STATUSES,
 } from './schema.mjs';
 import { findRedactionIssues } from './redaction.mjs';
 
@@ -20,7 +26,23 @@ const enumSets = Object.freeze({
   reviewStates: new Set(REVIEW_STATES),
   reviewers: new Set(REVIEWERS),
   creators: new Set(MEMORY_CREATORS),
+  verification: new Set(VERIFICATION_STATUSES),
+  decisions: new Set(AUTO_REVIEW_DECISIONS),
+  stages: new Set(AUTO_REVIEW_STAGES),
+  stageStatuses: new Set(AUTO_REVIEW_STAGE_STATUSES),
+  tiers: new Set(RISK_TIERS),
+  verdicts: new Set(AI_VERDICTS),
 });
+
+const REVIEW_FIELDS = Object.freeze(['state', 'reviewed_by', 'reviewed_at', 'verification', 'auto_review']);
+const VERIFICATION_FIELDS = Object.freeze(['verified_at', 'head', 'evidence']);
+const VERIFICATION_ENTRY_FIELDS = Object.freeze(['index', 'kind', 'status', 'reason', 'fingerprint']);
+const AUTO_REVIEW_FIELDS = Object.freeze(['decision', 'tier', 'reason', 'stages', 'model', 'ai', 'input_hash', 'merged_into']);
+const STAGE_FIELDS = Object.freeze(['stage', 'status', 'detail']);
+const AI_FIELDS = Object.freeze(['verdict', 'confidence', 'reason']);
+const SHA256_FINGERPRINT = /^sha256:[0-9a-f]{64}$/;
+const GIT_OBJECT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+const MAX_REVIEW_TEXT = 500;
 
 function diagnostic(code, path, message) {
   return { code, path, message };
@@ -111,10 +133,119 @@ function validateEvidence(errors, evidence, path) {
   assertIsoTimestamp(errors, evidence.observed_at, fieldPath(path, 'observed_at'));
 }
 
-function validateReview(errors, review, path, status) {
+function checkKnownFields(errors, value, allowed, path) {
+  for (const key of Object.keys(value)) {
+    if (!allowed.includes(key)) {
+      errors.push(diagnostic('schema.unknown_field', fieldPath(path, key), `is not allowed here; allowed fields: ${allowed.join(', ')}`));
+    }
+  }
+}
+
+// Short single-line text written by the tooling (reasons, stage details).
+function assertReviewText(errors, value, path) {
+  if (typeof value !== 'string' || value.trim() === '' || value.length > MAX_REVIEW_TEXT || /[\r\n]/.test(value)) {
+    errors.push(diagnostic('schema.review_text', path, `must be one non-empty line of at most ${MAX_REVIEW_TEXT} characters`));
+  }
+}
+
+// review.verification: the machine evidence check recorded at review time
+// (evidence-verify.mjs). Each entry points at record.evidence[index].
+function validateVerification(errors, verification, path, evidenceCount) {
+  if (!isPlainObject(verification)) {
+    errors.push(diagnostic('schema.type', path, 'must be an object'));
+    return;
+  }
+  checkKnownFields(errors, verification, VERIFICATION_FIELDS, path);
+  assertIsoTimestamp(errors, verification.verified_at, fieldPath(path, 'verified_at'));
+  if (verification.head !== null && !(typeof verification.head === 'string' && GIT_OBJECT_ID.test(verification.head))) {
+    errors.push(diagnostic('schema.verification', fieldPath(path, 'head'), 'must be a full git commit id or null'));
+  }
+  if (!Array.isArray(verification.evidence)) {
+    errors.push(diagnostic('schema.type', fieldPath(path, 'evidence'), 'must be an array'));
+    return;
+  }
+  const seen = new Set();
+  verification.evidence.forEach((entry, index) => {
+    const entryPath = indexedPath(fieldPath(path, 'evidence'), index);
+    if (!isPlainObject(entry)) {
+      errors.push(diagnostic('schema.type', entryPath, 'must be an object'));
+      return;
+    }
+    checkKnownFields(errors, entry, VERIFICATION_ENTRY_FIELDS, entryPath);
+    if (!Number.isInteger(entry.index) || entry.index < 0 || entry.index >= evidenceCount || seen.has(entry.index)) {
+      errors.push(diagnostic('schema.verification', fieldPath(entryPath, 'index'), 'must be the unique index of an evidence entry on this record'));
+    }
+    seen.add(entry.index);
+    assertEnum(errors, entry.kind, enumSets.evidenceKinds, fieldPath(entryPath, 'kind'));
+    assertEnum(errors, entry.status, enumSets.verification, fieldPath(entryPath, 'status'));
+    assertReviewText(errors, entry.reason, fieldPath(entryPath, 'reason'));
+    if (entry.fingerprint !== null && !(typeof entry.fingerprint === 'string' && SHA256_FINGERPRINT.test(entry.fingerprint))) {
+      errors.push(diagnostic('schema.verification', fieldPath(entryPath, 'fingerprint'), 'must be sha256:<64 hex> or null'));
+    }
+  });
+}
+
+// review.auto_review: what the automatic reviewer decided and why.
+function validateAutoReview(errors, autoReview, path) {
+  if (!isPlainObject(autoReview)) {
+    errors.push(diagnostic('schema.type', path, 'must be an object'));
+    return;
+  }
+  checkKnownFields(errors, autoReview, AUTO_REVIEW_FIELDS, path);
+  assertEnum(errors, autoReview.decision, enumSets.decisions, fieldPath(path, 'decision'));
+  if (autoReview.tier !== null) assertEnum(errors, autoReview.tier, enumSets.tiers, fieldPath(path, 'tier'));
+  assertReviewText(errors, autoReview.reason, fieldPath(path, 'reason'));
+  if (!Array.isArray(autoReview.stages) || autoReview.stages.length > AUTO_REVIEW_STAGES.length) {
+    errors.push(diagnostic('schema.type', fieldPath(path, 'stages'), `must be an array of at most ${AUTO_REVIEW_STAGES.length} stage results`));
+  } else {
+    autoReview.stages.forEach((stage, index) => {
+      const stagePath = indexedPath(fieldPath(path, 'stages'), index);
+      if (!isPlainObject(stage)) {
+        errors.push(diagnostic('schema.type', stagePath, 'must be an object'));
+        return;
+      }
+      checkKnownFields(errors, stage, STAGE_FIELDS, stagePath);
+      assertEnum(errors, stage.stage, enumSets.stages, fieldPath(stagePath, 'stage'));
+      assertEnum(errors, stage.status, enumSets.stageStatuses, fieldPath(stagePath, 'status'));
+      assertReviewText(errors, stage.detail, fieldPath(stagePath, 'detail'));
+    });
+  }
+  if (autoReview.model !== null && (typeof autoReview.model !== 'string' || autoReview.model.trim() === '' || autoReview.model.length > 200 || /[\r\n]/.test(autoReview.model))) {
+    errors.push(diagnostic('schema.type', fieldPath(path, 'model'), 'must be a single-line model id or null'));
+  }
+  if (autoReview.ai !== null) {
+    if (!isPlainObject(autoReview.ai)) {
+      errors.push(diagnostic('schema.type', fieldPath(path, 'ai'), 'must be an object or null'));
+    } else {
+      checkKnownFields(errors, autoReview.ai, AI_FIELDS, fieldPath(path, 'ai'));
+      assertEnum(errors, autoReview.ai.verdict, enumSets.verdicts, fieldPath(path, 'ai.verdict'));
+      if (typeof autoReview.ai.confidence !== 'number' || !(autoReview.ai.confidence >= 0 && autoReview.ai.confidence <= 1)) {
+        errors.push(diagnostic('schema.type', fieldPath(path, 'ai.confidence'), 'must be a number from 0 to 1'));
+      }
+      assertReviewText(errors, autoReview.ai.reason, fieldPath(path, 'ai.reason'));
+    }
+  }
+  if (typeof autoReview.input_hash !== 'string' || !SHA256_FINGERPRINT.test(autoReview.input_hash)) {
+    errors.push(diagnostic('schema.type', fieldPath(path, 'input_hash'), 'must be sha256:<64 hex>'));
+  }
+  if (autoReview.merged_into !== undefined && !(typeof autoReview.merged_into === 'string' && /^mem_[a-z0-9_]+$/.test(autoReview.merged_into))) {
+    errors.push(diagnostic('schema.id', fieldPath(path, 'merged_into'), 'must be a memory id'));
+  }
+}
+
+function validateReview(errors, review, path, status, evidenceCount) {
   if (!isPlainObject(review)) {
     errors.push(diagnostic('schema.type', path, 'must be an object'));
     return;
+  }
+
+  checkKnownFields(errors, review, REVIEW_FIELDS, path);
+  if (review.verification !== undefined) validateVerification(errors, review.verification, fieldPath(path, 'verification'), evidenceCount);
+  if (review.auto_review !== undefined) {
+    if (review.reviewed_by !== 'auto') {
+      errors.push(diagnostic('schema.review_state', fieldPath(path, 'auto_review'), 'is only allowed when reviewed_by is auto'));
+    }
+    validateAutoReview(errors, review.auto_review, fieldPath(path, 'auto_review'));
   }
 
   assertEnum(errors, review.state, enumSets.reviewStates, fieldPath(path, 'state'));
@@ -202,7 +333,7 @@ export function validateMemoryRecord(record, { path = '$' } = {}) {
   }
 
   assertEnum(errors, record.confidence, enumSets.confidence, fieldPath(path, 'confidence'));
-  validateReview(errors, record.review, fieldPath(path, 'review'), record.status);
+  validateReview(errors, record.review, fieldPath(path, 'review'), record.status, Array.isArray(record.evidence) ? record.evidence.length : 0);
   validateTags(errors, record.tags, fieldPath(path, 'tags'));
   assertEnum(errors, record.created_by, enumSets.creators, fieldPath(path, 'created_by'));
   assertIsoTimestamp(errors, record.created_at, fieldPath(path, 'created_at'));

@@ -14,10 +14,26 @@
 //
 // Neither format is a stable public interface, so unknown lines are skipped
 // and a transcript that yields nothing is not an error. Pure: no file access.
+import { open } from 'node:fs/promises';
 import { isAbsolute, relative } from 'node:path';
 
 // Transcripts can be large; callers read at most this many trailing bytes.
 export const TRANSCRIPT_TAIL_BYTES = 16 * 1024 * 1024;
+
+// Reads at most the last TRANSCRIPT_TAIL_BYTES of a transcript, dropping a
+// partial first line.
+export async function readTranscriptTail(path, size) {
+  const start = Math.max(0, size - TRANSCRIPT_TAIL_BYTES);
+  const handle = await open(path, 'r');
+  try {
+    const buffer = Buffer.alloc(size - start);
+    await handle.read(buffer, 0, buffer.length, start);
+    const text = buffer.toString('utf8');
+    return start === 0 ? text : text.slice(text.indexOf('\n') + 1);
+  } finally {
+    await handle.close();
+  }
+}
 
 export const TRANSCRIPT_LIMITS = Object.freeze({
   commands: 50,

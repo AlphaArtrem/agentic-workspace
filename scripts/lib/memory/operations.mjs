@@ -72,6 +72,11 @@ import { importMemoryBundle, writeMemoryBundle } from './bundle.mjs';
 import { rebuildMemoryIndex } from './indexer.mjs';
 import { searchFederatedSources } from './federation.mjs';
 
+// Automatic review and the escalation digest live in auto-review.mjs and
+// follow the same { ok, ..., text } contract; they are re-exported here so the
+// CLI and MCP reach them through one module.
+export { autoReviewPayload, reviewDigest, runAutoReview } from './auto-review.mjs';
+
 export const DEFAULT_BOOT_BUDGET = 4000;
 export const DEFAULT_SEARCH_LIMIT = 10;
 export const DEFAULT_TOOL_LIMIT = 5;

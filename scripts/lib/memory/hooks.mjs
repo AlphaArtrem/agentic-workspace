@@ -17,19 +17,25 @@
 //   Stop hook that exits 2 would force the agent to keep going.
 // - pre-commit (git): guards the staged paths; block and needs_human exit 2.
 // - post-commit (git): imports HEAD as a candidate.
+// - After a stop/session-end capture or a post-commit import, when the policy's
+//   `auto_review.trigger` enables it, `aw-memory review auto --background` is
+//   started detached (auto-review.mjs triggerAutoReview), so the hook itself
+//   returns at once.
 //
 // Fail-open: an internal error, bad input, or an unscaffolded project never
 // breaks the harness. Errors are logged to `.aw/memory/cache/hook.log` (when
 // the project has memory) and the hook exits 0. Only a guard block exits 2.
 import { execFile as execFileCallback } from 'node:child_process';
-import { appendFile, mkdir, open, readFile, rename, stat, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, rename, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { memoryPaths } from './store.mjs';
 import { appendImportCandidates, bootMemory, closeSession, GUARD_LIMITS, guardAction } from './operations.mjs';
 import { GUARD_EXIT_CODES, outcomeSeverity } from './guard.mjs';
 import { importGitCandidates } from './importers/git.mjs';
-import { parseTranscript, patchPaths, sessionCloseInputFromTranscript, TRANSCRIPT_TAIL_BYTES } from './transcript.mjs';
+import { parseTranscript, patchPaths, readTranscriptTail, sessionCloseInputFromTranscript } from './transcript.mjs';
+import { HOOK_STATE_FILENAME, HOOK_STATE_SESSIONS, readHookState, transcriptLabel, writeHookState } from './hook-state.mjs';
+import { triggerAutoReview } from './auto-review.mjs';
 
 const execFile = promisify(execFileCallback);
 
@@ -46,11 +52,11 @@ export const HOOK_LIMITS = Object.freeze({
   stdinBytes: 1024 * 1024,
   stdinTimeoutMs: 2000,
   logBytes: 256 * 1024,
-  stateSessions: 100,
+  stateSessions: HOOK_STATE_SESSIONS,
 });
 
 export const HOOK_LOG_FILENAME = 'hook.log';
-export const HOOK_STATE_FILENAME = 'hook-state.json';
+export { HOOK_STATE_FILENAME };
 
 // Tag on candidates the hooks capture, so review can tell them apart.
 export const AUTO_CAPTURE_TAG = 'auto-capture';
@@ -114,32 +120,13 @@ export async function writeHookLog(root, event, level, message, { now = new Date
   await appendFile(path, `${now.toISOString()} ${event} ${level} ${String(message).replace(/\s+/g, ' ').trim()}\n`, 'utf8');
 }
 
-async function readHookState(root) {
-  try {
-    const parsed = JSON.parse(await readFile(join(memoryPaths(root).cache, HOOK_STATE_FILENAME), 'utf8'));
-    return parsed && typeof parsed.sessions === 'object' && parsed.sessions !== null ? parsed : { version: 1, sessions: {} };
-  } catch (error) {
-    // Missing or corrupt state only costs one extra (idempotent) capture.
-    if (error.code === 'ENOENT' || error instanceof SyntaxError) return { version: 1, sessions: {} };
-    throw error;
-  }
-}
-
-async function writeHookState(root, state) {
-  const entries = Object.entries(state.sessions)
-    .sort((left, right) => String(right[1].captured_at).localeCompare(String(left[1].captured_at)))
-    .slice(0, HOOK_LIMITS.stateSessions);
-  const { cache } = memoryPaths(root);
-  await mkdir(cache, { recursive: true });
-  await writeFile(join(cache, HOOK_STATE_FILENAME), `${JSON.stringify({ version: 1, sessions: Object.fromEntries(entries) }, null, 2)}\n`, 'utf8');
-}
-
 // ---------------------------------------------------------------------------
 // Responses
 
-// `log` is written to hook.log at `level` (warn unless given).
-function respond({ exitCode = 0, stdout = '', stderr = '', log = null, level = 'warn' } = {}) {
-  return { exitCode, stdout, stderr, log, level };
+// `log` is written to hook.log at `level` (warn unless given). `trigger` asks
+// runHook to consider starting background auto-review.
+function respond({ exitCode = 0, stdout = '', stderr = '', log = null, level = 'warn', trigger = false } = {}) {
+  return { exitCode, stdout, stderr, log, level, trigger };
 }
 
 function hookJson(eventName, additionalContext) {
@@ -237,20 +224,6 @@ export async function preToolUseHook(root, input) {
 // ---------------------------------------------------------------------------
 // stop and session-end
 
-// Reads at most the last TRANSCRIPT_TAIL_BYTES, dropping a partial first line.
-async function readTranscriptTail(path, size) {
-  const start = Math.max(0, size - TRANSCRIPT_TAIL_BYTES);
-  const handle = await open(path, 'r');
-  try {
-    const buffer = Buffer.alloc(size - start);
-    await handle.read(buffer, 0, buffer.length, start);
-    const text = buffer.toString('utf8');
-    return start === 0 ? text : text.slice(text.indexOf('\n') + 1);
-  } finally {
-    await handle.close();
-  }
-}
-
 function sessionKey(input, transcriptPath) {
   const id = typeof input?.session_id === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(input.session_id) ? input.session_id : null;
   return id ?? `path:${transcriptPath}`;
@@ -258,7 +231,7 @@ function sessionKey(input, transcriptPath) {
 
 // Short, filesystem-free session label for evidence refs.
 function transcriptRef(key) {
-  return `transcript:${key.startsWith('path:') ? 'session' : key.slice(0, 12)}`;
+  return `transcript:${transcriptLabel(key)}`;
 }
 
 export async function sessionCaptureHook(root, input, event, { now = new Date() } = {}) {
@@ -299,11 +272,12 @@ export async function sessionCaptureHook(root, input, event, { now = new Date() 
     already = result.already_recorded.length;
   }
 
-  state.sessions[key] = { size: info.size, mtime_ms: info.mtimeMs, captured_at: now.toISOString(), event };
+  state.sessions[key] = { size: info.size, mtime_ms: info.mtimeMs, captured_at: now.toISOString(), event, transcript_path: transcriptPath };
   await writeHookState(root, state);
   return respond({
     log: `captured ${captured} candidate(s), ${already} already recorded (${parsed.format} transcript: ${parsed.commands.length} command(s), ${parsed.files.length} edited file(s), ${parsed.failures.length} lasting failure(s))`,
     level: 'info',
+    trigger: true,
   });
 }
 
@@ -342,11 +316,22 @@ export async function postCommitHook(root, { now = new Date() } = {}) {
   if (files.length > 0 && files.every((path) => path === '.aw' || path.startsWith('.aw/'))) return respond();
   const added = await appendImportCandidates(root, await importGitCandidates(root, { limit: 1, now }));
   if (!added.ok) return respond({ log: `commit import failed: ${added.diagnostics.map((item) => item.code).join(', ')}` });
-  return respond({ log: `imported ${added.appended} commit candidate(s)`, level: 'info' });
+  return respond({ log: `imported ${added.appended} commit candidate(s)`, level: 'info', trigger: true });
 }
 
 // ---------------------------------------------------------------------------
 // Dispatch
+
+// Starts background auto-review when the policy enables it for this event.
+// A failure to start is logged and never changes the hook result.
+async function startAutoReview(root, event, { env, now, spawnImpl }) {
+  try {
+    const started = await triggerAutoReview(root, event, { env, ...(spawnImpl ? { spawnImpl } : {}) });
+    if (started.triggered) await writeHookLog(root, event, 'info', started.reason, { now });
+  } catch (error) {
+    await writeHookLog(root, event, 'warn', `auto-review trigger failed: ${error.message}`, { now });
+  }
+}
 
 // Parses hook stdin. Empty input is `{}`; anything else must be a JSON object.
 export function parseHookInput(raw) {
@@ -359,7 +344,7 @@ export function parseHookInput(raw) {
 
 // Runs one hook event. Never throws: any error is logged and becomes exit 0.
 // Returns { exitCode, stdout, stderr }.
-export async function runHook(event, rawInput, { root: rootOption, env = process.env, cwd = process.cwd(), now = new Date() } = {}) {
+export async function runHook(event, rawInput, { root: rootOption, env = process.env, cwd = process.cwd(), now = new Date(), spawnImpl } = {}) {
   let root = null;
   try {
     let input = {};
@@ -383,6 +368,7 @@ export async function runHook(event, rawInput, { root: rootOption, env = process
     else response = await postCommitHook(root, { now });
 
     if (response.log) await writeHookLog(root, event, response.level, response.log, { now });
+    if (response.trigger) await startAutoReview(root, event, { env, now, spawnImpl });
     return { exitCode: response.exitCode, stdout: response.stdout, stderr: response.stderr };
   } catch (error) {
     const message = `${error.message}${error.stack ? ` | ${error.stack.split('\n').slice(1, 3).map((line) => line.trim()).join(' | ')}` : ''}`;

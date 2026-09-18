@@ -26,6 +26,10 @@ protocol, without overwriting local work or accepting anything automatically.
    policy. The one merge is hooks: it adds aw-memory entries to `.claude/settings.json` and
    chains existing git hooks, keeping user hooks. Agent instructions for an existing file go to
    `.aw/memory/proposals/agent-instructions.patch.md`; show that proposal instead of applying it silently.
+   A new policy turns on automatic review from the stop and post-commit hooks with AI provider
+   `auto`: machine checks only, unless `ANTHROPIC_API_KEY` is set when a review runs, in which case
+   redacted evidence excerpts go to the Anthropic API. Tell the user, and set `auto_review.ai.provider`
+   to `none` when project content must stay on the machine.
 4. Initialize the memory directory.
    Run the command without `--dry-run`, passing what the user decided: `--import docs,scripts,git`
    or `--import none`, `--human-only "<pattern>"` for each operator-only command, and

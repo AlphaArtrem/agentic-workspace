@@ -4,8 +4,9 @@
 // (unless it is a dry run) applies the plan:
 //
 // - initializes `.aw/memory/` through the existing `initMemoryProject`
-// - writes `policy.yaml` with the chosen guard mode and human-only commands,
-//   only when no policy exists (an existing policy is never overwritten)
+// - writes `policy.yaml` with the chosen guard mode, human-only commands, and
+//   auto-review enabled from hooks (AI reviewer `auto`), only when no policy
+//   exists (an existing policy is never overwritten)
 // - imports existing docs, scripts, or git history as candidates only
 // - records unresolved setup choices as candidate `open_question` records
 // - writes projections
@@ -27,6 +28,7 @@ import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { initMemoryProject, memoryPaths } from './store.mjs';
 import { defaultPolicy, loadPolicy, POLICY_MODES, renderPolicyFile, validatePolicy } from './policy.mjs';
+import { scaffoldAutoReviewSection } from './auto-review-config.mjs';
 import { PROJECTION_FILENAMES, writeMemoryProjections } from './projections.mjs';
 import { parseDocBlocks, syncDocBlockContents } from './doc-blocks.mjs';
 import { DOC_FILE_EXTENSIONS, DOC_FILE_LIMITS } from './doc-files.mjs';
@@ -606,7 +608,9 @@ export function normalizeScaffoldOptions(input = {}) {
   if (!hooks.ok) diagnostics.push(...hooks.diagnostics);
 
   const humanOnly = [...new Set(input.humanOnly ?? [])];
-  const policy = { ...defaultPolicy(), mode: guardMode, human_only_commands: humanOnly };
+  // Auto-review is on from hooks in machine-only mode unless ANTHROPIC_API_KEY
+  // is set when it runs (provider auto); see auto-review-config.mjs.
+  const policy = { ...defaultPolicy(), mode: guardMode, human_only_commands: humanOnly, auto_review: scaffoldAutoReviewSection() };
   if (diagnostics.length === 0) diagnostics.push(...validatePolicy(policy, { file: 'scaffold policy' }));
 
   if (diagnostics.length > 0) return failure(diagnostics);

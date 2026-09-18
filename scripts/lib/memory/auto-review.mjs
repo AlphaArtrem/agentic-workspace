@@ -1,0 +1,663 @@
+// Automatic review of inbox candidates (`aw-memory review auto`) and the
+// escalation digest (`aw-memory review digest`).
+//
+// Each unreviewed candidate goes through five stages, in order, stopping at
+// the first one that decides:
+//
+//   schema      schema and redaction checks            fail -> escalate
+//   evidence    machine verification of every entry    any contradicted -> reject;
+//                                                      none verified -> escalate
+//   duplicates  against current accepted memory        exact duplicate -> merge;
+//                                                      conflict -> escalate
+//   risk        tier from the policy                   low or high
+//   ai          optional reviewer (untrusted)          see below
+//
+// Decision rule after the machine stages pass:
+// - low risk: accept when no AI reviewer is configured, or when it answers
+//   "supports"; anything else escalates.
+// - high risk: accept only when the AI reviewer (escalation model) answers
+//   "supports" with confidence >= auto_review.min_confidence; with no AI
+//   reviewer, or any other answer or failure, escalate.
+//
+// Every decision is written through review.mjs as a normal review outcome with
+// reviewer `auto`, the stage results, the model id, and the evidence
+// verification (fingerprints included). Accept, reject, and merge land in
+// events.jsonl and stay reversible with supersede and reject. Escalation keeps
+// the candidate in the inbox with review state needs-human, which is what the
+// digest lists. A re-run skips escalated candidates whose inputs have not
+// changed, so repeated runs are idempotent.
+import { createHash } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { memoryPaths, readMemoryInbox, readMemoryLedger } from './store.mjs';
+import { validateMemoryRecord, validateMemoryRecords } from './validate.mjs';
+import { loadPolicy } from './policy.mjs';
+import { ALWAYS_HIGH_RISK_TYPES, normalizeAutoReviewConfig } from './auto-review-config.mjs';
+import {
+  createGitRunner,
+  normalizeText,
+  storedVerification,
+  verificationCounts,
+  verifyRecordEvidence,
+} from './evidence-verify.mjs';
+import { buildReviewRequest, createAiReviewer, resolveAiProvider } from './ai-reviewer.mjs';
+import { recordGuardOutcome } from './guard.mjs';
+import { findMemoryConflicts, MEMORY_DATA_NOTICE } from './projections.mjs';
+import { currentAcceptedRecords, searchMemoryRecords, sortMemoryRecords } from './search.mjs';
+import { readHookState } from './hook-state.mjs';
+import {
+  applyAutoReview,
+  escalateCandidate,
+  mergeCandidateIntoRecord,
+  projectReviewQueue,
+} from './review.mjs';
+
+export const REVIEW_DIGEST_FILENAME = 'review-digest.md';
+export const AUTO_REVIEW_LOCK_FILENAME = 'auto-review.lock';
+export const DEFAULT_DIGEST_DAYS = 7;
+
+const LOCK_STALE_MS = 15 * 60 * 1000;
+const RELATED_LIMIT = 5;
+const DETAIL_CHARS = 300;
+const DIGEST_REJECTED_LIMIT = 10;
+const CLI_PATH = fileURLToPath(new URL('../../aw-memory.mjs', import.meta.url));
+
+function diagnostic(code, path, message) {
+  return { code, path, message };
+}
+
+function failure(diagnostics) {
+  return { ok: false, diagnostics };
+}
+
+function isoSeconds(date) {
+  return date.toISOString().replace(/\.\d{3}Z$/, 'Z');
+}
+
+// One line of at most `limit` characters, as validate.mjs requires for
+// review text.
+function oneLine(text, limit = DETAIL_CHARS) {
+  const value = String(text ?? '').replace(/\s+/g, ' ').trim() || 'no detail';
+  return value.length > limit ? `${value.slice(0, limit - 3)}...` : value;
+}
+
+function stage(name, status, detail) {
+  return { stage: name, status, detail: oneLine(detail) };
+}
+
+// ---------------------------------------------------------------------------
+// Inputs
+
+async function loadInputs(root) {
+  const ledger = await readMemoryLedger(root);
+  if (ledger.diagnostics.length > 0) return failure(ledger.diagnostics);
+  const ledgerIssues = validateMemoryRecords(ledger.records);
+  if (ledgerIssues.length > 0) return failure(ledgerIssues);
+  const inbox = await readMemoryInbox(root);
+  if (inbox.diagnostics.length > 0) return failure(inbox.diagnostics);
+  const policy = await loadPolicy(root);
+  if (!policy.ok) return policy;
+  return { ok: true, ledger: ledger.records, inbox: inbox.records, policy: policy.policy };
+}
+
+// What a decision depends on besides the ledger: the candidate itself and the
+// reviewer settings. An escalated candidate is re-reviewed only when this
+// changes (an edit, a new provider or model, a new tier table).
+export function reviewInputHash(candidate, config, provider) {
+  const { review: _review, ...content } = candidate;
+  const context = {
+    provider,
+    model: config.ai.model,
+    escalation_model: config.ai.escalation_model,
+    low_risk_types: config.low_risk_types,
+    min_confidence: config.min_confidence,
+  };
+  return `sha256:${createHash('sha256').update(JSON.stringify({ content, context }), 'utf8').digest('hex')}`;
+}
+
+function needsReview(candidate, hash) {
+  if (candidate.status !== 'candidate') return false;
+  const review = candidate.review ?? {};
+  if (review.state === 'unreviewed') return true;
+  return review.reviewed_by === 'auto' && review.state === 'needs-human' && review.auto_review?.input_hash !== hash;
+}
+
+function isUnchangedEscalation(candidate, hash) {
+  const review = candidate.review ?? {};
+  return candidate.status === 'candidate' && review.reviewed_by === 'auto' && review.state === 'needs-human' && review.auto_review?.input_hash === hash;
+}
+
+// ---------------------------------------------------------------------------
+// Stages
+
+function schemaStage(candidate) {
+  const issues = validateMemoryRecord(candidate, { path: candidate.id ?? 'candidate' });
+  if (issues.length === 0) return stage('schema', 'pass', 'schema and redaction checks pass');
+  return stage('schema', 'fail', `fails ${[...new Set(issues.map((issue) => issue.code))].join(', ')}`);
+}
+
+function evidenceStage(verification) {
+  const counts = verificationCounts(verification);
+  if (counts.contradicted > 0) {
+    const details = verification.evidence
+      .filter((entry) => entry.status === 'contradicted')
+      .map((entry) => `evidence ${entry.index} (${entry.kind}): ${entry.reason}`)
+      .join('; ');
+    return stage('evidence', 'fail', `${counts.contradicted} contradicted: ${details}`);
+  }
+  if (counts.verified === 0) {
+    return stage('evidence', 'escalate', `no evidence entry could be machine-verified (${counts.unverifiable} unverifiable)`);
+  }
+  return stage('evidence', 'pass', `${counts.verified} verified, ${counts.unverifiable} unverifiable`);
+}
+
+function asAccepted(candidate) {
+  return {
+    ...candidate,
+    status: 'accepted',
+    superseded_by: [],
+    valid_until: null,
+    review: { state: 'reviewed', reviewed_by: 'human', reviewed_at: candidate.created_at },
+  };
+}
+
+// Duplicates and conflicts against current accepted memory, using the same
+// conflict rule as `doctor` (type, scope, and subject with a different
+// statement) and lexical search for the related records the AI reviewer sees.
+function duplicateStage(candidate, ledger) {
+  const current = currentAcceptedRecords(ledger);
+  const statement = normalizeText(candidate.statement).toLowerCase();
+  const duplicate = current.find((record) => record.type === candidate.type
+    && record.scope === candidate.scope
+    && normalizeText(record.statement).toLowerCase() === statement);
+  const related = searchMemoryRecords(ledger, `${candidate.subject} ${candidate.statement}`, { limit: RELATED_LIMIT })
+    .filter((record) => record.id !== candidate.id);
+  if (duplicate) return { result: stage('duplicates', 'pass', `exact duplicate of ${duplicate.id}`), duplicateOf: duplicate.id, related };
+
+  const targets = candidate.supersedes ?? [];
+  const byId = new Map(ledger.map((record) => [record.id, record]));
+  const missing = targets.filter((id) => !byId.has(id));
+  if (missing.length > 0) {
+    return { result: stage('duplicates', 'escalate', `supersedes ${missing.length} record(s) not in the ledger`), related };
+  }
+  const supersedesAccepted = targets.some((id) => byId.get(id).status === 'accepted');
+
+  const conflicting = findMemoryConflicts([...current, asAccepted(candidate)])
+    .filter((conflict) => conflict.records.some((record) => record.id === candidate.id))
+    .flatMap((conflict) => conflict.records.map((record) => record.id))
+    .filter((id) => id !== candidate.id && !targets.includes(id));
+  if (conflicting.length > 0) {
+    return { result: stage('duplicates', 'escalate', `conflicts with accepted ${[...new Set(conflicting)].sort().join(', ')} (same type, scope, and subject)`), related, supersedesAccepted };
+  }
+  return { result: stage('duplicates', 'pass', 'no duplicate or conflicting accepted record'), related, supersedesAccepted };
+}
+
+// Low risk only for types in auto_review.low_risk_types that could not block
+// or gate an action once accepted and do not supersede accepted memory.
+export function riskTier(candidate, policy, config, { supersedesAccepted = false } = {}) {
+  const reasons = [];
+  if (ALWAYS_HIGH_RISK_TYPES.includes(candidate.type)) reasons.push(`type ${candidate.type} is always high risk`);
+  else if (!config.low_risk_types.includes(candidate.type)) reasons.push(`type ${candidate.type} is not in auto_review.low_risk_types`);
+  const guard = recordGuardOutcome(asAccepted(candidate), { ...policy, mode: 'block-capable', auto_review: undefined });
+  if (guard && ['block', 'needs_human'].includes(guard.configured)) reasons.push(`as accepted memory it would guard with ${guard.configured}`);
+  if (supersedesAccepted) reasons.push('it supersedes accepted memory');
+  return reasons.length > 0
+    ? { tier: 'high', result: stage('risk', 'pass', `high risk: ${reasons.join('; ')}`) }
+    : { tier: 'low', result: stage('risk', 'pass', `low risk: type ${candidate.type} with verified evidence`) };
+}
+
+async function aiStage(reviewer, request, { tier, config, deadline }) {
+  const highRisk = tier === 'high';
+  if (reviewer.provider === 'none') {
+    return highRisk
+      ? { accept: false, result: stage('ai', 'escalate', 'high risk and no AI reviewer is configured'), model: null, ai: null }
+      : { accept: true, result: stage('ai', 'skip', 'no AI reviewer configured; low risk accepts on machine verification'), model: null, ai: null };
+  }
+  const answer = await reviewer.review(request, { highRisk, deadline });
+  if (!answer.ok) return { accept: false, result: stage('ai', 'escalate', `AI reviewer failed: ${answer.error}`), model: answer.model, ai: null };
+  const { verdict, confidence } = answer.verdict;
+  const label = `AI reviewer (${answer.model}) says ${verdict} with confidence ${confidence}`;
+  if (verdict !== 'supports') return { accept: false, result: stage('ai', 'escalate', label), model: answer.model, ai: answer.verdict };
+  if (highRisk && confidence < config.min_confidence) {
+    return { accept: false, result: stage('ai', 'escalate', `${label}, below ${config.min_confidence} for high risk`), model: answer.model, ai: answer.verdict };
+  }
+  return { accept: true, result: stage('ai', 'pass', label), model: answer.model, ai: answer.verdict };
+}
+
+// Runs the stages for one candidate and returns the decision. Never writes.
+async function decideCandidate(root, candidate, context) {
+  const { ledger, policy, config, reviewer, git, hookState, now, deadline, hash } = context;
+  const stages = [];
+  const decision = (value, reason, extra = {}) => ({
+    decision: value,
+    reason: oneLine(reason),
+    stages,
+    tier: extra.tier ?? null,
+    model: extra.model ?? null,
+    ai: extra.ai ?? null,
+    verification: extra.verification ?? null,
+    mergedInto: extra.mergedInto,
+    hash,
+  });
+
+  const schema = schemaStage(candidate);
+  stages.push(schema);
+  if (schema.status === 'fail') return decision('escalate', `schema check: ${schema.detail}`);
+
+  const verification = await verifyRecordEvidence(root, candidate, { now, git, hookState });
+  const evidence = evidenceStage(verification);
+  stages.push(evidence);
+  if (evidence.status === 'fail') return decision('reject', `evidence contradicted: ${evidence.detail}`, { verification });
+  if (evidence.status === 'escalate') return decision('escalate', evidence.detail, { verification });
+
+  const duplicates = duplicateStage(candidate, ledger);
+  stages.push(duplicates.result);
+  if (duplicates.duplicateOf) {
+    return decision('merge', `duplicate of accepted ${duplicates.duplicateOf}; merged with its evidence kept on the merged record`, { verification, mergedInto: duplicates.duplicateOf });
+  }
+  if (duplicates.result.status === 'escalate') return decision('escalate', duplicates.result.detail, { verification });
+
+  const risk = riskTier(candidate, policy, config, { supersedesAccepted: duplicates.supersedesAccepted });
+  stages.push(risk.result);
+
+  const request = buildReviewRequest(candidate, verification, duplicates.related, { maxEvidenceChars: config.ai.max_evidence_chars });
+  const ai = await aiStage(reviewer, request, { tier: risk.tier, config, deadline });
+  stages.push(ai.result);
+  const extra = { verification, tier: risk.tier, model: ai.model, ai: ai.ai };
+  if (!ai.accept) return decision('escalate', ai.result.detail, extra);
+  return decision('accept', `${risk.tier} risk, machine-verified evidence; ${ai.result.detail}`, extra);
+}
+
+function reviewDetails(result) {
+  const autoReview = {
+    decision: result.decision,
+    tier: result.tier,
+    reason: result.reason,
+    stages: result.stages,
+    model: result.model,
+    ai: result.ai,
+    input_hash: result.hash,
+  };
+  if (result.mergedInto) autoReview.merged_into = result.mergedInto;
+  return result.verification
+    ? { verification: storedVerification(result.verification), auto_review: autoReview }
+    : { auto_review: autoReview };
+}
+
+// Writes one decision through review.mjs. Returns { ok } or { ok: false, diagnostics }.
+async function commitDecision(root, candidate, result, now) {
+  const queue = projectReviewQueue(root);
+  const details = reviewDetails(result);
+  if (result.decision === 'merge') return mergeCandidateIntoRecord(queue, candidate.id, result.mergedInto, { now, details });
+  if (result.decision === 'escalate') return escalateCandidate(queue, candidate.id, { now, details });
+  const action = result.decision === 'reject' ? 'reject' : (candidate.supersedes?.length > 0 ? 'supersede' : 'accept');
+  return applyAutoReview(queue, candidate.id, { action, supersedes: candidate.supersedes ?? [], now, details });
+}
+
+// ---------------------------------------------------------------------------
+// Run lock: one auto-review run per project at a time
+
+function lockPath(root) {
+  return join(memoryPaths(root).cache, AUTO_REVIEW_LOCK_FILENAME);
+}
+
+async function lockIsFresh(root, now = Date.now()) {
+  try {
+    return now - (await stat(lockPath(root))).mtimeMs < LOCK_STALE_MS;
+  } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+async function acquireLock(root) {
+  await mkdir(memoryPaths(root).cache, { recursive: true });
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const handle = await open(lockPath(root), 'wx');
+      await handle.writeFile(`${process.pid} ${new Date().toISOString()}\n`, 'utf8');
+      await handle.close();
+      return true;
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      if (await lockIsFresh(root)) return false;
+      await rm(lockPath(root), { force: true });
+    }
+  }
+  return false;
+}
+
+async function releaseLock(root) {
+  await rm(lockPath(root), { force: true });
+}
+
+// ---------------------------------------------------------------------------
+// Run
+
+const COUNT_KEYS = Object.freeze({ accept: 'accepted', reject: 'rejected', merge: 'merged', escalate: 'escalated' });
+
+function emptyCounts() {
+  return { accepted: 0, rejected: 0, merged: 0, escalated: 0, unchanged: 0, deferred: 0, failed: 0 };
+}
+
+function renderAutoReview(result) {
+  const lines = [
+    `# Project Memory Auto-Review${result.dry_run ? ' (dry run)' : ''}`,
+    '',
+    MEMORY_DATA_NOTICE,
+    '',
+    `AI reviewer: ${result.provider === 'none' ? 'none (machine checks only; high-risk items escalate)' : result.provider}.`,
+  ];
+  if (result.skipped) {
+    lines.push('', result.skipped, '');
+    return lines.join('\n');
+  }
+  const { counts } = result;
+  lines.push(
+    `Result: ${counts.accepted} accepted, ${counts.merged} merged, ${counts.rejected} rejected, ${counts.escalated} escalated to a human, ${counts.unchanged} already escalated and unchanged, ${counts.deferred} deferred, ${counts.failed} failed.`,
+    '',
+  );
+  for (const item of result.items) {
+    const note = item.error ? ` (not written: ${item.error})` : '';
+    lines.push(`- ${item.decision} \`${item.id}\` [${item.type}${item.tier ? `, ${item.tier} risk` : ''}] ${oneLine(item.subject, 120)}: ${item.reason}${note}`);
+  }
+  if (result.items.length === 0) lines.push('No candidates needed review.');
+  lines.push('', result.dry_run ? 'Dry run: nothing was written.' : 'Escalated items are listed by `aw-memory review digest`.', '');
+  return lines.join('\n');
+}
+
+// Runs auto-review over the inbox. Options: dryRun (write nothing), limit,
+// noAi (skip the AI stage; high-risk items escalate), deadline (epoch ms after
+// which no new candidate starts and AI calls are cut short), now, env,
+// fetchImpl and sleep (AI provider injection for tests).
+export async function runAutoReview(root, {
+  dryRun = false,
+  limit,
+  noAi = false,
+  deadline = null,
+  now = new Date(),
+  env = process.env,
+  fetchImpl,
+  sleep,
+} = {}) {
+  if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 500)) {
+    return failure([diagnostic('input.invalid', 'limit', 'must be an integer from 1 to 500')]);
+  }
+  const inputs = await loadInputs(root);
+  if (!inputs.ok) return inputs;
+
+  const config = normalizeAutoReviewConfig(inputs.policy.auto_review);
+  const ai = noAi ? { ...config.ai, provider: 'none' } : config.ai;
+  const reviewer = createAiReviewer(ai, { root, env, ...(fetchImpl ? { fetchImpl } : {}), ...(sleep ? { sleep } : {}) });
+  const provider = resolveAiProvider(ai, env);
+  const base = { ok: true, dry_run: dryRun, provider, items: [], counts: emptyCounts() };
+
+  if (!dryRun && !await acquireLock(root)) {
+    const result = { ...base, skipped: 'Another auto-review run is in progress; nothing was done.' };
+    return { ...result, text: renderAutoReview(result) };
+  }
+
+  try {
+    const counts = emptyCounts();
+    const items = [];
+    const pending = [];
+    for (const candidate of sortMemoryRecords(inputs.inbox)) {
+      const hash = reviewInputHash(candidate, config, provider);
+      if (needsReview(candidate, hash)) pending.push({ candidate, hash });
+      else if (isUnchangedEscalation(candidate, hash)) counts.unchanged += 1;
+    }
+    const max = limit ?? config.limit;
+    counts.deferred = Math.max(0, pending.length - max);
+
+    let ledger = inputs.ledger;
+    const context = {
+      policy: inputs.policy,
+      config,
+      reviewer,
+      git: createGitRunner(root),
+      hookState: await readHookState(root),
+      now,
+      deadline,
+    };
+    for (const [position, { candidate, hash }] of pending.slice(0, max).entries()) {
+      if (deadline !== null && Date.now() >= deadline) {
+        counts.deferred += Math.min(max, pending.length) - position;
+        break;
+      }
+      const result = await decideCandidate(root, candidate, { ...context, ledger, hash });
+      const item = {
+        id: candidate.id,
+        type: candidate.type,
+        subject: candidate.subject,
+        decision: result.decision,
+        tier: result.tier,
+        reason: result.reason,
+        stages: result.stages,
+        model: result.model,
+        written: false,
+      };
+      if (result.decision === 'merge') item.merged_into = result.mergedInto;
+
+      // A candidate that fails the schema stage cannot be written in any form.
+      const writable = result.stages[0].status === 'pass';
+      if (!dryRun && writable) {
+        const written = await commitDecision(root, candidate, result, now);
+        if (written.ok) {
+          item.written = true;
+          const reloaded = await readMemoryLedger(root);
+          if (reloaded.diagnostics.length === 0) ledger = reloaded.records;
+        } else {
+          item.error = oneLine(written.diagnostics.map((entry) => entry.code).join(', '), 200);
+        }
+      } else if (dryRun && result.decision === 'accept') {
+        // Later candidates in a dry run see this one as accepted.
+        ledger = [...ledger, asAccepted(candidate)];
+      }
+      if (item.error) counts.failed += 1;
+      else counts[COUNT_KEYS[result.decision]] += 1;
+      items.push(item);
+    }
+
+    const result = { ...base, items, counts };
+    return { ...result, text: renderAutoReview(result) };
+  } finally {
+    if (!dryRun) await releaseLock(root);
+  }
+}
+
+// Structured result without the operation envelope (for --json and MCP).
+export function autoReviewPayload(result) {
+  const { ok: _ok, text: _text, ...payload } = result;
+  return payload;
+}
+
+// ---------------------------------------------------------------------------
+// Digest
+
+const ISO_SECONDS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+
+// `since` is a UTC timestamp or a relative window like `24h` or `7d`; the
+// default is the last DEFAULT_DIGEST_DAYS days.
+export function resolveSince(since, now = new Date()) {
+  if (since === undefined || since === null) {
+    return { ok: true, since: isoSeconds(new Date(now.getTime() - DEFAULT_DIGEST_DAYS * 86400000)) };
+  }
+  if (typeof since === 'string' && ISO_SECONDS.test(since) && !Number.isNaN(Date.parse(since))) return { ok: true, since };
+  const relative = typeof since === 'string' ? since.match(/^(\d{1,4})([hd])$/) : null;
+  if (relative) {
+    const hours = Number(relative[1]) * (relative[2] === 'd' ? 24 : 1);
+    return { ok: true, since: isoSeconds(new Date(now.getTime() - hours * 3600000)) };
+  }
+  return failure([diagnostic('input.invalid', 'since', 'must be a UTC timestamp like 2026-09-18T00:00:00Z or a window like 24h or 7d')]);
+}
+
+function isAutoReviewed(record) {
+  return record.review?.reviewed_by === 'auto' && record.review?.auto_review;
+}
+
+function digestEntry(record) {
+  return {
+    id: record.id,
+    type: record.type,
+    subject: record.subject,
+    reason: record.review.auto_review.reason,
+    tier: record.review.auto_review.tier,
+    reviewed_at: record.review.reviewed_at,
+  };
+}
+
+function byReviewedAtDesc(left, right) {
+  return right.reviewed_at.localeCompare(left.reviewed_at) || left.id.localeCompare(right.id);
+}
+
+// Pure digest data from the ledger and inbox. Deterministic for the same inputs.
+export function buildReviewDigest(ledger, inbox, { since }) {
+  const inWindow = (record) => record.review.reviewed_at >= since;
+  const decided = ledger.filter((record) => isAutoReviewed(record) && inWindow(record));
+  const decisions = (value) => decided.filter((record) => record.review.auto_review.decision === value);
+  const escalated = inbox.filter((record) => record.status === 'candidate' && isAutoReviewed(record) && record.review.state === 'needs-human');
+  return {
+    since,
+    counts: {
+      accepted: decisions('accept').length,
+      merged: decisions('merge').length,
+      rejected: decisions('reject').length,
+      escalated: escalated.filter(inWindow).length,
+    },
+    escalated: escalated.map(digestEntry).sort(byReviewedAtDesc),
+    rejected: decisions('reject').map(digestEntry).sort(byReviewedAtDesc),
+    unreviewed: inbox.filter((record) => record.status === 'candidate' && record.review?.state === 'unreviewed').length,
+  };
+}
+
+// Record text is data: one line, no backticks, so it cannot restructure the page.
+function digestText(value, limit) {
+  return oneLine(value, limit).replace(/`/g, "'");
+}
+
+export function renderReviewDigest(digest) {
+  const { counts } = digest;
+  const lines = [
+    '# Project Memory Review Digest',
+    '',
+    MEMORY_DATA_NOTICE,
+    '',
+    `Since ${digest.since}, auto-review accepted ${counts.accepted}, merged ${counts.merged} duplicate(s), rejected ${counts.rejected}, and escalated ${counts.escalated} record(s) to a human.`,
+    '',
+    `## Needs A Human (${digest.escalated.length})`,
+    '',
+  ];
+  if (digest.escalated.length === 0) lines.push('Nothing needs a human right now.');
+  for (const item of digest.escalated) {
+    lines.push(`- \`${item.id}\` ${item.type}: ${digestText(item.subject, 120)}. Why: ${digestText(item.reason, 300)}`);
+  }
+  if (digest.escalated.length > 0) {
+    lines.push('', 'Decide each with `aw-memory review accept <id>`, `review reject <id>`, or `review edit <id>` followed by `review auto`.');
+  }
+  lines.push('', `## Rejected Automatically (${digest.rejected.length})`, '');
+  if (digest.rejected.length === 0) lines.push('None in this window.');
+  for (const item of digest.rejected.slice(0, DIGEST_REJECTED_LIMIT)) {
+    lines.push(`- \`${item.id}\` ${item.type}: ${digestText(item.subject, 120)}. Why: ${digestText(item.reason, 300)}`);
+  }
+  if (digest.rejected.length > DIGEST_REJECTED_LIMIT) lines.push(`- and ${digest.rejected.length - DIGEST_REJECTED_LIMIT} more (\`aw-memory list --status rejected\`).`);
+  if (digest.rejected.length > 0) lines.push('', 'A wrong rejection is undone by recording the fact again with better evidence.');
+  lines.push('', '## Not Yet Reviewed', '');
+  lines.push(digest.unreviewed === 0
+    ? 'Every candidate has been through auto-review.'
+    : `${digest.unreviewed} candidate(s) have not been through auto-review yet; run \`aw-memory review auto\`.`);
+  lines.push('');
+  return lines.join('\n');
+}
+
+async function writeDigestFile(root, contents) {
+  const dir = memoryPaths(root).projections;
+  await mkdir(dir, { recursive: true });
+  const path = join(dir, REVIEW_DIGEST_FILENAME);
+  const tempPath = `${path}.tmp`;
+  try {
+    await writeFile(tempPath, contents, 'utf8');
+    await rename(tempPath, path);
+  } catch (error) {
+    await rm(tempPath, { force: true });
+    throw error;
+  }
+  return `.aw/memory/projections/${REVIEW_DIGEST_FILENAME}`;
+}
+
+// Builds the digest and, unless `write` is false, writes
+// projections/review-digest.md. Read-only apart from that file.
+export async function reviewDigest(root, { since, now = new Date(), write = true } = {}) {
+  const window = resolveSince(since, now);
+  if (!window.ok) return window;
+  const ledger = await readMemoryLedger(root);
+  if (ledger.diagnostics.length > 0) return failure(ledger.diagnostics);
+  const inbox = await readMemoryInbox(root);
+  if (inbox.diagnostics.length > 0) return failure(inbox.diagnostics);
+
+  const digest = buildReviewDigest(ledger.records, inbox.records, { since: window.since });
+  const text = renderReviewDigest(digest);
+  const written = write ? await writeDigestFile(root, text) : null;
+  return { ok: true, ...digest, written, text };
+}
+
+// ---------------------------------------------------------------------------
+// Hook trigger
+
+export const TRIGGER_BY_EVENT = Object.freeze({
+  stop: 'session-end',
+  'session-end': 'session-end',
+  'post-commit': 'post-commit',
+});
+
+// Starts `aw-memory review auto --background` detached when the policy
+// enables the trigger for this hook event and some candidate is unreviewed.
+// Returns at once; the child is time-boxed by auto_review.timeout_ms and logs
+// to hook.log. The environment (including any ANTHROPIC_API_KEY) is inherited,
+// never passed on the command line.
+export async function triggerAutoReview(root, event, { spawnImpl = spawn, env = process.env } = {}) {
+  const trigger = TRIGGER_BY_EVENT[event];
+  if (!trigger) return { triggered: false, reason: 'event has no auto-review trigger' };
+  const policy = await loadPolicy(root);
+  if (!policy.ok) return { triggered: false, reason: 'policy is invalid' };
+  const config = normalizeAutoReviewConfig(policy.policy.auto_review);
+  if (!config.trigger.includes(trigger)) return { triggered: false, reason: `auto_review.trigger does not include ${trigger}` };
+
+  let inboxText = '';
+  try {
+    inboxText = await readFile(memoryPaths(root).inbox, 'utf8');
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  if (!/"state"\s*:\s*"unreviewed"/.test(inboxText)) return { triggered: false, reason: 'no unreviewed candidates' };
+  if (await lockIsFresh(root)) return { triggered: false, reason: 'an auto-review run is in progress' };
+
+  const child = spawnImpl(process.execPath, [CLI_PATH, 'review', 'auto', '--root', root, '--background'], {
+    cwd: root,
+    detached: true,
+    stdio: 'ignore',
+    env,
+  });
+  child.on?.('error', () => {});
+  child.unref?.();
+  return { triggered: true, reason: `started background auto-review (${trigger})` };
+}
+
+// The background run behind the trigger: time-boxed, then refreshes the
+// digest. Returns a one-line summary for hook.log.
+export async function runBackgroundAutoReview(root, { now = new Date(), env = process.env } = {}) {
+  const policy = await loadPolicy(root);
+  if (!policy.ok) return { ok: false, summary: `policy invalid: ${policy.diagnostics.map((item) => item.code).join(', ')}` };
+  const config = normalizeAutoReviewConfig(policy.policy.auto_review);
+  const result = await runAutoReview(root, { deadline: Date.now() + config.timeout_ms, now, env });
+  if (!result.ok) return { ok: false, summary: `auto-review failed: ${result.diagnostics.map((item) => item.code).join(', ')}` };
+  if (result.skipped) return { ok: true, summary: 'auto-review skipped: another run is in progress' };
+  const digest = await reviewDigest(root, { now });
+  const { counts } = result;
+  const tail = digest.ok ? '; digest refreshed' : '; digest not written';
+  return {
+    ok: true,
+    summary: `auto-review (${result.provider}): ${counts.accepted} accepted, ${counts.merged} merged, ${counts.rejected} rejected, ${counts.escalated} escalated, ${counts.deferred} deferred, ${counts.failed} failed${tail}`,
+  };
+}

@@ -1,0 +1,186 @@
+// Auto-review configuration: the optional `auto_review` section of
+// .aw/memory/policy.yaml. Validation is strict like the rest of the policy, so
+// a typo cannot silently widen what the automatic reviewer may accept.
+//
+// {
+//   "auto_review": {
+//     "trigger": ["session-end", "post-commit"],
+//     "low_risk_types": ["script", "workflow", "result", "experiment", "failure"],
+//     "min_confidence": 0.8,
+//     "allow_auto_block": false,
+//     "limit": 25,
+//     "timeout_ms": 120000,
+//     "ai": { "provider": "auto" }
+//   }
+// }
+//
+// Without the section, auto-review never runs from hooks (trigger []) and the
+// AI reviewer is off (provider "none"); `aw-memory review auto` still runs the
+// machine stages when called by hand. The scaffold writes the section with
+// both triggers and provider "auto". An API key is never configured here: the
+// anthropic provider reads ANTHROPIC_API_KEY from the environment at run time.
+
+import { MEMORY_TYPES } from './schema.mjs';
+
+export const AUTO_REVIEW_TRIGGERS = Object.freeze(['session-end', 'post-commit']);
+export const AI_PROVIDERS = Object.freeze(['none', 'auto', 'anthropic', 'command']);
+
+// Types that are always high risk: they can block or gate actions, or rewrite
+// what accepted memory means. The policy cannot list them as low risk.
+export const ALWAYS_HIGH_RISK_TYPES = Object.freeze(['decision', 'invariant', 'operator_action', 'supersession']);
+export const DEFAULT_LOW_RISK_TYPES = Object.freeze(['script', 'workflow', 'result', 'experiment', 'failure']);
+
+export const DEFAULT_AI_MODEL = 'claude-haiku-4-5-20251001';
+export const DEFAULT_AI_ESCALATION_MODEL = 'claude-opus-5';
+
+const AUTO_REVIEW_FIELDS = Object.freeze(['trigger', 'low_risk_types', 'min_confidence', 'allow_auto_block', 'limit', 'timeout_ms', 'ai']);
+const AI_FIELDS = Object.freeze(['provider', 'model', 'escalation_model', 'command', 'timeout_ms', 'max_retries', 'max_response_bytes', 'max_evidence_chars']);
+const MAX_COMMAND_ARGS = 20;
+const MAX_ARG_LENGTH = 300;
+
+export function defaultAutoReviewConfig() {
+  return {
+    trigger: [],
+    low_risk_types: [...DEFAULT_LOW_RISK_TYPES],
+    min_confidence: 0.8,
+    allow_auto_block: false,
+    limit: 25,
+    timeout_ms: 120000,
+    ai: {
+      provider: 'none',
+      model: DEFAULT_AI_MODEL,
+      escalation_model: DEFAULT_AI_ESCALATION_MODEL,
+      command: null,
+      timeout_ms: 30000,
+      max_retries: 2,
+      max_response_bytes: 65536,
+      max_evidence_chars: 8000,
+    },
+  };
+}
+
+// The section the scaffold writes: hooks trigger auto-review, and the AI
+// reviewer is chosen at run time (anthropic when ANTHROPIC_API_KEY is set).
+export function scaffoldAutoReviewSection() {
+  return { trigger: [...AUTO_REVIEW_TRIGGERS], ai: { provider: 'auto' } };
+}
+
+function diagnostic(code, path, message) {
+  return { code, path, message };
+}
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function checkKnownFields(diagnostics, value, allowed, path, label) {
+  for (const key of Object.keys(value)) {
+    if (!allowed.includes(key)) {
+      diagnostics.push(diagnostic('policy.unknown_field', `${path}.${key}`, `is not an ${label} field; allowed fields: ${allowed.join(', ')}`));
+    }
+  }
+}
+
+function checkInteger(diagnostics, value, path, min, max) {
+  if (value !== undefined && (!Number.isInteger(value) || value < min || value > max)) {
+    diagnostics.push(diagnostic('policy.range', path, `must be an integer from ${min} to ${max}`));
+  }
+}
+
+function checkList(diagnostics, value, allowed, path, { allowEmpty = true } = {}) {
+  if (value === undefined) return;
+  if (!Array.isArray(value) || (!allowEmpty && value.length === 0)) {
+    diagnostics.push(diagnostic('policy.type', path, `must be an array of: ${allowed.join(', ')}`));
+    return;
+  }
+  const seen = new Set();
+  value.forEach((item, index) => {
+    if (!allowed.includes(item)) {
+      diagnostics.push(diagnostic('policy.enum', `${path}[${index}]`, `must be one of: ${allowed.join(', ')} (got ${JSON.stringify(item)})`));
+    } else if (seen.has(item)) {
+      diagnostics.push(diagnostic('policy.duplicate', `${path}[${index}]`, `duplicates ${JSON.stringify(item)}`));
+    }
+    seen.add(item);
+  });
+}
+
+function checkModel(diagnostics, value, path) {
+  if (value === undefined) return;
+  if (typeof value !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,199}$/.test(value)) {
+    diagnostics.push(diagnostic('policy.type', path, 'must be a model id of letters, digits, and . _ : @ / -'));
+  }
+}
+
+function validateAi(diagnostics, ai, path) {
+  if (ai === undefined) return;
+  if (!isPlainObject(ai)) {
+    diagnostics.push(diagnostic('policy.type', path, `must be an object with any of: ${AI_FIELDS.join(', ')}`));
+    return;
+  }
+  checkKnownFields(diagnostics, ai, AI_FIELDS, path, 'auto_review.ai');
+  if (ai.provider !== undefined && !AI_PROVIDERS.includes(ai.provider)) {
+    diagnostics.push(diagnostic('policy.enum', `${path}.provider`, `must be one of: ${AI_PROVIDERS.join(', ')} (got ${JSON.stringify(ai.provider)})`));
+  }
+  checkModel(diagnostics, ai.model, `${path}.model`);
+  checkModel(diagnostics, ai.escalation_model, `${path}.escalation_model`);
+
+  // A command is an argv array run without a shell, like the retrieval
+  // command providers.
+  if (ai.command !== undefined && ai.command !== null) {
+    const valid = Array.isArray(ai.command)
+      && ai.command.length > 0
+      && ai.command.length <= MAX_COMMAND_ARGS
+      && ai.command.every((arg) => typeof arg === 'string' && arg !== '' && arg.length <= MAX_ARG_LENGTH && !/[\r\n\0]/.test(arg));
+    if (!valid) {
+      diagnostics.push(diagnostic('policy.command', `${path}.command`, `must be an argv array of 1 to ${MAX_COMMAND_ARGS} single-line strings; it runs without a shell`));
+    }
+  }
+  if (ai.provider === 'command' && (ai.command === undefined || ai.command === null)) {
+    diagnostics.push(diagnostic('policy.required', `${path}.command`, 'is required when provider is "command"'));
+  }
+  if (ai.provider !== 'command' && ai.command !== undefined && ai.command !== null) {
+    diagnostics.push(diagnostic('policy.command', `${path}.command`, 'is only used when provider is "command"'));
+  }
+  checkInteger(diagnostics, ai.timeout_ms, `${path}.timeout_ms`, 1000, 300000);
+  checkInteger(diagnostics, ai.max_retries, `${path}.max_retries`, 0, 5);
+  checkInteger(diagnostics, ai.max_response_bytes, `${path}.max_response_bytes`, 1024, 1048576);
+  checkInteger(diagnostics, ai.max_evidence_chars, `${path}.max_evidence_chars`, 500, 50000);
+}
+
+// Returns policy-style diagnostics for the `auto_review` section.
+export function validateAutoReviewConfig(raw, path) {
+  if (raw === undefined) return [];
+  if (!isPlainObject(raw)) return [diagnostic('policy.type', path, `must be an object with any of: ${AUTO_REVIEW_FIELDS.join(', ')}`)];
+
+  const diagnostics = [];
+  checkKnownFields(diagnostics, raw, AUTO_REVIEW_FIELDS, path, 'auto_review');
+  checkList(diagnostics, raw.trigger, AUTO_REVIEW_TRIGGERS, `${path}.trigger`);
+  const lowRiskAllowed = MEMORY_TYPES.filter((type) => !ALWAYS_HIGH_RISK_TYPES.includes(type));
+  checkList(diagnostics, raw.low_risk_types, lowRiskAllowed, `${path}.low_risk_types`);
+  if (raw.min_confidence !== undefined
+    && (typeof raw.min_confidence !== 'number' || !(raw.min_confidence >= 0.5 && raw.min_confidence <= 1))) {
+    diagnostics.push(diagnostic('policy.range', `${path}.min_confidence`, 'must be a number from 0.5 to 1'));
+  }
+  if (raw.allow_auto_block !== undefined && typeof raw.allow_auto_block !== 'boolean') {
+    diagnostics.push(diagnostic('policy.type', `${path}.allow_auto_block`, 'must be a boolean'));
+  }
+  checkInteger(diagnostics, raw.limit, `${path}.limit`, 1, 500);
+  checkInteger(diagnostics, raw.timeout_ms, `${path}.timeout_ms`, 1000, 600000);
+  validateAi(diagnostics, raw.ai, `${path}.ai`);
+  return diagnostics;
+}
+
+// Effective settings: defaults with the validated section applied.
+export function normalizeAutoReviewConfig(raw) {
+  const config = defaultAutoReviewConfig();
+  if (raw === undefined) return config;
+  for (const field of ['min_confidence', 'allow_auto_block', 'limit', 'timeout_ms']) {
+    if (raw[field] !== undefined) config[field] = raw[field];
+  }
+  if (raw.trigger !== undefined) config.trigger = [...raw.trigger];
+  if (raw.low_risk_types !== undefined) config.low_risk_types = [...raw.low_risk_types];
+  if (raw.ai !== undefined) {
+    config.ai = { ...config.ai, ...raw.ai, command: raw.ai.command ? [...raw.ai.command] : null };
+  }
+  return config;
+}

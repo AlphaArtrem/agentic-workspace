@@ -132,8 +132,13 @@ auditable and a reviewed accepted record can still later be superseded.
 | Review field | Contract |
 | --- | --- |
 | `state` | One of `unreviewed`, `reviewed`, `needs-human`, or `rejected`. |
-| `reviewed_by` | `human`, `agent`, or `null`. |
+| `reviewed_by` | `human`, `agent`, `auto` (the automatic reviewer), or `null`. |
 | `reviewed_at` | ISO-8601 timestamp or `null`. |
+| `verification` | Optional. The machine evidence check at review time; see Evidence Verification. |
+| `auto_review` | Optional, only with `reviewed_by: auto`. The automatic decision; see Automatic Review. |
+
+Only `aw-memory review auto` writes reviewer `auto`; the review CLI and MCP
+accept `agent` or `human`. Unknown `review` fields are schema errors.
 
 Status and review state must stay coherent:
 
@@ -158,6 +163,110 @@ and the reviewed candidate then leaves the inbox.
 Citation lock: `accept`, `merge`, and `supersede` refuse to promote a record with
 no evidence (`review.citation_lock`). Review never removes or rewrites evidence
 entries.
+
+## Evidence Verification
+
+`scripts/lib/memory/evidence-verify.mjs` checks each evidence entry against the
+project as it is now, with no model or network call, and gives it one status:
+`verified`, `unverifiable` (a machine cannot check it), or `contradicted` (the
+source exists and disagrees).
+
+| Kind | Verified when | Contradicted when | Unverifiable when |
+| --- | --- | --- | --- |
+| `file` (`path`, `path:12`, `path:12-20`, `path#L12-L20`) | the file exists inside the root and the quote, whitespace-normalized, appears within 5 lines of the cited range or anywhere in the file | the cited lines are past the end of the file, or the quote is not in the file | the path is absolute, has `..`, resolves outside the root through a symlink, is missing, is a directory, or is over 2 MB |
+| `commit` (`sha` or `sha:path,path`) | `git cat-file -e` finds it, it touches every claimed path, and the quote is in its message | it does not exist (in a full clone), misses a claimed path, or the quote is not in its message | no git repository, or a shallow clone |
+| `command` | the command text appears in a session source the record cites: a hook transcript (`transcript:<session>:<line>`, found through `.aw/memory/cache/hook-state.json`) or a project file cited as `conversation` evidence | never: a command can be cited without appearing in the chosen source | no source is available, or the command is not in it |
+| `test` (`path` or `path:line`) | the output file exists; a `pass N fail M` quote matches the parsed counts; another quote appears in the file | the counts differ, the quote is absent, or the lines are past the end | the file is missing or outside the root |
+| `url`, `conversation` | never | never | always |
+
+The scripts importer's provenance quote `referenced by <script>` is checked as
+"the script names the cited doc", not as an excerpt.
+
+The result is stored on the review object as `review.verification`:
+
+```json
+{
+  "verified_at": "2026-09-18T19:37:40Z",
+  "head": "<40-hex HEAD commit or null>",
+  "evidence": [
+    { "index": 0, "kind": "file", "status": "verified", "reason": "quote found at the cited lines", "fingerprint": "sha256:<64 hex>" }
+  ]
+}
+```
+
+`index` points into the record's `evidence`. `fingerprint` is the sha256 of the
+cited line range (or the whole file without a range) for `file`, of the whole
+file for `test`, and `null` for other kinds; with `head` it lets a freshness
+check detect that cited content changed after review.
+
+## Automatic Review
+
+`aw-memory review auto [--dry-run] [--limit N] [--no-ai] [--json]` reviews
+every inbox candidate whose review state is `unreviewed`, plus candidates it
+escalated earlier whose inputs changed (an edit, or a new AI provider, model,
+or tier table). Stages run in order and the first that decides wins:
+
+| Stage | Check | Outcome |
+| --- | --- | --- |
+| `schema` | schema and redaction validation | failure: escalate (not written) |
+| `evidence` | Evidence Verification above | any `contradicted`: reject; none `verified`: escalate |
+| `duplicates` | current accepted records: same type, scope, and statement; and the `doctor` conflict rule (same type, scope, and subject, different statement) | duplicate: merge; conflict or missing supersession target: escalate |
+| `risk` | tier from policy `auto_review` | `low` or `high` |
+| `ai` | optional reviewer: does the evidence support the statement, and does it contradict the related accepted records? | verdict, confidence, and reason |
+
+High risk is anything whose type is `decision`, `invariant`,
+`operator_action`, or `supersession`, not in `auto_review.low_risk_types`,
+that the guard would answer with `block` or `needs_human` once accepted, or
+that supersedes accepted memory. Decisions:
+
+- low risk, machine-verified: accept when no AI reviewer is configured or it
+  answers `supports`; otherwise escalate
+- high risk: accept only when machine-verified and the AI reviewer (the
+  escalation model) answers `supports` with confidence at least
+  `auto_review.min_confidence`; with no AI reviewer, always escalate
+- any contradicted evidence: reject, whatever the AI says
+
+Each decision is a normal review outcome with `reviewed_by: auto`, the
+`verification` above, and `review.auto_review`:
+
+| Field | Contract |
+| --- | --- |
+| `decision` | `accept`, `reject`, `merge`, or `escalate`. |
+| `tier` | `low`, `high`, or `null` when the run stopped before the risk stage. |
+| `reason` | One line saying why. |
+| `stages` | `{stage, status, detail}` per stage run; status `pass`, `fail`, `skip`, or `escalate`. |
+| `model` | The model id asked (`command:<model>` for the command provider), or `null`. |
+| `ai` | `{verdict, confidence, reason}` from the reviewer, or `null`. |
+| `input_hash` | sha256 of the candidate and reviewer settings, used to skip unchanged escalations. |
+| `merged_into` | For `merge`: the accepted record kept. |
+
+Accept, reject, and merge append to `events.jsonl` like the review actions
+(merge appends the candidate as `superseded` with `superseded_by` the kept
+record, and adds the candidate id to the kept record's `supersedes`; the kept
+record's statement and evidence do not change). Escalate leaves the candidate
+in the inbox with review state `needs-human` and reviewer `auto`. Every
+automatic decision is reversible: supersede a wrong accept, record a wrongly
+rejected fact again, or accept or reject an escalation by hand. A run holds
+`.aw/memory/cache/auto-review.lock`, so two runs never overlap; `--dry-run`
+takes no lock and writes nothing.
+
+`aw-memory review digest [--since <iso|24h|7d>]` (MCP
+`aw_memory_review_digest`, which does not write) lists escalated candidates
+with the reason, automatic rejections, and counts of what auto-review did in
+the window (default 7 days), and writes
+`.aw/memory/projections/review-digest.md`. It is the one page a human needs
+to read. MCP `aw_memory_review_auto_preview` is `review auto --dry-run --no-ai`.
+
+The AI reviewer (`auto_review.ai`) is `none`, `anthropic` (Messages API, key
+from `ANTHROPIC_API_KEY` in the environment only), `command` (a local argv
+with a JSON contract), or `auto` (anthropic when the key is set, else none). Its
+input is the candidate, the evidence with each entry's machine status and a
+redacted excerpt capped at `max_evidence_chars`, and up to five related
+accepted records, all inside a `<review_data>` block the instructions call
+untrusted data. Its output is parsed strictly: one JSON object with exactly
+`verdict` (`supports`, `contradicts`, or `insufficient`), `confidence` (0 to
+1), and `reason`. A timeout, error status, refusal, truncated or oversized
+answer, or anything else escalates.
 
 ## Importers
 
@@ -230,6 +339,9 @@ Trust rules:
   even when the policy would make its rule block.
 - A record with review state `needs-human` cannot block; its block becomes
   `needs_human`.
+- A record accepted by the automatic reviewer (`reviewed_by: auto`) is capped
+  at `warn` (finding `adjusted: review.auto`) unless the policy sets
+  `auto_review.allow_auto_block`. A human review of the fact lifts the cap.
 - In `warn-only` mode (the default) every block is reported as `warn`.
 
 Every finding lists the rule, the record ids or policy pattern behind it, and
@@ -477,6 +589,13 @@ and git. It adds no record shape:
 | `pre-commit` (git, opt-in) | `guard` on staged paths | `block` and `needs_human` exit 2 and stop the commit |
 | `post-commit` (git) | the git importer on `HEAD` | one `artifact` candidate per commit, except commits that touch only `.aw/` |
 
+When the policy's `auto_review.trigger` lists `session-end` (for `stop` and
+`session-end`) or `post-commit`, the hook starts `aw-memory review auto
+--background` detached after its capture or import and returns without waiting.
+The background run is time-boxed by `auto_review.timeout_ms`, refreshes the
+review digest, and writes a one-line summary to `hook.log`. It is skipped when
+no candidate is unreviewed or another run holds the lock.
+
 Hooks fail open: bad input, an invalid ledger or policy, or any internal error
 is logged to `.aw/memory/cache/hook.log` and exits 0. Only a guard block exits
 2, and the stop hooks always exit 0. A project without `.aw/memory/` makes
@@ -574,6 +693,23 @@ tool output, or generated files. The core defenses are:
   accepted records and explicit policy, and never auto-approve a tool call
 - installed hooks merge into settings files by ownership marker and never
   remove or rewrite a user's hooks
+- automatic review accepts nothing without at least one machine-verified
+  evidence entry and rejects anything with contradicted evidence; a
+  fabricated quote, line range, commit, or test count cannot be accepted
+- the AI reviewer is untrusted: its input is redacted, capped, and framed as
+  data; its output must be one strictly shaped JSON object; any failure
+  escalates; it cannot override a machine contradiction or accept a high-risk
+  item below the confidence threshold, and high-risk items without an AI
+  reviewer always go to a human
+- records accepted by the automatic reviewer cannot block or gate actions
+  (capped at `warn`) unless the project owner opts in with
+  `auto_review.allow_auto_block`
+- the Anthropic API key is read only from the environment at call time; it is
+  never a policy field, never passed on a command line, and never logged or
+  stored
+- every automatic decision carries reviewer `auto`, its stage results, model
+  id, and evidence fingerprints, and is reversible through supersede, reject,
+  or a new record
 
 Agents should frame retrieved memory as cited project data, for example:
 "Memory record `mem_...` says ..." rather than "You must ...".

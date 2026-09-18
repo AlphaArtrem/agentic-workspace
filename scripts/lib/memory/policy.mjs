@@ -13,6 +13,7 @@ import { findRedactionIssues } from './redaction.mjs';
 import { normalizeRetrievalConfig, validateRetrievalConfig } from './retrieval-adapters/config.mjs';
 import { normalizeMaintenanceConfig, validateMaintenanceConfig } from './maintenance-config.mjs';
 import { normalizeSharingConfig, validateSharingConfig } from './sharing-config.mjs';
+import { normalizeAutoReviewConfig, validateAutoReviewConfig } from './auto-review-config.mjs';
 
 export const POLICY_VERSION = 1;
 export const POLICY_MODES = Object.freeze(['warn-only', 'block-capable']);
@@ -42,8 +43,9 @@ export const DEFAULT_RECORD_OUTCOMES = Object.freeze({
 
 // `retrieval` configures optional search adapters (retrieval-adapters/config.mjs);
 // `maintenance` configures the health report and maintain (maintenance-config.mjs);
-// `sharing` configures shared memory and federated search (sharing-config.mjs).
-const POLICY_FIELDS = Object.freeze(['version', 'mode', 'record_outcomes', 'human_only_commands', 'blocked_commands', 'domains', 'retrieval', 'maintenance', 'sharing']);
+// `sharing` configures shared memory and federated search (sharing-config.mjs);
+// `auto_review` configures the automatic reviewer (auto-review-config.mjs).
+const POLICY_FIELDS = Object.freeze(['version', 'mode', 'record_outcomes', 'human_only_commands', 'blocked_commands', 'domains', 'retrieval', 'maintenance', 'sharing', 'auto_review']);
 const DOMAIN_FIELDS = Object.freeze(['name', 'outcome', 'reason', 'commands', 'paths', 'tags']);
 const DOMAIN_OUTCOMES = Object.freeze(GUARD_OUTCOMES.filter((outcome) => outcome !== 'allow'));
 const NAME_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
@@ -70,6 +72,7 @@ export function renderPolicyFile(policy) {
     '# record_outcomes: outcome when an accepted memory record matches the action.',
     '# human_only_commands / blocked_commands: command prefixes, `*` matches any text.',
     '# domains: named high-risk areas matched by command prefixes, path globs, or action tags.',
+    '# auto_review: optional automatic reviewer (triggers, risk tiers, AI reviewer); never holds an API key.',
     '# Reference: .aw_registry/workspace/references/project-memory-policy.md',
     JSON.stringify(policy, null, 2),
     '',
@@ -262,6 +265,7 @@ export function validatePolicy(raw, { file = 'policy.yaml' } = {}) {
   diagnostics.push(...validateRetrievalConfig(raw.retrieval, `${root}.retrieval`));
   diagnostics.push(...validateMaintenanceConfig(raw.maintenance, `${root}.maintenance`));
   diagnostics.push(...validateSharingConfig(raw.sharing, `${root}.sharing`));
+  diagnostics.push(...validateAutoReviewConfig(raw.auto_review, `${root}.auto_review`));
 
   // Policies are usually committed, so they get the same secret checks as memory.
   for (const issue of findRedactionIssues(raw, root)) diagnostics.push(issue);
@@ -270,14 +274,15 @@ export function validatePolicy(raw, { file = 'policy.yaml' } = {}) {
 }
 
 // Fills defaults for omitted optional fields. Call only on a validated policy.
-// `retrieval`, `maintenance`, and `sharing` are only present when the file has
-// the section; callers use normalizeRetrievalConfig(policy.retrieval),
-// normalizeMaintenanceConfig(policy.maintenance), and
-// normalizeSharingConfig(policy.sharing) for the effective settings.
+// `retrieval`, `maintenance`, `sharing`, and `auto_review` are only present when
+// the file has the section; callers use normalizeRetrievalConfig(policy.retrieval),
+// normalizeMaintenanceConfig(policy.maintenance), normalizeSharingConfig(policy.sharing),
+// and normalizeAutoReviewConfig(policy.auto_review) for the effective settings.
 export function normalizePolicy(raw) {
   const retrieval = raw.retrieval === undefined ? {} : { retrieval: normalizeRetrievalConfig(raw.retrieval) };
   const maintenance = raw.maintenance === undefined ? {} : { maintenance: normalizeMaintenanceConfig(raw.maintenance) };
   const sharing = raw.sharing === undefined ? {} : { sharing: normalizeSharingConfig(raw.sharing) };
+  const autoReview = raw.auto_review === undefined ? {} : { auto_review: normalizeAutoReviewConfig(raw.auto_review) };
   return {
     version: POLICY_VERSION,
     mode: raw.mode ?? DEFAULT_POLICY_MODE,
@@ -295,6 +300,7 @@ export function normalizePolicy(raw) {
     ...retrieval,
     ...maintenance,
     ...sharing,
+    ...autoReview,
   };
 }
 

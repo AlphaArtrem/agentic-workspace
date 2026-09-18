@@ -43,7 +43,9 @@ function expiryTimestamp(record, now) {
   return timestamp;
 }
 
-function reviewedRecord(record, { status, reviewer, now, overrides = {} }) {
+// `details` adds the automatic reviewer's `verification` and `auto_review`
+// fields to the review object (validate.mjs checks their shape).
+function reviewedRecord(record, { status, reviewer, now, overrides = {}, details = {} }) {
   return {
     ...record,
     ...overrides,
@@ -53,6 +55,7 @@ function reviewedRecord(record, { status, reviewer, now, overrides = {} }) {
       state: status === 'rejected' ? 'rejected' : 'reviewed',
       reviewed_by: reviewer,
       reviewed_at: reviewTimestamp(now),
+      ...details,
     },
   };
 }
@@ -182,12 +185,22 @@ export async function reviewQueueCandidate(queue, id, {
   supersedes = [],
   now = new Date(),
 } = {}) {
+  const reviewerIssues = checkReviewer(reviewer);
+  if (reviewerIssues.length > 0) return failure(...reviewerIssues);
+  return performReview(queue, id, { action, reviewer, supersedes, now });
+}
+
+// The automatic reviewer's accept, reject, or supersede (auto-review.mjs).
+// It is the only caller that records reviewer `auto`, and it always passes the
+// verification and decision details that make the outcome auditable.
+export async function applyAutoReview(queue, id, { action, supersedes = [], now = new Date(), details }) {
+  return performReview(queue, id, { action, reviewer: 'auto', supersedes, now, details });
+}
+
+async function performReview(queue, id, { action, reviewer, supersedes, now, details = {} }) {
   if (!['accept', 'reject', 'supersede'].includes(action)) {
     return failure(diagnostic('review.action', String(action), 'action must be accept, reject, or supersede'));
   }
-
-  const reviewerIssues = checkReviewer(reviewer);
-  if (reviewerIssues.length > 0) return failure(...reviewerIssues);
 
   const state = await loadReviewState(queue);
   if (state.diagnostics.length > 0) return failure(...state.diagnostics);
@@ -196,7 +209,7 @@ export async function reviewQueueCandidate(queue, id, {
   if (!candidate) return failure(missingCandidate(id));
 
   if (action === 'reject') {
-    const rejected = reviewedRecord(candidate, { status: 'rejected', reviewer, now });
+    const rejected = reviewedRecord(candidate, { status: 'rejected', reviewer, now, details });
     const result = await commitReview(queue, state, { appended: [rejected], reviewedIds: new Set([id]) });
     return result.ok ? { ...result, record: rejected } : result;
   }
@@ -205,7 +218,7 @@ export async function reviewQueueCandidate(queue, id, {
   if (lock.length > 0) return failure(...lock);
 
   if (action === 'accept') {
-    const accepted = reviewedRecord(candidate, { status: 'accepted', reviewer, now });
+    const accepted = reviewedRecord(candidate, { status: 'accepted', reviewer, now, details });
     const result = await commitReview(queue, state, { appended: [accepted], reviewedIds: new Set([id]) });
     return result.ok ? { ...result, record: accepted } : result;
   }
@@ -222,6 +235,7 @@ export async function reviewQueueCandidate(queue, id, {
     status: 'accepted',
     reviewer,
     now,
+    details,
     overrides: {
       type: 'supersession',
       supersedes: [...new Set([...(candidate.supersedes ?? []), ...targetIds])],
@@ -287,6 +301,55 @@ export async function mergeCandidates(root, id, {
     reviewedIds: new Set([id, ...duplicateIds]),
   });
   return result.ok ? { ...result, record: merged, merged: mergedAway.map((record) => record.id) } : result;
+}
+
+// Merges one inbox candidate into an accepted ledger record it duplicates
+// (automatic reviewer only). The candidate is appended as `superseded` with
+// `superseded_by` pointing to the kept record, and the kept record gains the
+// candidate id in `supersedes`, the same links `merge` writes between
+// candidates. The kept record's statement and evidence are not changed.
+export async function mergeCandidateIntoRecord(queue, id, targetId, { now = new Date(), details }) {
+  const state = await loadReviewState(queue);
+  if (state.diagnostics.length > 0) return failure(...state.diagnostics);
+
+  const candidate = findCandidate(state.inbox, id);
+  if (!candidate) return failure(missingCandidate(id));
+  const target = state.ledger.find((record) => record.id === targetId && record.status === 'accepted');
+  if (!target) return failure(diagnostic('review.missing_target', targetId, 'merge target is not an accepted ledger record'));
+
+  const mergedAway = withSupersededBy(
+    reviewedRecord(candidate, { status: 'superseded', reviewer: 'auto', now, details }),
+    targetId,
+    now,
+  );
+  const kept = { ...target, supersedes: [...new Set([...(target.supersedes ?? []), id])] };
+  const result = await commitReview(queue, state, {
+    appended: [mergedAway],
+    replacements: new Map([[targetId, kept]]),
+    reviewedIds: new Set([id]),
+  });
+  return result.ok ? { ...result, record: mergedAway, merged_into: targetId } : result;
+}
+
+// Marks an inbox candidate as escalated to a human by the automatic reviewer:
+// review state `needs-human`, reviewer `auto`, and the decision details. The
+// candidate stays in the inbox; nothing is written to events.jsonl.
+export async function escalateCandidate(queue, id, { now = new Date(), details }) {
+  const state = await loadReviewState(queue);
+  if (state.diagnostics.length > 0) return failure(...state.diagnostics);
+
+  const candidate = findCandidate(state.inbox, id);
+  if (!candidate) return failure(missingCandidate(id));
+
+  const escalated = {
+    ...candidate,
+    review: { state: 'needs-human', reviewed_by: 'auto', reviewed_at: reviewTimestamp(now), ...details },
+  };
+  const validation = validateMemoryRecord(escalated, { path: id });
+  if (validation.length > 0) return failure(...validation);
+
+  await writeJsonlRecords(queue.inbox, state.inbox.map((record) => (record.id === id ? escalated : record)));
+  return { ok: true, record: escalated, remaining: state.inbox.length, diagnostics: [] };
 }
 
 // Amends a candidate in the inbox before promotion. Only the editable fields may

@@ -16,13 +16,19 @@ stays trustworthy.
    MCP: `aw_memory_report`. CLI: `aw-memory report` (or `aw-memory maintain --check` for a
    pass/fail run). Work the action items: conflicts and stale records first, then aging
    candidates and open questions, retired references, and evidence gaps.
-2. Open the review queue.
-   MCP: `aw_memory_review` with `action: "list"`. CLI: `aw-memory review list`.
+2. Open the review queue, starting with what auto-review escalated.
+   When auto-review runs (hooks or `aw-memory review auto`), read `aw-memory review digest`
+   (MCP `aw_memory_review_digest`) first: it lists only the candidates escalated to a human, each
+   with its reason, plus automatic rejections and counts. `aw_memory_review_auto_preview` shows what
+   a run would decide without writing. The full queue: MCP `aw_memory_review` with
+   `action: "list"`, CLI `aw-memory review list`.
 3. Check each candidate against its evidence.
    Open the cited source. Confirm the statement is still true, is written as data, and holds no secret.
    Hooks add `auto-capture` candidates (failed commands, new scripts) and one `git` candidate per
-   commit; reject the ones that hold no durable lesson. `aw-memory hooks status` and
-   `.aw/memory/cache/hook.log` show whether hooks run and why one failed open.
+   commit; auto-review accepts, merges, or rejects the ones it can verify, and you reject the
+   escalated ones that hold no durable lesson. After an edit, `aw-memory review auto` reviews the
+   candidate again. `aw-memory hooks status` and `.aw/memory/cache/hook.log` show whether hooks
+   and background auto-review runs happen and why one failed open.
 4. Decide one outcome per candidate.
    - accept: true, cited, and useful beyond this session
    - edit first: right fact, wrong wording, type, scope, or tags (evidence cannot be edited)
@@ -78,9 +84,13 @@ Report:
   outcomes; check which paths its statement names.
 - Export and import bundles only when asked. Import never overwrites records; review a bundle
   from another project before importing it, because its accepted records arrive accepted.
+- Treat an escalated item's AI verdict as a hint, not evidence; check the cited source yourself.
+  A wrong automatic accept is fixed with `supersede`, not a hand edit.
 - Changing the guard policy's `mode` to `block-capable`, or adding blocks or human-only commands,
   is a human decision. Propose the change; do not make it on your own. The same applies to
-  enabling `sharing` or widening `sharing.types`.
+  enabling `sharing` or widening `sharing.types`, and to setting `auto_review.allow_auto_block`,
+  widening `auto_review.low_risk_types`, or choosing an AI provider that sends content off the
+  machine.
 
 ## References
 

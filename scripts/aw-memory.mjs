@@ -15,6 +15,7 @@ import { formatDiagnostics, validateMemoryRecords } from './lib/memory/validate.
 import { memoryDoctorReport, writeMemoryProjections } from './lib/memory/projections.mjs';
 import {
   appendImportCandidates,
+  autoReviewPayload,
   bootMemory,
   checkDocsDrift,
   checkProjectionFiles,
@@ -29,6 +30,8 @@ import {
   memoryReport,
   recordMemoryCandidate,
   reportPayload,
+  reviewDigest,
+  runAutoReview,
   runMaintenance,
   runReviewAction,
   searchMemory,
@@ -46,7 +49,8 @@ import { importSessionCandidates } from './lib/memory/importers/sessions.mjs';
 import { importTestOutputCandidates } from './lib/memory/importers/tests.mjs';
 import { exportSharedLessons, proposeSharedLesson, reviewSharedLesson } from './lib/memory/federation.mjs';
 import { scaffoldProject } from './lib/memory/scaffold.mjs';
-import { runHookCli } from './lib/memory/hooks.mjs';
+import { runHookCli, writeHookLog } from './lib/memory/hooks.mjs';
+import { runBackgroundAutoReview } from './lib/memory/auto-review.mjs';
 import {
   applyHooks,
   hookStatus,
@@ -95,6 +99,11 @@ function usage() {
     '  aw-memory review merge <id> --from <id[,id]> [--root <dir>] [--reviewer agent|human]',
     '  aw-memory review edit <id> [--statement <text>] [--subject <text>] [--type <type>] [--scope <scope>]',
     '                         [--confidence <level>] [--tags <tag[,tag]>] [--root <dir>]',
+    '  aw-memory review auto [--dry-run] [--limit <n>] [--no-ai] [--root <dir>] [--json]',
+    '                 verifies evidence, merges duplicates, tiers risk, optionally asks the AI reviewer, and',
+    '                 accepts, rejects, merges, or escalates each unreviewed candidate as reviewer auto',
+    '  aw-memory review digest [--since <iso|24h|7d>] [--root <dir>] [--json]',
+    '                 escalated items and what auto-review did; writes .aw/memory/projections/review-digest.md',
     '  aw-memory close-session [--summary <file|->] [--decision <text>]... [--learned <text>]...',
     '                  [--trap <text>]... [--failed <text>]... [--invariant <text>]... [--script <text>]...',
     '                  [--artifact <text>]... [--next <text>]... [--changed <text>]... [--regenerate <text>]...',
@@ -319,6 +328,22 @@ function parseArgs(argv) {
 
     if (arg === '--dry-run') {
       options.dryRun = true;
+      continue;
+    }
+
+    if (arg === '--no-ai') {
+      options.noAi = true;
+      continue;
+    }
+
+    if (arg === '--background') {
+      options.background = true;
+      continue;
+    }
+
+    if (arg === '--since') {
+      options.since = rest[++index];
+      if (options.since === undefined) throw new Error('--since requires a timestamp like 2026-09-18T00:00:00Z or a window like 7d');
       continue;
     }
 
@@ -709,8 +734,40 @@ async function commandImport(options) {
   throw new Error('import requires docs, scripts, git, sessions, tests, or bundle');
 }
 
+// `review auto --background` is what hooks start detached: no stdout, a
+// one-line summary in hook.log, and never a non-zero exit.
+async function commandReviewAutoBackground(options) {
+  try {
+    const result = await runBackgroundAutoReview(options.root);
+    await writeHookLog(options.root, 'auto-review', result.ok ? 'info' : 'warn', result.summary);
+  } catch (error) {
+    await writeHookLog(options.root, 'auto-review', 'error', error.message).catch(() => {});
+  }
+}
+
+async function commandReviewAuto(options) {
+  if (options.background) return commandReviewAutoBackground(options);
+  if (options.limit !== undefined && Number.isNaN(options.limit)) throw new Error('--limit requires an integer');
+  const result = unwrap(await runAutoReview(options.root, {
+    dryRun: Boolean(options.dryRun),
+    limit: options.limit,
+    noAi: Boolean(options.noAi),
+  }));
+  if (options.json) process.stdout.write(`${JSON.stringify(autoReviewPayload(result), null, 2)}\n`);
+  else process.stdout.write(result.text);
+  return undefined;
+}
+
+async function commandReviewDigest(options) {
+  const result = unwrap(await reviewDigest(options.root, { since: options.since }));
+  if (options.json) writeStructured(result);
+  else process.stdout.write(result.text);
+}
+
 async function commandReview(options) {
   const action = options.positional[0];
+  if (action === 'auto') return commandReviewAuto(options);
+  if (action === 'digest') return commandReviewDigest(options);
   const edits = { ...options.fields };
   if (edits.tags !== undefined) edits.tags = splitList(edits.tags);
 

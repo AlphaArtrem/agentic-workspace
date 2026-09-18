@@ -133,6 +133,8 @@ test('MCP server completes the handshake and lists memory tools with input schem
       'aw_memory_record',
       'aw_memory_report',
       'aw_memory_review',
+      'aw_memory_review_auto_preview',
+      'aw_memory_review_digest',
       'aw_memory_search',
       'aw_session_close',
       'aw_tool_lookup',

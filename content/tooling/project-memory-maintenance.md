@@ -6,9 +6,50 @@ draft: false
 
 # Project Memory Maintenance
 
-This guide covers keeping a project's memory under `.aw/memory/` healthy over months: the health report, the maintenance command and a schedule for it, compaction of old records, and moving memory to another checkout or project. Commands run from the AW checkout (`node <aw>/scripts/aw-memory.mjs ...`) with `--root <project>`, or from the project root without `--root`.
+This guide covers keeping a project's memory under `.aw/memory/` healthy over months: automatic review and its digest, the health report, the maintenance command and a schedule for it, compaction of old records, and moving memory to another checkout or project. Commands run from the AW checkout (`node <aw>/scripts/aw-memory.mjs ...`) with `--root <project>`, or from the project root without `--root`.
 
 Everything here reads the JSONL ledger directly. SQLite is only a cache and is never needed to review memory health.
+
+## Automatic Review
+
+Hooks and importers fill the inbox with candidates. `aw-memory review auto` triages them so a person only looks at what a machine cannot settle:
+
+```bash
+aw-memory review auto --dry-run          # what it would decide; writes nothing
+aw-memory review auto                    # apply: accept, reject, merge, or escalate
+aw-memory review auto --no-ai --limit 10 # machine checks only, ten candidates
+aw-memory review digest                  # what needs a human; writes projections/review-digest.md
+aw-memory review digest --since 24h --json
+```
+
+For each unreviewed candidate it:
+
+1. Validates the schema and scans for secrets.
+2. Verifies every evidence entry against the project: cited files and line ranges exist inside the root and the quote is really there, cited commits exist and touch the claimed paths, cited commands appear in the captured session transcript, and cited test output parses to the quoted counts. URLs and conversation notes cannot be checked. Any contradicted entry (a fabricated quote, a line past the end of the file, a commit that does not exist) rejects the candidate; no verified entry escalates it.
+3. Compares it with current accepted memory: an exact duplicate is merged into the accepted record; a conflict (same type, scope, and subject, different statement) escalates.
+4. Tiers the risk. Scripts, workflows, results, experiments, and failures are low risk by default. Decisions, invariants, operator actions, supersessions, anything that would block or need a human in the guard once accepted, and anything superseding accepted memory are high risk.
+5. Optionally asks an AI reviewer whether the evidence supports the statement and whether it contradicts current memory.
+
+Low-risk verified candidates are accepted (when an AI reviewer is configured, only if it agrees). High-risk candidates are accepted only when the AI reviewer's escalation model supports them with at least `auto_review.min_confidence`; without an AI reviewer they always escalate. Every decision is recorded as a normal review with reviewer `auto`, each stage's result, the model id, and fingerprints of the cited content, so it can be audited and undone with `review supersede`, `review reject`, or a new record. A record accepted this way only ever warns in the guard unless the policy sets `auto_review.allow_auto_block`.
+
+The digest is the one page to read. It lists each escalated candidate with the reason, automatic rejections, and counts for the window (default 7 days). Decide an escalation with `review accept`, `review reject`, or `review edit` followed by `review auto`. A re-run skips escalations whose content and reviewer settings did not change.
+
+### AI Reviewer
+
+Configured under `auto_review.ai` in `policy.yaml` (see the `workspace:project-memory-policy` reference):
+
+| Provider | Behaviour |
+| --- | --- |
+| `none` (default without the section) | Machine checks only; high-risk candidates escalate. |
+| `auto` (what the scaffold writes) | `anthropic` when `ANTHROPIC_API_KEY` is set in the environment of the run, else `none`. |
+| `anthropic` | Messages API with `claude-haiku-4-5-20251001` for low risk and `claude-opus-5` for high risk (both configurable), a per-call timeout, up to 2 retries on 408/409/429/5xx/529 and network errors, and a 64 KB response cap. |
+| `command` | Runs a local argv without a shell: JSON on stdin (`instructions`, `input`, and the structured `request`), one `{"verdict", "confidence", "reason"}` object on stdout. |
+
+The key is read only from `ANTHROPIC_API_KEY` at call time. It cannot be put in the policy, is never passed on a command line, and never appears in output, logs, or memory files. What leaves the machine is the candidate, each evidence entry's machine status and a redacted excerpt (8,000 characters in total by default), and up to five related accepted records. The model's answer is treated as untrusted: anything other than exactly one JSON object with a valid verdict, confidence, and reason, including refusals, truncated answers, timeouts, and errors, escalates. Evidence text is sent as data inside a delimited block, and no answer can override a machine contradiction.
+
+### From Hooks
+
+With `auto_review.trigger` set (the scaffold writes `["session-end", "post-commit"]`), the Stop, SessionEnd, and git post-commit hooks start `review auto --background` detached after capturing, so the hook returns at once. The run is time-boxed by `auto_review.timeout_ms`, never overlaps another run, refreshes `review-digest.md`, and logs a summary line to `.aw/memory/cache/hook.log`. Set `"trigger": []` to run auto-review only by hand or from a schedule.
 
 ## Health Report
 

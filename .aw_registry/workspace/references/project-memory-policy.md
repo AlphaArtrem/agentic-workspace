@@ -61,6 +61,7 @@ existing one.
 | `retrieval` | no | Optional search adapters for `boot`, `search`, and `tool find`. See Retrieval. |
 | `maintenance` | no | Doc set and age thresholds for `report` and `maintain`. See Maintenance. |
 | `sharing` | no | Shared memory store, shareable record types, private terms, and federated projects. Off by default. See Sharing. |
+| `auto_review` | no | Automatic reviewer: hook triggers, risk tiers, the auto-accept guard cap, and the optional AI reviewer. Off from hooks by default. See Auto Review. |
 
 Each domain has:
 
@@ -200,6 +201,62 @@ sharing is off, no record type is shareable, and federated search reads only the
 default shared store. The fields, checks, and workflow are in
 [project-memory-sharing](project-memory-sharing.md).
 
+## Auto Review
+
+`auto_review` controls `aw-memory review auto` and the hooks that start it
+(see [project-memory-model](project-memory-model.md), Automatic Review).
+Without the section, hooks never start it (`trigger` is empty), no AI reviewer
+is called (`provider` is `none`), and a manual `review auto` runs the machine
+stages only. `aw-memory scaffold` writes
+`{"trigger": ["session-end", "post-commit"], "ai": {"provider": "auto"}}`.
+
+```json
+{
+  "version": 1,
+  "auto_review": {
+    "trigger": ["session-end", "post-commit"],
+    "low_risk_types": ["script", "workflow", "result", "experiment", "failure"],
+    "min_confidence": 0.8,
+    "allow_auto_block": false,
+    "limit": 25,
+    "timeout_ms": 120000,
+    "ai": {
+      "provider": "auto",
+      "model": "claude-haiku-4-5-20251001",
+      "escalation_model": "claude-opus-5",
+      "timeout_ms": 30000,
+      "max_retries": 2,
+      "max_response_bytes": 65536,
+      "max_evidence_chars": 8000
+    }
+  }
+}
+```
+
+| Field | Default | Contract |
+| --- | --- | --- |
+| `trigger` | `[]` | Hook events that start a background run: `session-end` (the Stop and SessionEnd hooks) and `post-commit`. |
+| `low_risk_types` | `script`, `workflow`, `result`, `experiment`, `failure` | Types that may be accepted on machine verification alone. `decision`, `invariant`, `operator_action`, and `supersession` are always high risk and cannot be listed. A listed type is still high risk when, once accepted, the guard would answer `block` or `needs_human` for it, or when it supersedes accepted memory. |
+| `min_confidence` | `0.8` | AI confidence (0.5 to 1) a high-risk item needs to be accepted. |
+| `allow_auto_block` | `false` | When false, the guard caps every record accepted by reviewer `auto` at `warn`. Set true only when the project owner accepts that an automatically reviewed record can stop an action. |
+| `limit` | `25` | Candidates per run (1 to 500); the rest wait for the next run. |
+| `timeout_ms` | `120000` | Time box of a background run (1000 to 600000). No new candidate starts after it, and AI calls are cut to the time left. |
+| `ai.provider` | `none` | `none`, `auto` (anthropic when `ANTHROPIC_API_KEY` is set at run time, else none), `anthropic`, or `command`. |
+| `ai.model` | `claude-haiku-4-5-20251001` | Model for low-risk items. |
+| `ai.escalation_model` | `claude-opus-5` | Model for high-risk items. |
+| `ai.command` | none | argv run without a shell, required for `command`: it gets `{"version": 1, "kind": "aw-memory.auto-review", "model", "high_risk", "instructions", "input", "request"}` on stdin and must print exactly `{"verdict", "confidence", "reason"}`. |
+| `ai.timeout_ms` | `30000` | Per-call timeout (1000 to 300000). |
+| `ai.max_retries` | `2` | Retries (0 to 5) for 408, 409, 429, 5xx, 529, and network errors (anthropic only). |
+| `ai.max_response_bytes` | `65536` | Response size cap (1024 to 1048576); a larger answer escalates. |
+| `ai.max_evidence_chars` | `8000` | Total evidence excerpt characters sent (500 to 50000), after redaction. |
+
+There is no field for an API key, and unknown fields are errors: the anthropic
+provider reads `ANTHROPIC_API_KEY` from the environment of the process that
+runs the review and never stores, logs, or prints it. Choosing `anthropic` or
+`auto` sends redacted, size-capped evidence excerpts and related accepted
+records to the Anthropic API; `command` sends them wherever the command does.
+Leave `provider` at `none` when project content must not leave the machine.
+
 ## Adoption Guidance
 
 - Start in `warn-only`. Move to `block-capable` only after the warnings have
@@ -207,5 +264,8 @@ default shared store. The fields, checks, and workflow are in
 - Put owner or operator commands in `human_only_commands` or in an accepted
   `operator_action` record. `needs_human` is not a permission grant; a human
   still runs or approves the action.
+- Keep `auto_review.allow_auto_block` false unless the owner has reviewed how
+  auto-review behaved for a while; automatically accepted records then warn
+  instead of block until a human reviews them.
 - Keep the policy project-neutral in shared templates. Project-specific paths
   and commands belong in the consuming project's own `policy.yaml`.
