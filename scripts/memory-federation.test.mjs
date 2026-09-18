@@ -423,7 +423,8 @@ test('a project using sharing does not expose its local memory', async () => {
   await proposeAndAccept(root, LESSON.id);
   assert.deepEqual(await memoryBytes(root), before, 'propose and review never write project memory');
 
-  const storeFiles = (await readdir(store)).sort();
+  // `.aw-state` holds the store's write lock and recovery state (Phase 17).
+  const storeFiles = (await readdir(store)).filter((name) => name !== '.aw-state').sort();
   assert.deepEqual(storeFiles, ['shared-events.jsonl', 'shared-inbox.jsonl']);
   const sharedText = (await Promise.all(storeFiles.map((name) => readFile(join(store, name), 'utf8')))).join('\n');
   for (const local of [DECISION, OPERATOR, LEAKY, LOCAL_ONLY]) {

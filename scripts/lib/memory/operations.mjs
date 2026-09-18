@@ -2,7 +2,8 @@
 // Each function returns `{ ok: true, ... }` or `{ ok: false, diagnostics }` and
 // never writes to stdout, so the CLI and MCP only differ in how they present
 // results. Keep new logic here rather than in either entry point.
-import { chmod, mkdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, stat } from 'node:fs/promises';
+import { atomicWriteFile } from './atomic-file.mjs';
 import { join } from 'node:path';
 import {
   appendInboxRecords,
@@ -441,7 +442,9 @@ export function partitionValidCandidates(records) {
 // ledger or inbox (re-imports are no-ops) and invalid candidates. With
 // `dryRun` nothing is written and `appended` is what would be added.
 // Used by `aw-memory import` and `aw-memory scaffold`.
-export async function appendImportCandidates(root, records, { dryRun = false } = {}) {
+// `onBusy: 'spool'` (the git hook) spools the candidates when the memory lock
+// is busy instead of waiting (write-layer.mjs); `spooled` counts them.
+export async function appendImportCandidates(root, records, { dryRun = false, onBusy = 'wait' } = {}) {
   const corpus = await readMemoryCorpus(root);
   if (corpus.diagnostics.length > 0) return failure(corpus.diagnostics);
 
@@ -451,9 +454,11 @@ export async function appendImportCandidates(root, records, { dryRun = false } =
   const duplicates = records.length - unique.length;
   if (dryRun) return { ok: true, appended: valid.length, duplicates, invalid, records: valid };
 
-  const result = await appendInboxRecords(root, valid);
+  // The ids are checked again inside the lock: a concurrent import of the same
+  // item is skipped, not an error.
+  const result = await appendInboxRecords(root, valid, { skipExisting: true, onBusy });
   if (result.diagnostics.length > 0) return failure(result.diagnostics);
-  return { ok: true, appended: result.appended, duplicates, invalid, records: valid };
+  return { ok: true, appended: result.appended, spooled: result.spooled, duplicates: duplicates + result.skipped, invalid, records: valid };
 }
 
 const TAG_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
@@ -625,6 +630,7 @@ export async function closeSession(root, input, {
   semantic = true,
   env = process.env,
   fetchImpl,
+  onBusy = 'wait',
 } = {}) {
   const inputIssues = checkSessionCloseInput(input);
   if (inputIssues.length > 0) return failure(inputIssues);
@@ -642,8 +648,11 @@ export async function closeSession(root, input, {
   }
 
   if (!report.dry_run && report.candidates.length > 0) {
-    const result = await appendInboxRecords(root, report.candidates);
+    // skipExisting: a concurrent capture of the same session may have added
+    // some of them already. onBusy 'spool' (hooks) never waits long.
+    const result = await appendInboxRecords(root, report.candidates, { skipExisting: true, onBusy });
     if (result.diagnostics.length > 0) return failure(result.diagnostics);
+    if (result.spooled > 0) report.spooled = result.spooled;
   }
 
   return { ok: true, ...report, text: renderSessionClose(report) };
@@ -719,15 +728,7 @@ async function paraphraseSuggestions(root, records, docs, { env, fetchImpl, pers
 // Replaces a file through a temp file and rename, keeping its permissions.
 async function replaceFileContents(path, contents) {
   const { mode } = await stat(path);
-  const tempPath = `${path}.aw-memory.tmp`;
-  try {
-    await writeFile(tempPath, contents, { encoding: 'utf8', flag: 'wx' });
-    await chmod(tempPath, mode);
-    await rename(tempPath, path);
-  } catch (error) {
-    await rm(tempPath, { force: true });
-    throw error;
-  }
+  await atomicWriteFile(path, contents, { mode });
 }
 
 function describeSyncFile(file, check) {
@@ -914,14 +915,7 @@ async function writeProjectionFile(root, filename, contents) {
   const paths = memoryPaths(root);
   await mkdir(paths.projections, { recursive: true });
   const path = join(paths.projections, filename);
-  const tempPath = `${path}.tmp`;
-  try {
-    await writeFile(tempPath, contents, 'utf8');
-    await rename(tempPath, path);
-  } catch (error) {
-    await rm(tempPath, { force: true });
-    throw error;
-  }
+  await atomicWriteFile(path, contents, { fsync: false });
   return path;
 }
 

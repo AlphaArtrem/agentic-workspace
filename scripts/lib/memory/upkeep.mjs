@@ -5,7 +5,8 @@
 // embeddingsStep, projectionsStep) and adds the automatic work that otherwise
 // only runs from hooks. Steps, in order:
 //
-//   validate      ledger, inbox, freshness log, and policy (always runs)
+//   validate      self-repair (self-repair.mjs), then ledger, inbox,
+//                 freshness log, and policy (always runs)
 //   freshness     full freshness check, then a recheck of what it flags
 //   auto-review   the whole inbox, in passes of 500 until done or out of time
 //   embeddings    warms the embedding cache for every current accepted record
@@ -32,7 +33,9 @@
 // nothing (not even the embedding cache or the run record), and reports what
 // a real run would do.
 import { spawn } from 'node:child_process';
-import { mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, rm, stat } from 'node:fs/promises';
+import { atomicWriteFile } from './atomic-file.mjs';
+import { describeRepair, repairMemory } from './self-repair.mjs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { memoryPaths } from './store.mjs';
@@ -164,16 +167,8 @@ export async function readUpkeepRecord(root) {
 }
 
 async function writeUpkeepRecord(root, record) {
-  const path = recordPath(root);
-  const tempPath = `${path}.tmp`;
   await mkdir(memoryPaths(root).cache, { recursive: true });
-  try {
-    await writeFile(tempPath, `${JSON.stringify(record, null, 2)}\n`, 'utf8');
-    await rename(tempPath, path);
-  } catch (error) {
-    await rm(tempPath, { force: true });
-    throw error;
-  }
+  await atomicWriteFile(recordPath(root), `${JSON.stringify(record, null, 2)}\n`);
 }
 
 // ---------------------------------------------------------------------------
@@ -449,19 +444,22 @@ async function runSteps(root, { dryRun, config, policy, budget, now, env, fetchI
   const steps = [];
   const errors = [];
 
-  // validate: broken memory ends the run (recorded, then ok: false).
+  // validate: self-repair first (self-repair.mjs; not in a dry run), then
+  // broken memory ends the run (recorded, then ok: false).
   const validateStarted = Date.now();
+  const repair = dryRun ? { repairs: [] } : await repairMemory(root);
+  const repaired = repair.repairs.length > 0 ? `; self-repair: ${repair.repairs.map(describeRepair).join('; ')}` : '';
   ctx.memory = policy.ok ? await loadValidatedMemory(root) : policy;
   if (!ctx.memory.ok) {
     const diagnostics = ctx.memory.diagnostics;
-    steps.push({ ...maintenanceStep('validate', 'failed', `memory is invalid: ${oneLine(diagnostics.map((item) => item.code).join(', '), 200)}`), duration_ms: Date.now() - validateStarted });
+    steps.push({ ...maintenanceStep('validate', 'failed', `memory is invalid: ${oneLine(diagnostics.map((item) => item.code).join(', '), 200)}${repaired}`), duration_ms: Date.now() - validateStarted });
     errors.push({ step: 'validate', message: oneLine(diagnostics.map((item) => `${item.code} ${item.path}`).join('; ')) });
     const result = finish({ ...base, status: 'broken' }, { steps, errors, startedMs, now, ctx });
     if (!dryRun) await writeUpkeepRecord(root, recordOf(result));
     return { ok: false, diagnostics, upkeep: result };
   }
   ctx.maintenance = normalizeMaintenanceConfig(ctx.memory.policy.maintenance);
-  steps.push({ ...maintenanceStep('validate', 'ok', `${ctx.memory.ledger.length} ledger record(s), ${ctx.memory.inbox.length} inbox candidate(s), policy ${ctx.memory.policySource}`), duration_ms: Date.now() - validateStarted });
+  steps.push({ ...maintenanceStep('validate', 'ok', `${ctx.memory.ledger.length} ledger record(s), ${ctx.memory.inbox.length} inbox candidate(s), policy ${ctx.memory.policySource}${repaired}`), duration_ms: Date.now() - validateStarted });
 
   for (const name of UPKEEP_STEPS) {
     if (!config.steps.includes(name)) {

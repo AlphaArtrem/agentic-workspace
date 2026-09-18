@@ -30,6 +30,7 @@ import { extractRelativeMarkdownLinks } from '../markdown.mjs';
 import { loadRegistry, loadRegistrySchema } from '../registry.mjs';
 import { MEMORY_SCHEMA_VERSION } from './schema.mjs';
 import { appendJsonlRecords, memoryPaths, readJsonlFile } from './store.mjs';
+import { SHARED_STATE_DIRNAME, withQueueLock } from './write-layer.mjs';
 import { validateMemoryRecord, validateMemoryRecords } from './validate.mjs';
 import { loadPolicy } from './policy.mjs';
 import { SHAREABLE_TYPES, normalizeSharingConfig } from './sharing-config.mjs';
@@ -99,6 +100,8 @@ export function resolveSharedStore(root, config, override) {
     dir,
     events: join(dir, SHARED_STORE_FILES.events),
     inbox: join(dir, SHARED_STORE_FILES.inbox),
+    // Lock, journal, spool, and quarantine for this store (write-layer.mjs).
+    stateDir: join(dir, SHARED_STATE_DIRNAME),
     // The shared ledger appears on the first accepted lesson.
     ledgerRequired: false,
   };
@@ -350,19 +353,24 @@ export async function proposeSharedLesson(root, id, {
   const issues = checkSharedLesson(candidate, { patterns, privateTerms: privateTermsFor(config, identity) });
   if (issues.length > 0) return refusal(issues);
 
-  const shared = await readSharedStore(context.store);
-  if (!shared.ok) return shared;
-  if ([...shared.ledger, ...shared.inbox].some((item) => item.id === candidate.id)) {
-    return failure([diagnostic('share.duplicate', candidate.id, 'this lesson, with this wording, was already proposed to the shared store')]);
-  }
-  const merged = validateMemoryRecords([...shared.ledger, ...shared.inbox, candidate], {
-    requireSupersessionBacklinks: false,
-    requireSupersededStatus: false,
-  });
-  if (merged.length > 0) return failure(merged);
-
+  // The shared store is read, checked, and appended under its own lock, so
+  // two projects proposing at once cannot both pass the duplicate check.
   await mkdir(context.store.dir, { recursive: true });
-  await appendJsonlRecords(context.store.inbox, [candidate]);
+  const written = await withQueueLock(context.store, async () => {
+    const shared = await readSharedStore(context.store);
+    if (!shared.ok) return shared;
+    if ([...shared.ledger, ...shared.inbox].some((item) => item.id === candidate.id)) {
+      return failure([diagnostic('share.duplicate', candidate.id, 'this lesson, with this wording, was already proposed to the shared store')]);
+    }
+    const merged = validateMemoryRecords([...shared.ledger, ...shared.inbox, candidate], {
+      requireSupersessionBacklinks: false,
+      requireSupersededStatus: false,
+    });
+    if (merged.length > 0) return failure(merged);
+    await appendJsonlRecords(context.store.inbox, [candidate]);
+    return { ok: true };
+  }, { purpose: 'share propose' });
+  if (!written.ok) return written;
   return {
     ok: true,
     record: candidate,

@@ -5,6 +5,8 @@
 //     manifest.json      format, schema version, created_at, and per-file sha256
 //     events.jsonl       byte-for-byte copy of the ledger
 //     inbox.jsonl        byte-for-byte copy of the review queue (when present)
+//     freshness.jsonl    byte-for-byte copy of the freshness log (when present;
+//                        bundles written before Phase 17 have none)
 //     policy.yaml        project policy (when present)
 //     schemas.lock.json  schema lock (when present)
 //
@@ -16,15 +18,20 @@
 // Import verifies every checksum and validates the bundle on its own and
 // merged with the target before writing anything. It never overwrites or
 // rewrites an existing record: any id already in the target refuses the whole
-// import. Into an empty target the ledger and inbox are written byte-for-byte;
-// into a compatible non-empty target the bundle lines are appended.
+// import. Into an empty target the ledger, inbox, and freshness log are
+// written byte-for-byte; into a compatible non-empty target the bundle lines
+// are appended. The target is read, checked, and written inside the memory
+// lock, and every file change is one journaled operation (journal.mjs), so a
+// crash never leaves the ledger imported without the inbox.
 import { createHash } from 'node:crypto';
-import { appendFile, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { MEMORY_SCHEMA_VERSION } from './schema.mjs';
 import { initMemoryProject, memoryPaths, parseJsonl } from './store.mjs';
-import { validateMemoryRecords } from './validate.mjs';
+import { validateFreshnessEvents, validateMemoryRecords } from './validate.mjs';
 import { parsePolicyText, renderDefaultPolicyFile } from './policy.mjs';
+import { commitJournaled } from './journal.mjs';
+import { withMemoryLock } from './write-layer.mjs';
 
 export const BUNDLE_FORMAT = 'aw-memory.bundle.v1';
 export const BUNDLE_MANIFEST = 'manifest.json';
@@ -33,6 +40,7 @@ export const BUNDLE_MANIFEST = 'manifest.json';
 export const BUNDLE_FILES = Object.freeze({
   'events.jsonl': 'events',
   'inbox.jsonl': 'inbox',
+  'freshness.jsonl': 'freshness',
   'policy.yaml': 'policy',
   'schemas.lock.json': 'schemasLock',
 });
@@ -78,19 +86,6 @@ function countJsonlRecords(text) {
   return text.split(/\r?\n/).filter((line) => line.trim() !== '').length;
 }
 
-// Writes a file through a temp file and a rename, so a reader never sees a
-// half-written ledger.
-async function writeAtomically(path, contents) {
-  const tempPath = `${path}.aw-memory-import.tmp`;
-  try {
-    await writeFile(tempPath, contents, { flag: 'wx' });
-    await rename(tempPath, path);
-  } catch (error) {
-    await rm(tempPath, { force: true });
-    throw error;
-  }
-}
-
 // ---------------------------------------------------------------------------
 // Export
 
@@ -110,9 +105,15 @@ export async function writeMemoryBundle(root, outDir, { now = new Date() } = {})
   }
   await mkdir(target, { recursive: true });
 
+  // One consistent snapshot: no writer can change a file between the reads.
+  const snapshot = await withMemoryLock(root, async () => {
+    const read = [];
+    for (const [name, key] of Object.entries(BUNDLE_FILES)) read.push([name, await readIfExists(paths[key])]);
+    return read;
+  }, { purpose: 'export' });
+
   const files = [];
-  for (const [name, key] of Object.entries(BUNDLE_FILES)) {
-    const contents = await readIfExists(paths[key]);
+  for (const [name, contents] of snapshot) {
     if (contents === null) continue;
     await writeFile(join(target, name), contents, { flag: 'wx' });
     const entry = { path: name, bytes: contents.length, sha256: sha256(contents) };
@@ -230,40 +231,43 @@ function checkSchemasLock(text) {
 // Reads the target's current memory for the compatibility check.
 async function readTargetMemory(root) {
   const paths = memoryPaths(root);
-  const events = (await readIfExists(paths.events))?.toString('utf8') ?? null;
-  const inbox = (await readIfExists(paths.inbox))?.toString('utf8') ?? null;
-  const policy = (await readIfExists(paths.policy))?.toString('utf8') ?? null;
+  const text = async (path) => (await readIfExists(path))?.toString('utf8') ?? null;
+  const events = await text(paths.events);
+  const inbox = await text(paths.inbox);
+  const freshness = await text(paths.freshness);
+  const policy = await text(paths.policy);
   const lockExists = (await readIfExists(paths.schemasLock)) !== null;
-  const ledger = parseJsonl(events ?? '', { source: relative(process.cwd(), paths.events) || paths.events });
-  const queue = parseJsonl(inbox ?? '', { source: relative(process.cwd(), paths.inbox) || paths.inbox });
-  return { paths, events, inbox, policy, lockExists, ledger, queue };
+  const source = (path) => relative(process.cwd(), path) || path;
+  const ledger = parseJsonl(events ?? '', { source: source(paths.events) });
+  const queue = parseJsonl(inbox ?? '', { source: source(paths.inbox) });
+  const log = parseJsonl(freshness ?? '', { source: source(paths.freshness) });
+  return { paths, events, inbox, freshness, policy, lockExists, ledger, queue, log };
 }
 
 function nonEmptyLines(text) {
   return text.split(/\r?\n/).filter((line) => line.trim() !== '');
 }
 
-async function appendLines(path, existing, text) {
+// The text that appends the bundle's lines to `existing`.
+function appendedLines(existing, text) {
   const lines = nonEmptyLines(text);
-  if (lines.length === 0) return;
+  if (lines.length === 0) return '';
   const prefix = existing === null || existing === '' || existing.endsWith('\n') ? '' : '\n';
-  await appendFile(path, `${prefix}${lines.join('\n')}\n`, 'utf8');
+  return `${prefix}${lines.join('\n')}\n`;
 }
 
-// Validates a bundle against itself and the target, then restores it unless
-// `dryRun`. Returns what was (or would be) written per file.
-export async function importMemoryBundle(root, bundleDir, { dryRun = false } = {}) {
-  const bundle = await readMemoryBundle(bundleDir);
-  if (!bundle.ok) return bundle;
-
+// Parses and validates a bundle on its own. Returns { ok, events, inbox,
+// freshness, policy } or a failure.
+function parseBundle(bundle) {
   const events = parseBundleJsonl(bundle.files, 'events.jsonl');
   const inbox = parseBundleJsonl(bundle.files, 'inbox.jsonl');
-  const parseIssues = [...events.diagnostics, ...inbox.diagnostics, ...checkSchemasLock(bundle.files['schemas.lock.json'])];
-  let bundlePolicy = null;
+  const freshness = parseBundleJsonl(bundle.files, 'freshness.jsonl');
+  const parseIssues = [...events.diagnostics, ...inbox.diagnostics, ...freshness.diagnostics, ...checkSchemasLock(bundle.files['schemas.lock.json'])];
+  let policy = null;
   if (bundle.files['policy.yaml'] !== undefined) {
     const parsed = parsePolicyText(bundle.files['policy.yaml'], { file: 'bundle:policy.yaml' });
     parseIssues.push(...parsed.diagnostics);
-    bundlePolicy = bundle.files['policy.yaml'];
+    policy = bundle.files['policy.yaml'];
   }
   if (parseIssues.length > 0) return failure(parseIssues);
 
@@ -274,15 +278,25 @@ export async function importMemoryBundle(root, bundleDir, { dryRun = false } = {
       requireSupersessionBacklinks: false,
       requireSupersededStatus: false,
     }),
+    ...validateFreshnessEvents(freshness.records, events.records, { path: 'bundle:freshness.jsonl' }),
   ];
   if (ownIssues.length > 0) return failure(ownIssues);
+  return { ok: true, events, inbox, freshness, policy };
+}
 
+function fileAction(bundleCount, targetCount) {
+  if (bundleCount === 0) return 'unchanged';
+  return targetCount === 0 ? 'written' : 'appended';
+}
+
+// Checks the parsed bundle against the target and plans the writes.
+async function planImport(root, bundle, parsed) {
+  const { events, inbox, freshness, policy: bundlePolicy } = parsed;
   const target = await readTargetMemory(root);
-  if (target.ledger.diagnostics.length > 0 || target.queue.diagnostics.length > 0) {
-    return failure([...target.ledger.diagnostics, ...target.queue.diagnostics]);
-  }
-  const existingIds = new Set([...target.ledger.records, ...target.queue.records].map((record) => record.id));
-  const clashes = [...events.records, ...inbox.records].map((record) => record.id).filter((id) => existingIds.has(id));
+  const targetIssues = [...target.ledger.diagnostics, ...target.queue.diagnostics, ...target.log.diagnostics];
+  if (targetIssues.length > 0) return failure(targetIssues);
+  const existingIds = new Set([...target.ledger.records, ...target.queue.records, ...target.log.records].map((record) => record.id));
+  const clashes = [...events.records, ...inbox.records, ...freshness.records].map((record) => record.id).filter((id) => existingIds.has(id));
   if (clashes.length > 0) {
     return failure([diagnostic(
       'import.clobber',
@@ -291,13 +305,15 @@ export async function importMemoryBundle(root, bundleDir, { dryRun = false } = {
     )]);
   }
 
+  const mergedLedger = [...target.ledger.records, ...events.records];
   const mergedIssues = [
-    ...validateMemoryRecords([...target.ledger.records, ...events.records], { path: 'merged:events' }),
-    ...validateMemoryRecords([...target.ledger.records, ...events.records, ...target.queue.records, ...inbox.records], {
+    ...validateMemoryRecords(mergedLedger, { path: 'merged:events' }),
+    ...validateMemoryRecords([...mergedLedger, ...target.queue.records, ...inbox.records], {
       path: 'merged:corpus',
       requireSupersessionBacklinks: false,
       requireSupersededStatus: false,
     }),
+    ...validateFreshnessEvents([...target.log.records, ...freshness.records], mergedLedger, { path: 'merged:freshness' }),
   ];
   if (mergedIssues.length > 0) return failure(mergedIssues);
 
@@ -306,26 +322,55 @@ export async function importMemoryBundle(root, bundleDir, { dryRun = false } = {
   const targetPolicyIsDefault = target.policy === null || target.policy === renderDefaultPolicyFile();
   const plan = {
     'events.jsonl': target.ledger.records.length === 0 ? 'written' : 'appended',
-    'inbox.jsonl': inbox.records.length === 0 ? 'unchanged' : (target.queue.records.length === 0 ? 'written' : 'appended'),
+    'inbox.jsonl': fileAction(inbox.records.length, target.queue.records.length),
+    'freshness.jsonl': fileAction(freshness.records.length, target.log.records.length),
     'policy.yaml': bundlePolicy === null || bundlePolicy === target.policy ? 'unchanged' : (targetPolicyIsDefault ? 'written' : 'kept_existing'),
     'schemas.lock.json': bundle.files['schemas.lock.json'] === undefined || target.lockExists ? 'unchanged' : 'written',
   };
-  const counts = { events: events.records.length, inbox: inbox.records.length };
-  if (dryRun) return { ok: true, dry_run: true, manifest: bundle.manifest, files: plan, records: counts };
+  return { ok: true, plan, target };
+}
 
-  await initMemoryProject(root);
+// One journal step per changed file: `written` files are replaced with the
+// bundle bytes, `appended` ones get the bundle lines.
+function importSteps(plan, target, bundle, parsed) {
   const { paths } = target;
-  if (plan['events.jsonl'] === 'written') await writeAtomically(paths.events, events.text);
-  else await appendLines(paths.events, target.events, events.text);
-  if (plan['inbox.jsonl'] === 'written') await writeAtomically(paths.inbox, inbox.text);
-  else if (plan['inbox.jsonl'] === 'appended') await appendLines(paths.inbox, target.inbox, inbox.text);
-  if (plan['policy.yaml'] === 'written') {
-    await rm(paths.policy, { force: true });
-    await writeAtomically(paths.policy, bundlePolicy);
+  const steps = [];
+  const jsonl = [
+    ['events.jsonl', paths.events, target.events, parsed.events.text],
+    ['inbox.jsonl', paths.inbox, target.inbox, parsed.inbox.text],
+    ['freshness.jsonl', paths.freshness, target.freshness, parsed.freshness.text],
+  ];
+  for (const [name, path, existing, text] of jsonl) {
+    if (plan[name] === 'written') steps.push({ path, contents: text });
+    else if (plan[name] === 'appended') steps.push({ path, append: appendedLines(existing, text) });
   }
-  if (plan['schemas.lock.json'] === 'written') {
-    await rm(paths.schemasLock, { force: true });
-    await writeAtomically(paths.schemasLock, bundle.files['schemas.lock.json']);
+  if (plan['policy.yaml'] === 'written') steps.push({ path: paths.policy, contents: parsed.policy });
+  if (plan['schemas.lock.json'] === 'written') steps.push({ path: paths.schemasLock, contents: bundle.files['schemas.lock.json'] });
+  return steps;
+}
+
+// Validates a bundle against itself and the target, then restores it unless
+// `dryRun`. Returns what was (or would be) written per file. A bundle without
+// freshness.jsonl (written before Phase 17) imports with the log unchanged.
+export async function importMemoryBundle(root, bundleDir, { dryRun = false } = {}) {
+  const bundle = await readMemoryBundle(bundleDir);
+  if (!bundle.ok) return bundle;
+  const parsed = parseBundle(bundle);
+  if (!parsed.ok) return parsed;
+  const counts = { events: parsed.events.records.length, inbox: parsed.inbox.records.length, freshness: parsed.freshness.records.length };
+
+  if (dryRun) {
+    const planned = await planImport(root, bundle, parsed);
+    if (!planned.ok) return planned;
+    return { ok: true, dry_run: true, manifest: bundle.manifest, files: planned.plan, records: counts };
   }
-  return { ok: true, dry_run: false, manifest: bundle.manifest, files: plan, records: counts };
+
+  return withMemoryLock(root, async () => {
+    const planned = await planImport(root, bundle, parsed);
+    if (!planned.ok) return planned;
+    // Planned against the target as it was; init only adds missing files.
+    await initMemoryProject(root);
+    await commitJournaled(memoryPaths(root).cache, 'import', importSteps(planned.plan, planned.target, bundle, parsed));
+    return { ok: true, dry_run: false, manifest: bundle.manifest, files: planned.plan, records: counts };
+  }, { purpose: 'import bundle' });
 }

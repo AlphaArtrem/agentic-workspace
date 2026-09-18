@@ -288,6 +288,7 @@ export async function sessionCaptureHook(root, input, event, { now = new Date() 
   const closeInput = sessionCloseInputFromTranscript(parsed);
   let captured = 0;
   let already = 0;
+  let spooled = 0;
   if (closeInput.summary) {
     const result = await closeSession(root, closeInput, {
       createdBy: 'agent',
@@ -296,16 +297,19 @@ export async function sessionCaptureHook(root, input, event, { now = new Date() 
       now,
       // Suggestions are for a reader; the hook skips them to stay fast.
       semantic: false,
+      // A busy memory lock spools the candidates instead of blocking.
+      onBusy: 'spool',
     });
     if (!result.ok) return respond({ log: `close-session failed: ${result.diagnostics.map((item) => item.code).join(', ')}` });
     captured = result.candidates.length;
     already = result.already_recorded.length;
+    spooled = result.spooled ?? 0;
   }
 
   state.sessions[key] = { size: info.size, mtime_ms: info.mtimeMs, captured_at: now.toISOString(), event, transcript_path: transcriptPath };
-  await writeHookState(root, state);
+  const saved = await writeHookState(root, state, { entries: [key] });
   return respond({
-    log: `captured ${captured} candidate(s), ${already} already recorded (${parsed.format} transcript: ${parsed.commands.length} command(s), ${parsed.files.length} edited file(s), ${parsed.failures.length} lasting failure(s))`,
+    log: `captured ${captured} candidate(s)${spooled > 0 ? ` (spooled ${spooled}: memory was busy)` : ''}, ${already} already recorded (${parsed.format} transcript: ${parsed.commands.length} command(s), ${parsed.files.length} edited file(s), ${parsed.failures.length} lasting failure(s))${saved ? '' : '; hook state busy, not saved'}`,
     level: 'info',
     trigger: true,
   });
@@ -344,8 +348,9 @@ export async function preCommitHook(root) {
 export async function postCommitHook(root, { now = new Date() } = {}) {
   const files = (await git(root, ['show', '--name-only', '--pretty=format:', '-z', 'HEAD'])).split(/[\0\n]/).filter(Boolean);
   if (files.length > 0 && files.every((path) => path === '.aw' || path.startsWith('.aw/'))) return respond();
-  const added = await appendImportCandidates(root, await importGitCandidates(root, { limit: 1, now }));
+  const added = await appendImportCandidates(root, await importGitCandidates(root, { limit: 1, now }), { onBusy: 'spool' });
   if (!added.ok) return respond({ log: `commit import failed: ${added.diagnostics.map((item) => item.code).join(', ')}` });
+  if (added.spooled > 0) return respond({ log: `spooled ${added.spooled} commit candidate(s): memory was busy`, level: 'info', trigger: true });
   return respond({ log: `imported ${added.appended} commit candidate(s)`, level: 'info', trigger: true });
 }
 

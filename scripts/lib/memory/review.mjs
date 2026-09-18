@@ -1,10 +1,9 @@
-import {
-  appendJsonlRecords,
-  memoryPaths,
-  readJsonlFile,
-  replaceAndAppendJsonlRecords,
-  writeJsonlRecords,
-} from './store.mjs';
+import { readFile } from 'node:fs/promises';
+import { relative } from 'node:path';
+import { memoryPaths, writeJsonlRecords } from './store.mjs';
+import { appendText, parseJsonl, readJsonlFile, renderJsonl, replaceJsonlLines } from './jsonl.mjs';
+import { commitJournaled } from './journal.mjs';
+import { withQueueLock, writeTargetFor } from './write-layer.mjs';
 import { validateMemoryRecord, validateMemoryRecords } from './validate.mjs';
 
 // Fields a reviewer may amend on a candidate before promotion. Evidence, ids,
@@ -95,19 +94,33 @@ function citationLock(record) {
 
 // A review queue is a ledger file plus an inbox file. The project queue is
 // .aw/memory/{events,inbox}.jsonl and its ledger must exist; the shared store
-// (federation.mjs) reuses the same review rules on its own files.
+// (federation.mjs) reuses the same review rules on its own files. Every
+// mutation below runs inside the queue's memory lock (write-layer.mjs) and
+// reads the queue there, so concurrent reviews never act on a stale read.
 export function projectReviewQueue(root) {
   const paths = memoryPaths(root);
-  return { events: paths.events, inbox: paths.inbox, ledgerRequired: true };
+  return { kind: 'project', events: paths.events, inbox: paths.inbox, freshness: paths.freshness, stateDir: paths.cache, ledgerRequired: true };
+}
+
+async function readText(path) {
+  try {
+    return await readFile(path, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
 }
 
 async function loadReviewState(queue) {
-  const [ledger, inbox] = await Promise.all([
-    readJsonlFile(queue.events, { required: queue.ledgerRequired !== false }),
-    readJsonlFile(queue.inbox),
-  ]);
+  const [ledgerText, inboxText] = await Promise.all([readText(queue.events), readText(queue.inbox)]);
+  if (ledgerText === null && queue.ledgerRequired !== false) {
+    const ledger = await readJsonlFile(queue.events, { required: true });
+    return { ledger: [], inbox: [], ledgerText: '', inboxText: '', diagnostics: ledger.diagnostics };
+  }
+  const ledger = parseJsonl(ledgerText ?? '', { source: relative(process.cwd(), queue.events) || queue.events });
+  const inbox = parseJsonl(inboxText ?? '', { source: relative(process.cwd(), queue.inbox) || queue.inbox });
   const diagnostics = [...ledger.diagnostics, ...inbox.diagnostics];
-  return { ledger: ledger.records, inbox: inbox.records, diagnostics };
+  return { ledger: ledger.records, inbox: inbox.records, ledgerText: ledgerText ?? '', inboxText: inboxText ?? '', diagnostics };
 }
 
 function findCandidate(inbox, id) {
@@ -123,9 +136,12 @@ function checkReviewer(reviewer) {
   return [diagnostic('review.reviewer', String(reviewer), 'reviewer must be agent or human')];
 }
 
-// Validates the resulting ledger, then writes: appended records go to the end of
-// events.jsonl; supersession backlinks (the only in-place change) are written in
-// the same atomic replace. The inbox is a work queue and is rewritten last.
+// Validates the resulting ledger, then writes both files as one journaled
+// operation (journal.mjs): appended records go to the end of events.jsonl;
+// supersession backlinks (the only in-place change) replace the ledger file
+// atomically; the inbox is a work queue and is rewritten last. A crash at any
+// point is rolled forward or back at the next lock, so a reviewed candidate is
+// never left in both files.
 async function commitReview(queue, state, { appended, replacements = new Map(), reviewedIds }) {
   const nextLedger = [
     ...state.ledger.map((record) => replacements.get(record.id) ?? record),
@@ -134,15 +150,13 @@ async function commitReview(queue, state, { appended, replacements = new Map(), 
   const validation = validateMemoryRecords(nextLedger);
   if (validation.length > 0) return failure(...validation);
 
-  if (replacements.size > 0) {
-    await replaceAndAppendJsonlRecords(queue.events, replacements, appended);
-  } else {
-    await appendJsonlRecords(queue.events, appended);
-  }
-
   const remainingInbox = state.inbox.filter((record) => !reviewedIds.has(record.id));
+  const steps = [replacements.size > 0
+    ? { path: queue.events, contents: replaceJsonlLines(state.ledgerText, replacements, appended) }
+    : { path: queue.events, append: appendText(state.ledgerText, appended) }];
   // Nothing left the inbox (a freshness retirement), so it is not rewritten.
-  if (reviewedIds.size > 0) await writeJsonlRecords(queue.inbox, remainingInbox);
+  if (reviewedIds.size > 0) steps.push({ path: queue.inbox, contents: renderJsonl(remainingInbox) });
+  await commitJournaled(writeTargetFor(queue).stateDir, 'review', steps);
   return { ok: true, remaining: remainingInbox.length, diagnostics: [] };
 }
 
@@ -202,7 +216,10 @@ async function performReview(queue, id, { action, reviewer, supersedes, now, det
   if (!['accept', 'reject', 'supersede'].includes(action)) {
     return failure(diagnostic('review.action', String(action), 'action must be accept, reject, or supersede'));
   }
+  return withQueueLock(queue, () => performLockedReview(queue, id, { action, reviewer, supersedes, now, details }), { purpose: `review ${action}` });
+}
 
+async function performLockedReview(queue, id, { action, reviewer, supersedes, now, details }) {
   const state = await loadReviewState(queue);
   if (state.diagnostics.length > 0) return failure(...state.diagnostics);
 
@@ -267,6 +284,10 @@ export async function mergeCandidates(root, id, {
   }
 
   const queue = projectReviewQueue(root);
+  return withQueueLock(queue, () => mergeLocked(queue, id, { duplicateIds, reviewer, now }), { purpose: 'review merge' });
+}
+
+async function mergeLocked(queue, id, { duplicateIds, reviewer, now }) {
   const state = await loadReviewState(queue);
   if (state.diagnostics.length > 0) return failure(...state.diagnostics);
 
@@ -310,6 +331,10 @@ export async function mergeCandidates(root, id, {
 // candidate id in `supersedes`, the same links `merge` writes between
 // candidates. The kept record's statement and evidence are not changed.
 export async function mergeCandidateIntoRecord(queue, id, targetId, { now = new Date(), details }) {
+  return withQueueLock(queue, () => mergeIntoRecordLocked(queue, id, targetId, { now, details }), { purpose: 'review merge' });
+}
+
+async function mergeIntoRecordLocked(queue, id, targetId, { now, details }) {
   const state = await loadReviewState(queue);
   if (state.diagnostics.length > 0) return failure(...state.diagnostics);
 
@@ -339,6 +364,10 @@ export async function mergeCandidateIntoRecord(queue, id, targetId, { now = new 
 // (status `superseded`, `valid_until`, `superseded_by`), which is the one
 // in-place change the ledger contract allows. The inbox is not touched.
 export async function retireAcceptedRecord(queue, targetId, tombstone, { now = new Date() } = {}) {
+  return withQueueLock(queue, () => retireLocked(queue, targetId, tombstone, { now }), { purpose: 'retire' });
+}
+
+async function retireLocked(queue, targetId, tombstone, { now }) {
   const state = await loadReviewState(queue);
   if (state.diagnostics.length > 0) return failure(...state.diagnostics);
 
@@ -364,6 +393,10 @@ export async function retireAcceptedRecord(queue, targetId, tombstone, { now = n
 // review state `needs-human`, reviewer `auto`, and the decision details. The
 // candidate stays in the inbox; nothing is written to events.jsonl.
 export async function escalateCandidate(queue, id, { now = new Date(), details }) {
+  return withQueueLock(queue, () => escalateLocked(queue, id, { now, details }), { purpose: 'escalate' });
+}
+
+async function escalateLocked(queue, id, { now, details }) {
   const state = await loadReviewState(queue);
   if (state.diagnostics.length > 0) return failure(...state.diagnostics);
 
@@ -398,6 +431,10 @@ export async function editCandidate(root, id, changes = {}) {
   }
 
   const queue = projectReviewQueue(root);
+  return withQueueLock(queue, () => editLocked(queue, id, fields, changes), { purpose: 'edit' });
+}
+
+async function editLocked(queue, id, fields, changes) {
   const state = await loadReviewState(queue);
   if (state.diagnostics.length > 0) return failure(...state.diagnostics);
 

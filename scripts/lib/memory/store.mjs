@@ -1,21 +1,17 @@
-import { appendFile, mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, stat, writeFile } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
 import { MEMORY_LAYOUT, MEMORY_SCHEMA_VERSION } from './schema.mjs';
 import { validateAppendRecords, validateMemoryRecords } from './validate.mjs';
 import { renderDefaultPolicyFile } from './policy.mjs';
+import { appendDurably, atomicWriteFile } from './atomic-file.mjs';
+import { commitJournaled, JOURNAL_FILENAME } from './journal.mjs';
+import { appendText, parseJsonl, pathExists, readJsonlFile, renderJsonl } from './jsonl.mjs';
+import { projectWriteTarget, recoverPendingWrites, spoolInboxRecords, withMemoryLock, WRITE_LIMITS } from './write-layer.mjs';
+
+export { parseJsonl, readJsonlFile } from './jsonl.mjs';
 
 function layoutPath(root, key) {
   return join(root, ...MEMORY_LAYOUT[key]);
-}
-
-async function pathExists(path) {
-  try {
-    await stat(path);
-    return true;
-  } catch (error) {
-    if (error.code === 'ENOENT') return false;
-    throw error;
-  }
 }
 
 export function memoryPaths(root = process.cwd()) {
@@ -47,14 +43,19 @@ export async function initMemoryProject(root = process.cwd(), { now = new Date()
   }
 
   if (!await pathExists(paths.schemasLock)) {
-    await writeFile(
-      paths.schemasLock,
-      `${JSON.stringify({
-        schemas: [{ name: 'event', version: MEMORY_SCHEMA_VERSION }],
-        created_at: now.toISOString().replace(/\.\d{3}Z$/, 'Z'),
-      }, null, 2)}\n`,
-      'utf8',
-    );
+    try {
+      await writeFile(
+        paths.schemasLock,
+        `${JSON.stringify({
+          schemas: [{ name: 'event', version: MEMORY_SCHEMA_VERSION }],
+          created_at: now.toISOString().replace(/\.\d{3}Z$/, 'Z'),
+        }, null, 2)}\n`,
+        { encoding: 'utf8', flag: 'wx' },
+      );
+    } catch (error) {
+      // Another process created it between the check and the write; keep theirs.
+      if (error.code !== 'EEXIST') throw error;
+    }
   }
 
   // Never overwrite a project's policy, including an older comment-only file
@@ -71,49 +72,6 @@ export async function initMemoryProject(root = process.cwd(), { now = new Date()
   return paths;
 }
 
-export function parseJsonl(contents, { source = 'events.jsonl' } = {}) {
-  const records = [];
-  const diagnostics = [];
-  const lines = contents.split(/\r?\n/);
-
-  lines.forEach((line, index) => {
-    if (line.trim() === '') return;
-
-    try {
-      records.push(JSON.parse(line));
-    } catch (error) {
-      diagnostics.push({
-        code: 'ledger.malformed_jsonl',
-        path: `${source}:${index + 1}`,
-        message: error.message,
-      });
-    }
-  });
-
-  return { records, diagnostics };
-}
-
-// Reads one JSONL file of memory records. A missing file is empty, unless
-// `required`, which reports `ledger.missing` (the project ledger must exist;
-// a shared store's files appear on first write).
-export async function readJsonlFile(filePath, { required = false } = {}) {
-  const source = relative(process.cwd(), filePath) || filePath;
-  if (!await pathExists(filePath)) {
-    if (!required) return { records: [], diagnostics: [] };
-    return {
-      records: [],
-      diagnostics: [{
-        code: 'ledger.missing',
-        path: source,
-        message: 'memory ledger does not exist; run aw-memory init first',
-      }],
-    };
-  }
-
-  const contents = await readFile(filePath, 'utf8');
-  return parseJsonl(contents, { source });
-}
-
 export async function readMemoryLedger(root = process.cwd()) {
   return readJsonlFile(memoryPaths(root).events, { required: true });
 }
@@ -122,11 +80,53 @@ export async function readMemoryInbox(root = process.cwd()) {
   return readJsonlFile(memoryPaths(root).inbox);
 }
 
+async function fileSignature(path) {
+  try {
+    const info = await stat(path);
+    return `${info.ino}:${info.size}:${info.mtimeMs}`;
+  } catch (error) {
+    if (error.code === 'ENOENT') return 'missing';
+    throw error;
+  }
+}
+
+const SNAPSHOT_ATTEMPTS = 40;
+const SNAPSHOT_RETRY_MS = 5;
+
+async function corpusSignature(paths) {
+  return [
+    await fileSignature(paths.events),
+    await fileSignature(paths.inbox),
+    await fileSignature(join(paths.cache, JOURNAL_FILENAME)),
+  ];
+}
+
+// Reads the ledger and the inbox as one consistent snapshot without taking
+// the memory lock. A review appends to the ledger and then rewrites the inbox
+// under a journal (journal.mjs), so a reader in between would see the
+// candidate in both files. The read is repeated while a journal exists or
+// either file changed underneath it; a journal that stays (a writer crashed)
+// is recovered through the lock before the last read.
 export async function readMemoryCorpus(root = process.cwd()) {
-  const [ledger, inbox] = await Promise.all([
-    readMemoryLedger(root),
-    readMemoryInbox(root),
-  ]);
+  const paths = memoryPaths(root);
+  let ledger;
+  let inbox;
+  for (let attempt = 0; ; attempt += 1) {
+    const before = await corpusSignature(paths);
+    ledger = await readMemoryLedger(root);
+    inbox = await readMemoryInbox(root);
+    const after = await corpusSignature(paths);
+    const settled = before.join('|') === after.join('|') && after[2] === 'missing';
+    if (settled) break;
+    if (attempt === SNAPSHOT_ATTEMPTS) {
+      if (after[2] !== 'missing' && (await recoverPendingWrites(root)).length > 0) {
+        ledger = await readMemoryLedger(root);
+        inbox = await readMemoryInbox(root);
+      }
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, SNAPSHOT_RETRY_MS));
+  }
 
   return {
     records: [...ledger.records, ...inbox.records],
@@ -152,101 +152,96 @@ export async function readMemoryInput(filePath) {
   return parsed.records;
 }
 
+// Replaces a JSONL file atomically. The caller holds the memory lock.
 export async function writeJsonlRecords(filePath, records) {
-  const contents = records.length > 0
-    ? `${records.map((record) => JSON.stringify(record)).join('\n')}\n`
-    : '';
-  await writeFile(filePath, contents, 'utf8');
+  await atomicWriteFile(filePath, renderJsonl(records));
 }
 
-async function fileEndsWithNewline(filePath) {
-  const contents = await readFile(filePath, 'utf8').catch((error) => {
+async function readTextOrEmpty(filePath) {
+  try {
+    return await readFile(filePath, 'utf8');
+  } catch (error) {
     if (error.code === 'ENOENT') return '';
     throw error;
-  });
-  return contents.length === 0 || contents.endsWith('\n');
+  }
 }
 
-// Appends records to a JSONL file without touching existing lines.
+// Appends records to a JSONL file without touching existing lines, in one
+// write call. The caller holds the lock of the store the file belongs to.
 export async function appendJsonlRecords(filePath, records) {
   if (records.length === 0) return;
-  const prefix = await fileEndsWithNewline(filePath) ? '' : '\n';
-  const contents = `${prefix}${records.map((record) => JSON.stringify(record)).join('\n')}\n`;
-  await appendFile(filePath, contents, 'utf8');
+  await appendDurably(filePath, appendText(await readTextOrEmpty(filePath), records));
 }
 
-// Replaces whole lines for the given record ids and appends new records in one
-// atomic write (temp file + rename). Lines for every other record are kept
-// byte-for-byte. This exists only for supersession backlinks, which the record
-// contract stores on the replaced record itself; see project-memory-model.md.
-export async function replaceAndAppendJsonlRecords(filePath, replacements, appended = []) {
-  const contents = await readFile(filePath, 'utf8');
-  const pending = new Map(replacements);
-  const lines = contents.split(/\r?\n/).filter((line) => line.trim() !== '').map((line) => {
-    const id = JSON.parse(line).id;
-    if (!pending.has(id)) return line;
-    const replacement = pending.get(id);
-    pending.delete(id);
-    return JSON.stringify(replacement);
-  });
-
-  if (pending.size > 0) {
-    throw new Error(`cannot replace missing ledger record(s): ${[...pending.keys()].join(', ')}`);
-  }
-
-  const output = [...lines, ...appended.map((record) => JSON.stringify(record))];
-  const tempPath = `${filePath}.tmp`;
-  try {
-    await writeFile(tempPath, output.length > 0 ? `${output.join('\n')}\n` : '', 'utf8');
-    await rename(tempPath, filePath);
-  } catch (error) {
-    await rm(tempPath, { force: true });
-    throw error;
-  }
-}
-
+// Appends accepted records to events.jsonl after validating the whole ledger,
+// all inside the memory lock, through the journal (a crash never leaves half
+// a line behind).
 export async function appendMemoryRecords(root, records) {
   const paths = await initMemoryProject(root);
-  const ledger = await readMemoryLedger(root);
+  return withMemoryLock(root, async () => {
+    const text = await readTextOrEmpty(paths.events);
+    const ledger = parseJsonl(text, { source: relative(process.cwd(), paths.events) || paths.events });
 
-  if (ledger.diagnostics.length > 0) {
-    return { appended: 0, diagnostics: ledger.diagnostics };
-  }
+    if (ledger.diagnostics.length > 0) {
+      return { appended: 0, diagnostics: ledger.diagnostics };
+    }
 
-  const existingDiagnostics = validateMemoryRecords(ledger.records);
-  if (existingDiagnostics.length > 0) {
-    return { appended: 0, diagnostics: existingDiagnostics };
-  }
+    const existingDiagnostics = validateMemoryRecords(ledger.records);
+    if (existingDiagnostics.length > 0) {
+      return { appended: 0, diagnostics: existingDiagnostics };
+    }
 
-  const diagnostics = validateAppendRecords(ledger.records, records);
-  if (diagnostics.length > 0) {
-    return { appended: 0, diagnostics };
-  }
+    const diagnostics = validateAppendRecords(ledger.records, records);
+    if (diagnostics.length > 0) {
+      return { appended: 0, diagnostics };
+    }
 
-  await appendJsonlRecords(paths.events, records);
-
-  return { appended: records.length, diagnostics: [] };
+    await commitJournaled(paths.cache, 'append', [{ path: paths.events, append: appendText(text, records) }]);
+    return { appended: records.length, diagnostics: [] };
+  }, { purpose: 'append' });
 }
 
-export async function appendInboxRecords(root, records) {
+// Appends candidates to inbox.jsonl, validated with the ledger and inbox read
+// inside the memory lock. Options:
+// - skipExisting: drop records whose id is already in the ledger or inbox
+//   (importers and hook captures, which may race with another capture of the
+//   same item); `skipped` counts them.
+// - onBusy: 'wait' (default) waits up to waitMs and then throws; 'spool'
+//   (hooks) waits up to waitMs (default WRITE_LIMITS.hookLockWaitMs) and then
+//   writes the records to the spool, which the next lock holder drains.
+export async function appendInboxRecords(root, records, { skipExisting = false, onBusy = 'wait', waitMs } = {}) {
   const paths = await initMemoryProject(root);
-  if (records.length === 0) return { appended: 0, diagnostics: [] };
+  if (records.length === 0) return { appended: 0, skipped: 0, spooled: 0, diagnostics: [] };
 
-  const corpus = await readMemoryCorpus(root);
+  const spool = onBusy === 'spool';
+  return withMemoryLock(root, async () => {
+    const corpus = await readMemoryCorpus(root);
 
-  if (corpus.diagnostics.length > 0) {
-    return { appended: 0, diagnostics: corpus.diagnostics };
-  }
+    if (corpus.diagnostics.length > 0) {
+      return { appended: 0, skipped: 0, spooled: 0, diagnostics: corpus.diagnostics };
+    }
 
-  const diagnostics = validateMemoryRecords([...corpus.records, ...records], {
-    requireSupersessionBacklinks: false,
-    requireSupersededStatus: false,
+    const existingIds = new Set(corpus.records.map((record) => record.id));
+    const wanted = skipExisting ? records.filter((record) => !existingIds.has(record.id)) : records;
+    const skipped = records.length - wanted.length;
+    const diagnostics = validateMemoryRecords([...corpus.records, ...wanted], {
+      requireSupersessionBacklinks: false,
+      requireSupersededStatus: false,
+    });
+    if (diagnostics.length > 0) {
+      return { appended: 0, skipped, spooled: 0, diagnostics };
+    }
+
+    await appendJsonlRecords(paths.inbox, wanted);
+    return { appended: wanted.length, skipped, spooled: 0, diagnostics: [] };
+  }, {
+    purpose: 'inbox append',
+    waitMs: waitMs ?? (spool ? WRITE_LIMITS.hookLockWaitMs : WRITE_LIMITS.lockWaitMs),
+    onBusy: spool
+      ? async () => {
+        await spoolInboxRecords(projectWriteTarget(root), records);
+        return { appended: 0, skipped: 0, spooled: records.length, diagnostics: [] };
+      }
+      : 'throw',
   });
-  if (diagnostics.length > 0) {
-    return { appended: 0, diagnostics };
-  }
-
-  await appendJsonlRecords(paths.inbox, records);
-
-  return { appended: records.length, diagnostics: [] };
 }

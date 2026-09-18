@@ -4,9 +4,11 @@
 // evidence verification uses it to find the transcript a `transcript:<id>`
 // evidence ref came from. It is a local cache: losing it costs one extra
 // (idempotent) capture and makes command evidence unverifiable, nothing more.
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { memoryPaths } from './store.mjs';
+import { atomicWriteFile } from './atomic-file.mjs';
+import { withCacheLock, WRITE_LIMITS } from './write-layer.mjs';
 
 export const HOOK_STATE_FILENAME = 'hook-state.json';
 export const HOOK_STATE_SESSIONS = 100;
@@ -22,13 +24,27 @@ export async function readHookState(root) {
   }
 }
 
-export async function writeHookState(root, state) {
-  const entries = Object.entries(state.sessions)
-    .sort((left, right) => String(right[1].captured_at).localeCompare(String(left[1].captured_at)))
-    .slice(0, HOOK_STATE_SESSIONS);
+// Saves hook state under the hook-state cache lock, merged with what is on
+// disk so a concurrent hook's session entry is not lost (`entries` names the
+// sessions this caller changed; without it every entry in `state` wins).
+// Returns false when the lock is busy past the hook budget: the state is a
+// cache, and losing one update costs one extra, idempotent capture.
+export async function writeHookState(root, state, { entries = null, waitMs = WRITE_LIMITS.hookLockWaitMs } = {}) {
   const { cache } = memoryPaths(root);
   await mkdir(cache, { recursive: true });
-  await writeFile(join(cache, HOOK_STATE_FILENAME), `${JSON.stringify({ version: 1, sessions: Object.fromEntries(entries) }, null, 2)}\n`, 'utf8');
+  return withCacheLock(root, 'hook-state', async () => {
+    const current = await readHookState(root);
+    const changed = entries ?? Object.keys(state.sessions);
+    const sessions = { ...current.sessions };
+    for (const key of changed) {
+      if (Object.hasOwn(state.sessions, key)) sessions[key] = state.sessions[key];
+    }
+    const kept = Object.entries(sessions)
+      .sort((left, right) => String(right[1].captured_at).localeCompare(String(left[1].captured_at)))
+      .slice(0, HOOK_STATE_SESSIONS);
+    await atomicWriteFile(join(cache, HOOK_STATE_FILENAME), `${JSON.stringify({ version: 1, sessions: Object.fromEntries(kept) }, null, 2)}\n`, { fsync: false });
+    return true;
+  }, { waitMs, onBusy: () => false });
 }
 
 // Short, filesystem-free session label used in evidence refs

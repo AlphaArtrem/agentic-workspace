@@ -39,7 +39,8 @@
 // `supersession` tombstone with reviewer `auto` and decision `close`.
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, rm, stat } from 'node:fs/promises';
+import { atomicWriteFile } from './atomic-file.mjs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { memoryPaths, readMemoryInbox, readMemoryLedger } from './store.mjs';
@@ -722,14 +723,7 @@ async function writeDigestFile(root, contents) {
   const dir = memoryPaths(root).projections;
   await mkdir(dir, { recursive: true });
   const path = join(dir, REVIEW_DIGEST_FILENAME);
-  const tempPath = `${path}.tmp`;
-  try {
-    await writeFile(tempPath, contents, 'utf8');
-    await rename(tempPath, path);
-  } catch (error) {
-    await rm(tempPath, { force: true });
-    throw error;
-  }
+  await atomicWriteFile(path, contents, { fsync: false });
   return `.aw/memory/projections/${REVIEW_DIGEST_FILENAME}`;
 }
 

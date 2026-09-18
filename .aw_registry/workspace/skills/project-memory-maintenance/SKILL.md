@@ -55,7 +55,11 @@ stays trustworthy.
 7. Check memory health.
    Run `aw-memory doctor` for conflicting or stale accepted records, and resolve each with a
    superseding candidate rather than a hand edit. Run `aw-memory validate` to check the ledger
-   and the guard policy (`.aw/memory/policy.yaml`) together.
+   and the guard policy (`.aw/memory/policy.yaml`) together. Both self-repair first (an
+   interrupted write, a truncated line, spooled hook captures, a reviewed candidate left in the
+   inbox, orphan temp files); `doctor` lists what it fixed and counts items in
+   `.aw/memory/cache/quarantine/`. Read each quarantine report, restore what is still needed
+   (usually by recording it again), then delete the pair.
 8. Resolve answered open questions.
    Session close and the report list accepted open questions that a newer result or decision may
    answer, with `semantic:<score>` reasons when found by meaning; the digest lists questions
@@ -88,6 +92,7 @@ Report:
 
 - each reviewed id with its outcome and a one-line reason
 - conflicts, stale records, and possibly stale records found, and the record that resolves each
+- self-repairs `doctor` reported and quarantine items handled or left for a human
 - docs drift findings, each with its file, line, and record id, and how it was fixed
 - report status and action items left open
 - candidates left for a human, and what decision they need
@@ -95,6 +100,8 @@ Report:
 ## Guardrails
 
 - Never edit `events.jsonl` by hand. Review actions are the only way records change status.
+  Memory writes take a lock that hand edits bypass; "project memory is busy" means another
+  aw-memory process holds it, so retry rather than deleting the lock while one runs.
 - Do not accept a candidate you could not verify from its evidence; leave it for a human.
 - Escalate operator-only actions, security-relevant rules, and anything that would block other
   people's commands to a human reviewer.

@@ -1,5 +1,6 @@
 import { execFile as execFileCallback, spawn } from 'node:child_process';
 import { mkdir, rm, rename } from 'node:fs/promises';
+import { tempPathFor } from './atomic-file.mjs';
 import { dirname } from 'node:path';
 import { promisify } from 'node:util';
 import { memoryPaths, readMemoryCorpus } from './store.mjs';
@@ -172,12 +173,18 @@ export async function rebuildMemoryIndex(root, records = null) {
 
   const paths = memoryPaths(root);
   const corpus = records ?? (await readMemoryCorpus(root)).records;
-  const tempPath = `${paths.index}.tmp`;
+  // A unique temp database per build, so concurrent rebuilds never write into
+  // one file; the last rename wins and both results are complete.
+  const tempPath = tempPathFor(paths.index);
 
   await mkdir(dirname(paths.index), { recursive: true });
-  await rm(tempPath, { force: true });
-  await runSqlite(tempPath, buildMemoryIndexSql(corpus));
-  await rename(tempPath, paths.index);
+  try {
+    await runSqlite(tempPath, buildMemoryIndexSql(corpus));
+    await rename(tempPath, paths.index);
+  } catch (error) {
+    await rm(tempPath, { force: true });
+    throw error;
+  }
 
   return { ok: true, path: paths.index, records: corpus.length };
 }

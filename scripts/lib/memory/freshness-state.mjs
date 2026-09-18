@@ -23,6 +23,7 @@ import { createHash } from 'node:crypto';
 import { FRESHNESS_SCHEMA_VERSION } from './schema.mjs';
 import { appendJsonlRecords, memoryPaths, readJsonlFile } from './store.mjs';
 import { validateFreshnessEvents } from './validate.mjs';
+import { withMemoryLock } from './write-layer.mjs';
 import { currentAcceptedRecords } from './search.mjs';
 
 export const FRESHNESS_FILENAME = 'freshness.jsonl';
@@ -40,12 +41,29 @@ function failure(diagnostics) {
 // Log
 
 // Reads and validates the log against `ledger`. A missing log is empty.
+// The caller read `ledger` earlier without the memory lock, so the log may
+// already hold events for records accepted since; those events are left out
+// when the ledger on disk now has their records (they belong to a later
+// snapshot), and are an error otherwise.
 export async function loadFreshnessEvents(root, ledger) {
   const log = await readJsonlFile(memoryPaths(root).freshness);
   if (log.diagnostics.length > 0) return failure(log.diagnostics);
-  const issues = validateFreshnessEvents(log.records, ledger);
+  let events = log.records;
+  let issues = validateFreshnessEvents(events, ledger);
+  if (issues.length > 0) {
+    const known = new Set(ledger.map((record) => record.id));
+    const later = events.filter((event) => !known.has(event?.record_id));
+    if (later.length > 0) {
+      const current = await readJsonlFile(memoryPaths(root).events, { required: true });
+      const now = new Set(current.records.map((record) => record.id));
+      if (later.every((event) => now.has(event.record_id))) {
+        events = events.filter((event) => known.has(event?.record_id));
+        issues = validateFreshnessEvents(events, ledger);
+      }
+    }
+  }
   if (issues.length > 0) return failure(issues);
-  return { ok: true, events: log.records };
+  return { ok: true, events };
 }
 
 // Content-derived id: the same event at the same time gets the same id.
@@ -69,14 +87,25 @@ export function buildFreshnessEvent({ recordId, event, at, head, reason, evidenc
   return { schema_version: value.schema_version, id: freshnessEventId(value), ...value };
 }
 
-// Validates the whole log with the new events, then appends them. Existing
-// lines are never rewritten.
-export async function appendFreshnessEvents(root, ledger, existing, events) {
+// Appends events inside the memory lock: the ledger and the log are read
+// again there (the caller's `ledger` and `existing` may be stale by then),
+// events whose content-derived id is already logged are skipped (a concurrent
+// check wrote the same event), and the whole log is validated with the rest
+// before one append. Existing lines are never rewritten.
+export async function appendFreshnessEvents(root, _ledger, _existing, events) {
   if (events.length === 0) return { ok: true, appended: 0 };
-  const issues = validateFreshnessEvents([...existing, ...events], ledger);
-  if (issues.length > 0) return failure(issues);
-  await appendJsonlRecords(memoryPaths(root).freshness, events);
-  return { ok: true, appended: events.length };
+  const paths = memoryPaths(root);
+  return withMemoryLock(root, async () => {
+    const [ledger, log] = await Promise.all([readJsonlFile(paths.events, { required: true }), readJsonlFile(paths.freshness)]);
+    const readIssues = [...ledger.diagnostics, ...log.diagnostics];
+    if (readIssues.length > 0) return failure(readIssues);
+    const logged = new Set(log.records.map((event) => event?.id));
+    const fresh = events.filter((event) => !logged.has(event.id));
+    const issues = validateFreshnessEvents([...log.records, ...fresh], ledger.records);
+    if (issues.length > 0) return failure(issues);
+    await appendJsonlRecords(paths.freshness, fresh);
+    return { ok: true, appended: fresh.length, skipped: events.length - fresh.length };
+  }, { purpose: 'freshness append' });
 }
 
 // ---------------------------------------------------------------------------

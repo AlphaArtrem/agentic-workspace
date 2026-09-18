@@ -11,6 +11,8 @@ import {
   readMemoryLedger,
 } from './lib/memory/store.mjs';
 import { rebuildMemoryIndex } from './lib/memory/indexer.mjs';
+import { recoverPendingWrites } from './lib/memory/write-layer.mjs';
+import { describeRepair, repairMemory } from './lib/memory/self-repair.mjs';
 import { formatDiagnostics, validateFreshnessEvents, validateMemoryRecords } from './lib/memory/validate.mjs';
 import { memoryDoctorReport, writeMemoryProjections } from './lib/memory/projections.mjs';
 import {
@@ -538,9 +540,18 @@ async function commandAppend(options) {
   process.stdout.write(`Appended ${result.appended} memory record(s) to ${relative(process.cwd(), paths.events)}.\n`);
 }
 
+// Self-repair before a check (self-repair.mjs); each repair is reported on
+// stderr so stdout keeps its format.
+async function runSelfRepair(root) {
+  const result = await repairMemory(root);
+  for (const entry of result.repairs) process.stderr.write(`self-repair: ${describeRepair(entry)}\n`);
+  return result;
+}
+
 async function commandValidate(options) {
   let records;
   let parseDiagnostics = [];
+  if (!options.file) await runSelfRepair(options.root);
 
   try {
     if (options.file) {
@@ -924,12 +935,23 @@ function renderDoctorText(report) {
     lines.push(`possibly stale ${record.id}: ${record.type}/${record.scope}/${record.subject} (since ${record.freshness.since}; run aw-memory freshness recheck)`);
   }
 
+  for (const entry of report.self_repair.repairs) lines.push(`self-repair: ${describeRepair(entry)}`);
+  const quarantined = report.self_repair.quarantine.items.length;
+  if (quarantined > 0) {
+    lines.push(`quarantine: ${quarantined} item(s) in ${relative(process.cwd(), report.self_repair.quarantine.dir) || report.self_repair.quarantine.dir}; inspect each .json report, restore what is needed, then delete them`);
+  }
+
   return `${lines.join('\n')}\n`;
 }
 
 async function commandDoctor(options) {
+  const repair = await repairMemory(options.root);
   const records = await readValidatedLedgerRecords(options.root);
-  const report = { ...memoryDoctorReport(records), possibly_stale: records.filter((record) => record.freshness?.state === 'needs_recheck') };
+  const report = {
+    ...memoryDoctorReport(records),
+    possibly_stale: records.filter((record) => record.freshness?.state === 'needs_recheck'),
+    self_repair: { repairs: repair.repairs, quarantine: repair.quarantine },
+  };
 
   if (options.json) {
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
@@ -1150,12 +1172,20 @@ async function commandSchedule(options) {
   else process.stdout.write(renderScheduleChanges(result, { heading: `# Project Memory Upkeep Schedule (${action}${result.dry_run ? ', dry run' : ''})` }));
 }
 
+const STARTUP_RECOVERY_SKIPPED = new Set(['init', 'scaffold', 'schedule', 'hooks']);
+
 async function main() {
   const { command, options } = parseArgs(process.argv.slice(2));
 
   if (options.help || !command) {
     process.stdout.write(`${usage()}\n`);
     return;
+  }
+
+  // An interrupted write or spooled hook captures are recovered before any
+  // command reads memory (write-layer.mjs). Setup commands skip it.
+  if (!STARTUP_RECOVERY_SKIPPED.has(command)) {
+    for (const entry of await recoverPendingWrites(options.root)) process.stderr.write(`self-repair: ${describeRepair(entry)}\n`);
   }
 
   if (command === 'init') return commandInit(options);

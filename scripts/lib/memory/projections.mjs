@@ -1,4 +1,5 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
+import { atomicWriteFile } from './atomic-file.mjs';
 import { join } from 'node:path';
 import { memoryPaths } from './store.mjs';
 import {
@@ -460,7 +461,8 @@ export async function writeMemoryProjections(root, records, options = {}) {
   const written = [];
   for (const [filename, contents] of projections) {
     const path = join(paths.projections, filename);
-    await writeFile(path, contents, 'utf8');
+    // Atomic, so a reader or a concurrent writer never sees a partial file.
+    await atomicWriteFile(path, contents, { fsync: false });
     written.push(path);
   }
 

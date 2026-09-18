@@ -22,9 +22,11 @@
 // record is embedded once. The cache is disposable: a missing, corrupt, or
 // unwritable cache only costs recomputation. Query texts are never cached.
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { memoryPaths } from '../store.mjs';
+import { atomicWriteFile } from '../atomic-file.mjs';
+import { withCacheLock } from '../write-layer.mjs';
 import { runJsonCommand } from './command.mjs';
 import {
   checkVectors,
@@ -202,12 +204,15 @@ export async function readAutoResolution(root) {
 // its semantic step, so it is reported as a note, never thrown.
 async function writeAutoResolution(root, provider, notes) {
   try {
-    const previous = await readAutoResolution(root);
-    if (previous?.provider === provider.name && previous?.key === provider.key) return;
     await mkdir(join(autoPath(root), '..'), { recursive: true });
-    const tempPath = `${autoPath(root)}.tmp`;
-    await writeFile(tempPath, `${JSON.stringify({ schema: AUTO_SCHEMA, provider: provider.name, key: provider.key, resolved_at: new Date().toISOString() })}\n`, 'utf8');
-    await rename(tempPath, autoPath(root));
+    // Under the embeddings cache lock, so two resolutions never interleave.
+    const written = await withCacheLock(root, 'embeddings', async () => {
+      const previous = await readAutoResolution(root);
+      if (previous?.provider === provider.name && previous?.key === provider.key) return true;
+      await atomicWriteFile(autoPath(root), `${JSON.stringify({ schema: AUTO_SCHEMA, provider: provider.name, key: provider.key, resolved_at: new Date().toISOString() })}\n`, { fsync: false });
+      return true;
+    }, { onBusy: () => false });
+    if (!written) notes.push('auto provider resolution not recorded (the embeddings cache is busy)');
   } catch (error) {
     notes.push(`auto provider resolution not recorded (${error.code ?? error.message})`);
   }
@@ -272,17 +277,24 @@ async function readCache(path, providerKey, notes) {
   }
 }
 
-// Writes through a temp file and rename. Keys are sorted so the file is stable.
-async function writeCache(path, providerKey, entries, notes) {
-  const vectors = Object.fromEntries([...entries].sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)));
-  const tempPath = `${path}.tmp`;
+// Writes through a temp file and rename, under the embeddings cache lock.
+// Vectors another process cached since this one read the file are kept (same
+// provider key only), so concurrent warm-ups never drop each other's work.
+// Keys are sorted so the file is stable. A busy or failed write is a note.
+async function writeCache(root, path, providerKey, entries, notes, { keep = null } = {}) {
   try {
     await mkdir(join(path, '..'), { recursive: true });
-    await writeFile(tempPath, `${JSON.stringify({ schema: CACHE_SCHEMA, provider: providerKey, vectors })}\n`, 'utf8');
-    await rename(tempPath, path);
+    const written = await withCacheLock(root, 'embeddings', async () => {
+      const merged = new Map(await readCache(path, providerKey, []));
+      for (const [key, vector] of entries) merged.set(key, vector);
+      const kept = keep && merged.size > MAX_CACHE_ENTRIES ? [...merged].filter(([key]) => keep.has(key)) : [...merged];
+      const vectors = Object.fromEntries(kept.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)));
+      await atomicWriteFile(path, `${JSON.stringify({ schema: CACHE_SCHEMA, provider: providerKey, vectors })}\n`, { fsync: false });
+      return true;
+    }, { onBusy: () => false });
+    if (!written) notes.push('embedding cache not written (another process holds the cache lock)');
   } catch (error) {
     notes.push(`embedding cache not written (${error.code ?? error.message})`);
-    await rm(tempPath, { force: true }).catch((cleanupError) => notes.push(`embedding cache temp file not removed (${cleanupError.code ?? cleanupError.message})`));
   }
 }
 
@@ -320,7 +332,7 @@ export async function embedWithCache(provider, texts, query, { root, notes = [],
   if (missing.length > 0 && persist) {
     const used = new Set(keys);
     const entries = cache.size > MAX_CACHE_ENTRIES ? [...cache].filter(([key]) => used.has(key)) : [...cache];
-    await writeCache(path, provider.key, entries, notes);
+    await writeCache(root, path, provider.key, entries, notes, { keep: used });
   }
   return { vectors: keys.map((key) => cache.get(key)), queryVector, computed: missing.length, missing: 0 };
 }

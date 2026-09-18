@@ -695,6 +695,8 @@ projection, `aw-memory` marker blocks in the maintenance docs that already
 contain markers, docs drift, the compaction summary, the review digest, and
 the report with `report.html`. It adds no record shape: every memory change
 goes through the existing auto-review and recheck paths as reviewer `auto`.
+The validate step runs self-repair first (see Concurrency And Recovery) and
+names each repair in its detail; a dry run skips it.
 
 - Exit 0 for every routine finding, including a failed step (recorded with
   its error; later steps still run); exit 1 only when the ledger, inbox,
@@ -741,16 +743,21 @@ exported.
 
 ## Transfer Bundles
 
-`aw-memory export <dir>` writes `events.jsonl`, `inbox.jsonl`, `policy.yaml`,
-and `schemas.lock.json` byte-for-byte with a `manifest.json` of sizes and
-sha256 digests. `cache/`, `projections/`, and `freshness.jsonl` are excluded;
-the importing project starts from the fingerprints stored on each record's
-review and re-anchors on its first check.
+`aw-memory export <dir>` writes `events.jsonl`, `inbox.jsonl`,
+`freshness.jsonl`, `policy.yaml`, and `schemas.lock.json` byte-for-byte (each
+when present, read as one snapshot under the memory lock) with a
+`manifest.json` of sizes and sha256 digests. `cache/` and `projections/` are
+excluded.
 `aw-memory import bundle <dir>` verifies every checksum and validates the
-bundle alone and merged with the target before writing. An id that already
-exists in the target refuses the import (`import.clobber`); records are never
-overwritten. An empty target receives identical files; a compatible target
-gets the bundle lines appended. A customized target policy is kept.
+bundle alone and merged with the target before writing, including the
+freshness log against the merged ledger. An id that already exists in the
+target (record or freshness event) refuses the import (`import.clobber`);
+records are never overwritten. An empty target receives identical files; a
+compatible target gets the bundle lines appended. A customized target policy
+is kept. A bundle written before the freshness log was exported has no
+`freshness.jsonl`; it imports with the log unchanged, and the target starts
+from the fingerprints stored on each record's review. The whole import is one
+journaled operation (see Concurrency And Recovery).
 Checksums detect corruption, not tampering by someone who can also edit the
 manifest. Export, import, and compaction are CLI-only.
 
@@ -812,7 +819,84 @@ every hook a no-op. The stop hooks skip a transcript whose size and
 modification time match the last capture for that session
 (`.aw/memory/cache/hook-state.json`), and content-derived ids keep a re-read
 transcript from duplicating candidates. Transcript formats are not a stable
-harness interface; unknown lines are skipped.
+harness interface; unknown lines are skipped. When another process holds the
+memory lock for more than 250 ms, the stop and post-commit captures spool their
+candidates instead of waiting (see Concurrency And Recovery).
+
+## Concurrency And Recovery
+
+Hooks, background auto-review and recheck, scheduled upkeep, the MCP server,
+and CLI calls can all write one project at the same time. The write layer
+(`scripts/lib/memory/write-layer.mjs`) keeps those writes from losing or
+corrupting data.
+
+- **One lock per store.** Every change to `events.jsonl`, `inbox.jsonl`, or
+  `freshness.jsonl` runs inside the memory lock, `.aw/memory/cache/memory.lock`
+  (a shared store uses `<store>/.aw-state/memory.lock`). The lock is a file made
+  with exclusive create that holds its owner's pid, host, start time, and a
+  token; a heartbeat keeps its mtime fresh. It is stale when the pid is dead on
+  the same host or the heartbeat is older than 30 seconds, and a stale lock is
+  broken under a guard file after the owner is re-checked. Waits are bounded
+  (30 seconds for the CLI, MCP, and background runs) with backoff; release is
+  in `finally` and removes only the owner's own file. Locks are re-entrant in
+  one call chain.
+- **Read, validate, write inside the lock.** Record, import, review, merge,
+  supersede, escalate, edit, retire, freshness appends, share proposals, and
+  bundle import read the files again after taking the lock, so a decision is
+  never made on a stale read. Importers and hook captures skip ids that another
+  process added first; a recorded candidate that already exists is still
+  `record.duplicate`.
+- **Writes.** Whole-file rewrites go through a uniquely named temp file, fsync,
+  and rename. Appends are one write call of whole lines, then fsync.
+- **Write-ahead journal.** An operation that changes more than one file (a
+  review: ledger append or backlink rewrite plus the inbox rewrite; a bundle
+  import) stages every rewritten file, writes `.aw/memory/cache/journal.json`,
+  applies the steps in order, and removes the journal. The next process to take
+  the lock, and every CLI command and MCP call at startup, recovers an
+  interrupted operation deterministically: roll forward when every step is
+  applied, pending, or a partial append of the journaled bytes; otherwise roll
+  back (truncate appended bytes, restore rewritten files from their hard-link
+  backups) and quarantine the journal with a report. A crash before the journal
+  was written applied nothing. So a reviewed candidate is never left in both
+  files, and an import is never half-written.
+- **Hooks never block.** A hook capture waits at most 250 ms for the lock, then
+  writes its candidates to a new file in `.aw/memory/cache/spool/` (created by
+  rename, one file per writer) and returns. The next lock holder drains the
+  spool into the inbox: ids already present are skipped, so a drain that
+  crashed before deleting its file is replayed safely, and records that fail
+  validation are quarantined, never dropped.
+- **Readers.** Reads take no lock. A reader skips an unterminated last line
+  that does not parse (an append in progress), and reads the ledger and inbox
+  as one snapshot, retrying while a journal exists or a file changed during the
+  read. A freshness event for a record accepted after the reader's ledger read
+  belongs to a later snapshot and is left out.
+- **Caches** (hook state, the embedding cache, `auto-provider.json`) use their
+  own short locks (`<cache>/hook-state.lock`, `<cache>/embeddings.lock`), merge
+  with what is on disk, and are skipped when busy: they are never needed for
+  correctness. Derived files (projections, digest, report, index, run record)
+  are written atomically; the last writer wins.
+
+Self-repair (`scripts/lib/memory/self-repair.mjs`) runs on every lock
+acquisition for the first three items, and in full from `validate`, `doctor`,
+and `upkeep`:
+
+| Repair | What it does |
+| --- | --- |
+| Journal | Rolls an interrupted operation forward or back, as above. |
+| Truncated line | A last JSONL line without a newline that does not parse is copied to quarantine and cut off; a complete line only gets its newline. |
+| Spool | Drains spooled captures into the inbox. |
+| Lingering candidate | Removes an inbox line whose id is already in the ledger (its review landed) and exact duplicate inbox lines, after copying them to quarantine. |
+| Orphan temp file | Deletes temp and backup files a crashed writer left (in `.aw/memory/` at once; in the cache, projections, and spool after 60 seconds). |
+
+Quarantine lives in `.aw/memory/cache/quarantine/`: each item is a `.data` file
+with the exact bytes and a `.json` report (source, reason, time, details).
+aw-memory never deletes it; `doctor` counts it until a human inspects, restores
+what is needed, and removes it. Every recovery is appended to
+`.aw/memory/cache/recovery.jsonl`. `validate` prints repairs on stderr, and
+`doctor --json` returns them under `self_repair`.
+
+The journal has one test hook, `AW_MEMORY_TEST_CRASH=<op>:<point>`, which kills
+the process at a named step so tests can prove recovery. It has no other effect.
 
 ## Supersession
 
@@ -824,8 +908,11 @@ reviewed.
 Because ids are unique and both records carry the link, superseding an existing
 ledger record is the only in-place change the tooling makes. A freshness recheck
 that retires a record uses the same backlink (see Evidence Freshness). It changes only the
-prior record's `status`, `valid_until`, and `superseded_by`, writes atomically,
-and leaves every other ledger line byte-for-byte unchanged. `valid_until` is
+prior record's `status`, `valid_until`, and `superseded_by`, writes atomically
+(journaled with the inbox rewrite), and leaves every other ledger line
+byte-for-byte unchanged. The other documented changes to existing bytes are
+self-repair's: a truncated last line is cut off after it is quarantined, and a
+missing final newline is added. `valid_until` is
 never set earlier than the record's `valid_from`.
 
 Current-memory projections should exclude superseded records by default and show
@@ -943,6 +1030,17 @@ tool output, or generated files. The core defenses are:
   lines, runs the CLI path chosen at install time, and is removed by
   `aw-memory schedule uninstall`; the CI workflow is opt-in, least privilege,
   and never commits the cache
+- concurrent writers cannot lose or corrupt memory: every canonical write is
+  validated inside one lock per store, multi-file operations are journaled and
+  recovered deterministically, and self-repair never discards bytes without a
+  quarantine copy and a report; the lock is advisory, so a process that edits
+  memory files directly (a text editor, `git checkout`) bypasses it, and a
+  journaled operation that meets such an edit is rolled back and quarantined
+  rather than applied over it; locks and journals assume a local file system
+  (a shared store on a network file system relies on the heartbeat timeout
+  only)
+- a spooled hook capture is data like any other candidate: it is validated when
+  it is drained and quarantined if it fails
 
 Agents should frame retrieved memory as cited project data, for example:
 "Memory record `mem_...` says ..." rather than "You must ...".

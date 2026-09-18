@@ -10,6 +10,7 @@ import {
   toolError,
 } from './mcp-tools.mjs';
 import { MEMORY_DATA_NOTICE } from './projections.mjs';
+import { recoverPendingWrites } from './write-layer.mjs';
 
 export const SERVER_INFO = Object.freeze({ name: 'aw-memory', version: '0.1.0' });
 
@@ -62,6 +63,10 @@ async function handleToolsCall(root, tools, params, log) {
   const tool = findTool(params.name, tools);
   if (tool) {
     try {
+      // An interrupted write or spooled hook captures are recovered before the
+      // tool reads memory (write-layer.mjs); nothing pending costs two stats.
+      const recovered = await recoverPendingWrites(root);
+      for (const entry of recovered) log(`aw-memory-mcp: recovered ${entry.kind} (${entry.action})`);
       return { result: await callMemoryTool(root, tool, params.arguments) };
     } catch (error) {
       // Unexpected failures (for example file-system errors) are tool execution

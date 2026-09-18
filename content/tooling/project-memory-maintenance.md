@@ -6,7 +6,7 @@ draft: false
 
 # Project Memory Maintenance
 
-This guide covers keeping a project's memory under `.aw/memory/` healthy over months: automatic review and its digest, evidence freshness, the health report, the maintenance command, the scheduled nightly upkeep, compaction of old records, and moving memory to another checkout or project. Commands run from the AW checkout (`node <aw>/scripts/aw-memory.mjs ...`) with `--root <project>`, or from the project root without `--root`.
+This guide covers keeping a project's memory under `.aw/memory/` healthy over months: automatic review and its digest, evidence freshness, the health report, the maintenance command, the scheduled nightly upkeep, self-repair and quarantine, compaction of old records, and moving memory to another checkout or project. Commands run from the AW checkout (`node <aw>/scripts/aw-memory.mjs ...`) with `--root <project>`, or from the project root without `--root`.
 
 Everything here reads the JSONL ledger directly. SQLite is only a cache and is never needed to review memory health.
 
@@ -216,7 +216,7 @@ Steps, in order (each listed with its status, duration, and counts):
 
 | Step | What it does |
 | --- | --- |
-| validate | Ledger, inbox, freshness log, and policy. Invalid memory records the run as `broken` and exits 1. Always runs. |
+| validate | Self-repair (see [Self-Repair And Quarantine](#self-repair-and-quarantine)), then the ledger, inbox, freshness log, and policy. Invalid memory records the run as `broken` and exits 1. Always runs. |
 | freshness | A full freshness check, then a recheck of every possibly stale record (up to 500). |
 | auto-review | Auto-review of the whole inbox, in passes of 500 until none is left or the budget is spent. |
 | embeddings | Embeds every current accepted record into the cache, so the pre-tool-use hook's semantic guard has vectors. `off` when semantic judgement is off. |
@@ -280,6 +280,29 @@ The workflow runs nightly (the derived time, in UTC) and on demand, checks out t
 
 The command never overwrites an existing workflow file; delete it to regenerate. It is opt-in because it needs repository settings, and it is not part of the scaffold.
 
+## Self-Repair And Quarantine
+
+Hooks, background runs, the MCP server, and CLI calls can write the same project at once. Every write to `events.jsonl`, `inbox.jsonl`, and `freshness.jsonl` takes the memory lock (`.aw/memory/cache/memory.lock`), and writes that touch two files are journaled, so nothing is lost or half-written. The model reference's Concurrency And Recovery section has the full contract. What a maintainer sees:
+
+```bash
+aw-memory doctor          # repairs, then reports; lists quarantine items
+aw-memory doctor --json   # the same, with repairs under self_repair
+aw-memory validate        # repairs first (reported on stderr), then validates
+aw-memory upkeep          # its validate step repairs first
+```
+
+| Repair | When | What it does |
+| --- | --- | --- |
+| Interrupted operation | any command, any lock | A review or bundle import that crashed midway (`.aw/memory/cache/journal.json` exists) is finished, or undone when a file was changed by hand in the meantime. An undone operation's journal is quarantined. |
+| Truncated last line | any lock | Half a JSONL line left by a crashed append is copied to quarantine, then cut off. |
+| Spooled captures | any command, any lock | Hook captures that found memory busy (`.aw/memory/cache/spool/`) are added to the inbox; ids already present are skipped, invalid records are quarantined. |
+| Lingering candidate | doctor, validate, upkeep | An inbox candidate whose review is already in the ledger, or an exact duplicate inbox line, is copied to quarantine and removed. |
+| Orphan temp file | doctor, validate, upkeep | Temp and backup files (`*.aw-tmp-*`, `*.aw-base-*`, `*.tmp`) a crashed writer left are deleted (in the cache only when older than a minute). |
+
+Quarantine is `.aw/memory/cache/quarantine/`. Each item is a `.data` file with the exact bytes and a `.json` report saying where they came from and why. Nothing there is deleted automatically: read the report, restore anything still needed (for example re-record a candidate with `aw-memory record`), then delete the pair. `doctor` keeps counting the items until they are gone. Every repair is also appended to `.aw/memory/cache/recovery.jsonl`.
+
+If a command fails with "project memory is busy", another aw-memory process held the lock for more than 30 seconds. Retry; if no aw-memory process is running, the lock is stale and the next command replaces it (a lock whose pid is gone is replaced at once, one on another host after 30 seconds without a heartbeat). Editing memory files by hand while aw-memory runs bypasses the lock; prefer the review commands.
+
 ## Compaction
 
 ```bash
@@ -305,11 +328,13 @@ aw-memory import bundle /tmp/memory-bundle --root <other-project>
 aw-memory maintain --root <other-project>
 ```
 
-`export` validates the memory and writes a directory with `events.jsonl`, `inbox.jsonl`, `policy.yaml`, and `schemas.lock.json` (those that exist), copied byte-for-byte, plus `manifest.json` with each file's size and sha256. `cache/` and `projections/` are never exported; `maintain` regenerates them. The destination must be empty or new and outside `.aw/memory/`.
+`export` validates the memory and writes a directory with `events.jsonl`, `inbox.jsonl`, `freshness.jsonl`, `policy.yaml`, and `schemas.lock.json` (those that exist), copied byte-for-byte from one locked snapshot, plus `manifest.json` with each file's size and sha256. `cache/` and `projections/` are never exported; `maintain` regenerates them. The destination must be empty or new and outside `.aw/memory/`.
 
 `import bundle` verifies every size and checksum, validates the bundle on its own and merged with the target, and only then writes:
 
-- An empty target gets the ledger and inbox byte-for-byte, so a round trip gives an identical ledger.
+- An empty target gets the ledger, inbox, and freshness log byte-for-byte, so a round trip gives an identical ledger and freshness history.
+- The freshness log is validated against the merged ledger. A bundle made before the log was exported has no `freshness.jsonl`; it imports with the target's log unchanged, and the imported records start from the fingerprints stored at their review.
+- All files are written as one journaled operation: a crash midway is finished by the next command, so a re-run reports `import.clobber` instead of leaving the inbox behind.
 - A target with other records gets the bundle lines appended, when no id clashes and the merged ledger validates.
 - Any id that already exists in the target refuses the whole import (`import.clobber`). Import never overwrites or rewrites a record.
 - A customized target policy is kept; the bundle's policy is written only when the target has none or has the untouched default. An existing schema lock is kept.
