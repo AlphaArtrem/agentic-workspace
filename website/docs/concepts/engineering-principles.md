@@ -1,7 +1,6 @@
 ---
 title: "Engineering Principles"
-weight: 20
-draft: false
+sidebar_position: 20
 ---
 
 # Engineering Principles

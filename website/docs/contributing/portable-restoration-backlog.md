@@ -1,7 +1,6 @@
 ---
 title: "Portable Restoration Backlog"
-weight: 45
-draft: false
+sidebar_position: 45
 ---
 
 # Portable Restoration Backlog

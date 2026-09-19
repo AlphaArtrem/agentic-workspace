@@ -1,7 +1,6 @@
 ---
 title: "Rules System"
-weight: 30
-draft: false
+sidebar_position: 30
 ---
 
 # Rules System

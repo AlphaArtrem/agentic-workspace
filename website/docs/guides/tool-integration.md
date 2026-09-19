@@ -1,7 +1,6 @@
 ---
 title: "Tooling Integration"
-weight: 50
-draft: false
+sidebar_position: 50
 ---
 
 # Tooling Integration
@@ -88,7 +87,7 @@ Canonical skill names stay namespaced by domain. The generated mirror is flat, a
 
 ## Project Memory
 
-Project memory tooling (`scripts/aw-memory.mjs` CLI and `scripts/aw-memory-mcp.mjs` MCP server) gives a consuming project a local, cited, reviewable memory under `.aw/memory/`. The design and phase status live in [project-memory-system-plan](project-memory-system-plan.md). Optional MCP registration for Claude Code, Codex, and Cursor, the pre-action guard, and the automatic hooks (`aw-memory hooks install|status`, installed by `aw-memory scaffold` by default) that inject boot context, guard tool calls, and capture session candidates are described in [project-memory-mcp](project-memory-mcp.md). The installers print the server path but do not register it. Existing docs-scaffold projects can adopt memory in stages; see [Adopting Project Memory](../project-onboarding/project-memory-adoption.md). The health report, the `maintain` command with a sample schedule, compaction, and export/import between projects are covered in [project-memory-maintenance](project-memory-maintenance.md). Opt-in team sharing (a reviewed shared store, federated search, and registry drafts) is described in the `workspace:project-memory-sharing` reference and Phase 10 of the plan.
+Project memory tooling (`scripts/aw-memory.mjs` CLI and `scripts/aw-memory-mcp.mjs` MCP server) gives a consuming project a local, cited, reviewable memory under `.aw/memory/`. The design and phase status live in [project-memory-system-plan](../project-memory/design/project-memory-system-plan.md). Optional MCP registration for Claude Code, Codex, and Cursor, the pre-action guard, and the automatic hooks (`aw-memory hooks install|status`, installed by `aw-memory scaffold` by default) that inject boot context, guard tool calls, and capture session candidates are described in [project-memory-mcp](../project-memory/project-memory-mcp.md). The installers print the server path but do not register it. Existing docs-scaffold projects can adopt memory in stages; see [Adopting Project Memory](../project-memory/project-memory-adoption.md). The health report, the `maintain` command with a sample schedule, compaction, and export/import between projects are covered in [project-memory-maintenance](../project-memory/project-memory-maintenance.md). Opt-in team sharing (a reviewed shared store, federated search, and registry drafts) is described in the `workspace:project-memory-sharing` reference and Phase 10 of the plan.
 
 ### Scaffolding Project Memory
 

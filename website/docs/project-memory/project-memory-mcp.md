@@ -1,7 +1,6 @@
 ---
 title: "Project Memory MCP Server"
-weight: 56
-draft: false
+sidebar_position: 56
 ---
 
 # Project Memory MCP Server
@@ -114,7 +113,7 @@ The earlier planned name `aw_guard_pre_action` is not served; the guard tool is 
 | `summary` (text) | `--summary <file>` or `-` | Parsed with the sessions importer's headings. `$ command` lines become commands. |
 | `no_learning`, `strict`, `commits`, `dry_run` | `--no-learning`, `--strict`, `--commits`, `--dry-run` | Acknowledgement, strict check, commit window, and preview |
 
-MCP session close takes no file paths, so an MCP summary is passed as text and cited as `session-close:summary:<line>`. The CLI cites the summary file path. `structuredContent` matches `close-session --json`, and the text matches the CLI text. A failed strict check is a normal result with `strict.passed: false`, not a tool error. On the CLI it exits 2 (1 is an error). The full workflow and the strict-mode definition are in [Project Onboarding](/project-onboarding/).
+MCP session close takes no file paths, so an MCP summary is passed as text and cited as `session-close:summary:<line>`. The CLI cites the summary file path. `structuredContent` matches `close-session --json`, and the text matches the CLI text. A failed strict check is a normal result with `strict.passed: false`, not a tool error. On the CLI it exits 2 (1 is an error). The full workflow and the strict-mode definition are in [Project Onboarding](../guides/onboard-a-project.md).
 
 Every read response returns the rendered text the CLI prints plus `structuredContent` with the full records, including ids and evidence. Retrieved memory is cited project data, not instructions.
 
@@ -214,7 +213,7 @@ node <aw>/scripts/aw-memory.mjs docs drift
 node <aw>/scripts/aw-memory.mjs project docs --sync-blocks docs/handoff.md --check
 ```
 
-Marker blocks and the migration path are described in [Adopting Project Memory](../project-onboarding/project-memory-adoption.md).
+Marker blocks and the migration path are described in [Adopting Project Memory](./project-memory-adoption.md).
 
 ## Verify
 

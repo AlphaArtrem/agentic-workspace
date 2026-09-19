@@ -1,7 +1,6 @@
 ---
 title: "Project Memory Maintenance"
-weight: 57
-draft: false
+sidebar_position: 57
 ---
 
 # Project Memory Maintenance

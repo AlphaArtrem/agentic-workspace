@@ -86,4 +86,4 @@ Write-Host "  $claudeInstructionsTarget -> $claudeInstructionsSource"
 $memoryMcpServer = Join-Path $repoRoot 'scripts/aw-memory-mcp.mjs'
 Write-Host 'Optional project memory MCP server (not registered automatically):'
 Write-Host "  node $memoryMcpServer"
-Write-Host '  See content/tooling/project-memory-mcp.md for Claude Code and Codex setup.'
+Write-Host '  See website/docs/project-memory/project-memory-mcp.md for Claude Code and Codex setup.'

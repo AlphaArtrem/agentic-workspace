@@ -40,5 +40,5 @@ Every response gives the full technical answer first, then ends with a short pla
 - Before considering workspace changes ready, run:
   - `node --test scripts/generic-workspace.test.mjs`
   - `node --test scripts/installer-setup.test.mjs`
-  - `hugo --quiet`
+  - `npm --prefix website ci && npm --prefix website run build`
   - `git diff --check`

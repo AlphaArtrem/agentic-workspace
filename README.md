@@ -4,12 +4,12 @@ A reusable documentation and AI-agent workspace for engineering teams. It is des
 
 ## What This Repository Provides
 
-- A Hugo documentation site for engineering standards and project onboarding.
+- A Docusaurus documentation site (`website/`) for engineering standards and project onboarding.
 - A generic rule manifest (`.aw_rules/rule-manifest.json`) compiled into every generated instruction file, so agents follow the rules without loading them explicitly.
 - A generic `.aw_registry/` protocol, reference library, and skill catalog for reusable workflows.
 - A generated `.agents/skills/` mirror for tools that expect a plain skill directory.
 - Generated cross-tool instruction files from one canonical workspace instruction source.
-- Centralized theming tokens for docs branding.
+- Centralized theming tokens for docs branding (`website/src/css/custom.css`).
 - Validation checks that prevent company-specific references, secrets, and stale internal assumptions from entering the template.
 
 ## Repository Structure
@@ -19,11 +19,10 @@ A reusable documentation and AI-agent workspace for engineering teams. It is des
 .agents/skills/      Generated tool-friendly mirror of canonical registry skills
 .aw_rules/           Rule manifest compiled into the generated instruction files
 .cursor/rules/       Generated Cursor rule output from the canonical instruction source
-content/             Hugo documentation content
 repo/                Optional checkout location for target project repositories
 scripts/             Validation tests and automation
-static/              Static assets for the docs site
-layouts/             Minimal Hugo layouts
+website/             Docusaurus documentation site (config, theme, static assets)
+website/docs/        Documentation pages
 ```
 
 ## Getting Started
@@ -70,7 +69,7 @@ The uninstallers:
 
 Generated tool-facing outputs are intentionally not committed to git. Run the installer, or run the sync scripts locally, whenever you need them in your working copy.
 
-After installer setup, install Hugo extended if you want to run the docs site locally, then use:
+After installer setup, use the following to validate the workspace and preview the docs site locally (the docs site needs Node.js 20 or newer):
 
 ```bash
 node scripts/sync-instructions.mjs
@@ -80,14 +79,17 @@ node --test scripts/installer-setup.test.mjs
 node scripts/validate-skill-quality.mjs
 node scripts/run-skill-evals.mjs
 node scripts/installability-smoke-test.mjs
-hugo server -D
+npm --prefix website ci
+npm --prefix website run start
 ```
 
-Build the static site:
+Build the static site into `website/build/`:
 
 ```bash
-hugo --quiet
+npm --prefix website run build
 ```
+
+Site URL, base path, and repository link come from the `DOCS_SITE_URL`, `DOCS_BASE_URL`, and `DOCS_REPO_URL` environment variables; see `website/docs/contributing/docs-site.md`.
 
 The full local validation stack is:
 
@@ -102,7 +104,7 @@ node scripts/run-skill-evals.mjs
 node scripts/installability-smoke-test.mjs
 node scripts/generate-coverage-matrix.mjs
 node scripts/generate-fidelity-report.mjs
-hugo --quiet
+npm --prefix website ci && npm --prefix website run build
 git diff --check
 ```
 
@@ -164,10 +166,10 @@ These generated instruction files are not committed.
 
 Validation and reporting are also registry-driven. Local and CI runs may generate:
 
-- `content/agent-registry/coverage-matrix.md`
-- `content/agent-registry/fidelity-report.md`
+- `website/docs/reference/reports/coverage-matrix.md`
+- `website/docs/reference/reports/fidelity-report.md`
 
-These files are optional build artifacts, not committed source files.
+These files are optional build artifacts, not committed source files. The docs site builds with or without them and lists them under Reference when present.
 
 Deterministic skill eval fixtures can be checked with:
 
@@ -185,15 +187,16 @@ The `mobile/core/product` catalog is intentionally selective and limited to engi
 
 ## Customization Checklist
 
-- Set `title`, `baseURL`, and repository links in `hugo.yaml`.
-- Replace `static/images/logo.svg`.
-- Adjust colors and spacing in `static/css/site.css`.
+- Set the site `title`, `tagline`, and navbar and footer text in `website/docusaurus.config.js`.
+- Set `DOCS_SITE_URL`, `DOCS_BASE_URL`, and `DOCS_REPO_URL` where the docs site is built instead of hardcoding URLs.
+- Replace `website/static/img/logo.svg`.
+- Adjust the color tokens in `website/src/css/custom.css`.
 - Add local rules under `.aw_rules.local/` in consuming projects.
 - Update `.aw_registry/workspace/instructions/agent-workspace.md`, then run `node scripts/sync-instructions.mjs`.
 - Re-run `bash scripts/install-aw-unix.sh` or `powershell -ExecutionPolicy Bypass -File .\scripts\install-aw-windows.ps1` after changing canonical skills if you want user-level symlinks refreshed automatically.
 - Use `bash scripts/uninstall-aw-unix.sh` or `powershell -ExecutionPolicy Bypass -File .\scripts\uninstall-aw-windows.ps1` to remove the generated repo-local outputs and global links.
 - Extend the relevant `.aw_registry/**/skills/` subtree with additional generic skills, then regenerate `.agents/skills/`.
-- Add project-specific docs under `content/projects/` or keep this repository as a clean template.
+- Add project-specific docs under `website/docs/` (for example `website/docs/projects/`) or keep this repository as a clean template.
 
 ## Fresh Repository Setup
 

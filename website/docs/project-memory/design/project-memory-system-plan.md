@@ -1,10 +1,13 @@
 ---
 title: "Project Memory System Plan"
-weight: 55
-draft: false
+sidebar_position: 55
 ---
 
 # Project Memory System Plan
+
+:::note
+This plan is a design record. It predates the move of the documentation site to Docusaurus, so paths such as `content/tooling/...` and `content/project-onboarding/...` refer to the old layout. Those pages now live under `website/docs/` (for example `website/docs/project-memory/`).
+:::
 
 This plan describes a reusable AW project-memory system for AI-assisted engineering work across many repositories and many agent harnesses.
 

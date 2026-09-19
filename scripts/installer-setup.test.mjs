@@ -65,7 +65,7 @@ test('installer scripts exist for Unix and Windows users', async () => {
 });
 
 test('installers point to the optional memory MCP server without registering it', async () => {
-  const docsPath = join(repoRoot, 'content', 'tooling', 'project-memory-mcp.md');
+  const docsPath = join(repoRoot, 'website', 'docs', 'project-memory', 'project-memory-mcp.md');
   assert.equal(await fileExists(join(repoRoot, 'scripts', 'aw-memory-mcp.mjs')), true);
   assert.equal(await fileExists(docsPath), true);
 

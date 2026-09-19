@@ -1,7 +1,6 @@
 ---
 title: "Adopting Project Memory"
-weight: 61
-draft: false
+sidebar_position: 61
 ---
 
 # Adopting Project Memory
@@ -102,7 +101,7 @@ Before a risky command, run `aw-memory guard --cmd "<command>"`. At session end,
 `aw-memory close-session`.
 ```
 
-Boot context is budgeted and cites each record's evidence, so an agent can load the facts it needs for a normal task without reading every doc, and open the full doc only when a cited record points to it. Keep the plan and architecture docs as prose that the boot records cite. MCP registration is optional; see [Project Memory MCP Server](../tooling/project-memory-mcp.md).
+Boot context is budgeted and cites each record's evidence, so an agent can load the facts it needs for a normal task without reading every doc, and open the full doc only when a cited record points to it. Keep the plan and architecture docs as prose that the boot records cite. MCP registration is optional; see [Project Memory MCP Server](./project-memory-mcp.md).
 
 ## Rolling Back
 

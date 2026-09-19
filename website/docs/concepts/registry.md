@@ -1,7 +1,6 @@
 ---
 title: "Agent Registry"
-weight: 40
-draft: false
+sidebar_position: 40
 ---
 
 # Agent Registry
@@ -47,14 +46,14 @@ Canonical skill names stay namespaced by domain. The generated mirror is flat, a
 
 ## Generated Reports
 
-- `content/agent-registry/coverage-matrix.md`
-- `content/agent-registry/fidelity-report.md`
+- `website/docs/reference/reports/coverage-matrix.md`
+- `website/docs/reference/reports/fidelity-report.md`
 
-These files are generated during validation or CI runs when requested. They are optional artifacts, excluded from git, and Hugo must still build successfully when they are absent.
+These files are generated during validation or CI runs when requested. They are optional artifacts, excluded from git, and the docs site must still build successfully when they are absent. See [Reports](../reference/reports/index.md) for how to produce them.
 
 ## Restoration Backlog
 
-Portable restoration candidates from the local backup are tracked in [portable-restoration-backlog](portable-restoration-backlog.md). The goal is to recover reusable capability, not to reproduce every private or product-coupled original skill.
+Portable restoration candidates from the local backup are tracked in [portable-restoration-backlog](../contributing/portable-restoration-backlog.md). The goal is to recover reusable capability, not to reproduce every private or product-coupled original skill.
 
 ## Core References
 

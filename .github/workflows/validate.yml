@@ -24,12 +24,6 @@ jobs:
           cache: npm
           cache-dependency-path: website/package-lock.json
 
-      - name: Setup Hugo
-        uses: peaceiris/actions-hugo@v3
-        with:
-          hugo-version: "0.127.0"
-          extended: true
-
       - name: Check generated rules digest
         run: node scripts/sync-rules.mjs --check
 
@@ -64,9 +58,6 @@ jobs:
 
       - name: Generate fidelity report when available
         run: node scripts/generate-fidelity-report.mjs
-
-      - name: Build docs
-        run: hugo --quiet
 
       - name: Install docs site dependencies
         run: npm ci

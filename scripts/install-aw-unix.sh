@@ -68,5 +68,5 @@ EOF
 cat <<EOF
 Optional project memory MCP server (not registered automatically):
   node ${REPO_ROOT}/scripts/aw-memory-mcp.mjs
-  See content/tooling/project-memory-mcp.md for Claude Code and Codex setup.
+  See website/docs/project-memory/project-memory-mcp.md for Claude Code and Codex setup.
 EOF

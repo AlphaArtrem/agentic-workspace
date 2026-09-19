@@ -1,7 +1,6 @@
 ---
 title: "Quality Gates"
-weight: 50
-draft: false
+sidebar_position: 50
 ---
 
 # Quality Gates
@@ -24,7 +23,7 @@ Run:
 ```bash
 node --test scripts/generic-workspace.test.mjs
 node scripts/validate-skill-quality.mjs
-hugo --quiet
+npm --prefix website ci && npm --prefix website run build
 ```
 
 Reusable canonical skills are expected to keep frontmatter, actionable trigger language, required structural sections, and resolvable relative references. Exceptions should be recorded explicitly in `.aw_registry/quality/skill-exceptions.json` rather than silently bypassed in scripts.

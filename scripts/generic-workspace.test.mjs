@@ -1,6 +1,6 @@
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { execFile as execFileCallback } from 'node:child_process';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -30,8 +30,6 @@ const ignoredDirs = new Set([
   '.git',
   '.worktrees',
   'node_modules',
-  'public',
-  'resources',
   'worktrees',
 ]);
 
@@ -235,12 +233,12 @@ test('generic workspace documentation entry points exist', async () => {
   const requiredFiles = [
     'README.md',
     '.aw_registry/workspace/instructions/agent-workspace.md',
-    'content/_index.md',
-    'content/workspace/_index.md',
-    'content/engineering-principles/_index.md',
-    'content/rules/_index.md',
-    'content/project-onboarding/_index.md',
-    'content/tooling/_index.md',
+    'website/docs/index.mdx',
+    'website/docs/concepts/workspace-structure.md',
+    'website/docs/concepts/engineering-principles.md',
+    'website/docs/concepts/rules-system.md',
+    'website/docs/guides/onboard-a-project.md',
+    'website/docs/guides/tool-integration.md',
   ];
 
   for (const file of requiredFiles) {
@@ -468,21 +466,32 @@ test('generated .agents skill mirror matches canonical registry skills', async (
   }
 });
 
+// Docs site paths produced by generators (gitignored). Their links are checked
+// by the generators and the Docusaurus build, not by this hand-written-page scan.
+const generatedDocsPrefixes = [
+  'website/docs/catalog/',
+  'website/docs/reference/generated/',
+];
+const generatedDocsFiles = new Set([
+  'website/docs/reference/reports/coverage-matrix.md',
+  'website/docs/reference/reports/fidelity-report.md',
+]);
+
+function isHandWrittenDocsPage(file) {
+  const relPath = relative(root, file).split(sep).join('/');
+  if (!relPath.endsWith('.md') && !relPath.endsWith('.mdx')) return false;
+  if (generatedDocsFiles.has(relPath)) return false;
+  return !generatedDocsPrefixes.some((prefix) => relPath.startsWith(prefix));
+}
+
 test('markdown links resolve for registry and workspace docs', async () => {
+  const docsFiles = (await collectFiles(join(root, 'website', 'docs'))).filter(isHandWrittenDocsPage);
   const markdownFiles = [
-    ...(await collectFiles(registryRoot)),
-    ...(await collectFiles(join(root, 'content'))),
+    ...(await collectFiles(registryRoot)).filter((file) => file.endsWith('.md')),
+    ...docsFiles,
     join(root, 'README.md'),
     join(root, '.aw_registry', 'workspace', 'instructions', 'agent-workspace.md'),
-  ].filter((file) => file.endsWith('.md'));
-  const contentRoutes = new Set(
-    (await collectFiles(join(root, 'content')))
-      .filter((file) => file.endsWith('_index.md'))
-      .map((file) => {
-        const route = relative(join(root, 'content'), dirname(file));
-        return `/${route === '' ? '' : `${route}/`}`;
-      }),
-  );
+  ];
   const brokenLinks = [];
   const markdownLinkPattern = /!?\[[^\]]+\]\(([^)]+)\)/g;
 
@@ -502,10 +511,10 @@ test('markdown links resolve for registry and workspace docs', async () => {
         continue;
       }
 
+      // Site-absolute routes break when the docs site is served under a base
+      // path; link to files with relative paths instead.
       if (href.startsWith('/')) {
-        if (!contentRoutes.has(href)) {
-          brokenLinks.push(`${relative(root, file)} -> ${target}`);
-        }
+        brokenLinks.push(`${relative(root, file)} -> ${target} (use a relative file link)`);
         continue;
       }
 
@@ -522,7 +531,7 @@ test('markdown links resolve for registry and workspace docs', async () => {
 test('registry docs describe the source-of-truth contract instead of a hardcoded catalog snapshot', async () => {
   const registry = await loadRegistry();
   const docs = {
-    agentRegistry: await readFile(join(root, 'content', 'agent-registry', '_index.md'), 'utf8'),
+    agentRegistry: await readFile(join(root, 'website', 'docs', 'concepts', 'registry.md'), 'utf8'),
     readme: await readFile(join(root, 'README.md'), 'utf8'),
   };
   const allDocs = Object.values(docs).join('\n');
@@ -586,7 +595,7 @@ test('compiled rules digest reaches every generated instruction surface', async 
 });
 
 test('portable restoration backlog is documented and restored wave skills are registered', async () => {
-  const backlogPath = join(root, 'content', 'agent-registry', 'portable-restoration-backlog.md');
+  const backlogPath = join(root, 'website', 'docs', 'contributing', 'portable-restoration-backlog.md');
   const registry = await loadRegistry();
   const registeredSkillNames = new Set(
     registry.entries.filter((entry) => entry.type === 'skill').map((entry) => entry.name),

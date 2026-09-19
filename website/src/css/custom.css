@@ -1,7 +1,8 @@
 /*
  * Site-wide design tokens. Docusaurus themes are driven by the Infima
  * variables below; change the primary scale here rather than styling
- * individual components.
+ * individual components. The primary colors (#1d6fd8 light, #74a7ff dark)
+ * carry over the accent color of the previous docs site.
  */
 
 :root {

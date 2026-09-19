@@ -114,7 +114,7 @@ Evidence entries cite where a claim came from.
 ```json
 {
   "kind": "file",
-  "ref": "content/tooling/project-memory-system-plan.md",
+  "ref": "website/docs/project-memory/design/project-memory-system-plan.md",
   "quote": "The canonical event log is text-first for git and auditability.",
   "observed_at": "2026-09-18T04:44:16Z"
 }

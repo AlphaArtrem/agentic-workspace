@@ -7,7 +7,7 @@ keywords: [docs site, docusaurus, documentation, search, mermaid]
 
 # Docs site
 
-The workspace documentation is a [Docusaurus](https://docusaurus.io/) 3 site that lives in `website/`. Pages are Markdown files under `website/docs/`; the site runs in docs-only mode, so `website/docs/index.md` is the home page.
+The workspace documentation is a [Docusaurus](https://docusaurus.io/) 3 site that lives in `website/`. Pages are Markdown files under `website/docs/`; the site runs in docs-only mode, so `website/docs/index.mdx` is the home page.
 
 ## Layout
 
@@ -17,7 +17,9 @@ The workspace documentation is a [Docusaurus](https://docusaurus.io/) 3 site tha
 | `website/docusaurus.config.js` | Site configuration: URLs from environment variables, Markdown parsing, broken-link policy, search. |
 | `website/sidebars.js` | Sidebar definitions. |
 | `website/src/css/custom.css` | Theme tokens (primary color scale for light and dark mode). |
-| `website/docs/` | Documentation pages. |
+| `website/static/img/` | Static images such as the navbar logo. |
+| `website/docs/` | Documentation pages. Each folder has a `_category_.json` that sets its sidebar label and order. |
+| `website/docs/reference/reports/` | Optional generated reports (gitignored) beside a tracked `index.md`. |
 
 `website/node_modules/`, `website/build/`, `website/.docusaurus/`, and `website/generated/` are build output and are gitignored.
 
@@ -68,7 +70,7 @@ flowchart LR
 
 ## Links
 
-Link between pages with relative file paths, for example `[Docs site](./docs-site.md)` or `[Home](../index.md)`. Docusaurus resolves file links to the right URL for any base path. Do not use site-absolute routes such as `/workspace/`; they break when the site is served under a sub-path.
+Link between pages with relative file paths, for example `[Docs site](./docs-site.md)` or `[Home](../index.mdx)`. Docusaurus resolves file links to the right URL for any base path. Do not use site-absolute routes such as `/concepts/registry`; they break when the site is served under a sub-path.
 
 ## Search
 

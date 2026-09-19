@@ -1,9 +1,13 @@
 import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { loadRegisteredSkills, loadRegistry } from './lib/registry.mjs';
 import { fromRepoRoot } from './lib/paths.mjs';
 import { validateSkillFile } from './lib/quality.mjs';
-import { toMarkdownTable, writeGeneratedReport } from './lib/reporting.mjs';
+import {
+  docsReportPath,
+  toMarkdownTable,
+  withTitleFrontMatter,
+  writeGeneratedReport,
+} from './lib/reporting.mjs';
 
 function inferDomain(name) {
   return name.split(':')[0];
@@ -78,8 +82,8 @@ async function main() {
   ].join('\n');
 
   await writeGeneratedReport(
-    join(fromRepoRoot('content', 'agent-registry'), 'coverage-matrix.md'),
-    markdown,
+    docsReportPath('coverage-matrix.md'),
+    withTitleFrontMatter('Coverage Matrix', markdown),
   );
 
   process.stdout.write(`Generated coverage matrix for ${domains.length} domains.\n`);

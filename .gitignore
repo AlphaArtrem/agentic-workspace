@@ -1,7 +1,4 @@
 .DS_Store
-.hugo_build.lock
-public/
-resources/
 node_modules/
 .env
 .aw_docs/
@@ -12,8 +9,6 @@ node_modules/
 AGENT.md
 AGENTS.md
 CLAUDE.md
-content/agent-registry/coverage-matrix.md
-content/agent-registry/fidelity-report.md
 coverage/
 *.log
 docs/superpowers/
@@ -24,3 +19,5 @@ website/.docusaurus/
 website/generated/
 website/docs/catalog/
 website/docs/reference/generated/
+website/docs/reference/reports/coverage-matrix.md
+website/docs/reference/reports/fidelity-report.md

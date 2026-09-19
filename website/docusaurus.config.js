@@ -127,6 +127,10 @@ const config = {
       },
       navbar: {
         title: 'Agentic Workspace',
+        logo: {
+          alt: 'Agentic Workspace logo',
+          src: 'img/logo.svg',
+        },
         items: navbarItems,
       },
       footer: {

@@ -1,7 +1,6 @@
 ---
 title: "Workspace Structure"
-weight: 10
-draft: false
+sidebar_position: 10
 ---
 
 # Workspace Structure
@@ -12,7 +11,7 @@ This repository separates reusable engineering guidance from project-specific im
 | --- | --- |
 | `.aw_rules/` | Rule manifest (single source) compiled into generated instruction files |
 | `.aw_registry/` | Shared workflow protocol and reference material |
-| `content/` | Hugo documentation pages |
+| `website/` | Docusaurus documentation site; pages live in `website/docs/` |
 | `repo/` | Optional location for target project checkouts |
 | `scripts/` | Validation checks |
 

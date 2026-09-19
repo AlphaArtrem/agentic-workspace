@@ -1,7 +1,12 @@
 import { readFile } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
 import { fromRepoRoot, repoRoot } from './lib/paths.mjs';
-import { toMarkdownTable, writeGeneratedReport } from './lib/reporting.mjs';
+import {
+  docsReportPath,
+  toMarkdownTable,
+  withTitleFrontMatter,
+  writeGeneratedReport,
+} from './lib/reporting.mjs';
 
 function parseBackupArg(argv) {
   const index = argv.indexOf('--backup');
@@ -57,8 +62,8 @@ async function main() {
   ].join('\n');
 
   await writeGeneratedReport(
-    join(fromRepoRoot('content', 'agent-registry'), 'fidelity-report.md'),
-    markdown,
+    docsReportPath('fidelity-report.md'),
+    withTitleFrontMatter('Fidelity Report', markdown),
   );
 
   process.stdout.write(`Generated fidelity report for ${rows.length} mapped entries.\n`);

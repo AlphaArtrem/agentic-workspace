@@ -5,7 +5,7 @@ Describe the change and why it is needed.
 ## Validation
 
 - [ ] `node --test scripts/generic-workspace.test.mjs`
-- [ ] `hugo --quiet`
+- [ ] `npm --prefix website ci && npm --prefix website run build`
 - [ ] `git diff --check`
 
 ## Notes

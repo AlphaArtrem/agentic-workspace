@@ -1,7 +1,6 @@
 ---
 title: "Project Onboarding"
-weight: 60
-draft: false
+sidebar_position: 60
 ---
 
 # Project Onboarding
@@ -19,7 +18,7 @@ Use the onboarding template when adopting this workspace for a new project.
 
 ## Adopting Project Memory
 
-Projects that already use the project docs scaffold can add AW project memory one stage at a time: initialize it, import the existing docs as review candidates, replace hand-kept lists with generated `aw-memory` blocks, check drift in CI, and finally replace the "read these docs first" list with `aw-memory boot`. See [Adopting Project Memory](project-memory-adoption.md).
+Projects that already use the project docs scaffold can add AW project memory one stage at a time: initialize it, import the existing docs as review candidates, replace hand-kept lists with generated `aw-memory` blocks, check drift in CI, and finally replace the "read these docs first" list with `aw-memory boot`. See [Adopting Project Memory](../project-memory/project-memory-adoption.md).
 
 ## Session Close With Project Memory
 
