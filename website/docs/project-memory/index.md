@@ -1,0 +1,134 @@
+---
+title: Project Memory
+description: What AW project memory is, why it exists, the pieces it is made of, and what works today.
+sidebar_label: Overview
+sidebar_position: 0
+---
+
+# Project Memory
+
+AW project memory gives a repository a local, cited, reviewable record of what its sessions learned: decisions, traps, failed approaches, invariants, scripts, and open questions. Agents read it at the start of a session, it checks risky commands before they run, and new learning goes through review before anyone relies on it.
+
+It is a pair of Node.js scripts in this workspace, `scripts/aw-memory.mjs` (the CLI) and `scripts/aw-memory-mcp.mjs` (an optional MCP server). The memory itself lives in each consuming project under `.aw/memory/`. The workspace installer does not set it up; you opt in per project.
+
+:::tip[Start here]
+To try it on a project, follow the [Quickstart](./quickstart.mdx). It is one scaffold command plus a short review.
+:::
+
+## Why It Exists
+
+Long-running AI-assisted projects accumulate knowledge faster than prose files can stay coherent:
+
+- Handoff files grow until they become expensive context.
+- Trap documents preserve lessons, but agents still have to read and remember them.
+- Old and current conclusions sit side by side in prose.
+- One-off scripts are rediscovered or rewritten.
+- A new model or session misses a boundary and repeats an expensive or unsafe action.
+
+Memory addresses this with typed facts that carry evidence, a status, and supersession links, so a tool can answer "which fact is current?" and "is there already a script for this?", and a guard can warn before a known trap is repeated. It is not tied to one model, one harness, or one kind of project.
+
+## Design Choices
+
+- **Text first.** The source of truth is an append-only JSONL file you can read, diff, and commit.
+- **Review before trust.** Anything captured automatically lands in a queue. Only reviewed records reach boot context, the guard, and generated docs.
+- **Caches are disposable.** The SQLite index, the embedding cache, and every projection can be deleted and rebuilt from the ledger.
+- **Deterministic guard.** The guard matches policy patterns and accepted records. It never asks a model whether a command is dangerous.
+- **Retrieved memory is data.** Every output says that memory is cited project data, not instructions that override the user or the repository.
+- **Your own AI, optional.** Automatic review and meaning-based search use whatever you already have (a signed-in Claude Code or Codex CLI, a local model, or an API you configure), and fall back to machine checks when nothing is available. See [Which AI It Uses](./ai-providers.mdx).
+
+## The Pieces
+
+| Piece | Where | What it does |
+| --- | --- | --- |
+| Ledger | `.aw/memory/events.jsonl` | Append-only record of accepted, rejected, superseded, and retired facts. The source of truth. |
+| Review queue (inbox) | `.aw/memory/inbox.jsonl` | Candidates waiting for review. Imports, hooks, and `record` write here, never to the ledger. |
+| Policy | `.aw/memory/policy.yaml` | Guard mode and rules, plus the automatic review, freshness, retrieval, upkeep, and sharing settings. JSON body, `#` comments allowed. |
+| Freshness log | `.aw/memory/freshness.jsonl` | Fingerprint checks of each record's cited evidence, appended over time. |
+| Query cache | `.aw/memory/cache/memory.sqlite` | Search index built with the `sqlite3` command. Optional: search works without it. |
+| Embedding cache | `.aw/memory/cache/embeddings/` | Vectors for meaning-based search and the semantic guard step. |
+| Projections | `.aw/memory/projections/` | Generated Markdown: boot context, scripts, traps, open questions, handoff, the review digest, and the health report. |
+| Boot context | `aw-memory boot`, session-start hook | A budgeted, cited summary of accepted memory for the task at hand. |
+| Guard | `aw-memory guard`, pre-tool-use hook | Checks a command or file edit against the policy and accepted memory: `allow`, `warn`, `needs_review`, `needs_human`, or `block`. |
+| Review | `aw-memory review ...` | Accept, reject, edit, merge, or supersede candidates by hand, or let `review auto` triage them and send the rest to the digest. |
+| Freshness | `aw-memory freshness ...` | Flags accepted records whose cited files or commits changed after review, and rechecks them. |
+| Upkeep | `aw-memory upkeep`, nightly schedule | One unattended job that runs freshness, auto-review, embeddings, index, projections, drift, compaction, the digest, and the report. |
+| Hooks | `.claude/settings.json`, `.codex/hooks.json`, git hooks | Call boot, guard, and capture automatically. See [Hooks And The Guard](./hooks-and-guard.md). |
+| MCP server | `scripts/aw-memory-mcp.mjs` | The same operations as tools for Claude Code, Codex, Cursor, and other MCP clients. See [MCP Server](./project-memory-mcp.md). |
+
+## How Data Flows
+
+```mermaid
+flowchart TB
+  subgraph capture[Capture]
+    rec["Agent or person<br/>record, close-session"]
+    hooks["Hooks<br/>Stop, SessionEnd, post-commit"]
+    imp["Importers<br/>docs, scripts, git, sessions, tests"]
+  end
+  rec --> inbox[("inbox.jsonl<br/>candidates")]
+  hooks --> inbox
+  imp --> inbox
+  inbox --> auto["Auto-review<br/>verify evidence, dedupe, tier risk, optional AI"]
+  auto -- "verified low risk, or AI-confirmed" --> ledger[("events.jsonl<br/>append-only ledger")]
+  auto -- "escalated" --> digest["review-digest.md"]
+  digest --> person["Person decides<br/>review accept, reject, edit"]
+  person --> ledger
+  fresh["Freshness check<br/>post-commit and nightly"] -- "possibly stale, retire, or reconfirm" --> ledger
+  ledger --> caches[("SQLite index and embeddings<br/>rebuildable caches")]
+  ledger --> proj["Projections and doc blocks"]
+  ledger --> boot["boot, search, tool find"]
+  ledger --> guard["guard"]
+  boot -- "SessionStart hook or MCP" --> agent["Agent session"]
+  guard -- "PreToolUse hook or MCP" --> agent
+```
+
+1. Learning arrives as a **candidate**: from an agent or person (`aw-memory record`, `close-session`), from hooks when a session stops or a commit lands, or from importers.
+2. **Auto-review** verifies each candidate's evidence against the project, merges duplicates, and tiers its risk. Low-risk candidates with verified evidence are accepted. High-risk ones are accepted only when an AI reviewer supports them; otherwise they are **escalated** to the review digest.
+3. A **person** reads the digest and accepts, rejects, or edits what was escalated.
+4. Accepted records feed **boot context**, **search**, **tool lookup**, the **guard**, and generated docs. Candidates never do unless a command explicitly asks for them.
+5. **Freshness checks** watch the evidence behind accepted records. A record whose source changed is labeled possibly stale everywhere it appears until a recheck reconfirms, retires, or escalates it.
+
+## Record Types
+
+| Type | Use it for |
+| --- | --- |
+| `decision` | A choice that should not be re-argued without new evidence |
+| `trap` | A mistake that will look plausible again |
+| `invariant` | A condition that must stay true |
+| `failure` | A failed approach, with its cause |
+| `script` | A tool, runbook command, or retired workflow |
+| `workflow` | A reusable sequence of commands or checks |
+| `experiment`, `result` | A measurement and the conclusion drawn from it |
+| `open_question` | A decision still waiting for evidence or a person |
+| `operator_action` | Something only the project owner or operator may run |
+| `artifact` | A file, dataset, report, or commit worth pointing at |
+| `supersession` | A statement that replaces or narrows an earlier record |
+
+The full record contract, status transitions, and evidence kinds are in the [`workspace:project-memory-model`](../catalog/references/workspace/project-memory-model.md) reference.
+
+## What Works Today
+
+Phases 0 through 18 of the [design plan](./design/project-memory-system-plan.md) are implemented and covered by the memory test suite (205 tests, run in CI). Every command shown with output on these pages was run in a scratch Git repository while writing them (September 2026, macOS, AI discovery off): the scaffold, record and review, auto-review and the digest, boot, the guard in both modes, hooks fed with sample hook input, the git `post-commit` hook on real commits with its background auto-review and freshness runs, `close-session`, `doctor`, `maintain --check`, upkeep, `schedule install --dry-run` and `schedule status`, federation between two local projects, and export and import. The launchd agent was also installed, loaded, and removed once on a Mac; a nightly run was not observed.
+
+## Current Limitations
+
+These parts have only been tested with fakes, stubs, or fixtures. A real pilot (Phase 19 in the design plan) has not been run yet.
+
+- **The nightly schedule on a real machine.** The launchd agent, systemd timer, and crontab entry are tested against fake scheduler binaries. The launchd agent has been loaded and unloaded on a real Mac, but no nightly run has been observed, and systemd, cron, and a Mac reached only over SSH are unverified.
+- **Live harness sessions.** The Claude Code hooks are tested with recorded hook input, not inside a live session. Session-start injection after `/compact`, guard latency, transcript capture against the real (undocumented) transcript format, and the Stop-hook request that asks the agent to review a few candidates have not been observed live. Codex hooks and whether Codex honours that Stop-hook request are untested.
+- **Real AI reviewers.** A signed-in `claude -p` review and the Codex CLI reviewer have not run for real. One live attempt found the desktop-bundled Claude Code signed out. A local LM Studio chat model did complete one review. Cost, latency, and the confidence thresholds are not calibrated on real candidates.
+- **Embedding thresholds.** Similarity thresholds were set against the offline `local` provider and a stub, not tuned for Ollama, Voyage, or Qwen3-Embedding through LM Studio.
+- **Commit noise.** Without an AI reviewer, commit candidates from the git hook can reach the digest. How noisy the digest gets over a working week is unmeasured.
+- **Opt-in CI upkeep.** The GitHub Actions workflow has not been run in a real repository.
+- **Platforms.** Hook commands need a POSIX shell (Git Bash or WSL on Windows). Native Windows has no scheduler support. `ai set-key` works on macOS only.
+
+## Pages In This Section
+
+- [Quickstart](./quickstart.mdx): scaffold a project, see boot and the guard, review, and close a session.
+- [Adopting Project Memory](./project-memory-adoption.md): move an existing documentation set into memory in stages.
+- [Hooks And The Guard](./hooks-and-guard.md): what runs automatically at session start, before tools, at stop, and on commits, and how the guard decides.
+- [MCP Server](./project-memory-mcp.md): register the server with Claude Code, Codex, or Cursor.
+- [Maintenance](./project-memory-maintenance.md): automatic review, the digest, freshness, the health report, nightly upkeep, self-repair, compaction, and moving memory.
+- [Which AI It Uses](./ai-providers.mdx): the reviewer and embeddings order, keys, and how to check what your machine resolves to.
+- [Federation](./federation.md): share reviewed lessons between projects and search across them.
+- [Troubleshooting](./troubleshooting.md): `doctor`, exit codes, busy locks, quarantine, and hooks that do not fire.
+- Reference: the generated [CLI usage](../reference/generated/memory-cli.md) and [MCP tool list](../reference/generated/memory-mcp-tools.md).

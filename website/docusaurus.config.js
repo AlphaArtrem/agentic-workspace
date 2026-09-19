@@ -48,6 +48,7 @@ function editUrl({ docPath }) {
 
 const navbarItems = [
   { type: 'docSidebar', sidebarId: 'docs', position: 'left', label: 'Docs' },
+  { type: 'docSidebar', sidebarId: 'memory', position: 'left', label: 'Project Memory' },
   { type: 'docSidebar', sidebarId: 'catalog', position: 'left', label: 'Catalog' },
   { type: 'docSidebar', sidebarId: 'reference', position: 'left', label: 'Reference' },
 ];

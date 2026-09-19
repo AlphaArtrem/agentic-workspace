@@ -89,9 +89,13 @@ Canonical skill names stay namespaced by domain. The generated mirror is flat, a
 
 Project memory tooling (`scripts/aw-memory.mjs` CLI and `scripts/aw-memory-mcp.mjs` MCP server) gives a consuming project a local, cited, reviewable memory under `.aw/memory/`. The installers print the server path but do not register it.
 
-- Adopt memory in an existing project, including the one-command `aw-memory scaffold`: [Adopting Project Memory](../project-memory/project-memory-adoption.md).
-- MCP registration for Claude Code, Codex, and Cursor, the pre-action guard, and automatic hooks: [Project Memory MCP Server](../project-memory/project-memory-mcp.md).
+- What it is and how the pieces fit: [Project Memory](../project-memory/index.md).
+- Set it up with the one-command `aw-memory scaffold`: [Quickstart](../project-memory/quickstart.mdx). Moving an existing docs set into memory: [Adopting Project Memory](../project-memory/project-memory-adoption.md).
+- Automatic hooks and the pre-action guard: [Hooks And The Guard](../project-memory/hooks-and-guard.md).
+- MCP registration for Claude Code, Codex, and Cursor: [Project Memory MCP Server](../project-memory/project-memory-mcp.md).
 - Review, freshness, the health report, scheduled upkeep, compaction, and export/import: [Project Memory Maintenance](../project-memory/project-memory-maintenance.md).
+- Which AI reviews and embeds, with no API key required: [Which AI It Uses](../project-memory/ai-providers.mdx).
+- Sharing lessons between projects: [Federation](../project-memory/federation.md). Problems: [Troubleshooting](../project-memory/troubleshooting.md).
 - Every command and MCP tool: [Memory CLI](../reference/generated/memory-cli.md) and [Memory MCP tools](../reference/generated/memory-mcp-tools.md).
 
 ## Codex

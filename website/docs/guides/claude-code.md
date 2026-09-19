@@ -48,7 +48,7 @@ If skills are missing, check the link with `ls -l ~/.claude/skills`; if it point
 
 ## Optional: project memory
 
-To give Claude Code a project's memory through MCP (`.mcp.json` or `claude mcp add`) and automatic hooks, see [Project Memory MCP Server](../project-memory/project-memory-mcp.md#claude-code). The installer never registers it.
+To give Claude Code a project's memory through MCP (`.mcp.json` or `claude mcp add`) and automatic hooks, see [Project Memory MCP Server](../project-memory/project-memory-mcp.md#claude-code) and [Hooks And The Guard](../project-memory/hooks-and-guard.md). The installer never registers it.
 
 ## See also
 

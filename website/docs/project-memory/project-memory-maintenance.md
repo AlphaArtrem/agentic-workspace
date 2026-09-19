@@ -1,6 +1,8 @@
 ---
 title: "Project Memory Maintenance"
-sidebar_position: 3
+sidebar_label: Maintenance
+description: Automatic review and the digest, evidence freshness, the health report, nightly upkeep, self-repair, compaction, and moving memory.
+sidebar_position: 6
 ---
 
 # Project Memory Maintenance
@@ -8,6 +10,15 @@ sidebar_position: 3
 This guide covers keeping a project's memory under `.aw/memory/` healthy over months: automatic review and its digest, evidence freshness, the health report, the maintenance command, the scheduled nightly upkeep, self-repair and quarantine, compaction of old records, and moving memory to another checkout or project. Commands run from the AW checkout (`node <aw>/scripts/aw-memory.mjs ...`) with `--root <project>`, or from the project root without `--root`.
 
 Everything here reads the JSONL ledger directly. SQLite is only a cache and is never needed to review memory health.
+
+## What You Still Do
+
+Almost everything on this page runs by itself once a project is scaffolded: hooks capture and review, commits trigger freshness checks, and the nightly upkeep does the rest. The human part is small:
+
+1. **Read the review digest when asked.** A session that starts with "N items need your review: see .aw/memory/projections/review-digest.md" means auto-review or a freshness recheck left something only a person can decide. Open the digest, or run `aw-memory review digest`.
+2. **Decide each item.** `aw-memory review accept <id> --reviewer human`, `review reject <id>`, or `review edit <id>` then `review auto`. For a possibly stale record, record the fact again with current evidence and `review supersede <new id> --supersedes <old id>`.
+3. **Occasionally look at the health report** (`aw-memory report`, or `projections/report.html`) for aging open questions and weak evidence.
+4. **Decide policy.** Which commands are human-only, whether the guard may block, and which AI may see project content. Nothing on this page changes the policy.
 
 ## Automatic Review
 
@@ -33,58 +44,15 @@ Low-risk verified candidates are accepted (when an AI reviewer is configured, on
 
 The digest is the one page to read. It lists each escalated candidate with the reason, automatic rejections, and counts for the window (default 7 days). Decide an escalation with `review accept`, `review reject`, or `review edit` followed by `review auto`. A re-run skips escalations whose content and reviewer settings did not change.
 
-### AI Reviewer
+### Which AI Reviews
 
-Configured under `auto_review.ai` in `policy.yaml` (see the `workspace:project-memory-policy` reference):
-
-| Provider | Behaviour |
-| --- | --- |
-| `none` (default without the section) | Machine checks only; high-risk candidates escalate. |
-| `auto` (what the scaffold writes) | The first available of `openai`, `claude-cli`, `codex-cli`, then `none` (see Which AI It Uses below). |
-| `openai` | An OpenAI-compatible `POST <base_url>/chat/completions` endpoint (OpenAI, DeepSeek, Anthropic's OpenAI-compatible endpoint, OpenRouter, LM Studio, and similar), with the endpoint's model and escalation model, a per-call timeout, retries, and a response cap. |
-| `claude-cli` | `claude -p --output-format json` headless on the owner's login, in an empty temporary directory, with no tools, no MCP servers, hooks disabled, and `claude-haiku-4-5-20251001` / `claude-opus-5` (configurable). |
-| `codex-cli` | `codex exec --sandbox read-only` headless on the owner's login, in an empty temporary directory, reading the final message from `--output-last-message`. |
-| `anthropic` (explicit only) | Messages API with `ANTHROPIC_API_KEY`, `claude-haiku-4-5-20251001` for low risk and `claude-opus-5` for high risk (both configurable), a per-call timeout, up to 2 retries on 408/409/429/5xx/529 and network errors, and a 64 KB response cap. |
-| `command` | Runs a local argv without a shell: JSON on stdin (`instructions`, `input`, and the structured `request`), one `{"verdict", "confidence", "reason"}` object on stdout. |
-
-Keys are read at call time from the environment or the macOS Keychain. They cannot be put in the policy or the user config, are never passed on a command line, and never appear in output, logs, or memory files. A run makes at most `auto_review.ai.max_reviews_per_run` reviewer calls (default 10; upkeep shares one budget across recheck and auto-review); the rest are deferred to the next run. What leaves the machine is the candidate, each evidence entry's machine status and a redacted excerpt (8,000 characters in total by default), and up to five related accepted records. The model's answer is treated as untrusted: anything other than exactly one JSON object with a valid verdict, confidence, and reason, including refusals, truncated answers, timeouts, and errors, escalates. Evidence text is sent as data inside a delimited block, and no answer can override a machine contradiction.
-
-### Which AI It Uses
-
-Run `aw-memory ai status` (or `--json`) to see what this machine resolves to and why. It never prints a key.
-
-| Role | With `auto`, the first available wins |
-| --- | --- |
-| AI reviewer (auto-review, freshness recheck, semantic confirmation) | 1. an OpenAI-compatible endpoint you configured (with a key, or on loopback); 2. the Claude Code CLI, signed in; 3. the Codex CLI, signed in; 4. none (machine checks only) |
-| Embeddings | 1. your OpenAI-compatible embeddings endpoint; 2. LM Studio at `http://127.0.0.1:1234/v1` with an embedding model (Qwen3-Embedding preferred, then nomic-embed-text); 3. Ollama; 4. Voyage AI with `VOYAGE_API_KEY`; 5. the offline `local` provider |
-
-No API key is needed by default: the Claude Code or Codex CLI uses your existing login. The CLI is found through `AW_MEMORY_CLAUDE_BIN` / `AW_MEMORY_CODEX_BIN` (a path, or `none` to disable), then `PATH` and common install directories, then on macOS the newest Claude Code build bundled with the Claude desktop app. A CLI that reports itself signed out is skipped; sign it in with `claude auth login` (or `claude setup-token` for a long-lived token) or `codex login`. `ANTHROPIC_API_KEY` on its own selects nothing.
-
-To use an API instead, configure tier 1 in `~/.aw-memory/config.json` (non-secret settings only; credential-looking fields are refused):
-
-```json
-{
-  "version": 1,
-  "ai": { "endpoint": { "base_url": "https://api.anthropic.com/v1", "model": "claude-haiku-4-5", "escalation_model": "claude-opus-5" } },
-  "embeddings": { "endpoint": { "base_url": "https://api.openai.com/v1", "model": "text-embedding-3-small" } }
-}
-```
-
-The example points the reviewer at Anthropic's OpenAI-compatible endpoint, which takes `ANTHROPIC_API_KEY`; DeepSeek (`https://api.deepseek.com/v1`, `DEEPSEEK_API_KEY`), OpenAI (`OPENAI_API_KEY`), OpenRouter (`OPENROUTER_API_KEY`), and a local LM Studio chat model (`http://127.0.0.1:1234/v1`, no key) work the same way. `AW_MEMORY_AI_BASE_URL`, `AW_MEMORY_AI_MODEL`, and `AW_MEMORY_AI_ESCALATION_MODEL` (and the `AW_MEMORY_EMBEDDINGS_*` pair) do the same from the environment, and `AW_MEMORY_AI_PROVIDER` pins one provider. A project policy can also name an endpoint (`auto_review.ai.endpoint`), but then only that provider's well-known key is sent, never your `AW_MEMORY_AI_API_KEY`.
-
-Setting a key: export it in your shell, or on macOS store it in the login Keychain so the nightly launchd job finds it too:
-
-```sh
-pbpaste | aw-memory ai set-key AW_MEMORY_AI_API_KEY   # or: aw-memory ai set-key DEEPSEEK_API_KEY, then paste at the hidden prompt
-```
-
-The key is read from stdin only (never from an argument) and stored as service `aw-memory`, account `<ENV_NAME>`. Remove it with `security delete-generic-password -s aw-memory -a <ENV_NAME>`. `AW_MEMORY_DISCOVERY=off` turns off CLI discovery, the LM Studio probe, the user config, and Keychain reads, for CI.
+Step 5 uses the owner's own AI when one is available: an OpenAI-compatible endpoint you configured, else a signed-in Claude Code CLI, else a signed-in Codex CLI, else none (machine checks only). No API key is required. `aw-memory ai status` shows what this machine resolves to. Providers, keys, what leaves the machine, and how to turn it off are on [Which AI It Uses](./ai-providers.mdx).
 
 ### From Hooks
 
 With `auto_review.trigger` set (the scaffold writes `["session-end", "post-commit"]`), the Stop, SessionEnd, and git post-commit hooks start `review auto --background` detached after capturing, so the hook returns at once. The run is time-boxed by `auto_review.timeout_ms`, never overlaps another run, refreshes `review-digest.md`, and logs a summary line to `.aw/memory/cache/hook.log`. Set `"trigger": []` to run auto-review only by hand or from a schedule.
 
-When a low-risk candidate escalates only because the AI reviewer failed or was unavailable (a signed-out CLI, a network error, a timeout), the Stop hook asks the working agent once per session to review up to `auto_review.in_session_limit` (default 5) of them with the `aw_memory_review` MCP tool, recorded with reviewer `agent`. It never offers high-risk items, never fires while Claude Code reports `stop_hook_active`, and an agent cannot accept a candidate auto-review tiered high. Turn it off with `"in_session_review": false`. A headless reviewer run sets `AW_MEMORY_HOOKS_DISABLED=1`, so it never fires the project's hooks.
+When a low-risk candidate escalates only because the AI reviewer was unavailable, the Stop hook may ask the working agent to review it; see [In-Session Review](./ai-providers.mdx#in-session-review).
 
 ## Evidence Freshness
 
@@ -126,11 +94,10 @@ With `freshness.trigger` set to `["post-commit"]` (the scaffold does this), the 
 
 ## Semantic Judgement
 
-The scaffold turns on semantic retrieval with provider `auto`: a local Ollama server with `nomic-embed-text` pulled, else the Voyage AI API when `VOYAGE_API_KEY` is set, else the built-in offline `local` provider. Nothing needs configuring, and a provider that fails falls back to `local` for the rest of the call. To pick one explicitly, set `retrieval.adapters.embeddings.provider` to `ollama`, `voyage`, `local`, or `command` (see the policy reference).
+The scaffold turns on semantic retrieval with embeddings provider `auto`: your OpenAI-compatible embeddings endpoint, else LM Studio with an embedding model, else Ollama with `nomic-embed-text`, else Voyage AI when `VOYAGE_API_KEY` is set, else the built-in offline `local` provider. Nothing needs configuring, and a provider that fails falls back to `local` for the rest of the call. The order and how to pin a provider are on [Which AI It Uses](./ai-providers.mdx).
 
 ```bash
-ollama pull nomic-embed-text          # optional: a local model auto-review and search will use
-export VOYAGE_API_KEY=...             # optional: the Voyage AI API, when no Ollama is running
+aw-memory embeddings warm                               # embed every current accepted record now
 aw-memory search "why are the charts slow" --explain   # shows which provider ran
 ```
 
@@ -290,6 +257,10 @@ This writes user-level configuration outside the project and uses no external se
 - The time is `upkeep.time` (local, `HH:MM`) or a fixed time between 02:00 and 04:59 derived from the project path, so projects on one machine do not all start at once.
 
 Install is idempotent: files are rewritten and the agent reloaded only when the content changes, other LaunchAgents, units, and crontab lines are never touched, and a changed time replaces this project's crontab line in place. Uninstall removes only this project's entry and script. Scaffold with `--schedule none` to skip it; when the `CI` environment variable is set the scaffold skips it unless `--schedule local` is passed.
+
+:::caution[Installed outside the repository, and not yet verified on a real machine]
+The schedule is the one piece written to your home directory. `aw-memory schedule install --dry-run` prints the exact files first, and the install output prints how to remove them by hand. The launchd, systemd, and cron paths are tested against fake scheduler binaries, and the launchd agent has been loaded and unloaded once on a real Mac; whether the job fires nightly on a real machine (including a Mac reached only over SSH, where `launchctl bootstrap` fails and the agent loads at next login) is unverified. `aw-memory schedule status` shows the last run, so you can check it yourself the morning after.
+:::
 
 ### Catch-Up And The Review Note
 

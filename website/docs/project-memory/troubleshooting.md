@@ -1,0 +1,117 @@
+---
+title: Troubleshooting
+description: Diagnose project memory problems with doctor, exit codes, hook logs, and self-repair, and fix the common ones.
+sidebar_position: 9
+---
+
+# Troubleshooting
+
+Start with these three commands from the project root. None of them calls an AI or changes accepted memory:
+
+```bash
+aw-memory doctor          # repairs crash leftovers, then reports conflicts, stale records, quarantine
+aw-memory hooks status    # which hooks are installed and whether the CLI path they call exists
+aw-memory ai status       # which AI reviewer and embeddings provider this machine resolves to
+```
+
+Hook and background-run problems are logged, one line each, to `.aw/memory/cache/hook.log`.
+
+## Exit Codes
+
+| Command | 0 | 2 | 3 | 1 |
+| --- | --- | --- | --- | --- |
+| `guard` | `allow` or `warn` | `block` or `needs_human` | `needs_review` | could not run (invalid ledger or policy) |
+| `hook <event>` | always, including internal errors (fail open) | the guard blocked the call | | |
+| `maintain` | no problems | problems found (conflicts, stale or possibly stale records, drift, out-of-date projections with `--check`) | | error or invalid memory |
+| `docs drift` | no drift | drift | | error |
+| `project docs --check` | current | out of date | | error |
+| `close-session` | closed | `--strict` check failed | | error |
+| `upkeep` | any findings, and an overlapping run that skipped | | | memory is invalid |
+| everything else | success | | | error |
+
+## Common Problems
+
+### `ledger.missing ... run aw-memory init first`
+
+```text
+ledger.missing .aw/memory/events.jsonl: memory ledger does not exist; run aw-memory init first
+```
+
+The command ran outside a project with memory. Run it from the project root, pass `--root <project>`, or scaffold the project. For the MCP server, the harness started it in another directory: add `--root <project>` to the server arguments or set `AW_MEMORY_ROOT`. See [Project Root](./project-memory-mcp.md#project-root).
+
+### Hooks do not fire
+
+1. `aw-memory hooks status`. A target shown as not installed needs `aw-memory hooks install --hooks <target>`. A CLI path that no longer exists (the workspace moved) makes every hook a silent no-op: reinstall, or set `AW_MEMORY_BIN` to the current `scripts/aw-memory.mjs`.
+2. Claude Code may ask you to approve new project hooks, and Codex runs project hooks only after you trust them in `/hooks`.
+3. `AW_MEMORY_HOOKS_DISABLED=1` in the harness environment turns every hook off.
+4. The hook commands need a POSIX shell and `node` on `PATH`. On Windows, run the harness from Git Bash or WSL.
+5. Hooks do nothing in a directory without `.aw/memory/`, and resolve the project from `--root`, then `CLAUDE_PROJECT_DIR`, then the nearest ancestor of the working directory that has `.aw/memory/`.
+6. Look at `.aw/memory/cache/hook.log`. Bad input is logged and the hook still exits 0, for example:
+
+```text
+pre-tool-use error invalid hook input: Unexpected token 'g', "garbage" is not valid JSON | at runHook (...)
+stop warn capture skipped: no absolute .jsonl transcript_path in hook input
+```
+
+To test a hook by hand, pipe it the JSON the harness would send:
+
+```bash
+echo '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"npm publish"},"cwd":"'"$PWD"'"}' \
+  | aw-memory hook pre-tool-use; echo "exit $?"
+```
+
+### Auto-review escalates everything
+
+`aw-memory ai status` probably shows `Provider: none`. Without an AI reviewer, high-risk candidates (decisions, traps, invariants, operator actions, supersessions) and anything with only conversation evidence always escalate. Options:
+
+- Sign in a CLI: `claude auth login` (or `claude setup-token`) or `codex login`. A signed-out CLI is skipped.
+- Point tier 1 at an endpoint, including a local LM Studio chat model. See [Which AI It Uses](./ai-providers.mdx).
+- Check that `AW_MEMORY_DISCOVERY=off` is not set in your shell; it disables CLI discovery, LM Studio, the user config, and the Keychain.
+
+A re-run skips escalations whose content and reviewer settings did not change, so fixing the reviewer does not re-review old escalations until something changes. Decide them from the digest.
+
+### The digest fills up with commits
+
+Each commit becomes an `artifact` candidate. Commits with machine-verified evidence are low risk by default (`auto_review.low_risk_commit_artifacts`), so most are accepted. If they still reach the digest, remove `post-commit` from `auto_review.trigger`, or remove the git hook with `aw-memory hooks uninstall --hooks git`.
+
+### "N memories may be stale"
+
+The cited evidence of accepted records changed after review. `aw-memory freshness status` lists them and says why. `aw-memory freshness recheck` reruns them through auto-review. Records a person accepted are never retired automatically; record the fact again with current evidence, then supersede the old record. The [Quickstart](./quickstart.mdx#7-what-happens-on-a-commit) walks through it.
+
+### `project memory is busy`
+
+```text
+project memory is busy: could not take <path> within <n> ms; retry, or remove the file if no aw-memory process is running
+```
+
+Another aw-memory process (a hook, a background review, upkeep, the MCP server) held the memory lock for more than 30 seconds. Retry. If no aw-memory process is running, the lock is stale and the next command replaces it: a lock whose process is gone is replaced at once, one from another host after 30 seconds without a heartbeat. Hooks never wait: a capture that finds memory busy is spooled to `.aw/memory/cache/spool/` and added at the next command.
+
+### Quarantine items reported by `doctor`
+
+After a crash, `doctor`, `validate`, and `upkeep` repair what they can: an interrupted write is finished or rolled back, a truncated last line is cut off, and leftover temp files are removed. Anything cut out is copied to `.aw/memory/cache/quarantine/` as a `.data` file with a `.json` report of where it came from and why. Nothing there is deleted automatically: read the report, re-record anything still needed with `aw-memory record`, then delete the pair. See [Self-Repair And Quarantine](./project-memory-maintenance.md#self-repair-and-quarantine).
+
+### `sqlite3 command is not available`
+
+The SQLite search cache is optional. Without the `sqlite3` command, `aw-memory index rebuild` reports this, `maintain` lists it as information, and search uses in-memory ranking with the same results. Install `sqlite3` to enable the cache, then run `aw-memory index rebuild`. If the cache ever looks wrong, delete `.aw/memory/cache/memory.sqlite` and rebuild; it is always regenerated from the ledger.
+
+### Projections or doc blocks are out of date
+
+`maintain --check` exits 2 with `projections_stale`. Run `aw-memory project docs`, and `aw-memory project docs --sync-blocks <docs>` for docs with marker blocks. Upkeep does both nightly. A malformed marker stops `--sync-blocks` before anything is written; `aw-memory docs drift` names the file and line.
+
+### The nightly job does not run
+
+`aw-memory schedule status` shows the installed entry, the CLI it calls, and the last run from `.aw/memory/cache/upkeep-last.json`. The job exits quietly when the CLI or the project's `.aw/memory/` is gone. A laptop that was off catches up at the next session start when `upkeep.catch_up_hours` is set. The real scheduler run has not been verified on a machine yet (see [Current Limitations](./index.md#current-limitations)); if it never runs, `aw-memory upkeep` by hand does the same work.
+
+### The guard blocks something you need to do
+
+In warn-only mode (the default) only `needs_human` and `needs_review` stop a call. A human-only command is meant to be run by a person: run it yourself outside the agent. For the git `pre-commit` guard, `git commit --no-verify` is the deliberate override. To change what the guard does, edit `.aw/memory/policy.yaml` (see [Pre-Action Guard](./hooks-and-guard.md#pre-action-guard)); a record that should no longer guard is superseded or retired through review, not deleted.
+
+## Removing Memory From A Project
+
+```bash
+aw-memory hooks uninstall --hooks claude,codex,git,pre-commit
+aw-memory schedule uninstall
+rm -rf .aw/memory
+```
+
+Also remove any MCP registration you added (`.mcp.json`, `claude mcp remove aw-memory`, or the `[mcp_servers.aw-memory]` table in `~/.codex/config.toml`), a key stored with `aw-memory ai set-key` (`security delete-generic-password -s aw-memory -a <ENV_NAME>`), and `~/.aw-memory/config.json` if you created one.

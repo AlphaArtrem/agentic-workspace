@@ -26,7 +26,7 @@ The Windows installer creates symbolic links with `New-Item -ItemType SymbolicLi
 
 | Tool | When you need it |
 | --- | --- |
-| `sqlite3` command | [Project memory](../project-memory/project-memory-adoption.md) uses it to build a search cache at `.aw/memory/cache/memory.sqlite`. Memory still works without it: the index rebuild reports `sqlite3 command is not available` and search uses the in-memory ranking, which returns the same results. |
+| `sqlite3` command | [Project memory](../project-memory/index.md) uses it to build a search cache at `.aw/memory/cache/memory.sqlite`. Memory still works without it: the index rebuild reports `sqlite3 command is not available` and search uses the in-memory ranking, which returns the same results. |
 | npm (ships with Node.js) | Only to build or preview this docs site (`npm --prefix website ci`). |
 | A coding agent | Claude Code, Codex, Cursor, or any agent that reads Agent Skills folders or `AGENTS.md`. See [Guides](../guides/index.mdx). |
 

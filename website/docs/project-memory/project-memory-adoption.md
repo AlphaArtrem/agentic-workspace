@@ -1,11 +1,15 @@
 ---
 title: "Adopting Project Memory"
-sidebar_position: 1
+sidebar_label: Adopting Existing Docs
+description: Move an existing project docs set into project memory in stages, each reversible.
+sidebar_position: 2
 ---
 
 # Adopting Project Memory
 
 This guide is for projects that already use the `workspace:project-docs-scaffold` document set (a README, a root agent instruction file, and `docs/` with an index, state tracker, plan, external-fact reference, and hazards file) and want AW project memory under `.aw/memory/`. Each stage works without the ones after it, and every stage can be undone by deleting what it added.
+
+If you only want memory running on a project, the [Quickstart](./quickstart.mdx) is shorter. This page is for moving facts out of an existing documentation set.
 
 `<aw>` is the path of your clone of this workspace. The CLI is `node <aw>/scripts/aw-memory.mjs`, shortened to `aw-memory` below.
 
@@ -18,7 +22,7 @@ aw-memory scaffold adopt-existing --dry-run
 aw-memory scaffold adopt-existing --import docs,scripts --human-only "<operator-only command>"
 ```
 
-It initializes `.aw/memory/`, writes a warn-only policy only when none exists, imports the chosen sources as candidates, regenerates projections, and writes the stage 5 protocol to `.aw/memory/proposals/agent-instructions.patch.md` instead of editing `AGENTS.md` or `CLAUDE.md`. Choices it cannot make (human-only commands, import scope, which sections become generated blocks) are recorded as candidate open questions. It never overwrites an existing file other than projections, so re-running it is safe. The `workspace:project-memory-scaffold` skill walks through it; the stages below still apply for blocks, drift checks, and review.
+It initializes `.aw/memory/`, writes a warn-only policy only when none exists, imports the chosen sources as candidates, regenerates projections, and writes the stage 5 protocol to `.aw/memory/proposals/agent-instructions.patch.md` instead of editing `AGENTS.md` or `CLAUDE.md`. Choices it cannot make (human-only commands, import scope, which sections become generated blocks) are recorded as candidate open questions. It also installs the Claude Code and git hooks and the nightly upkeep schedule unless you pass `--hooks none` and `--schedule none`; see [Hooks And The Guard](./hooks-and-guard.md). It never overwrites an existing file other than projections (the one merge is aw-memory entries in `.claude/settings.json`), so re-running it is safe. The `workspace:project-memory-scaffold` skill walks through it; the stages below still apply for blocks, drift checks, and review.
 
 ## What Moves And What Stays
 
@@ -101,10 +105,10 @@ Before a risky command, run `aw-memory guard --cmd "<command>"`. At session end,
 `aw-memory close-session`.
 ```
 
-Boot context is budgeted and cites each record's evidence, so an agent can load the facts it needs for a normal task without reading every doc, and open the full doc only when a cited record points to it. Keep the plan and architecture docs as prose that the boot records cite. MCP registration is optional; see [Project Memory MCP Server](./project-memory-mcp.md).
+Boot context is budgeted and cites each record's evidence, so an agent can load the facts it needs for a normal task without reading every doc, and open the full doc only when a cited record points to it. Keep the plan and architecture docs as prose that the boot records cite. With the scaffold's hooks installed, boot, the guard, and capture already run automatically; the protocol is the fallback where hooks are not available. MCP registration is optional; see [Project Memory MCP Server](./project-memory-mcp.md).
 
 ## Rolling Back
 
 - Delete a marker pair and the text between them to return that section to hand-written prose.
-- Delete `.aw/memory/` to remove memory entirely. The docs keep their last synced text.
+- Delete `.aw/memory/` to remove memory entirely, after `aw-memory hooks uninstall` and `aw-memory schedule uninstall`. The docs keep their last synced text.
 - Guard blocks stay off unless someone switches the policy to `block-capable` and adds rules, so nothing else needs to be undone.

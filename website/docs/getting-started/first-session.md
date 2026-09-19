@@ -68,4 +68,4 @@ Before you commit, run a review skill on the change, for example [`aw-workspace-
 
 - [Find and use skills](../guides/find-and-use-skills.md): how to find the right skill for a task.
 - [Skills and naming](../concepts/skills-and-naming.md): what the parts of a skill name mean.
-- If your project should remember decisions between sessions, see [Project Memory](../project-memory/project-memory-adoption.md).
+- If your project should remember decisions between sessions, see [Project Memory](../project-memory/index.md).

@@ -66,7 +66,7 @@ The coding agent application that runs the model and loads skills and instructio
 
 ## Project memory terms
 
-These come from the optional [project memory](../project-memory/project-memory-adoption.md) tooling (`scripts/aw-memory.mjs`), which keeps a project's durable learning under `.aw/memory/` in that project.
+These come from the optional [project memory](../project-memory/index.md) tooling (`scripts/aw-memory.mjs`), which keeps a project's durable learning under `.aw/memory/` in that project.
 
 ### Record
 

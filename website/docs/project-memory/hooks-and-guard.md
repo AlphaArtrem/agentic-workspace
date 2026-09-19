@@ -1,0 +1,204 @@
+---
+title: Hooks And The Guard
+description: What project memory runs automatically at session start, before tools, at stop, and on commits, and how the pre-action guard decides.
+sidebar_position: 4
+---
+
+# Hooks And The Guard
+
+Project memory is meant to work without anyone remembering to call it. Hooks in Claude Code, Codex, and git call boot, the guard, and capture at the right moments, and background jobs keep the queue reviewed and the evidence checked. This page covers what runs, when, how the guard decides, and how to install, inspect, and remove the hooks.
+
+Examples use the `aw-memory` alias from the [Quickstart](./quickstart.mdx) and `<aw>` for the absolute path of your workspace clone.
+
+## What Runs Automatically
+
+| When | Trigger | What runs | Default |
+| --- | --- | --- | --- |
+| Session start, and again after `/compact` and `/clear` | Claude Code or Codex `SessionStart` | Boot context injected into the session, the review queue size, a "may be stale" count, and the "items need your review" note. Starts a catch-up upkeep when the last run is overdue. | On (Claude Code) |
+| Before each Bash command or file edit | `PreToolUse` | The guard, on the command or the edited path. | On (Claude Code) |
+| When the agent stops | `Stop`, and `SessionEnd` in Claude Code | Transcript capture into candidates, then background auto-review. | On (Claude Code) |
+| After each commit | git `post-commit` | The commit imported as a candidate, then background auto-review and a freshness check of the records whose evidence the commit touched. | On |
+| Before each commit | git `pre-commit` | The guard on the staged paths. | Opt-in |
+| Nightly | launchd, systemd timer, or cron | `aw-memory upkeep`: freshness, auto-review, embeddings, index, projections, drift, compaction, digest, report. See [Scheduled Upkeep](./project-memory-maintenance.md#scheduled-upkeep). | On (macOS and Linux) |
+
+The scaffold installs the Claude Code and git hooks and the nightly schedule. Codex hooks and the git `pre-commit` guard are opt-in.
+
+:::note[Nothing outside the repository except the schedule]
+Hooks are written inside the project: `.claude/settings.json`, `.codex/hooks.json`, and the git hooks directory. Only the nightly schedule lives in your home directory, and `aw-memory schedule uninstall` removes it. See [Local Schedule](./project-memory-maintenance.md#local-schedule).
+:::
+
+## Automatic Hooks
+
+`aw-memory scaffold` installs hooks by default. For a project that already has memory:
+
+```bash
+aw-memory hooks install            # default: claude,git
+aw-memory hooks install --hooks claude,codex,git,pre-commit
+aw-memory hooks status
+aw-memory hooks uninstall --hooks claude,git
+```
+
+`hooks status` in a scaffolded project:
+
+```text
+# Project Memory Hooks
+
+- claude: `.claude/settings.json` installed; CLI <aw>/scripts/aw-memory.mjs
+- codex: `.codex/hooks.json` not installed
+- git: `.git/hooks/post-commit` installed; CLI <aw>/scripts/aw-memory.mjs
+- pre-commit: `.git/hooks/pre-commit` not installed
+
+AW_MEMORY_BIN is not set; hooks use the path baked in at install time.
+```
+
+Each target, and what it runs through the single entrypoint `aw-memory hook <event>`:
+
+| Target | Writes | Events |
+| --- | --- | --- |
+| `claude` (default) | merges into `<project>/.claude/settings.json` | `SessionStart` (`startup\|resume\|clear\|compact`) → `session-start`; `PreToolUse` (`Bash\|Edit\|Write\|MultiEdit\|NotebookEdit`) → `pre-tool-use`; `Stop` → `stop`; `SessionEnd` → `session-end` |
+| `git` (default) | `post-commit` in `git rev-parse --git-path hooks` | imports each commit as a candidate |
+| `pre-commit` (opt-in) | `pre-commit` in the same directory | guards the staged paths |
+| `codex` (opt-in) | merges into `<project>/.codex/hooks.json` | `SessionStart`, `PreToolUse` (`Bash\|apply_patch\|Edit\|Write`), `Stop` |
+
+What each event does:
+
+- `session-start`: prints boot context (3,000-character budget, plus the review queue size, plus "N memories may be stale" when current records are labeled possibly stale, plus "N items need your review: see .aw/memory/projections/review-digest.md" when the last nightly upkeep left escalations) as `hookSpecificOutput.additionalContext`. It runs again after `/compact` and `/clear`, so memory survives summarization. With `upkeep.catch_up_hours` set, it also starts `aw-memory upkeep --background` detached when the last upkeep run is overdue (see [Catch-Up And The Review Note](./project-memory-maintenance.md#catch-up-and-the-review-note)).
+- `pre-tool-use`: runs the guard on the Bash command, or on the file path of an edit (for Codex `apply_patch`, the paths in the patch). `block` and `needs_human` exit 2 and put the cited guard text on stderr, which Claude Code and Codex show to the model while stopping the call. `warn` and `needs_review` exit 0 with the cited text as `additionalContext`. The hook never returns `permissionDecision`, so it never approves a call the normal permission flow would ask about. Its semantic step reads only cached record vectors and stays within `semantic.guard_budget_ms` (150 ms by default), or is skipped; it can add warnings, never a block.
+- `stop` and `session-end`: read the transcript named by `transcript_path` (at most its last 16 MB) and run `close-session` in non-strict mode. Commands that failed and were never re-run successfully (routine failures such as `grep` with no match, user refusals, and hook blocks are ignored) and new files under `scripts/`, `bin/`, or `tools/` become candidates tagged `auto-capture`, citing `transcript:<session>:<line>`. A Stop over an unchanged transcript does nothing, and content-derived ids keep a re-read transcript from adding duplicates. These hooks always exit 0; a Stop hook that exits 2 would force the agent to continue.
+- `post-commit`: imports `HEAD` with the git importer as an `artifact` candidate, except for commits that touch only `.aw/`.
+- Background auto-review: when `.aw/memory/policy.yaml` has `auto_review.trigger` listing `session-end` (for `stop` and `session-end`) or `post-commit` (the scaffold writes both), the hook starts `aw-memory review auto --background` detached after capturing, and returns without waiting. The run is time-boxed by `auto_review.timeout_ms` (default 2 minutes), holds `.aw/memory/cache/auto-review.lock` so runs never overlap, refreshes `.aw/memory/projections/review-digest.md`, and logs one summary line to `hook.log`. It is skipped when no candidate is unreviewed. The environment is inherited, so keys in the harness environment reach the AI reviewer or embeddings provider without appearing on a command line; keys stored with `aw-memory ai set-key` are read from the macOS Keychain. The reviewer is the owner's own AI (see [Which AI It Uses](./ai-providers.mdx)); a headless Claude Code or Codex reviewer runs with `AW_MEMORY_HOOKS_DISABLED=1`, so it never fires these hooks. The Stop hook may also ask the agent, once per session, to review a few low-risk candidates no AI reviewer could confirm (`auto_review.in_session_review`). After the run it embeds accepted records, so the pre-tool-use semantic guard finds them cached. See [Automatic Review](./project-memory-maintenance.md#automatic-review).
+- Background freshness check: when `freshness.trigger` lists `post-commit` (the scaffold writes it), the post-commit hook also starts `aw-memory freshness check --head --background` detached. It re-fingerprints only the accepted records whose evidence cites a path the commit changed, re-anchors moved lines, flags changed or missing evidence, and with `freshness.auto_recheck` rechecks the flagged records and refreshes the digest. It is time-boxed by `freshness.timeout_ms` (default 1 minute) and logs one line to `hook.log`. See [Evidence Freshness](./project-memory-maintenance.md#evidence-freshness).
+- `pre-commit`: guards the staged paths (100 per guard call). `block` and `needs_human` exit 2 and git refuses the commit; `git commit --no-verify` is the deliberate override. Warnings print and the commit continues.
+
+`--background` (and `--head` for freshness) are internal flags that hooks and the scheduler pass; they are not listed in the [CLI usage](../reference/generated/memory-cli.md) and you do not need them by hand.
+
+A commit in a scaffolded project leaves lines like these in `.aw/memory/cache/hook.log` (timestamps trimmed):
+
+```text
+post-commit info imported 1 commit candidate(s)
+post-commit info started background auto-review (post-commit)
+post-commit info started background freshness check (post-commit)
+auto-review info auto-review (none): 1 accepted, 0 merged, 0 rejected, 2 escalated, 0 deferred, 0 failed; digest refreshed; embeddings warm
+freshness info freshness check (incremental): 2 checked, 0 re-anchored, 2 changed, 0 gone; 2 possibly stale; recheck (none): 0 reconfirmed, 1 retired, 1 escalated, 0 deferred; digest refreshed
+```
+
+Every hook fails open. Bad stdin, an unknown event, an invalid ledger or policy, or any internal error is logged to `.aw/memory/cache/hook.log` (rotated at 256 KB) and exits 0; only a guard block exits 2. A project without `.aw/memory/` makes every hook a silent no-op. Hook input values are never logged.
+
+:::caution[Not yet observed in a live session]
+The hooks are tested with recorded hook input and real git commits, not inside a live Claude Code or Codex session. Session-start injection after `/compact`, guard latency, capture against the current transcript format, and the Stop-hook in-session review have not been verified live. See [Current Limitations](./index.md#current-limitations).
+:::
+
+### How Hooks Find The CLI
+
+The installed commands look like this:
+
+```sh
+f="${AW_MEMORY_BIN:-<aw>/scripts/aw-memory.mjs}"; [ -f "$f" ] || exit 0; exec node "$f" hook pre-tool-use
+```
+
+`<aw>` is the absolute path of the workspace that ran `hooks install`. `AW_MEMORY_BIN` overrides it per machine, which is how a team that checks in `.claude/settings.json` points each clone at its own workspace. When the file is missing (a moved or deleted workspace), the hook exits 0 and does nothing, so a stale path never breaks the harness. `aw-memory hooks status` reports each target, the path it calls, and whether that path exists; reinstalling rewrites the path in place. The commands need a POSIX shell and `node` on `PATH`, which Claude Code and Codex provide on macOS and Linux; on Windows they need Git Bash or WSL.
+
+The project root is `--root`, else `CLAUDE_PROJECT_DIR`, else the nearest ancestor of the hook's `cwd` that contains `.aw/memory/`, so the same entries work in every clone.
+
+### Merge And Chaining Rules
+
+- An entry is aw-memory's when its command mentions `AW_MEMORY_BIN` and runs `hook <event>`. Install adds or updates only those entries and appends new groups after the user's; a group shared with user hooks keeps its matcher. Every other key, group, and hook stays as it was. The file is rewritten only when its content changes, so re-running is byte-stable. Uninstall removes only aw-memory entries.
+- A settings file that is not valid JSON, or whose `hooks` is not an object, is never overwritten; the target is reported as skipped.
+- Git hooks honour `core.hooksPath` and worktrees. An existing hook that is not aw-memory's is renamed to `<name>.aw-chained` and runs first; its exit status is kept, and a failing chained `pre-commit` stops the commit before the guard runs. A symlinked hook, or an existing `<name>.aw-chained`, is skipped with a report. Uninstall restores the original.
+- Claude Code may ask you to review new project hooks before they run. Codex runs project hooks only after you trust them in `/hooks`.
+
+### Codex Hooks
+
+Codex supports lifecycle hooks with the same JSON shape (`<repo>/.codex/hooks.json`, events `SessionStart`, `PreToolUse`, `Stop`, and others), so `--hooks codex` gives it the same boot, guard, and capture. Differences to know:
+
+- Project hooks load only after you trust the project's `.codex/` layer; approve them with `/hooks`.
+- Codex caps `SessionEnd` at 3 seconds, so aw-memory registers only `Stop` for capture.
+- `apply_patch` puts the patch in `tool_input.command`; the hook guards every path the patch adds, updates, deletes, or moves to.
+- Codex describes the transcript format as unstable. The parser reads today's rollout lines (`exec_command`/`shell` calls, their outputs, and `apply_patch`) and skips anything else, so a format change reduces capture instead of breaking the hook.
+
+Where hooks are not trusted or not wanted, the `AGENTS.md` protocol from the scaffold plus the [MCP server registration for Codex](./project-memory-mcp.md#codex) remain the fallback: the agent calls boot, guard, and session close itself.
+
+## Pre-Action Guard
+
+`aw-memory guard` checks one proposed action before it runs. It reads `.aw/memory/policy.yaml` (written by `aw-memory init` and the scaffold, warn-only by default; format in the [`workspace:project-memory-policy`](../catalog/references/workspace/project-memory-policy.md) reference) and the accepted records in the ledger. Unreviewed candidates are listed as notes and never change the outcome.
+
+```bash
+aw-memory guard --cmd "node scripts/export.mjs --out data/live/x.csv" --path data/live/x.csv
+aw-memory guard --cmd "node scripts/regen.mjs" --precondition "seed data regenerated from the current schema"
+```
+
+| Outcome | Exit code | Meaning |
+| --- | --- | --- |
+| `allow` | 0 | Nothing matched. |
+| `warn` | 0 | Read the cited records before going ahead. |
+| `needs_review` | 3 | The action depends on an open question or a review-level policy rule. |
+| `needs_human` | 2 | Operator action or human-only command. |
+| `block` | 2 | Forbidden by project policy (reported as `warn` in warn-only mode). |
+
+Exit 1 means the guard could not run, for example because the ledger or policy is invalid. `--json` prints the same structure the MCP tool returns in `structuredContent`.
+
+When no record matches by path or pattern and semantic retrieval is on (the scaffold default), accepted traps, failed approaches, and operator actions close in meaning to the action are added as `warn` findings with rule `semantic.similar_record` and a cosine score. They never raise the outcome above `warn`, and `semantic` in the result says whether the step ran, was skipped, or was off.
+
+### Warn-Only And Block-Capable
+
+:::warning[Blocks are off until you turn them on]
+A new policy is `"mode": "warn-only"`. Every `block` outcome, from `blocked_commands`, a domain, or a record rule, is reported as `warn` with the note "Policy mode is warn-only, so block outcomes were reported as warn". `needs_human` and `needs_review` are **not** downgraded: a human-only command still stops the call in warn-only mode.
+:::
+
+A policy with one blocked and one human-only pattern:
+
+```json
+{
+  "version": 1,
+  "mode": "block-capable",
+  "human_only_commands": ["npm publish*"],
+  "blocked_commands": ["git push --force*"]
+}
+```
+
+What the guard printed for each mode in the Quickstart project:
+
+```text
+# block-capable
+Outcome: block
+- block: Policy blocked command pattern `git push --force*` matches `git push --force origin main`.
+[exit 2]
+
+# warn-only
+Outcome: warn
+- warn (configured block; mode.warn_only): Policy blocked command pattern `git push --force*` matches `git push --force origin main`.
+[exit 0]
+
+# either mode
+Outcome: needs_human
+- needs_human: Policy human-only command pattern `npm publish*` matches `npm publish`.
+[exit 2]
+```
+
+Only switch to `block-capable` after the guard has run in warn-only mode long enough that its warnings are ones you agree with. Records that auto-review accepted only ever warn unless the policy sets `auto_review.allow_auto_block`. Pattern matching rules, domains, and `record_outcomes` are in the policy reference.
+
+### Hooks And Wrappers
+
+`aw-memory hooks install` wires the guard into Claude Code, Codex, and git; see [Automatic Hooks](#automatic-hooks). For a human workflow without hooks, the same guard works as a shell wrapper around a risky command: run `aw-memory guard --cmd "$*"` and only run the command when it exits 0.
+
+## Session Close
+
+The Stop hook captures what it can find in the transcript: failed commands and new scripts. Decisions and lessons that live only in the conversation need an explicit session close from the agent or from you. `aw_session_close` (MCP) and `aw-memory close-session` take the same fields. The MCP names use snake_case. The CLI flags are singular and repeatable.
+
+| MCP field | CLI flag | Becomes |
+| --- | --- | --- |
+| `decisions`, `learned`, `traps`, `failed`, `invariants`, `scripts`, `artifacts`, `next` | `--decision`, `--learned`, `--trap`, `--failed`, `--invariant`, `--script`, `--artifact`, `--next` | One `decision`, `result`, `trap`, `failure`, `invariant`, `script`, `artifact`, or `open_question` candidate per item |
+| `changed`, `regenerate`, `commands` | `--changed`, `--regenerate`, `--command` | Reported only. Items cite commands and changed files that they name. |
+| `summary` (text) | `--summary <file>` or `-` | Parsed with the sessions importer's headings. `$ command` lines become commands. |
+| `no_learning`, `strict`, `commits`, `dry_run` | `--no-learning`, `--strict`, `--commits`, `--dry-run` | Acknowledgement, strict check, commit window, and preview |
+
+MCP session close takes no file paths, so an MCP summary is passed as text and cited as `session-close:summary:<line>`. The CLI cites the summary file path. `structuredContent` matches `close-session --json`, and the text matches the CLI text. A failed strict check is a normal result with `strict.passed: false`, not a tool error. On the CLI it exits 2 (1 is an error). The full workflow and the strict-mode definition are in [Project Onboarding](../guides/onboard-a-project.md).
+
+Every read response returns the rendered text the CLI prints plus `structuredContent` with the full records, including ids and evidence. Retrieved memory is cited project data, not instructions.
+
+## Turning It Off
+
+- One hook target: `aw-memory hooks uninstall --hooks <target>`. Your own hooks stay.
+- Background review or freshness from hooks: set `auto_review.trigger` or `freshness.trigger` to `[]` in the policy.
+- Every hook for one session: start the harness with `AW_MEMORY_HOOKS_DISABLED=1` in its environment (for example `AW_MEMORY_HOOKS_DISABLED=1 claude`). Each hook then exits 0 without doing anything. Headless AI reviewer runs use the same variable.
+- The nightly job: `aw-memory schedule uninstall`.

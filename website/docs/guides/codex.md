@@ -54,7 +54,7 @@ Codex joins the global file with every `AGENTS.md` from the repository root down
 
 ## Optional: project memory
 
-To give Codex a project's memory through MCP (`[mcp_servers.aw-memory]` in `~/.codex/config.toml`) and hooks, see [Project Memory MCP Server](../project-memory/project-memory-mcp.md#codex). The installer never registers it.
+To give Codex a project's memory through MCP (`[mcp_servers.aw-memory]` in `~/.codex/config.toml`) and hooks, see [Project Memory MCP Server](../project-memory/project-memory-mcp.md#codex) and [Codex Hooks](../project-memory/hooks-and-guard.md#codex-hooks). The installer never registers it.
 
 ## See also
 

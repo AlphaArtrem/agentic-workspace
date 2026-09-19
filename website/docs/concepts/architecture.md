@@ -62,4 +62,4 @@ The cost is one step after every clone or pull: run the installer or the sync sc
 
 ## Where project memory fits
 
-Project memory is separate from this flow. It lives inside each consuming project under `.aw/memory/` and is driven by `scripts/aw-memory.mjs` (CLI) and `scripts/aw-memory-mcp.mjs` (optional MCP server) from this workspace. The installer does not set it up. See [Project Memory](../project-memory/project-memory-adoption.md).
+Project memory is separate from this flow. It lives inside each consuming project under `.aw/memory/` and is driven by `scripts/aw-memory.mjs` (CLI) and `scripts/aw-memory-mcp.mjs` (optional MCP server) from this workspace. The installer does not set it up. See [Project Memory](../project-memory/index.md).
