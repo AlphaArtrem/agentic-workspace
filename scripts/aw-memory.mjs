@@ -65,6 +65,7 @@ import { importSessionCandidates } from './lib/memory/importers/sessions.mjs';
 import { importTestOutputCandidates } from './lib/memory/importers/tests.mjs';
 import { exportSharedLessons, proposeSharedLesson, reviewSharedLesson } from './lib/memory/federation.mjs';
 import { scaffoldProject } from './lib/memory/scaffold.mjs';
+import { applyInstructions, instructionsStatus, proposeInstructions } from './lib/memory/instructions.mjs';
 import { runHookCli, writeHookLog } from './lib/memory/hooks.mjs';
 import { runBackgroundAutoReview } from './lib/memory/auto-review.mjs';
 import { runBackgroundFreshness } from './lib/memory/freshness.mjs';
@@ -146,6 +147,14 @@ function usage() {
     '                 --check writes nothing; exit 0 current, 2 out of date, 1 error',
     '  aw-memory docs drift [doc paths...] [--root <dir>] [--json]',
     '                 default docs: README.md, AGENTS.md, CLAUDE.md, docs/; exit 0 no drift, 2 drift, 1 error',
+    '  aw-memory docs intent <doc paths...>',
+    '                 declares that this session reads those human docs to update them for humans; the',
+    '                 pre-tool-use hook records it (context.docs_access), so later reads are allowed',
+    '  aw-memory instructions propose|status [--root <dir>] [--json]',
+    '  aw-memory instructions apply --yes [--root <dir>] [--json]',
+    '                 propose writes .aw/memory/proposals/agent-instructions.{patch.md,json}: the memory',
+    '                 protocol section plus a diff replacing only passages that load context from docs;',
+    '                 apply needs --yes, refuses files changed since the proposal, and backs each file up',
     '  aw-memory report [--html] [--as-of <iso>] [--root <dir>] [--json]',
     '                 --html also writes .aw/memory/projections/report.html',
     '  aw-memory maintain [--check] [--as-of <iso>] [--root <dir>] [--json]',
@@ -188,7 +197,7 @@ function usage() {
     '  aw-memory hooks status [--root <dir>] [--json]',
     '                 merges hooks into .claude/settings.json or .codex/hooks.json, keeping user hooks;',
     '                 git hooks honour core.hooksPath and chain an existing hook',
-    '  aw-memory hook session-start|pre-tool-use|stop|session-end|pre-commit|post-commit [--root <dir>]',
+    '  aw-memory hook session-start|user-prompt-submit|pre-tool-use|stop|session-end|pre-commit|post-commit [--root <dir>]',
     '                 harness hook entrypoint: reads hook JSON on stdin; fails open (exit 0) on errors;',
     '                 exit 2 only when the guard blocks',
   ].join('\n');
@@ -481,6 +490,11 @@ function parseArgs(argv) {
 
     if (arg === '--budget') {
       options.budget = Number.parseInt(rest[++index], 10);
+      continue;
+    }
+
+    if (arg === '--yes') {
+      options.yes = true;
       continue;
     }
 
@@ -1044,12 +1058,35 @@ async function commandProject(options) {
 // Exit status lets CI fail on drift; informational findings never fail it.
 async function commandDocs(options) {
   const subcommand = options.positional[0];
-  if (subcommand !== 'drift') throw new Error('docs requires the drift subcommand');
+  if (subcommand === 'intent') return commandDocsIntent(options);
+  if (subcommand !== 'drift') throw new Error('docs requires the drift or intent subcommand');
 
   const result = unwrap(await checkDocsDrift(options.root, { paths: docPathArgs(options) }));
   if (options.json) writeStructured(result);
   else process.stdout.write(result.text);
   if (result.drift) process.exitCode = DOCS_DRIFT_EXIT_CODE;
+}
+
+// `docs intent` writes nothing itself: the pre-tool-use hook sees the command
+// with the session id and records the intent (docs-access.mjs). Outside a
+// hooked session it only acknowledges.
+async function commandDocsIntent(options) {
+  const paths = options.positional.slice(1);
+  if (paths.length === 0) throw new Error('docs intent requires at least one doc path');
+  process.stdout.write(`Noted: this session reads ${paths.map((path) => `\`${path}\``).join(', ')} to update ${paths.length === 1 ? 'it' : 'them'} for humans. Keep the edit concise, and capture the learning in memory with close-session.\n`);
+}
+
+// Agent instruction patch (instructions.mjs). CLI only: apply writes
+// AGENTS.md or CLAUDE.md, which the MCP server never does.
+async function commandInstructions(options) {
+  const [action, ...extra] = options.positional;
+  if (extra.length > 0 || !['propose', 'apply', 'status'].includes(action)) throw new Error('instructions requires propose, apply, or status');
+  let result;
+  if (action === 'propose') result = unwrap(await proposeInstructions(options.root));
+  else if (action === 'apply') result = unwrap(await applyInstructions(options.root, { confirm: Boolean(options.yes) }));
+  else result = unwrap(await instructionsStatus(options.root));
+  if (options.json) writeStructured(result);
+  else process.stdout.write(result.text);
 }
 
 async function commandReport(options) {
@@ -1260,7 +1297,7 @@ async function commandSchedule(options) {
   else process.stdout.write(renderScheduleChanges(result, { heading: `# Project Memory Upkeep Schedule (${action}${result.dry_run ? ', dry run' : ''})` }));
 }
 
-const STARTUP_RECOVERY_SKIPPED = new Set(['init', 'scaffold', 'schedule', 'hooks', 'ai']);
+const STARTUP_RECOVERY_SKIPPED = new Set(['init', 'scaffold', 'schedule', 'hooks', 'ai', 'instructions']);
 
 async function main() {
   const { command, options } = parseArgs(process.argv.slice(2));
@@ -1305,6 +1342,7 @@ async function main() {
   if (command === 'share') return commandShare(options);
   if (command === 'scaffold') return commandScaffold(options);
   if (command === 'hooks') return commandHooks(options);
+  if (command === 'instructions') return commandInstructions(options);
 
   throw new Error(`Unknown command: ${command}`);
 }

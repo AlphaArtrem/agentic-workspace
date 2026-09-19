@@ -79,6 +79,9 @@ import { searchFederatedSources } from './federation.mjs';
 import { annotateWithFreshness, foldFreshness, loadFreshnessEvents, summarizeFreshness, withoutFreshness } from './freshness-state.mjs';
 import { normalizeFreshnessConfig } from './freshness-config.mjs';
 import { checkFreshness } from './freshness.mjs';
+import { normalizeContextConfig } from './context-config.mjs';
+import { readDocCoverage } from './doc-coverage.mjs';
+import { coverageNote, summarizeMemoryCoverage } from './human-docs.mjs';
 
 // Automatic review and the escalation digest live in auto-review.mjs and
 // follow the same { ok, ..., text } contract; they are re-exported here so the
@@ -213,8 +216,22 @@ export async function bootMemory(root, {
     budget: positiveInteger(budget, DEFAULT_BOOT_BUDGET),
     matches,
   });
-  const text = retrieval ? withExplain(boot.text, { 'Boot task': retrieval }, explain) : boot.text;
-  return { ok: true, task, notice: MEMORY_DATA_NOTICE, records: boot.records, possibly_stale: countPossiblyStale(ledger.records), retrieval, text };
+  const coverage = await memoryCoverage(root);
+  const note = coverageNote(coverage);
+  const withNote = note ? `${boot.text}\n${note}\n` : boot.text;
+  const text = retrieval ? withExplain(withNote, { 'Boot task': retrieval }, explain) : withNote;
+  return { ok: true, task, notice: MEMORY_DATA_NOTICE, records: boot.records, possibly_stale: countPossiblyStale(ledger.records), coverage, retrieval, text };
+}
+
+// How much of the project's human docs memory covers (human-docs.mjs), for
+// the boot note that tells an agent when memory may be incomplete. An invalid
+// policy falls back to the default doc globs.
+export async function memoryCoverage(root) {
+  const policy = await loadPolicy(root);
+  const { human_docs: globs } = normalizeContextConfig(policy.ok ? policy.policy.context : undefined);
+  const inbox = await readMemoryInbox(root);
+  const pendingDocFacts = inbox.records.filter((record) => record.status === 'candidate' && (record.tags ?? []).includes('doc-fact')).length;
+  return summarizeMemoryCoverage(root, { globs, coverage: await readDocCoverage(root), pendingDocFacts });
 }
 
 // With `federated`, results from the shared store and the projects listed in

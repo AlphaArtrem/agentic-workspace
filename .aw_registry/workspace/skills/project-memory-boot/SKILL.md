@@ -8,14 +8,19 @@ description: Use when starting a task in a repository with AW project memory, to
 ## Goal
 
 Start each task from the project's reviewed memory instead of re-deriving facts, reopening settled
-decisions, or rewriting a script that already exists.
+decisions, or rewriting a script that already exists. In a project with memory, memory is the only
+source of project context (facts, state, traps, decisions, handoff); the project's instruction files
+govern how to work, and its docs are for humans.
 
 ## Workflow
 
 1. Confirm the project has memory.
    Look for `.aw/memory/events.jsonl`. If it is missing, say so and continue without memory; do not
    initialize it unless the user asks. When session hooks are installed, general boot context is
-   already in your context at session start and again after compaction.
+   already in your context at session start and again after compaction: handoff and next steps,
+   traps, invariants, operator actions, and recent decisions come first, followed by a
+   "Memory coverage" line naming docs not yet imported, changed since import, or with facts still in
+   review. Where coverage has gaps, memory may be incomplete: say so instead of guessing.
 2. Load boot context for the task.
    MCP: call `aw_memory_boot` with a one-line `task`. CLI: `aw-memory boot --task "<task>"`.
    Pass a budget (`budget` / `--budget`) when context is tight.
@@ -27,7 +32,9 @@ decisions, or rewriting a script that already exists.
    only when you need to know what a superseded record used to say.
    If a record you expected is missing, `explain` / `--explain` shows which retrieval adapters ran.
 5. Check evidence before relying on a record.
-   Open the cited file, commit, or test when the claim drives a risky or expensive step. A record
+   Open the cited code, commit, or test when the claim drives a risky or expensive step. A record
+   citing a human doc carries a verified quote; read the doc itself only when the user asked for
+   docs in this session (memory's freshness checks recheck doc evidence on their own). A record
    marked `POSSIBLY STALE` had its cited evidence change after review: verify it against the
    current source before acting on it, and never treat it as settled.
 6. Guard risky actions before running them.
@@ -41,6 +48,12 @@ decisions, or rewriting a script that already exists.
    meaning, not by path: read the record and decide whether it applies; it never blocks.
 7. Treat unreviewed candidates as leads, not facts.
    They appear only with `include_candidates` / `--include-candidates`.
+8. Leave the docs to humans unless asked.
+   Do not open `docs/`, handoff, tracker, or traps files for context, even when `AGENTS.md` or
+   `CLAUDE.md` lists them to read first; search memory instead. Read a doc when the user asks for
+   docs in this session, or to update it. With `context.docs_access` set, the hooks add a note
+   (`warn`) or deny the read (`block`); in block mode run `aw-memory docs intent <path>` before
+   reading a doc you are about to update.
 
 ## Output
 
@@ -51,6 +64,7 @@ Report:
 - any retired-script warning, trap, or open question that touched the task
 - each guard outcome other than `allow`, with its record ids or policy rule
 - conflicts between memory and what the code or user says now
+- gaps the coverage note reported that touched the task
 
 ## Guardrails
 

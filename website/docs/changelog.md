@@ -8,6 +8,13 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-09-19: Agents take project context from memory (Phase 21)
+
+- New global rule, Project Context, in every generated instruction file: in a project with memory, facts, state, traps, decisions, and handoff come from memory; `AGENTS.md` and `CLAUDE.md` govern how to work; docs are for humans and read only when the user asks, or to update them; a behaviour change updates the related docs and memory. See [How Agents Use Memory And Docs](./project-memory/memory-and-docs.md).
+- `aw-memory instructions propose|apply|status`: a patch that replaces only the passages in `AGENTS.md` or `CLAUDE.md` that tell agents to read docs first, and adds the protocol section. `apply --yes` backs files up and refuses any file changed since the proposal. The scaffold writes the same proposal.
+- Hooks: `context.docs_access` (`off`, `warn`, `block`; the scaffold writes `warn`) notes or refuses reads of human docs the user did not ask for, with reads allowed after an explicit request or while updating a doc (`aw-memory docs intent <path>`). A new `UserPromptSubmit` hook and `Read|Grep|Glob` matcher come with `aw-memory hooks install`. At stop, the agent is asked once to update docs that describe files it changed.
+- Boot context lists handoff, traps, invariants, operator actions, and recent decisions first, ends with a memory coverage line, and no longer shows doc placeholder records, which `import docs` now retires automatically once their doc is fully covered.
+
 ## 2026-09-19: Project memory holds the facts from your docs (Phase 20)
 
 - `aw-memory import docs` now imports typed facts (traps, invariants, decisions, operator actions, commands and workflows, open questions, results, failed approaches), each citing its lines with a verbatim quote, instead of one placeholder per file. Rules run always; AI extraction runs through the same AI as auto-review, and a fact whose quote is not at its cited lines is dropped. Runs are capped and resume where they stopped; `.aw/memory/doc-coverage.json` records what each doc contributed. `--placeholder` keeps the old import. See [Import docs as facts](./project-memory/project-memory-adoption.md#import-docs-as-facts).

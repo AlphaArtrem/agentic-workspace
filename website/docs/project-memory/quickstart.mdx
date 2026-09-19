@@ -345,7 +345,7 @@ rm -rf .aw/memory                              # removes the memory itself
 
 ## Next Steps
 
-- Apply the proposed agent protocol in `.aw/memory/proposals/agent-instructions.patch.md` to your `AGENTS.md` or `CLAUDE.md`.
+- Review the proposed agent protocol in `.aw/memory/proposals/agent-instructions.patch.md`, then apply it with `aw-memory instructions apply --yes`. It also replaces any "read these docs first" lines, because agents take project context from memory ([Memory And Docs](./memory-and-docs.md)).
 - Register the [MCP server](./project-memory-mcp.md) if your agent should call memory tools directly.
 - Read [Hooks And The Guard](./hooks-and-guard.md) before switching the policy to `block-capable`.
 - Moving an existing docs set into memory? Follow [Adopting Project Memory](./project-memory-adoption.md).

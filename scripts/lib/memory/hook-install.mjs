@@ -2,9 +2,10 @@
 // `aw-memory hook <event>` (see hooks.mjs).
 //
 // Targets:
-// - `claude`: merges SessionStart, PreToolUse, Stop, and SessionEnd entries
-//   into `<root>/.claude/settings.json`.
-// - `codex`: merges SessionStart, PreToolUse, and Stop entries into
+// - `claude`: merges SessionStart, UserPromptSubmit, PreToolUse (Bash, edits,
+//   and the Read, Grep, and Glob reads the docs-access check needs), Stop, and
+//   SessionEnd entries into `<root>/.claude/settings.json`.
+// - `codex`: merges SessionStart, UserPromptSubmit, PreToolUse, and Stop entries into
 //   `<root>/.codex/hooks.json` (Codex caps SessionEnd at 3 seconds, so Stop
 //   does the capture). Codex asks the user to trust project hooks first.
 // - `git`: a `post-commit` hook that imports each commit as a candidate.
@@ -53,12 +54,14 @@ export const DEFAULT_MEMORY_BIN = fileURLToPath(new URL('../../aw-memory.mjs', i
 // Harness hook entries: event, matcher (null for none), hook event, timeout (s).
 const CLAUDE_ENTRIES = Object.freeze([
   ['SessionStart', 'startup|resume|clear|compact', 'session-start', 10],
-  ['PreToolUse', 'Bash|Edit|Write|MultiEdit|NotebookEdit', 'pre-tool-use', 10],
+  ['UserPromptSubmit', null, 'user-prompt-submit', 10],
+  ['PreToolUse', 'Bash|Edit|Write|MultiEdit|NotebookEdit|Read|Grep|Glob', 'pre-tool-use', 10],
   ['Stop', null, 'stop', 30],
   ['SessionEnd', null, 'session-end', 30],
 ]);
 const CODEX_ENTRIES = Object.freeze([
   ['SessionStart', 'startup|resume|clear|compact', 'session-start', 10],
+  ['UserPromptSubmit', null, 'user-prompt-submit', 10],
   ['PreToolUse', 'Bash|apply_patch|Edit|Write', 'pre-tool-use', 10],
   ['Stop', null, 'stop', 30],
 ]);

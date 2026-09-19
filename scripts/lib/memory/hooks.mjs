@@ -7,8 +7,13 @@
 //
 // - session-start: prints budgeted boot context as `additionalContext`
 //   (re-injected after `compact` and `clear`, so memory survives summaries).
-// - pre-tool-use: guards Bash commands and Edit/Write/MultiEdit/NotebookEdit
-//   (and Codex apply_patch) paths. block and needs_human exit 2 with the cited
+// - user-prompt-submit: records per session whether the user explicitly asked
+//   for the project docs (docs-access.mjs), so doc reads are allowed after.
+// - pre-tool-use: checks reads of human docs (Read, Grep, Glob, and shell
+//   reads) against `context.docs_access` (docs-access.mjs): allowed when the
+//   user asked for docs or the session is updating that doc, otherwise a note
+//   once per doc (warn) or a denied call (block). Then it guards Bash commands
+//   and Edit/Write/MultiEdit/NotebookEdit (and Codex apply_patch) paths. block and needs_human exit 2 with the cited
 //   reason on stderr; warn and needs_review allow the call and pass the cited
 //   reason to the model as `additionalContext`. Nothing is ever auto-approved.
 // - stop and session-end: run close-session in non-strict mode over the
@@ -17,7 +22,10 @@
 //   Stop hook that exits 2 would force the agent to keep going. Once per
 //   session, a Stop may instead answer {"decision": "block", "reason": ...} to
 //   ask the agent to review a few low-risk candidates no AI reviewer could
-//   confirm (in-session-review.mjs); never while `stop_hook_active` is set.
+//   confirm (in-session-review.mjs), and to update the human docs that
+//   describe files the session changed without touching them (doc-update.mjs);
+//   both are asked together at most once each, never while
+//   `stop_hook_active` is set.
 // - pre-commit (git): guards the staged paths; block and needs_human exit 2.
 // - post-commit (git): imports HEAD as a candidate.
 // - After a stop/session-end capture or a post-commit import, when the policy's
@@ -58,12 +66,12 @@ import { execFile as execFileCallback } from 'node:child_process';
 import { appendFile, mkdir, readFile, rename, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import { memoryPaths } from './store.mjs';
+import { memoryPaths, readMemoryCorpus } from './store.mjs';
 import { appendImportCandidates, bootMemory, closeSession, GUARD_LIMITS, guardAction } from './operations.mjs';
 import { GUARD_EXIT_CODES, outcomeSeverity } from './guard.mjs';
 import { importGitCandidates } from './importers/git.mjs';
 import { parseTranscript, patchPaths, readTranscriptTail, sessionCloseInputFromTranscript } from './transcript.mjs';
-import { HOOK_STATE_FILENAME, HOOK_STATE_SESSIONS, readHookState, transcriptLabel, writeHookState } from './hook-state.mjs';
+import { HOOK_STATE_FILENAME, HOOK_STATE_SESSIONS, readHookState, transcriptLabel, updateHookSession } from './hook-state.mjs';
 import { triggerAutoReview } from './auto-review.mjs';
 import { staleNote, triggerFreshness } from './freshness.mjs';
 import { loadPolicy } from './policy.mjs';
@@ -72,13 +80,19 @@ import { triggerUpkeepCatchUp, upkeepReviewNote } from './upkeep.mjs';
 import { planInSessionReview } from './in-session-review.mjs';
 import { HOOKS_DISABLED_ENV } from './ai-cli.mjs';
 import { memoryCommand } from './hook-install.mjs';
+import { normalizeContextConfig } from './context-config.mjs';
+import { readDocCoverage } from './doc-coverage.mjs';
+import { listHumanDocs } from './human-docs.mjs';
+import { classifyToolCall, decideDocsAccess, detectDocsRequest, docsAccessMessage, sessionDocs, withSessionDocs } from './docs-access.mjs';
+import { planDocUpdate } from './doc-update.mjs';
 
 const execFile = promisify(execFileCallback);
 
-export const HOOK_EVENTS = Object.freeze(['session-start', 'pre-tool-use', 'stop', 'session-end', 'pre-commit', 'post-commit']);
+export const HOOK_EVENTS = Object.freeze(['session-start', 'user-prompt-submit', 'pre-tool-use', 'stop', 'session-end', 'pre-commit', 'post-commit']);
 const GIT_EVENTS = new Set(['pre-commit', 'post-commit']);
-// Events that only read memory; the rest add candidates.
-const READ_ONLY_EVENTS = new Set(['session-start', 'pre-tool-use', 'pre-commit']);
+// Events that only read memory (they may update the hook-state cache); the
+// rest add candidates.
+const READ_ONLY_EVENTS = new Set(['session-start', 'user-prompt-submit', 'pre-tool-use', 'pre-commit']);
 
 // Exit code that blocks a tool call (Claude Code, Codex) or a commit (git).
 export const HOOK_BLOCK_EXIT_CODE = 2;
@@ -254,6 +268,9 @@ export async function sessionStartHook(root, input) {
     '',
     boot.text.trimEnd(),
     '',
+    'Project context (facts, current state, traps, decisions, handoff) comes from this memory; for more,',
+    `run \`${cli} search "<topic>"\`. Project docs are human reference: read them only when the user asks`,
+    'in this session, or to update them for humans.',
     'Hooks: the aw-memory guard checks Bash commands and file edits before they run, and session close',
     `captures review candidates when the session stops. Run memory commands as \`${cli} <command>\`.`,
     `Before writing a new script, run \`${cli} tool find "<intent>"\`; for task-specific memory, run`,
@@ -265,6 +282,65 @@ export async function sessionStartHook(root, input) {
   const review = await upkeepReviewNote(root);
   if (review) lines.push(`${review}.`);
   return respond({ stdout: hookJson('SessionStart', clip(`${lines.join('\n')}\n`, HOOK_LIMITS.contextChars)) });
+}
+
+// ---------------------------------------------------------------------------
+// Docs access (user-prompt-submit and the first step of pre-tool-use)
+
+// The session key of a prompt or tool hook: the harness session id, else the
+// transcript path; null when the input has neither.
+function sessionKeyOf(input) {
+  if (typeof input?.session_id === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(input.session_id)) return input.session_id;
+  return typeof input?.transcript_path === 'string' && isAbsolute(input.transcript_path) ? `path:${input.transcript_path}` : null;
+}
+
+// The effective docs-access settings: { mode, globs, covered, coverage }. An
+// invalid policy turns docs access off (the hook fails open).
+async function loadDocsContext(root) {
+  const policy = await loadPolicy(root);
+  const config = normalizeContextConfig(policy.ok ? policy.policy.context : undefined);
+  if (!policy.ok || config.docs_access === 'off') return { mode: 'off', globs: config.human_docs, covered: new Set(), coverage: { docs: {} } };
+  const coverage = await readDocCoverage(root);
+  return { mode: config.docs_access, globs: config.human_docs, covered: new Set(Object.keys(coverage.docs)), coverage };
+}
+
+export async function userPromptSubmitHook(root, input, { pathRoot = root, now = new Date() } = {}) {
+  const key = sessionKeyOf(input);
+  if (!key || typeof input?.prompt !== 'string') return respond();
+  const context = await loadDocsContext(root);
+  if (context.mode === 'off') return respond();
+  if (sessionDocs((await readHookState(root)).sessions[key]).asked_at) return respond();
+  const docs = await listHumanDocs(pathRoot, { globs: context.globs, covered: context.covered });
+  const detected = detectDocsRequest(input.prompt, { docs, root: pathRoot });
+  if (!detected.asked) return respond();
+  const saved = await updateHookSession(root, key, (entry) => withSessionDocs(entry, { asked_at: now.toISOString(), asked_reason: detected.reason }), { now });
+  if (!saved) return respond({ log: 'docs request not recorded: hook state busy' });
+  return respond({
+    stdout: hookJson('UserPromptSubmit', 'aw-memory: the user asked for the project docs, so reading them is fine for the rest of this session. Memory stays the source for project facts.'),
+    log: `docs request recorded for this session (${detected.reason})`,
+    level: 'info',
+  });
+}
+
+// The docs-access step of pre-tool-use. Records edit intents, then decides a
+// read. Returns {} (nothing to say), { note } (warn), or { block, message }.
+async function docsAccessStep(root, input, { pathRoot, now }) {
+  const context = await loadDocsContext(root);
+  if (context.mode === 'off') return {};
+  const call = classifyToolCall(input, { docs: context, pathRoot });
+  if (call.reads.length === 0 && call.edits.length === 0) return {};
+  const key = sessionKeyOf(input);
+  const session = sessionDocs(key ? (await readHookState(root)).sessions[key] : null);
+  if (call.edits.length > 0 && key) {
+    await updateHookSession(root, key, (entry) => withSessionDocs(entry, { intents: call.edits }), { now });
+    session.intents.push(...call.edits);
+  }
+  const decision = decideDocsAccess({ mode: context.mode, reads: call.reads, session });
+  if (decision.action === 'allow') return {};
+  const message = docsAccessMessage(decision, { cli: await memoryCommand(root), tool: input.tool_name });
+  if (decision.action === 'block') return { block: true, message, log: `docs read denied: ${decision.paths.join(', ')}` };
+  if (key) await updateHookSession(root, key, (entry) => withSessionDocs(entry, { warned: decision.paths }), { now });
+  return { note: message };
 }
 
 // ---------------------------------------------------------------------------
@@ -310,9 +386,14 @@ function relativeToCheckout(action, pathRoot, root) {
   };
 }
 
-export async function preToolUseHook(root, input, { pathRoot = root } = {}) {
+export async function preToolUseHook(root, input, { pathRoot = root, now = new Date() } = {}) {
+  const docs = await docsAccessStep(root, input, { pathRoot, now });
+  if (docs.block) return respond({ exitCode: HOOK_BLOCK_EXIT_CODE, stderr: clip(docs.message, HOOK_LIMITS.reasonChars), log: docs.log, level: 'info' });
+  const noted = (text) => (docs.note ? `${docs.note}\n\n${text}` : text);
+  const allow = () => (docs.note ? respond({ stdout: hookJson('PreToolUse', clip(docs.note, HOOK_LIMITS.reasonChars)) }) : respond());
+
   const guarded = guardInputForTool(input);
-  if (!guarded) return respond();
+  if (!guarded) return allow();
   const action = relativeToCheckout(guarded, pathRoot, root);
 
   // The semantic step only reads cached record vectors and stays inside
@@ -330,9 +411,9 @@ export async function preToolUseHook(root, input, { pathRoot = root } = {}) {
     const lead = result.outcome === 'warn'
       ? 'aw-memory guard warning: read the cited records before relying on this action.'
       : 'aw-memory guard: this action depends on an open question or a review-level rule. Resolve it or tell the user before going further.';
-    return respond({ stdout: hookJson('PreToolUse', guardReason(result, lead)) });
+    return respond({ stdout: hookJson('PreToolUse', noted(guardReason(result, lead))) });
   }
-  return respond();
+  return allow();
 }
 
 // ---------------------------------------------------------------------------
@@ -363,12 +444,11 @@ export async function sessionCaptureHook(root, input, event, { now = new Date() 
   if (!info.isFile()) return respond({ log: 'capture skipped: transcript is not a file' });
 
   // Debounce: repeated Stop events over an unchanged transcript capture
-  // nothing (the in-session review check still runs).
+  // nothing (the Stop requests still run).
   const key = sessionKey(input, transcriptPath);
-  const state = await readHookState(root);
-  const previous = state.sessions[key];
+  const previous = (await readHookState(root)).sessions[key];
   if (previous && previous.size === info.size && previous.mtime_ms === info.mtimeMs) {
-    return event === 'stop' ? withInSessionReview(root, input, state, key, respond(), { now }) : respond();
+    return event === 'stop' ? withStopRequests(root, input, key, respond(), { now }) : respond();
   }
 
   const parsed = parseTranscript(await readTranscriptTail(transcriptPath, info.size), { root });
@@ -393,38 +473,68 @@ export async function sessionCaptureHook(root, input, event, { now = new Date() 
     spooled = result.spooled ?? 0;
   }
 
-  state.sessions[key] = {
-    ...(previous?.in_session_review_at ? { in_session_review_at: previous.in_session_review_at } : {}),
+  // The session's other fields (docs access, earlier Stop requests) are kept.
+  const saved = await updateHookSession(root, key, (entry) => ({
+    ...(entry ?? {}),
     size: info.size,
     mtime_ms: info.mtimeMs,
     captured_at: now.toISOString(),
     event,
     transcript_path: transcriptPath,
-  };
-  const saved = await writeHookState(root, state, { entries: [key] });
+    files: parsed.files,
+  }), { now });
   const response = respond({
     log: `captured ${captured} candidate(s)${spooled > 0 ? ` (spooled ${spooled}: memory was busy)` : ''}, ${already} already recorded (${parsed.format} transcript: ${parsed.commands.length} command(s), ${parsed.files.length} edited file(s), ${parsed.failures.length} lasting failure(s))${saved ? '' : '; hook state busy, not saved'}`,
     level: 'info',
     trigger: true,
   });
-  return event === 'stop' ? withInSessionReview(root, input, state, key, response, { now }) : response;
+  return event === 'stop' ? withStopRequests(root, input, key, response, { now }) : response;
 }
 
-// Adds the once-per-session review request to a Stop response when there is
-// something only an AI reviewer could have confirmed. The request is recorded
-// first; when the hook state cannot be saved, nothing is asked, so a busy
-// cache can never make the agent loop.
-async function withInSessionReview(root, input, state, key, response, { now }) {
-  const plan = await planInSessionReview(root, input, state.sessions[key]);
-  if (!plan.ask) return response;
-  const entry = { ...(state.sessions[key] ?? { captured_at: now.toISOString(), event: 'stop' }), in_session_review_at: now.toISOString() };
-  const saved = await writeHookState(root, { ...state, sessions: { ...state.sessions, [key]: entry } }, { entries: [key] });
+// The Stop hook's doc-update request (doc-update.mjs) for this session.
+async function planStopDocUpdate(root, input, entry) {
+  const context = await loadDocsContext(root);
+  if (context.mode === 'off') return { ask: false, why: 'context.docs_access is off' };
+  const corpus = await readMemoryCorpus(root);
+  return planDocUpdate({
+    input,
+    sessionEntry: entry,
+    mode: context.mode,
+    files: Array.isArray(entry?.files) ? entry.files : [],
+    coverage: context.coverage,
+    records: corpus.records,
+    docs: context,
+    cli: await memoryCommand(root),
+  });
+}
+
+// Adds the once-per-session requests to a Stop response: review a few
+// low-risk candidates only an AI reviewer could have confirmed
+// (in-session-review.mjs), and update the human docs that describe changed
+// files (doc-update.mjs). Each request is recorded first; when the hook state
+// cannot be saved nothing is asked, so a busy cache can never make the agent
+// loop. Docs named in the update request become edit intents.
+async function withStopRequests(root, input, key, response, { now }) {
+  const entry = (await readHookState(root)).sessions[key] ?? null;
+  const review = await planInSessionReview(root, input, entry);
+  const docs = await planStopDocUpdate(root, input, entry);
+  if (!review.ask && !docs.ask) return response;
+  const at = now.toISOString();
+  const saved = await updateHookSession(root, key, (current) => {
+    let next = { ...(current ?? { captured_at: at, event: 'stop' }) };
+    if (review.ask) next.in_session_review_at = at;
+    if (docs.ask) next = { ...withSessionDocs(next, { intents: docs.docs }), doc_update_at: at };
+    return next;
+  }, { now });
   if (!saved) return response;
-  const note = `asked the agent to review ${plan.ids.length} low-risk candidate(s): ${plan.ids.join(', ')}`;
+  const notes = [];
+  if (review.ask) notes.push(`asked the agent to review ${review.ids.length} low-risk candidate(s): ${review.ids.join(', ')}`);
+  if (docs.ask) notes.push(`asked the agent to update ${docs.docs.length} human doc(s): ${docs.docs.join(', ')}`);
+  const reason = [review.ask ? review.reason : null, docs.ask ? docs.reason : null].filter(Boolean).join('\n\n');
   return {
     ...response,
-    stdout: `${JSON.stringify({ decision: 'block', reason: plan.reason })}\n`,
-    log: response.log ? `${response.log}; ${note}` : note,
+    stdout: `${JSON.stringify({ decision: 'block', reason })}\n`,
+    log: response.log ? `${response.log}; ${notes.join('; ')}` : notes.join('; '),
     level: 'info',
   };
 }
@@ -545,7 +655,8 @@ export async function runHook(event, rawInput, { root: rootOption, env = process
 
     let response;
     if (event === 'session-start') response = await sessionStartHook(root, input);
-    else if (event === 'pre-tool-use') response = await preToolUseHook(root, input, { pathRoot: target.pathRoot });
+    else if (event === 'user-prompt-submit') response = await userPromptSubmitHook(root, input, { pathRoot: target.pathRoot, now });
+    else if (event === 'pre-tool-use') response = await preToolUseHook(root, input, { pathRoot: target.pathRoot, now });
     else if (event === 'stop' || event === 'session-end') response = await sessionCaptureHook(root, input, event, { now });
     else if (event === 'pre-commit') response = await preCommitHook(root, { gitRoot: target.pathRoot });
     else response = await postCommitHook(root, { now });

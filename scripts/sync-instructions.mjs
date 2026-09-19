@@ -1,5 +1,6 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { fromRepoRoot } from './lib/paths.mjs';
 import { loadRegistry } from './lib/registry.mjs';
 import { compileRulesDigest, loadRuleManifest } from './lib/rules.mjs';
@@ -39,7 +40,9 @@ async function writeGeneratedFile(targetPath, contents) {
   await writeFile(targetPath, contents, 'utf8');
 }
 
-async function main() {
+// The generated instruction files as { relative path: contents }, without
+// writing anything (tests read this to check what every harness receives).
+export async function buildGeneratedInstructions() {
   const instructions = (await readFile(sourcePath, 'utf8')).trim();
   const digest = compileRulesDigest(await loadRuleManifest(), await loadRegistry());
 
@@ -50,19 +53,20 @@ async function main() {
   }
 
   const body = `${instructions}\n\n${digest.trim()}`;
-  const generatedMarkdown = `${buildHeader('AGENTS.md')}${body}\n`;
-  const generatedClaudeMarkdown = `${buildHeader('CLAUDE.md')}${body}\n`;
-  const generatedCompatMarkdown = `${buildHeader('AGENT.md')}${body}\n`;
+  return {
+    'AGENTS.md': `${buildHeader('AGENTS.md')}${body}\n`,
+    'CLAUDE.md': `${buildHeader('CLAUDE.md')}${body}\n`,
+    'AGENT.md': `${buildHeader('AGENT.md')}${body}\n`,
+    '.cursor/rules/agentic-workspace.mdc': buildCursorRule(body),
+  };
+}
 
-  await writeGeneratedFile(fromRepoRoot('AGENTS.md'), generatedMarkdown);
-  await writeGeneratedFile(fromRepoRoot('CLAUDE.md'), generatedClaudeMarkdown);
-  await writeGeneratedFile(fromRepoRoot('AGENT.md'), generatedCompatMarkdown);
-  await writeGeneratedFile(
-    fromRepoRoot('.cursor', 'rules', 'agentic-workspace.mdc'),
-    buildCursorRule(body),
-  );
-
+async function main() {
+  for (const [path, contents] of Object.entries(await buildGeneratedInstructions())) {
+    await writeGeneratedFile(fromRepoRoot(...path.split('/')), contents);
+  }
   process.stdout.write('Synced canonical instructions into AGENTS.md, CLAUDE.md, AGENT.md, and .cursor/rules/agentic-workspace.mdc.\n');
 }
 
-await main();
+// Runs only as a script, so tests can import buildGeneratedInstructions.
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) await main();

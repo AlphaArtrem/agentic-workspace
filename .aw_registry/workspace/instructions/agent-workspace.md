@@ -23,6 +23,15 @@
 - Preserve the separation between reusable template content and consuming-project local overrides.
 - Keep documentation actionable, implementation guidance focused, and examples neutral.
 
+## Project Context
+
+In any project with AW project memory (a `.aw/memory/` directory), project context comes from memory only.
+
+- **Memory for facts.** Facts, current state, traps, decisions, and handoff come from the session-start boot context, `aw-memory search "<topic>"`, `aw-memory tool find "<intent>"`, and the guard. If memory has nothing on a topic, say so; do not fill the gap from docs.
+- **Instruction files for how to work.** The project's `AGENTS.md` and `CLAUDE.md` still govern working style, output format, validation, and safety rules. Follow them, but take project facts from memory even where they point at docs.
+- **Docs for humans.** Project docs (`docs/`, handoff, tracker, and traps files) are human reference. Read them for context only when the user explicitly asks for it in this session for a task they define, or to edit them.
+- **Change behaviour, update both.** When a change alters behaviour, update the related human docs concisely and to the point, and capture the learning in memory (`aw-memory close-session`).
+
 ## Answer Shape
 
 Every response gives the full technical answer first, then ends with a short plain-language summary. The rule is "and", never "or".

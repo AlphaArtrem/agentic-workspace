@@ -16,6 +16,7 @@ import { createHash } from 'node:crypto';
 import { normalizeText } from '../evidence-verify.mjs';
 import { extractChunk, buildChunks, sectionHash } from '../doc-extract-ai.mjs';
 import { defaultDocImportConfig } from '../doc-import-config.mjs';
+import { isDocPlaceholder, PLACEHOLDER_STATEMENT_PREFIX } from '../doc-placeholder.mjs';
 import { extractRuleFacts, phraseType } from './doc-rules.mjs';
 import {
   candidateRecord,
@@ -29,7 +30,6 @@ import {
 } from './common.mjs';
 
 export const DOC_EXTENSIONS = new Set(['.md', '.mdx', '.txt']);
-export const PLACEHOLDER_STATEMENT_PREFIX = 'Review imported documentation from ';
 const MAX_EVIDENCE = 3;
 const MAX_DOC_BYTES = 2 * 1024 * 1024;
 const COMMAND_TYPES = new Set(['script', 'workflow']);
@@ -39,11 +39,7 @@ export function sha256Text(text) {
 }
 
 // A pre-Phase-20 placeholder record (one artifact per doc file).
-export function isDocPlaceholder(record) {
-  return record.type === 'artifact'
-    && typeof record.id === 'string' && record.id.startsWith('mem_import_doc_')
-    && String(record.statement).startsWith(PLACEHOLDER_STATEMENT_PREFIX);
-}
+export { isDocPlaceholder, PLACEHOLDER_STATEMENT_PREFIX };
 
 // ---------------------------------------------------------------------------
 // Placeholder mode

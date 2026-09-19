@@ -40,7 +40,12 @@ next session does not rediscover it.
    With session hooks installed, each stop already captures failed commands and new scripts from
    the transcript as `auto-capture` candidates; still close with decisions, learnings, and next
    steps, which the transcript alone cannot supply.
-7. Leave promotion to review.
+7. Update the human docs your change affected.
+   When the session changed behaviour, update the docs that describe it for human readers, clearly
+   and concisely, and capture the same learning in memory: both, never one instead of the other.
+   Edit only what the change made wrong or incomplete. With hooks installed, the Stop hook asks once
+   per session when a doc whose facts name a changed file was not touched; it never edits docs.
+8. Leave promotion to review.
    Candidates stay out of boot context and default search until project memory maintenance reviews them.
 
 ## Output
@@ -51,6 +56,7 @@ Report:
 - facts you chose not to record, and why
 - anything that looks like it supersedes an accepted record, named by id, for the reviewer
 - the session-close strict result and any open questions it flagged as possibly answered
+- each human doc updated for the change, or why none needed it
 
 ## Guardrails
 

@@ -382,7 +382,8 @@ test('hooks install merges into settings.json, keeps user hooks, and is byte-sta
   assert.deepEqual(merged.env, userSettings.env);
   assert.deepEqual(merged.hooks.PreToolUse[0], userSettings.hooks.PreToolUse[0], 'the user hook stays first and unchanged');
   assert.deepEqual(merged.hooks.Stop[0], userSettings.hooks.Stop[0]);
-  assert.equal(merged.hooks.PreToolUse[1].matcher, 'Bash|Edit|Write|MultiEdit|NotebookEdit');
+  assert.equal(merged.hooks.PreToolUse[1].matcher, 'Bash|Edit|Write|MultiEdit|NotebookEdit|Read|Grep|Glob');
+  assert.equal(merged.hooks.UserPromptSubmit[0].hooks[0].command, hookCommand('user-prompt-submit'));
   assert.equal(merged.hooks.SessionStart[0].matcher, 'startup|resume|clear|compact');
   assert.equal(merged.hooks.SessionEnd[0].matcher, undefined);
   assert.equal(merged.hooks.Stop[1].hooks[0].command, hookCommand('stop'));

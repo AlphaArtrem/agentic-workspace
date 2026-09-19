@@ -80,6 +80,7 @@ const sidebars = {
     'project-memory/index',
     'project-memory/quickstart',
     'project-memory/project-memory-adoption',
+    'project-memory/memory-and-docs',
     'project-memory/hooks-and-guard',
     'project-memory/project-memory-mcp',
     'project-memory/project-memory-maintenance',

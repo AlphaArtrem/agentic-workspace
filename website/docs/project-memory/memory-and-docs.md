@@ -1,0 +1,85 @@
+---
+title: How Agents Use Memory And Docs
+description: In a project with memory, agents take project context from memory and leave the docs to humans. What that means, how the hooks enforce it, and how to switch it on or tighten it.
+sidebar_label: Memory And Docs
+sidebar_position: 3
+---
+
+# How Agents Use Memory And Docs
+
+In a project with AW project memory, agents take project context from memory only. The docs stay, kept clear and current for the people who read them.
+
+| Source | What agents use it for |
+| --- | --- |
+| Memory: session-start boot context, `aw-memory search`, `aw-memory tool find`, the guard | Project facts, current state, traps, decisions, and handoff |
+| `AGENTS.md`, `CLAUDE.md` | How to work: style, output format, validation, and safety rules |
+| Project docs (`docs/`, handoff, tracker, traps files) | Read only when the user asks for them in the session, or to update them for humans |
+
+When an agent changes behaviour, it updates the related docs concisely and captures what it learned in memory. It does both, not one instead of the other.
+
+The rule is in the workspace's global instructions, so every agent that loads them follows it. Three things carry it into each project: an instruction patch, a docs-access check in the hooks, and a doc-update request at stop.
+
+## What Agents See At Session Start
+
+Boot context puts the essentials first: handoff and next steps, traps and failed approaches, invariants, operator actions, and recent decisions, then everything else. It ends with a coverage line, so an agent knows where memory may be incomplete:
+
+```text
+Memory coverage: 9 of 12 human doc(s) imported and current; not imported: `docs/vps-runbook.md`; changed since import: `docs/traps.md`; 14 doc fact(s) await review. Memory may be incomplete there: say so rather than guessing, and read a doc only if the user asks.
+```
+
+Run `aw-memory import docs` (and review) until the line says every doc is imported and current. Placeholder records left by old imports are retired automatically once their doc is fully covered by extracted facts.
+
+## Update The Instruction Files
+
+Many `AGENTS.md` and `CLAUDE.md` files tell agents to read docs first ("at the start of a session, read `docs/handoff.md`, then `docs/traps.md`"). The instruction patch replaces only those passages with a pointer to memory and adds the Project Memory Protocol section. Every other line stays as it was.
+
+```bash
+aw-memory instructions status              # protocol state and passages that still load docs
+aw-memory instructions propose             # writes the proposal and prints the diff
+aw-memory instructions apply --yes         # applies it, with a backup of each file
+```
+
+For example:
+
+```diff
+-Check the host clock, then read `docs/handoff.md`, then
+-`docs/traps.md`, then `docs/tracker.md` — current state and invariants.
++Check the host clock, then load project context from memory, not the docs (see Project Memory Protocol).
+```
+
+`apply` refuses to touch anything if a file changed after the proposal was made; run `propose` again and review the new diff. Backups go to `.aw/memory/proposals/backups/`. The scaffold writes the same proposal for existing instruction files and never applies it by itself.
+
+## Docs Access In The Hooks
+
+`context.docs_access` in `.aw/memory/policy.yaml` sets what happens when an agent reads a human doc the user did not ask for:
+
+| Mode | Effect |
+| --- | --- |
+| `off` (no `context` section) | Nothing. |
+| `warn` (what the scaffold writes) | The read goes ahead with a short note, at most once per doc per session: project context comes from memory; reading a doc to update it is fine. |
+| `block` | The read is refused with the same note. |
+
+A read always goes ahead when:
+
+- the user asked for the docs in this session: the prompt names an existing doc (`docs/runbook.md`, or just `runbook.md`), or says something like "use the docs", "read docs/...", "according to the documentation", or "check the documentation". "Don't read the docs" does not count.
+- the session is updating that doc: it already edited it, it ran `aw-memory docs intent <path>`, or the stop hook asked it to update the doc.
+
+The check covers `Read`, `Grep`, and `Glob` on docs, and shell reads such as `cat`, `head`, `tail`, `grep`, `rg`, and `sed -n`. Human docs are `docs/**` plus any other globs in `context.human_docs` and every doc memory has imported. `AGENTS.md`, `CLAUDE.md`, READMEs outside `docs/`, and source code are never checked. Memory's own evidence checks read files directly and are never affected.
+
+### Switch To Block
+
+```json
+{
+  "context": { "docs_access": "block", "human_docs": ["docs/**", "HANDOFF.md"] }
+}
+```
+
+1. Set `"docs_access": "block"` in `.aw/memory/policy.yaml` and run `aw-memory validate`.
+2. Run `aw-memory hooks install` so the hooks include `UserPromptSubmit` and the `Read|Grep|Glob` matcher (`aw-memory hooks status` shows them).
+3. Tell agents to start a doc update with `aw-memory docs intent <path>`.
+
+Start in `warn`, and move to `block` once the coverage line shows the docs imported and the notes show agents only reaching for docs when memory lacked something.
+
+## Keeping Docs Current For Humans
+
+At stop, the hook looks at the files the session edited. If a doc whose extracted facts name one of those files was not touched, it asks the agent once per session to update that doc concisely, where the change made it wrong, and to capture the learning in memory. It only asks; it never edits a doc. This request is off when `docs_access` is `off`.

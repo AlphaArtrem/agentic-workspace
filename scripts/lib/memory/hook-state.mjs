@@ -4,6 +4,11 @@
 // evidence verification uses it to find the transcript a `transcript:<id>`
 // evidence ref came from. It is a local cache: losing it costs one extra
 // (idempotent) capture and makes command evidence unverifiable, nothing more.
+// The prompt and tool hooks also keep a `docs` object per session (whether
+// the user asked for the docs, docs the session is updating, docs already
+// warned about; docs-access.mjs), and the Stop hook records when it asked for
+// doc updates (`doc_update_at`, doc-update.mjs). Losing those costs at most
+// one repeated note or request.
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { memoryPaths } from './store.mjs';
@@ -24,6 +29,19 @@ export async function readHookState(root) {
   }
 }
 
+// Newest activity of a session entry: its last capture or its last update
+// by the prompt and tool hooks (docs-access.mjs), whichever is later.
+function entryTime(entry) {
+  return [entry?.updated_at, entry?.captured_at].filter((value) => typeof value === 'string').sort().at(-1) ?? '';
+}
+
+async function saveSessions(root, sessions) {
+  const kept = Object.entries(sessions)
+    .sort((left, right) => entryTime(right[1]).localeCompare(entryTime(left[1])))
+    .slice(0, HOOK_STATE_SESSIONS);
+  await atomicWriteFile(join(memoryPaths(root).cache, HOOK_STATE_FILENAME), `${JSON.stringify({ version: 1, sessions: Object.fromEntries(kept) }, null, 2)}\n`, { fsync: false });
+}
+
 // Saves hook state under the hook-state cache lock, merged with what is on
 // disk so a concurrent hook's session entry is not lost (`entries` names the
 // sessions this caller changed; without it every entry in `state` wins).
@@ -39,11 +57,27 @@ export async function writeHookState(root, state, { entries = null, waitMs = WRI
     for (const key of changed) {
       if (Object.hasOwn(state.sessions, key)) sessions[key] = state.sessions[key];
     }
-    const kept = Object.entries(sessions)
-      .sort((left, right) => String(right[1].captured_at).localeCompare(String(left[1].captured_at)))
-      .slice(0, HOOK_STATE_SESSIONS);
-    await atomicWriteFile(join(cache, HOOK_STATE_FILENAME), `${JSON.stringify({ version: 1, sessions: Object.fromEntries(kept) }, null, 2)}\n`, { fsync: false });
+    await saveSessions(root, sessions);
     return true;
+  }, { waitMs, onBusy: () => false });
+}
+
+// Read-modify-write of one session entry under the hook-state lock, so
+// concurrent hooks (parallel tool calls) never lose each other's fields.
+// `update(entry)` gets the current entry (or null) and returns the new one,
+// or null to leave the state untouched. Returns the saved entry, the current
+// one when nothing changed, or false when the lock stayed busy.
+export async function updateHookSession(root, key, update, { now = new Date(), waitMs = WRITE_LIMITS.hookLockWaitMs } = {}) {
+  const { cache } = memoryPaths(root);
+  await mkdir(cache, { recursive: true });
+  return withCacheLock(root, 'hook-state', async () => {
+    const current = await readHookState(root);
+    const previous = current.sessions[key] ?? null;
+    const next = update(previous);
+    if (next === null || next === undefined) return previous;
+    const entry = { ...next, updated_at: now.toISOString() };
+    await saveSessions(root, { ...current.sessions, [key]: entry });
+    return entry;
   }, { waitMs, onBusy: () => false });
 }
 

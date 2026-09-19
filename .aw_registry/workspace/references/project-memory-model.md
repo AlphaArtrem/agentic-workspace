@@ -471,6 +471,14 @@ typed facts, not one pointer per file (policy `doc_import`):
   `import docs` or upkeep `doc-import` step continues it.
 - `--placeholder` (or `doc_import.mode: placeholder`) keeps the old import:
   one `artifact` per file that only points at it.
+- Placeholder records (from that mode or from imports before typed facts)
+  never reach boot context. After each facts-mode `import docs` or upkeep
+  `doc-import` run, a placeholder whose doc is fully covered (coverage
+  `complete`, at least one fact, recorded for the doc's current content) is
+  retired automatically: an accepted one gets a `retired` `supersession`
+  tombstone (reviewer `auto`, decision `retire`) that supersedes it, and one
+  still in the inbox is rejected by reviewer `auto`. Both carry
+  `review.auto_review` with the doc path, content hash, and fact count.
 
 ## Agent Capture And MCP Access
 
@@ -681,6 +689,21 @@ read-only. With no paths it checks `README.md`, `AGENTS.md`, `CLAUDE.md`, and
   symlinks and generated or vendored directories. Only `.md`, `.mdx`,
   `.markdown`, and `.txt` files are read, and file count and size are bounded.
   Syncing blocks writes docs and is CLI-only.
+
+## Boot Context
+
+Agents take project context from memory only (see Memory First), so `boot`
+without a task, which session start injects, orders the essentials first:
+handoff and next steps (open questions, and records tagged or titled
+handoff or next steps), traps and failed approaches, invariants, operator
+actions, recent decisions, then everything else, newest first within each
+group, until the budget is spent. Doc placeholders never appear. The text ends
+with one "Memory coverage" line: how many human docs (see Memory First) are
+imported and current, and which are not imported, changed since import, or
+still being extracted, plus how many doc facts wait for review, so an agent
+knows when memory may be incomplete. JSON and MCP results carry the same
+numbers as `coverage`. `boot --task` ranks task matches as below, without
+placeholders.
 
 ## Retrieval
 
@@ -903,7 +926,10 @@ exception is hooks (`--hooks`, default `claude,git`): it merges its own entries
 into `.claude/settings.json`, chains existing git hooks, and writes the
 `.aw/bin/aw-memory` shim. In a git repository it appends `.aw/memory/cache/`
 and `.aw/bin/` to `.git/info/exclude` (this clone only) and suggests the same
-lines for `.gitignore`. Doc imports are rule-extracted facts (see Importers);
+lines for `.gitignore`. It writes the policy's `context` section with
+`docs_access: warn`, `docs/**`, and the root handoff, tracker, and traps files it
+found. For existing instruction files it writes the instruction patch
+proposal (see Memory First). Doc imports are rule-extracted facts (see Importers);
 AI extraction continues later through `import docs` or upkeep. The inventory
 skips nested checkouts (submodules and linked worktrees). It also installs
 the nightly upkeep schedule outside the project (`--schedule`, default
@@ -918,9 +944,10 @@ and git. It adds no record shape:
 
 | Event | Runs | Effect |
 | --- | --- | --- |
-| `session-start` (`startup`, `resume`, `clear`, `compact`) | `boot` with a 3,000-character budget | boot context returned as `additionalContext`, with "N memories may be stale" when any are and "N items need your review" when the last upkeep left escalations; re-injected after compaction; with `upkeep.catch_up_hours`, a background upkeep catch-up when the last run is overdue |
-| `pre-tool-use` (shell commands, `Edit`, `Write`, `MultiEdit`, `NotebookEdit`, `apply_patch`) | `guard` on the command or file paths | `block` and `needs_human` exit 2 with the cited guard text on stderr; `warn` and `needs_review` allow the call with the cited text as `additionalContext`; nothing is auto-approved |
-| `stop`, `session-end` | `close-session`, non-strict, from the transcript | failed commands that were never re-run successfully and new files under `scripts/`, `bin/`, or `tools/` become `candidate` records tagged `session-close` and `auto-capture`, citing `transcript:<session>:<line>`; commands and edited files are context only; `stop` may also ask for an in-session review (below) |
+| `session-start` (`startup`, `resume`, `clear`, `compact`) | `boot` with a 3,000-character budget | boot context (with its coverage line) returned as `additionalContext`, with the memory-first line, "N memories may be stale" when any are, and "N items need your review" when the last upkeep left escalations; re-injected after compaction; with `upkeep.catch_up_hours`, a background upkeep catch-up when the last run is overdue |
+| `user-prompt-submit` | docs request detection | records per session that the user asked for the docs (see Memory First) |
+| `pre-tool-use` (shell commands, `Read`, `Grep`, `Glob`, `Edit`, `Write`, `MultiEdit`, `NotebookEdit`, `apply_patch`) | the docs-access check, then `guard` on the command or file paths | a human-doc read the user did not ask for gets a note (`warn`) or exits 2 (`block`); guard `block` and `needs_human` exit 2 with the cited guard text on stderr; `warn` and `needs_review` allow the call with the cited text as `additionalContext`; nothing is auto-approved |
+| `stop`, `session-end` | `close-session`, non-strict, from the transcript | failed commands that were never re-run successfully and new files under `scripts/`, `bin/`, or `tools/` become `candidate` records tagged `session-close` and `auto-capture`, citing `transcript:<session>:<line>`; commands and edited files are context only; `stop` may also ask for an in-session review and for doc updates (below) |
 | `pre-commit` (git, opt-in) | `guard` on staged paths | `block` and `needs_human` exit 2 and stop the commit |
 | `post-commit` (git) | the git importer on `HEAD` | one `artifact` candidate per commit, except commits that touch only `.aw/`; with `freshness.trigger`, a background incremental freshness check |
 
@@ -942,6 +969,17 @@ agent to accept or reject each with the `aw_memory_review` MCP tool (reviewer
 and `review accept`, `supersede`, or `merge` by reviewer `agent` is refused
 (`review.human_required`) for any candidate auto-review tiered high.
 `session-end` never blocks.
+
+Doc update request: when `context.docs_access` is not `off`, the `stop` hook
+compares the files the session edited with the doc facts in memory. A human
+doc is related to a changed file when a fact extracted from it (its
+coverage `fact_ids`) names that file by path, path suffix, parent directory,
+or file name; docs, tests, and tool directories are not behaviour-bearing.
+When related docs exist that the session did not touch, the hook asks once per
+session (in the same `{"decision": "block"}` answer as the in-session review,
+never with `stop_hook_active`) that the agent update them concisely where the
+change made them wrong and capture the learning in memory. It never edits a
+doc. The named docs become edit intents, so reading them is allowed.
 
 Every event is a no-op that exits 0 when `AW_MEMORY_HOOKS_DISABLED=1`, which
 headless AI reviewer runs set so they cannot fire the project's hooks.
@@ -970,6 +1008,55 @@ transcript from duplicating candidates. Transcript formats are not a stable
 harness interface; unknown lines are skipped. When another process holds the
 memory lock for more than 250 ms, the stop and post-commit captures spool their
 candidates instead of waiting (see Concurrency And Recovery).
+
+## Memory First
+
+In a project with memory, agents take project context (facts, current
+state, traps, decisions, handoff) only from memory: boot context, `search`,
+`tool find`, and the guard. `AGENTS.md` and `CLAUDE.md` govern how to work.
+Project docs are human reference, read for context only when the user asks
+in the session, or to edit them. When behaviour changes, agents update the
+related docs concisely and capture the learning in memory. The workspace's
+global instructions state this rule; per project, three pieces carry it.
+
+Human docs are files with a prose extension that match a `context.human_docs`
+glob (default `docs/**`) or that memory imported (`doc-coverage.json`). Agent
+instruction files (`AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `GEMINI.md`), READMEs
+outside `docs/`, and tool directories (`.aw/`, `.claude/`, `.codex/`,
+`.cursor/`, `.agents/`, `.github/`, `node_modules/`) never are.
+
+Instruction patch (`aw-memory instructions propose|apply|status`, and the
+scaffold's proposal): a passage (list item or paragraph, outside code
+fences and the protocol section) is context-loading when it has a read verb,
+a human doc path, and a session-start or before-work cue in its text or
+heading. The patch rewrites only those passages, clause by clause ("check
+the host clock, then read `docs/handoff.md`" becomes "check the host clock,
+then load project context from memory, not the docs (see Project Memory
+Protocol)"), and appends or refreshes the protocol section. `propose` writes
+`.aw/memory/proposals/agent-instructions.patch.md` (diffs) and
+`agent-instructions.json` (each file's hash at proposal time and the proposed
+content). `apply --yes` refuses every file when any changed since the
+proposal, backs up each changed file to `.aw/memory/proposals/backups/`, and
+leaves a file that already matches alone.
+
+Docs access (`context.docs_access`: `off`, `warn`, `block`; see
+project-memory-policy): the `user-prompt-submit` hook records that the user
+asked for docs when the prompt names an existing human doc by path or file
+name, or uses a docs phrase ("use the docs", "read docs/...", "according to
+the documentation", "check the documentation", "the docs say"), unless
+negated ("don't", "without", "no need to", ...). The `pre-tool-use` hook
+sees reads of human docs through `Read`, `Grep` and `Glob` on a doc or docs
+directory, and shell `cat`, `head`, `tail`, `less`, `more`, `bat`, `nl`,
+`grep`, `rg`, and `sed -n`, including behind `bash -c` and other wrappers the
+guard unwraps. A read is allowed silently when the user asked for docs this
+session, or when the session has an edit intent for that doc: it edited it
+(`Edit`, `Write`, `MultiEdit`, `NotebookEdit`, `apply_patch`, `sed -i`), ran
+`aw-memory docs intent <path>`, or the Stop hook asked it to update the doc.
+Otherwise `warn` adds a note once per doc per session (saying reading to
+update is fine), and `block` denies the read with the same note and the
+`docs intent` command. Session state lives in `hook-state.json` under
+`docs`. Memory's own evidence verification reads files in-process, never
+through agent tools, so none of this affects it.
 
 ## Concurrency And Recovery
 

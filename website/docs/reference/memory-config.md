@@ -1,7 +1,7 @@
 ---
 title: Memory configuration
 description: Every file under .aw/memory/, every policy.yaml section with its keys, types, defaults, and validation rules, the user config file, and the environment variables project memory and the docs site read.
-keywords: [policy.yaml, project memory, configuration, auto_review, freshness, upkeep, semantic, sharing, retrieval, maintenance, config.json, environment variables, AW_MEMORY_DISCOVERY]
+keywords: [policy.yaml, project memory, configuration, auto_review, freshness, upkeep, context, docs_access, semantic, sharing, retrieval, maintenance, config.json, environment variables, AW_MEMORY_DISCOVERY]
 ---
 
 # Memory configuration
@@ -10,7 +10,7 @@ Project memory reads its settings from three places:
 
 | Where | Scope | What it holds |
 | --- | --- | --- |
-| `.aw/memory/policy.yaml` | One project; usually committed | Guard rules and the optional sections for retrieval, semantic judgement, maintenance, sharing, auto-review, freshness, and upkeep. Never an API key. |
+| `.aw/memory/policy.yaml` | One project; usually committed | Guard rules and the optional sections for retrieval, semantic judgement, maintenance, sharing, auto-review, freshness, upkeep, doc import, and docs access. Never an API key. |
 | `~/.aw-memory/config.json` | One machine's owner | Non-secret AI settings: provider pins, OpenAI-compatible endpoints, the Codex model. Never an API key. |
 | Environment variables | One process | Overrides for the same AI settings, API keys, CLI locations, and switches for hooks and discovery. |
 
@@ -41,7 +41,8 @@ Generated views, regenerated from the ledger. Commit them if you want them reada
 | `projections/compacted-history.jsonl`, `compacted-history.md` | Summaries of old superseded, rejected, and expired records. Never exported. | `compact`, `upkeep` |
 | `projections/review-digest.md` | Escalated items and what auto-review did. | `review digest`, `upkeep` |
 | `projections/report.html` | The HTML health report. | `report --html`, `upkeep` |
-| `proposals/agent-instructions.patch.md` | The proposed memory protocol for `AGENTS.md` and `CLAUDE.md` when the scaffold does not create them. Delete it once applied. | `scaffold` |
+| `proposals/agent-instructions.patch.md`, `agent-instructions.json` | The proposed instruction patch for `AGENTS.md` and `CLAUDE.md`: the memory protocol section plus a diff replacing passages that load context from docs, and the file hashes `apply` checks. | `scaffold`, `instructions propose` |
+| `proposals/backups/` | A copy of each instruction file as it was before `instructions apply` changed it. | `instructions apply` |
 
 Local state in `cache/`. Never commit it: add `.aw/memory/cache/` (and `.aw/bin/`, the per-clone command shim) to `.gitignore`. The scaffold adds both to `.git/info/exclude` for its own clone and writes a `.gitignore` only in `create-new` mode when none exists.
 
@@ -111,11 +112,17 @@ Check a policy with `aw-memory validate` (or `aw-memory doctor`). Diagnostics na
   },
   "upkeep": {
     "catch_up_hours": 36
+  },
+  "context": {
+    "docs_access": "warn",
+    "human_docs": [
+      "docs/**"
+    ]
   }
 }
 ```
 
-So a scaffolded project gets semantic search with the best embeddings provider available, auto-review from hooks with the machine's AI reviewer, freshness checks after each commit, and upkeep catch-up at session start. A project set up with `init` alone has all of those off until it adds the sections.
+So a scaffolded project gets semantic search with the best embeddings provider available, auto-review from hooks with the machine's AI reviewer, freshness checks after each commit, upkeep catch-up at session start, and a note when an agent reads a doc the user did not ask for (`context.human_docs` also lists any root handoff, tracker, or traps file the scaffold found). A project set up with `init` alone has all of those off until it adds the sections.
 
 ## Top-level keys
 
@@ -324,6 +331,15 @@ How `aw-memory import docs`, the scaffold, and upkeep turn docs into facts.
 | `max_chunk_chars` | integer | `6000` | Characters of doc text per AI call, 1000 to 30000. Sections are packed up to this size. |
 | `max_chunks_per_doc` | integer | `40` | AI calls per doc per run, 1 to 500. |
 | `ai_timeout_ms` | integer | `300000` | Timeout of one AI extraction call, 10000 to 900000. An extraction answer lists many facts, so it gets longer than a review. |
+
+## `context`
+
+What the hooks do when an agent reads a human doc the user did not ask for in the session. Agents take project context from memory; docs are for humans ([How agents use memory and docs](../project-memory/memory-and-docs.md)).
+
+| Key | Type | Default | Validation and meaning |
+| --- | --- | --- | --- |
+| `docs_access` | string | `off` | `off`, `warn`, or `block`. `warn` adds a short note once per doc per session; `block` denies the read. A read is always allowed when the user asked for docs in the session or the session is updating that doc. The scaffold writes `warn`. |
+| `human_docs` | string[] | `["docs/**"]` | Up to 100 project-relative path globs (`**` any depth, `*` one segment; no leading `/` or `..`) for the docs that count, on top of every doc memory has imported. Instruction files, READMEs outside `docs/`, and tool directories never count. |
 
 ## User config: `~/.aw-memory/config.json`
 

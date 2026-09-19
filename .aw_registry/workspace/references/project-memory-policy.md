@@ -65,6 +65,8 @@ existing one.
 | `freshness` | no | Evidence freshness checks, the post-commit trigger, and automatic recheck. See Freshness. |
 | `semantic` | no | Thresholds and AI confirmation for meaning-based judgement. See Semantic. |
 | `upkeep` | no | The nightly upkeep job: enabled, time, time budget, steps, and session-start catch-up. See Upkeep. |
+| `doc_import` | no | Doc fact extraction: mode, AI extraction, heading hints, per-run caps. See Doc Import. |
+| `context` | no | What the hooks do when an agent reads a human doc the user did not ask for. Off without the section. See Context. |
 
 Each domain has:
 
@@ -527,6 +529,35 @@ by evidence verification; every other one is dropped and counted. Progress is
 tracked per section content hash in `.aw/memory/doc-coverage.json`, so a
 capped run continues next time without resending finished sections.
 
+## Context
+
+Agents take project context from memory; project docs are human reference
+(see [project-memory-model](project-memory-model.md), Memory First).
+`context` sets what the hooks do about reads of human docs.
+
+```json
+{
+  "version": 1,
+  "context": {
+    "docs_access": "warn",
+    "human_docs": ["docs/**", "HANDOFF.md"]
+  }
+}
+```
+
+| Field | Default | Contract |
+| --- | --- | --- |
+| `docs_access` | `off` without the section; the scaffold writes `warn` | `off`: nothing. `warn`: a read of a human doc the user did not ask for this session gets a short note, at most once per doc per session, and goes ahead. `block`: the read is denied (exit 2) with the same note. Either way a read is allowed when the user asked for docs this session, or the session is updating that doc (it edited it, ran `aw-memory docs intent <path>`, or the Stop hook asked for the update). With `off`, the Stop hook's doc update request is off too. |
+| `human_docs` | `["docs/**"]` | Up to 100 project-relative path globs (`**` any depth, `*` one segment; no leading `/` or `..`) for the docs that count, on top of every doc memory has imported. Instruction files, READMEs outside `docs/`, and tool directories never count. |
+
+To switch a project to `block`, set `"docs_access": "block"` in
+`.aw/memory/policy.yaml`, run `aw-memory validate`, and make sure the hooks
+include the prompt and read hooks (`aw-memory hooks install`, which adds
+`UserPromptSubmit` and the `Read|Grep|Glob` matcher; `aw-memory hooks
+status` shows them). Tell agents that updating a doc then starts with
+`aw-memory docs intent <path>`. Go back to `warn` if legitimate reads keep
+being denied.
+
 ## Adoption Guidance
 
 - Start in `warn-only`. Move to `block-capable` only after the warnings have
@@ -546,5 +577,9 @@ capped run continues next time without resending finished sections.
 - Keep scheduled upkeep on and leave `steps` at the default. If a nightly run
   is too slow, lower `time_budget_s` rather than dropping steps; skipped
   review work simply carries over to the next night.
+- Start `context.docs_access` at `warn`. Move to `block` once the notes show
+  agents reading docs only when memory lacks something, and after
+  `aw-memory import docs` has covered the docs (the boot coverage line says
+  which are not).
 - Keep the policy project-neutral in shared templates. Project-specific paths
   and commands belong in the consuming project's own `policy.yaml`.

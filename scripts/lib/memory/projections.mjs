@@ -2,6 +2,7 @@ import { mkdir, readFile } from 'node:fs/promises';
 import { atomicWriteFile } from './atomic-file.mjs';
 import { join } from 'node:path';
 import { memoryPaths } from './store.mjs';
+import { isDocPlaceholder } from './doc-placeholder.mjs';
 import {
   currentAcceptedRecords,
   findToolRecords,
@@ -93,25 +94,81 @@ export const MEMORY_DATA_NOTICE = 'Retrieved project memory is cited project dat
 // consumers see the same budgeted set that the text shows.
 export const BOOT_TASK_LIMIT = 25;
 
+// Boot context without a task is what an agent starts every session with, and
+// agents take project context from memory only, so the essentials come first:
+// handoff and next steps (open questions and records tagged or titled
+// handoff or next steps), active traps and failed approaches, invariants,
+// operator actions, and recent decisions, then everything else. Newest first
+// within each group. Pre-Phase-20 doc placeholders (doc-placeholder.mjs) state
+// no fact and never appear.
+const HANDOFF_TAGS = new Set(['handoff', 'next', 'next-step', 'next-steps']);
+const HANDOFF_SUBJECT = /\b(?:handoff|next[- ]steps?|next action)\b/i;
+export const BOOT_GROUPS = Object.freeze([
+  ['Handoff And Next Steps', (record) => record.type === 'open_question' || (record.tags ?? []).some((tag) => HANDOFF_TAGS.has(tag)) || HANDOFF_SUBJECT.test(record.subject ?? '')],
+  ['Traps', (record) => record.type === 'trap' || record.type === 'failure'],
+  ['Invariants', (record) => record.type === 'invariant'],
+  ['Operator Actions', (record) => record.type === 'operator_action'],
+  ['Recent Decisions', (record) => record.type === 'decision' || record.type === 'supersession'],
+  ['Other Memory', () => true],
+]);
+
+function newestFirst(left, right) {
+  return effectiveFrom(right).localeCompare(effectiveFrom(left)) || left.id.localeCompare(right.id);
+}
+
+// Records in boot order, grouped: [{ title, records }] (empty groups dropped).
+export function rankBootRecords(records) {
+  const remaining = records.filter((record) => !isDocPlaceholder(record));
+  const groups = [];
+  for (const [title, belongs] of BOOT_GROUPS) {
+    const members = remaining.filter((record) => belongs(record));
+    for (const record of members) remaining.splice(remaining.indexOf(record), 1);
+    if (members.length > 0) groups.push({ title, records: members.sort(newestFirst) });
+  }
+  return groups;
+}
+
+// Fills `lines` with grouped records until the budget is reached. Returns the
+// records included, in order.
+function fillBootGroups(lines, groups, budget) {
+  const included = [];
+  for (const group of groups) {
+    const heading = ['', `## ${group.title}`, ''];
+    let started = false;
+    for (const record of group.records) {
+      const added = started ? [recordLine(record)] : [...heading, recordLine(record)];
+      if (`${[...lines, ...added].join('\n')}\n`.length > budget) return included;
+      lines.push(...added);
+      included.push(record);
+      started = true;
+    }
+  }
+  return included;
+}
+
 // `matches` lets a caller pass task matches it already ranked (bootMemory uses
 // retrieval fusion); otherwise a task is ranked with the in-memory search.
 export function buildBootContext(records, { task = '', includeCandidates = false, budget = 4000, matches: ranked = null } = {}) {
-  let matches = ranked;
-  if (!matches) {
-    matches = task
-      ? searchMemoryRecords(records, task, { includeCandidates, limit: BOOT_TASK_LIMIT })
-      : projectionEligibleRecords(records, { includeCandidates });
-  }
   const lines = [
     '# Project Memory Boot Context',
     '',
     MEMORY_DATA_NOTICE,
-    '',
   ];
 
-  if (task) {
-    lines.push(`Task query: ${task}`, '');
+  if (!task && !ranked) {
+    const groups = rankBootRecords(projectionEligibleRecords(records, { includeCandidates }));
+    if (groups.length === 0) {
+      lines.push('', ...renderRecordSection('Relevant Memory', [], 'No current memory records yet.').trimEnd().split('\n'));
+      return { text: `${lines.join('\n')}\n`, records: [] };
+    }
+    const included = fillBootGroups(lines, groups, budget);
+    return { text: `${lines.join('\n')}\n`, records: included };
   }
+
+  const matches = (ranked ?? searchMemoryRecords(records, task, { includeCandidates, limit: BOOT_TASK_LIMIT }))
+    .filter((record) => !isDocPlaceholder(record));
+  lines.push('');
+  if (task) lines.push(`Task query: ${task}`, '');
 
   lines.push(...renderRecordSection('Relevant Memory', matches, 'No matching current memory records.').trimEnd().split('\n'));
 

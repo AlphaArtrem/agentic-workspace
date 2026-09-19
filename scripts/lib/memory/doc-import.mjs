@@ -17,6 +17,7 @@ import { appendImportCandidates } from './operations.mjs';
 import { readMemoryCorpus } from './store.mjs';
 import { collectFiles } from './importers/common.mjs';
 import { DOC_EXTENSIONS, extractDocFacts, importDocPlaceholders, isDocPlaceholder } from './importers/docs.mjs';
+import { retireCoveredPlaceholders } from './placeholder-retire.mjs';
 
 function failure(diagnostics) {
   return { ok: false, diagnostics };
@@ -115,6 +116,10 @@ export async function runDocImport(root, {
     next.docs[path] = { ...next.docs[path], fact_ids: next.docs[path].fact_ids.filter((id) => !invalidIds.has(id)) };
   }
   if (!dryRun && Object.keys(extracted.entries).length > 0) await writeDocCoverage(projectRoot, next);
+  // Placeholders whose doc is now fully covered are retired (accepted) or
+  // rejected (candidates) with an auditable auto-review record.
+  const retirement = await retireCoveredPlaceholders(projectRoot, { now, dryRun });
+  if (!retirement.ok) return retirement;
 
   const result = {
     ok: true,
@@ -127,6 +132,7 @@ export async function runDocImport(root, {
     appended: added.appended,
     duplicates: added.duplicates,
     invalid: added.invalid,
+    placeholders: { retired: retirement.retired, rejected: retirement.rejected, failed: retirement.failed },
     legacy_placeholders: await legacyPlaceholders(projectRoot),
   };
   return { ...result, text: renderDocImport(result) };
@@ -159,9 +165,15 @@ export function renderDocImport(result) {
   lines.push(`${verb} ${result.appended} candidate(s); ${result.duplicates} already in memory.`);
   for (const item of result.invalid) lines.push(`Skipped invalid candidate ${item.id}: ${item.codes.join(', ')}.`);
   if (result.totals.pending > 0 || result.totals.ai_incomplete > 0) lines.push('Run `aw-memory import docs` again (or let upkeep run) to continue where this run stopped.');
+  const done = result.placeholders;
+  if (done && done.retired.length + done.rejected.length > 0) {
+    const verb = result.dry_run ? 'Would retire' : 'Retired';
+    lines.push('', `${verb} ${done.retired.length} accepted and ${result.dry_run ? 'reject' : 'rejected'} ${done.rejected.length} candidate pre-Phase-20 placeholder record(s): their docs are fully covered by extracted facts (reviewer auto, recorded in the ledger).`);
+  }
+  for (const item of done?.failed ?? []) lines.push(`Could not retire placeholder ${item.id}: ${item.codes.join(', ')}.`);
   const legacy = result.legacy_placeholders;
   if (legacy.accepted.length + legacy.candidates.length > 0) {
-    lines.push('', `${legacy.accepted.length + legacy.candidates.length} pre-Phase-20 placeholder doc record(s) are still in memory; they hold no facts. Reject a candidate with \`aw-memory review reject <id>\`; replace an accepted one with one of its doc's facts, \`aw-memory review supersede <fact id> --supersedes <id>\`: ${[...legacy.candidates, ...legacy.accepted].slice(0, 20).join(', ')}${legacy.accepted.length + legacy.candidates.length > 20 ? ', ...' : ''}.`);
+    lines.push('', `${legacy.accepted.length + legacy.candidates.length} pre-Phase-20 placeholder doc record(s) are still in memory; they hold no facts and stay out of boot context. Each is retired automatically once its doc is fully covered by extracted facts (run \`aw-memory import docs\` until its extraction completes): ${[...legacy.candidates, ...legacy.accepted].slice(0, 20).join(', ')}${legacy.accepted.length + legacy.candidates.length > 20 ? ', ...' : ''}.`);
   }
   lines.push('');
   return lines.join('\n');

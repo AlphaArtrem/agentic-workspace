@@ -25,7 +25,11 @@ protocol, without overwriting local work or accepting anything automatically.
    The command writes only missing files and never edits an existing doc, instruction file, or
    policy. The one merge is hooks: it adds aw-memory entries to `.claude/settings.json` and
    chains existing git hooks, keeping user hooks. Agent instructions for an existing file go to
-   `.aw/memory/proposals/agent-instructions.patch.md`; show that proposal instead of applying it silently.
+   `.aw/memory/proposals/agent-instructions.patch.md`: the protocol section, plus a diff replacing
+   only the passages that tell agents to read docs for context ("read docs/handoff.md first");
+   style, output, validation, and safety lines stay. Show that proposal instead of applying it
+   silently. A new policy sets `context.docs_access: warn` with `docs/**` and the root handoff,
+   tracker, and traps files it found, so the hooks note doc reads the user did not ask for.
    A new policy turns on automatic review from the stop and post-commit hooks with AI provider
    `auto`, which uses the owner's own AI with no key by default: an OpenAI-compatible endpoint the
    owner configured, else a signed-in Claude Code CLI (`claude -p`, including the build bundled
@@ -54,8 +58,11 @@ protocol, without overwriting local work or accepting anything automatically.
    `aw-memory project docs --sync-blocks <docs>` for docs that hold marker blocks.
 7. Wire the agent protocol.
    In `create-new`, missing `AGENTS.md` and `CLAUDE.md` are created with the protocol. Otherwise
-   apply the proposal by hand once the user agrees: session start boot, pre-action guard, tool lookup
-   before creating a script, and session close. Hooks automate boot, guard, and capture:
+   show the proposal and, once the user agrees, run `aw-memory instructions apply --yes` (it refuses
+   a file that changed since the proposal and backs each file up; `aw-memory instructions propose`
+   rewrites a stale proposal, `status` shows what is left). The protocol: memory for project
+   context, docs for humans, boot, guard, tool lookup, and session close. Hooks automate boot,
+   guard, the docs-access check, and capture:
    `--hooks claude,git` is the default, `codex` and `pre-commit` are opt-in, and `--hooks none`
    skips them. For an existing project, use `aw-memory hooks install|status`.
    The command also installs the nightly upkeep job in the user's own scheduler (launchd on
@@ -88,7 +95,8 @@ Report, from the command's report:
 - Do not overwrite hand-authored docs or instruction files; propose, or write generated output to `.aw/memory/projections/`.
 - Do not force one doc layout. Compose with existing docs; placeholders appear only in `create-new`
   and only where no equivalent file exists.
-- Do not enable guard blocks unless the user asks; `warn-only` is the default.
+- Do not enable guard blocks unless the user asks; `warn-only` is the default. The same goes for
+  `context.docs_access: block`; `warn` is the default.
 - Hooks are persistent project configuration. Tell the user they were installed, and pass
   `--hooks none` when they do not want them.
 - The upkeep schedule is user-level configuration outside the repository. Tell the user what
