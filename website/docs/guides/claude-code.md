@@ -20,7 +20,7 @@ sidebar_position: 2
 
 :::caution Your own `~/.claude/CLAUDE.md` and personal skills
 
-The installer deletes whatever was at `~/.claude/CLAUDE.md` and `~/.claude/skills` before linking. After installing, `~/.claude/skills` is the workspace mirror, so a skill you add there lands inside the clone's generated `.agents/skills/` and is deleted the next time `sync-skills.mjs` runs. Keep your own skills in a project's `.claude/skills/` folder instead, and project-specific instructions in that project's `CLAUDE.md`.
+The installer moves whatever was at `~/.claude/CLAUDE.md` and `~/.claude/skills` to `<path>.aw-backup-<UTC timestamp>` before linking ([restore it](../getting-started/uninstall.mdx#restore-your-previous-files)). After installing, `~/.claude/skills` is the workspace mirror, so a skill you add there lands inside the clone's generated `.agents/skills/` and is deleted the next time `sync-skills.mjs` runs. Keep your own skills in a project's `.claude/skills/` folder instead, and project-specific instructions in that project's `CLAUDE.md`.
 
 :::
 

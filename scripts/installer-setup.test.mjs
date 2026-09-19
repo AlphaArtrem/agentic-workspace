@@ -1,5 +1,9 @@
-import { readFile, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import {
+  copyFile, lstat, mkdir, mkdtemp, readdir, readFile, readlink, rm, stat, symlink, writeFile,
+} from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { repoRoot } from './lib/paths.mjs';
@@ -117,4 +121,147 @@ test('README documents clone-and-run installer usage for both platforms', async 
   assert.match(readme, /~\/\.claude\/references/);
   assert.match(readme, /~\/\.agents\/skills/);
   assert.match(readme, /~\/\.agents\/references/);
+});
+
+// Link targets the installers manage, relative to the user's home directory.
+const USER_LINK_TARGETS = [
+  '.agents/skills', '.agents/references', '.cursor/skills', '.cursor/references',
+  '.claude/skills', '.claude/references', '.codex/AGENTS.md', '.claude/CLAUDE.md',
+];
+
+// Builds a disposable clone holding the real Unix installer and uninstaller,
+// stub sync scripts, and minimal generated outputs, plus an empty home
+// directory. Running against this never touches the real clone or HOME.
+async function createInstallSandbox(t) {
+  const root = await mkdtemp(join(tmpdir(), 'aw-installer-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const repo = join(root, 'repo');
+  const home = join(root, 'home');
+  await mkdir(join(repo, 'scripts'), { recursive: true });
+  await mkdir(join(repo, '.agents', 'skills', 'aw-example'), { recursive: true });
+  await mkdir(join(repo, '.agents', 'references'), { recursive: true });
+  await mkdir(home);
+  for (const script of ['install-aw-unix.sh', 'uninstall-aw-unix.sh']) {
+    await copyFile(join(repoRoot, 'scripts', script), join(repo, 'scripts', script));
+  }
+  for (const script of ['sync-rules.mjs', 'sync-instructions.mjs', 'sync-skills.mjs']) {
+    await writeFile(join(repo, 'scripts', script), '// stub: outputs are pre-created by the test\n');
+  }
+  await writeFile(join(repo, 'AGENTS.md'), '# generated agents\n');
+  await writeFile(join(repo, 'CLAUDE.md'), '# generated claude\n');
+  await writeFile(join(repo, '.agents', 'skills', 'aw-example', 'SKILL.md'), '# example\n');
+
+  const run = (script) => execFileSync('bash', [join(repo, 'scripts', script)], {
+    encoding: 'utf8',
+    env: { ...process.env, HOME: home, AW_HOME: home },
+  });
+
+  return { repo, home, run };
+}
+
+async function listBackups(home) {
+  const backups = [];
+  for (const target of USER_LINK_TARGETS) {
+    const dir = join(home, dirname(target));
+    const leaf = target.split('/').pop();
+    const entries = await readdir(dir).catch((error) => {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    });
+    for (const entry of entries) {
+      if (entry.startsWith(`${leaf}.aw-backup-`)) backups.push(join(dir, entry));
+    }
+  }
+  return backups.sort();
+}
+
+const unixOnly = { skip: process.platform === 'win32' ? 'bash installer is Unix-only' : false };
+
+test('unix installer backs up existing user paths instead of deleting them', unixOnly, async (t) => {
+  const { repo, home, run } = await createInstallSandbox(t);
+  await mkdir(join(home, '.claude', 'skills', 'my-skill'), { recursive: true });
+  await writeFile(join(home, '.claude', 'skills', 'my-skill', 'SKILL.md'), 'my own skill\n');
+  await writeFile(join(home, '.claude', 'CLAUDE.md'), 'my own instructions\n');
+  await mkdir(join(home, '.codex'));
+  await writeFile(join(home, '.codex', 'AGENTS.md'), 'my codex instructions\n');
+  await mkdir(join(home, '.cursor'));
+  await symlink(join(home, 'elsewhere'), join(home, '.cursor', 'skills'));
+
+  const output = run('install-aw-unix.sh');
+
+  const backups = await listBackups(home);
+  assert.equal(backups.length, 4, `expected four backups, got ${backups.join(', ')}`);
+  for (const backup of backups) {
+    assert.match(backup, /\.aw-backup-\d{8}T\d{6}Z$/);
+    assert.match(output, new RegExp(`Backed up .* -> ${backup.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+  }
+  const backupOf = (target) => backups.find((backup) => backup.startsWith(`${join(home, target)}.aw-backup-`));
+  assert.equal(await readFile(backupOf('.claude/CLAUDE.md'), 'utf8'), 'my own instructions\n');
+  assert.equal(await readFile(join(backupOf('.claude/skills'), 'my-skill', 'SKILL.md'), 'utf8'), 'my own skill\n');
+  assert.equal(await readFile(backupOf('.codex/AGENTS.md'), 'utf8'), 'my codex instructions\n');
+  assert.equal(await readlink(backupOf('.cursor/skills')), join(home, 'elsewhere'));
+  assert.match(output, /Moved 4 existing path\(s\) aside/);
+
+  const expectedSources = {
+    '.agents/skills': '.agents/skills',
+    '.agents/references': '.agents/references',
+    '.cursor/skills': '.agents/skills',
+    '.cursor/references': '.agents/references',
+    '.claude/skills': '.agents/skills',
+    '.claude/references': '.agents/references',
+    '.codex/AGENTS.md': 'AGENTS.md',
+    '.claude/CLAUDE.md': 'CLAUDE.md',
+  };
+  for (const [target, source] of Object.entries(expectedSources)) {
+    assert.equal(await readlink(join(home, target)), join(repo, source), `${target} links into the clone`);
+  }
+});
+
+test('unix installer re-run leaves correct links untouched and makes no backups', unixOnly, async (t) => {
+  const { home, run } = await createInstallSandbox(t);
+  await mkdir(join(home, '.claude'));
+  await writeFile(join(home, '.claude', 'CLAUDE.md'), 'my own instructions\n');
+
+  run('install-aw-unix.sh');
+  const backupsAfterFirstRun = await listBackups(home);
+  const linkInodes = await Promise.all(USER_LINK_TARGETS.map(async (target) => (await lstat(join(home, target))).ino));
+
+  const output = run('install-aw-unix.sh');
+
+  assert.deepEqual(await listBackups(home), backupsAfterFirstRun);
+  assert.equal(backupsAfterFirstRun.length, 1);
+  assert.doesNotMatch(output, /Backed up/);
+  assert.doesNotMatch(output, /existing path\(s\) aside/);
+  const inodesAfterRerun = await Promise.all(USER_LINK_TARGETS.map(async (target) => (await lstat(join(home, target))).ino));
+  assert.deepEqual(inodesAfterRerun, linkInodes, 'links are not recreated on a re-run');
+});
+
+test('unix uninstaller removes the links, keeps backups, and explains how to restore them', unixOnly, async (t) => {
+  const { home, run } = await createInstallSandbox(t);
+  await mkdir(join(home, '.claude'));
+  await writeFile(join(home, '.claude', 'CLAUDE.md'), 'my own instructions\n');
+  run('install-aw-unix.sh');
+  const [backup] = await listBackups(home);
+
+  const output = run('uninstall-aw-unix.sh');
+
+  for (const target of USER_LINK_TARGETS) {
+    await assert.rejects(lstat(join(home, target)), { code: 'ENOENT' }, `${target} is removed`);
+  }
+  assert.equal(await readFile(backup, 'utf8'), 'my own instructions\n');
+  assert.ok(output.includes(`mv "${backup}" "${join(home, '.claude', 'CLAUDE.md')}"`), output);
+});
+
+test('both installers back up instead of deleting, and both uninstallers mention restoring', async () => {
+  for (const installer of ['install-aw-unix.sh', 'install-aw-windows.ps1']) {
+    const contents = await readFile(join(repoRoot, 'scripts', installer), 'utf8');
+    assert.match(contents, /\.aw-backup-/, `${installer} names backups <path>.aw-backup-<stamp>`);
+    assert.doesNotMatch(contents, /rm -rf|-Recurse/, `${installer} must not delete user paths`);
+  }
+  for (const uninstaller of ['uninstall-aw-unix.sh', 'uninstall-aw-windows.ps1']) {
+    const contents = await readFile(join(repoRoot, 'scripts', uninstaller), 'utf8');
+    assert.match(contents, /\.aw-backup-/, `${uninstaller} lists installer backups`);
+    assert.match(contents, /restore/i, `${uninstaller} explains how to restore`);
+  }
 });

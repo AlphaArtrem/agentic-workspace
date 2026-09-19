@@ -44,9 +44,9 @@ The installer runs from the cloned repository and does two things.
 
 The installer does not register the optional project memory MCP server. It only prints the server path and points to [its setup page](../project-memory/project-memory-mcp.md).
 
-:::warning The installer replaces whatever is at those eight paths
+:::note Existing files at those eight paths are moved aside, not deleted
 
-For each link, the installer first deletes the existing path (`rm -rf` on macOS and Linux, `Remove-Item -Recurse -Force` on Windows) and then creates the link. If you already have your own `~/.claude/CLAUDE.md`, your own skills in `~/.claude/skills`, or a `~/.codex/AGENTS.md`, they are deleted, not merged or backed up. Check first with the command in step 2 and move anything you want to keep.
+If a path already holds a link to this clone, the installer leaves it alone, so running it again changes nothing. Anything else there, such as your own `~/.claude/CLAUDE.md`, your own skills in `~/.claude/skills`, a `~/.codex/AGENTS.md`, or a link to some other folder, is renamed to `<path>.aw-backup-<UTC timestamp>` (for example `~/.claude/CLAUDE.md.aw-backup-20260919T101500Z`) before the link is created. Each move is printed as a `Backed up <path> -> <backup>` line. Backups are not merged into the workspace: your agent stops seeing that content until you copy what you need into the clone or [restore the backup](./uninstall.mdx#restore-your-previous-files).
 
 :::
 
@@ -61,7 +61,7 @@ git clone <repository-url> agentic-workspace
 cd agentic-workspace
 ```
 
-### 2. Check what would be replaced
+### 2. Check what would be moved aside
 
 <Tabs groupId="os">
 <TabItem value="unix" label="macOS and Linux" default>
@@ -72,7 +72,7 @@ for p in .agents/skills .agents/references \
          .claude/skills .claude/references \
          .codex/AGENTS.md .claude/CLAUDE.md; do
   t="$HOME/$p"
-  if [ -e "$t" ] && [ ! -L "$t" ]; then echo "Will be replaced: $t"; fi
+  if [ -e "$t" ] && [ ! -L "$t" ]; then echo "Will be backed up: $t"; fi
 done
 ```
 
@@ -87,14 +87,14 @@ $paths = '.agents\skills', '.agents\references',
 foreach ($p in $paths) {
   $t = Join-Path $env:USERPROFILE $p
   $item = Get-Item -LiteralPath $t -Force -ErrorAction SilentlyContinue
-  if ($item -and -not $item.LinkType) { "Will be replaced: $t" }
+  if ($item -and -not $item.LinkType) { "Will be backed up: $t" }
 }
 ```
 
 </TabItem>
 </Tabs>
 
-No output means nothing of yours is in the way. Existing symbolic links are not listed; the installer replaces them too, which is how a re-run refreshes the links.
+No output means nothing of yours is in the way. Existing symbolic links are not listed: a link that already points into this clone is kept as is, and a link that points anywhere else is backed up like a file.
 
 ### 3. Run the installer
 
@@ -119,16 +119,20 @@ Windows needs Developer Mode, or a PowerShell session allowed to create symbolic
 </TabItem>
 </Tabs>
 
-The output lists the three sync steps and each link it created, and ends with the optional MCP server hint:
+The output lists the three sync steps, any path it moved aside, and each link, and ends with the optional MCP server hint:
 
 ```text
 Synced rule-manifest.json into .aw_rules/AGENTS.md.
 Synced canonical instructions into AGENTS.md, CLAUDE.md, AGENT.md, and .cursor/rules/agentic-workspace.mdc.
 Synced canonical skills into .agents/skills.
+Backed up /home/you/.claude/CLAUDE.md -> /home/you/.claude/CLAUDE.md.aw-backup-20260919T101500Z
 Installed Agentic Workspace links:
   /home/you/.agents/skills -> /path/to/agentic-workspace/.agents/skills
   ...
   /home/you/.claude/CLAUDE.md -> /path/to/agentic-workspace/CLAUDE.md
+Moved 1 existing path(s) aside instead of deleting them (see "Backed up" lines above).
+  To restore one, remove the link, then move the backup back:
+    rm <path> && mv <path>.aw-backup-<timestamp> <path>
 Optional project memory MCP server (not registered automatically):
   node /path/to/agentic-workspace/scripts/aw-memory-mcp.mjs
   See website/docs/project-memory/project-memory-mcp.md for Claude Code and Codex setup.
@@ -172,6 +176,7 @@ The skill count matches the "Type `aw-` to see all ... workspace skills" line in
 | `Failed to create symlink at '...'` (Windows) | Turn on Developer Mode, or run PowerShell with permission to create symbolic links, then run the installer again. |
 | A link exists but the agent sees no skills | The clone moved or was deleted, so the link is dangling. Run the installer again from the clone's new location. |
 | The skills are there but old | Generated files only change when a sync script runs. See [Update](./update.md). |
+| My own `CLAUDE.md` or skills disappeared | The installer moved them to `<path>.aw-backup-<timestamp>` next to the original. See [Restore your previous files](./uninstall.mdx#restore-your-previous-files). |
 
 ## Next
 

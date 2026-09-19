@@ -32,7 +32,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\uninstall-aw-windows.ps1
 </TabItem>
 </Tabs>
 
-It prints `Removed <path>` for each path it deletes and silently skips paths that are already gone, so running it twice is harmless. Like the installer, it honors `AW_HOME`.
+It prints `Removed <path>` for each path it deletes and silently skips paths that are already gone, so running it twice is harmless. It then lists any `<path>.aw-backup-<timestamp>` backups the installer made, with the command to restore each one; it never deletes backups. Like the installer, it honors `AW_HOME`.
 
 ## What it removes
 
@@ -43,13 +43,36 @@ It prints `Removed <path>` for each path it deletes and silently skips paths tha
 
 :::warning It removes those paths whatever they are
 
-The uninstaller deletes each home-directory path with `rm -rf` (`Remove-Item -Recurse -Force` on Windows) without checking that it is still a link to this workspace. If you replaced a link with your own folder or file, for example your own `~/.claude/CLAUDE.md`, the uninstaller deletes it. Move such files out of the way first.
+The uninstaller deletes each home-directory path with `rm -rf` (`Remove-Item -Recurse -Force` on Windows) without checking that it is still a link to this workspace. If you replaced a link with your own folder or file, for example your own `~/.claude/CLAUDE.md`, the uninstaller deletes it. Move such files out of the way first. Installer backups (`<path>.aw-backup-*`) are separate paths and are never touched.
 
 :::
 
-## What it cannot undo
+## Restore your previous files
 
-The installer deletes whatever was at the eight paths before it creates its links, and keeps no backup. The uninstaller therefore cannot restore an earlier `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, or skills folder. Restore those from your own backup if you had them.
+When the installer found your own file, folder, or a foreign link at one of the eight paths, it renamed it to `<path>.aw-backup-<UTC timestamp>` in the same folder instead of deleting it. The uninstaller does not restore backups automatically, because you may have several and only you know which one to keep. After uninstalling, move the one you want back; the uninstaller prints the exact command for each backup it finds:
+
+<Tabs groupId="os">
+<TabItem value="unix" label="macOS and Linux" default>
+
+```bash
+ls -d ~/.claude/CLAUDE.md.aw-backup-*
+mv ~/.claude/CLAUDE.md.aw-backup-20260919T101500Z ~/.claude/CLAUDE.md
+```
+
+</TabItem>
+<TabItem value="windows" label="Windows (PowerShell)">
+
+```powershell
+Get-Item "$env:USERPROFILE\.claude\CLAUDE.md.aw-backup-*"
+Move-Item "$env:USERPROFILE\.claude\CLAUDE.md.aw-backup-20260919T101500Z" "$env:USERPROFILE\.claude\CLAUDE.md"
+```
+
+</TabItem>
+</Tabs>
+
+To restore a backup while keeping the workspace installed for the other paths, remove just that one link first (`rm <path>` on macOS and Linux; `cmd /c rmdir <path>` for a folder link or `Remove-Item <path>` for a file link on Windows), then move the backup back. A later install run will move it aside again.
+
+Installs made before backups were added deleted the previous files outright; those cannot be restored from the workspace.
 
 ## What it leaves behind
 

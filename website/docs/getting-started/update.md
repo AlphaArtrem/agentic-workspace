@@ -39,7 +39,7 @@ The links in your home directory point at those generated paths inside the clone
    ```
 
    :::caution
-   A re-run of the installer replaces the eight link paths again. If you put your own files at any of them since the last install, move them first (see the check in [Install](./install.mdx#2-check-what-would-be-replaced)).
+   A re-run of the installer leaves links that already point into the clone unchanged. If you put your own files at any of the eight paths since the last install, the installer moves them to `<path>.aw-backup-<UTC timestamp>` and prints a `Backed up` line (see the check in [Install](./install.mdx#2-check-what-would-be-moved-aside)).
    :::
 
 3. Start a new agent session. Agents read instructions and the skill list when a session starts, so an open session keeps what it loaded before.

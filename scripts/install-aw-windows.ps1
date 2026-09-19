@@ -15,7 +15,45 @@ function Require-Command {
   }
 }
 
-function New-ForcedSymlink {
+# One timestamp per run so every backup from the same install sorts together.
+$backupStamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
+$script:backupCount = 0
+
+# Returns the item at a path without following links, including dangling links
+# that Test-Path reports as missing; $null when nothing is there.
+function Get-LinkAwareItem {
+  param(
+    [Parameter(Mandatory = $true)]
+    [string]$Path
+  )
+
+  return Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+}
+
+# Moves an existing path aside instead of deleting it. The suffix counter only
+# matters when two runs land in the same second.
+function Backup-ExistingPath {
+  param(
+    [Parameter(Mandatory = $true)]
+    [string]$TargetPath
+  )
+
+  $backupPath = "$TargetPath.aw-backup-$backupStamp"
+  $suffix = 1
+  while (Get-LinkAwareItem -Path $backupPath) {
+    $backupPath = "$TargetPath.aw-backup-$backupStamp-$suffix"
+    $suffix++
+  }
+
+  Move-Item -LiteralPath $TargetPath -Destination $backupPath
+  $script:backupCount++
+  Write-Host "Backed up $TargetPath -> $backupPath"
+}
+
+# Links TargetPath to SourcePath. A link that already points at SourcePath is
+# left alone, so re-runs are idempotent; anything else at TargetPath (a real
+# file or directory, or a link elsewhere) is backed up, never deleted.
+function New-WorkspaceLink {
   param(
     [Parameter(Mandatory = $true)]
     [string]$SourcePath,
@@ -23,13 +61,22 @@ function New-ForcedSymlink {
     [string]$TargetPath
   )
 
+  $existing = Get-LinkAwareItem -Path $TargetPath
+  if ($existing -and $existing.LinkType) {
+    # Windows PowerShell returns Target as an array; PowerShell 7 as a string.
+    $currentTarget = @($existing.Target)[0]
+    if ($currentTarget -and [System.IO.Path]::GetFullPath($currentTarget) -eq [System.IO.Path]::GetFullPath($SourcePath)) {
+      return
+    }
+  }
+
   $parentPath = Split-Path -Parent $TargetPath
   if ($parentPath) {
     New-Item -ItemType Directory -Force -Path $parentPath | Out-Null
   }
 
-  if (Test-Path -LiteralPath $TargetPath) {
-    Remove-Item -LiteralPath $TargetPath -Force -Recurse
+  if ($existing) {
+    Backup-ExistingPath -TargetPath $TargetPath
   }
 
   try {
@@ -63,14 +110,14 @@ $claudeReferencesTarget = Join-Path $awHome '.claude/references'
 $codexInstructionsTarget = Join-Path $awHome '.codex/AGENTS.md'
 $claudeInstructionsTarget = Join-Path $awHome '.claude/CLAUDE.md'
 
-New-ForcedSymlink -SourcePath $agentsSkillsSource -TargetPath $agentsSkillsTarget
-New-ForcedSymlink -SourcePath $agentsReferencesSource -TargetPath $agentsReferencesTarget
-New-ForcedSymlink -SourcePath $agentsSkillsSource -TargetPath $cursorSkillsTarget
-New-ForcedSymlink -SourcePath $agentsReferencesSource -TargetPath $cursorReferencesTarget
-New-ForcedSymlink -SourcePath $agentsSkillsSource -TargetPath $claudeSkillsTarget
-New-ForcedSymlink -SourcePath $agentsReferencesSource -TargetPath $claudeReferencesTarget
-New-ForcedSymlink -SourcePath $codexInstructionsSource -TargetPath $codexInstructionsTarget
-New-ForcedSymlink -SourcePath $claudeInstructionsSource -TargetPath $claudeInstructionsTarget
+New-WorkspaceLink -SourcePath $agentsSkillsSource -TargetPath $agentsSkillsTarget
+New-WorkspaceLink -SourcePath $agentsReferencesSource -TargetPath $agentsReferencesTarget
+New-WorkspaceLink -SourcePath $agentsSkillsSource -TargetPath $cursorSkillsTarget
+New-WorkspaceLink -SourcePath $agentsReferencesSource -TargetPath $cursorReferencesTarget
+New-WorkspaceLink -SourcePath $agentsSkillsSource -TargetPath $claudeSkillsTarget
+New-WorkspaceLink -SourcePath $agentsReferencesSource -TargetPath $claudeReferencesTarget
+New-WorkspaceLink -SourcePath $codexInstructionsSource -TargetPath $codexInstructionsTarget
+New-WorkspaceLink -SourcePath $claudeInstructionsSource -TargetPath $claudeInstructionsTarget
 
 Write-Host 'Installed Agentic Workspace links:'
 Write-Host "  $agentsSkillsTarget -> $agentsSkillsSource"
@@ -81,6 +128,12 @@ Write-Host "  $claudeSkillsTarget -> $agentsSkillsSource"
 Write-Host "  $claudeReferencesTarget -> $agentsReferencesSource"
 Write-Host "  $codexInstructionsTarget -> $codexInstructionsSource"
 Write-Host "  $claudeInstructionsTarget -> $claudeInstructionsSource"
+
+if ($script:backupCount -gt 0) {
+  Write-Host "Moved $($script:backupCount) existing path(s) aside instead of deleting them (see ""Backed up"" lines above)."
+  Write-Host '  To restore one, remove the link (cmd /c rmdir <path> for a folder link, Remove-Item <path> for a file link),'
+  Write-Host '  then move the backup back: Move-Item <path>.aw-backup-<timestamp> <path>'
+}
 
 # Printed only: MCP registration writes per-harness config, so it stays opt-in.
 $memoryMcpServer = Join-Path $repoRoot 'scripts/aw-memory-mcp.mjs'

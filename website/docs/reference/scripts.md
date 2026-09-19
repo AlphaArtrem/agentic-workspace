@@ -20,10 +20,10 @@ bash scripts/install-aw-unix.sh
 powershell -ExecutionPolicy Bypass -File .\scripts\install-aw-windows.ps1
 ```
 
-- **Does**: requires `node`, runs `sync-rules`, `sync-instructions`, and `sync-skills`, then replaces eight user-level paths with symlinks into the clone and prints them, plus how to register the optional memory MCP server (it does not register it).
+- **Does**: requires `node`, runs `sync-rules`, `sync-instructions`, and `sync-skills`, then links eight user-level paths into the clone and prints them, plus how to register the optional memory MCP server (it does not register it).
 - **When**: first setup, and after pulling changes to skills or instructions. See [Install](../getting-started/install.mdx).
 - **Reads**: the canonical sources; `AW_HOME` (default `$HOME`, or `%USERPROFILE%` on Windows).
-- **Writes**: the generated instruction files and mirror, and the links `~/.agents/skills`, `~/.agents/references`, `~/.cursor/skills`, `~/.cursor/references`, `~/.claude/skills`, `~/.claude/references`, `~/.codex/AGENTS.md`, and `~/.claude/CLAUDE.md`. An existing file or directory at one of those paths is deleted first, without a backup.
+- **Writes**: the generated instruction files and mirror, and the links `~/.agents/skills`, `~/.agents/references`, `~/.cursor/skills`, `~/.cursor/references`, `~/.claude/skills`, `~/.claude/references`, `~/.codex/AGENTS.md`, and `~/.claude/CLAUDE.md`. A link that already points into the clone is left unchanged, so re-runs are idempotent. Anything else at one of those paths (a file, a directory, or a link elsewhere) is renamed to `<path>.aw-backup-<UTC timestamp>` and reported, never deleted.
 
 ### `uninstall-aw-unix.sh` and `uninstall-aw-windows.ps1`
 
@@ -35,7 +35,7 @@ bash scripts/uninstall-aw-unix.sh
 powershell -ExecutionPolicy Bypass -File .\scripts\uninstall-aw-windows.ps1
 ```
 
-- **Does**: removes the eight user-level links and the repo-local generated files `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/agentic-workspace.mdc`, `.agents/skills/`, and `.agents/references/`.
+- **Does**: removes the eight user-level links and the repo-local generated files `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/agentic-workspace.mdc`, `.agents/skills/`, and `.agents/references/`, then lists any installer backups (`<path>.aw-backup-*`) with the command to restore each. It never deletes backups.
 - **When**: to remove the workspace from a machine. See [Uninstall](../getting-started/uninstall.mdx).
 - **Reads**: `AW_HOME`.
 - **Writes**: deletes only. It leaves `.aw_rules/AGENTS.md` (committed) and the now-empty `~/.agents`, `~/.claude`, `~/.codex`, and `~/.cursor` folders.

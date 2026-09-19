@@ -8,6 +8,10 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-09-19: Installers keep your files
+
+- The installers no longer delete what is already at the eight user-level paths. A link that already points into the clone is left unchanged, so re-runs are idempotent; anything else (your own `~/.claude/CLAUDE.md`, a skills folder, a link elsewhere) is renamed to `<path>.aw-backup-<UTC timestamp>` and reported. The uninstallers list those backups with the command to restore each ([Restore your previous files](./getting-started/uninstall.mdx#restore-your-previous-files)).
+
 ## 2026-09-19: Docusaurus docs site
 
 The documentation moved from a Hugo site to the Docusaurus 3 site in `website/`, built from the same canonical sources as everything else.

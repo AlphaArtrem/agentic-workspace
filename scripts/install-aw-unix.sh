@@ -14,12 +14,42 @@ require_command() {
   fi
 }
 
-force_symlink_path() {
+# One timestamp per run so every backup from the same install sorts together.
+BACKUP_STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+BACKUP_COUNT=0
+
+# Moves an existing path aside instead of deleting it. The suffix counter only
+# matters when two runs land in the same second.
+backup_path() {
+  local target_path="$1"
+  local backup_target="${target_path}.aw-backup-${BACKUP_STAMP}"
+  local suffix=1
+
+  while [ -e "${backup_target}" ] || [ -L "${backup_target}" ]; do
+    backup_target="${target_path}.aw-backup-${BACKUP_STAMP}-${suffix}"
+    suffix=$((suffix + 1))
+  done
+
+  mv "${target_path}" "${backup_target}"
+  BACKUP_COUNT=$((BACKUP_COUNT + 1))
+  echo "Backed up ${target_path} -> ${backup_target}"
+}
+
+# Links target_path to source_path. A link that already points at source_path is
+# left alone, so re-runs are idempotent; anything else at target_path (a real
+# file or directory, or a link elsewhere) is backed up, never deleted.
+link_path() {
   local source_path="$1"
   local target_path="$2"
 
+  if [ -L "${target_path}" ] && [ "$(readlink "${target_path}")" = "${source_path}" ]; then
+    return
+  fi
+
   mkdir -p "$(dirname "${target_path}")"
-  rm -rf "${target_path}"
+  if [ -e "${target_path}" ] || [ -L "${target_path}" ]; then
+    backup_path "${target_path}"
+  fi
   ln -s "${source_path}" "${target_path}"
 }
 
@@ -43,14 +73,14 @@ CLAUDE_REFERENCES_TARGET="${AW_HOME}/.claude/references"
 CODEX_INSTRUCTIONS_TARGET="${AW_HOME}/.codex/AGENTS.md"
 CLAUDE_INSTRUCTIONS_TARGET="${AW_HOME}/.claude/CLAUDE.md"
 
-force_symlink_path "${AGENTS_SKILLS_SOURCE}" "${AGENTS_SKILLS_TARGET}"
-force_symlink_path "${AGENTS_REFERENCES_SOURCE}" "${AGENTS_REFERENCES_TARGET}"
-force_symlink_path "${AGENTS_SKILLS_SOURCE}" "${CURSOR_SKILLS_TARGET}"
-force_symlink_path "${AGENTS_REFERENCES_SOURCE}" "${CURSOR_REFERENCES_TARGET}"
-force_symlink_path "${AGENTS_SKILLS_SOURCE}" "${CLAUDE_SKILLS_TARGET}"
-force_symlink_path "${AGENTS_REFERENCES_SOURCE}" "${CLAUDE_REFERENCES_TARGET}"
-force_symlink_path "${CODEX_INSTRUCTIONS_SOURCE}" "${CODEX_INSTRUCTIONS_TARGET}"
-force_symlink_path "${CLAUDE_INSTRUCTIONS_SOURCE}" "${CLAUDE_INSTRUCTIONS_TARGET}"
+link_path "${AGENTS_SKILLS_SOURCE}" "${AGENTS_SKILLS_TARGET}"
+link_path "${AGENTS_REFERENCES_SOURCE}" "${AGENTS_REFERENCES_TARGET}"
+link_path "${AGENTS_SKILLS_SOURCE}" "${CURSOR_SKILLS_TARGET}"
+link_path "${AGENTS_REFERENCES_SOURCE}" "${CURSOR_REFERENCES_TARGET}"
+link_path "${AGENTS_SKILLS_SOURCE}" "${CLAUDE_SKILLS_TARGET}"
+link_path "${AGENTS_REFERENCES_SOURCE}" "${CLAUDE_REFERENCES_TARGET}"
+link_path "${CODEX_INSTRUCTIONS_SOURCE}" "${CODEX_INSTRUCTIONS_TARGET}"
+link_path "${CLAUDE_INSTRUCTIONS_SOURCE}" "${CLAUDE_INSTRUCTIONS_TARGET}"
 
 cat <<EOF
 Installed Agentic Workspace links:
@@ -63,6 +93,14 @@ Installed Agentic Workspace links:
   ${CODEX_INSTRUCTIONS_TARGET} -> ${CODEX_INSTRUCTIONS_SOURCE}
   ${CLAUDE_INSTRUCTIONS_TARGET} -> ${CLAUDE_INSTRUCTIONS_SOURCE}
 EOF
+
+if [ "${BACKUP_COUNT}" -gt 0 ]; then
+  cat <<EOF
+Moved ${BACKUP_COUNT} existing path(s) aside instead of deleting them (see "Backed up" lines above).
+  To restore one, remove the link, then move the backup back:
+    rm <path> && mv <path>.aw-backup-<timestamp> <path>
+EOF
+fi
 
 # Printed only: MCP registration writes per-harness config, so it stays opt-in.
 cat <<EOF
