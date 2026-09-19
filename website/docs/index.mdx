@@ -1,28 +1,74 @@
 ---
 title: "Agentic Engineering Workspace"
+sidebar_label: Home
+description: A reusable set of skills, engineering rules, and agent instructions that coding agents such as Claude Code, Codex, and Cursor load from one shared source.
 slug: /
+toc_max_heading_level: 2
 sidebar_position: 1
 ---
 
 # Agentic Engineering Workspace
 
-This workspace is a reusable source of truth for engineering standards, project onboarding, AI-agent rules, and quality gates.
+The Agentic Engineering Workspace (AW) is a Git repository you clone once. It holds reusable **skills** (step-by-step workflows an agent can follow, such as codebase discovery or a security review), **engineering rules**, and **agent instructions**, all written in one canonical place. An installer generates the files each coding agent expects and links them into your home directory, so Claude Code, Codex, and Cursor all work from the same source.
 
-Use it as a template for any project type:
+It is project-neutral. Nothing in it assumes one company, stack, or cloud provider, and it is meant for web, backend, mobile, data, infrastructure, and QA work alike.
 
-- Web applications
-- Backend services
-- Mobile applications
-- Data systems
-- Infrastructure repositories
-- QA and automation suites
+## Who it is for
 
-## Start Here
+- **Developers using a coding agent** who want repeatable workflows (plan, build, review, ship, operate) instead of re-explaining them in every session.
+- **Teams** that want one set of engineering rules and instructions shared across several agents and repositories.
+- **Maintainers** who want to extend or fork the skill catalog for their own projects.
 
-- [Workspace Structure](./concepts/workspace-structure.md)
-- [Engineering Principles](./concepts/engineering-principles.md)
-- [Rules System](./concepts/rules-system.md)
-- [Agent Registry](./concepts/registry.md)
-- [Tooling Integration](./guides/tool-integration.md)
-- [Quality Gates](./concepts/quality-gates.md)
-- [Project Onboarding](./guides/onboard-a-project.md)
+## Where to go next
+
+<div className="aw-home-cards">
+
+<div className="aw-home-card">
+
+### [Getting Started](./getting-started/index.mdx)
+
+Check the prerequisites, [install the workspace](./getting-started/install.mdx), and run a first session with a skill.
+
+</div>
+
+<div className="aw-home-card">
+
+### [Guides](./guides/index.mdx)
+
+Set up your agent: [Claude Code](./guides/claude-code.md), [Codex](./guides/codex.md), [Cursor](./guides/cursor.md), or [another agent](./guides/other-agents.md).
+
+</div>
+
+<div className="aw-home-card">
+
+### [Catalog](./catalog/index.md)
+
+Browse all skills by category or by task phase, and the references they use.
+
+</div>
+
+<div className="aw-home-card">
+
+### [Project Memory](./project-memory/project-memory-adoption.md)
+
+Give a project a local, cited, reviewable memory of its decisions and traps, with an optional [MCP server](./project-memory/project-memory-mcp.md).
+
+</div>
+
+<div className="aw-home-card">
+
+### [Concepts](./concepts/index.mdx)
+
+How canonical sources become generated files, how skills are named, and how rules reach agents.
+
+</div>
+
+<div className="aw-home-card">
+
+### [Reference](./reference/generated/rules.md)
+
+The compiled engineering rules, the [memory CLI](./reference/generated/memory-cli.md), and the [memory MCP tools](./reference/generated/memory-mcp-tools.md).
+
+</div>
+
+</div>

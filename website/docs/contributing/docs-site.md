@@ -1,7 +1,7 @@
 ---
 title: Docs site
 description: How the Docusaurus documentation site is built, previewed, and authored.
-sidebar_position: 90
+sidebar_position: 8
 keywords: [docs site, docusaurus, documentation, search, mermaid]
 ---
 

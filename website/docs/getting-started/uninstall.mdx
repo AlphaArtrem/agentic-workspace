@@ -1,0 +1,90 @@
+---
+title: Uninstall
+description: Remove the links and generated files the installer created, and what the uninstaller leaves behind.
+sidebar_position: 6
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+# Uninstall
+
+**What you'll do:** remove the eight links the installer created in your home directory and the generated files inside the clone.
+
+## Run the uninstaller
+
+Run it from the repository root.
+
+<Tabs groupId="os">
+<TabItem value="unix" label="macOS and Linux" default>
+
+```bash
+bash scripts/uninstall-aw-unix.sh
+```
+
+</TabItem>
+<TabItem value="windows" label="Windows (PowerShell)">
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\uninstall-aw-windows.ps1
+```
+
+</TabItem>
+</Tabs>
+
+It prints `Removed <path>` for each path it deletes and silently skips paths that are already gone, so running it twice is harmless. Like the installer, it honors `AW_HOME`.
+
+## What it removes
+
+| Where | Paths |
+| --- | --- |
+| Your home directory | `~/.agents/skills`, `~/.agents/references`, `~/.cursor/skills`, `~/.cursor/references`, `~/.claude/skills`, `~/.claude/references`, `~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md` |
+| The clone | `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/agentic-workspace.mdc`, `.agents/skills/`, `.agents/references/` |
+
+:::warning It removes those paths whatever they are
+
+The uninstaller deletes each home-directory path with `rm -rf` (`Remove-Item -Recurse -Force` on Windows) without checking that it is still a link to this workspace. If you replaced a link with your own folder or file, for example your own `~/.claude/CLAUDE.md`, the uninstaller deletes it. Move such files out of the way first.
+
+:::
+
+## What it cannot undo
+
+The installer deletes whatever was at the eight paths before it creates its links, and keeps no backup. The uninstaller therefore cannot restore an earlier `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, or skills folder. Restore those from your own backup if you had them.
+
+## What it leaves behind
+
+Remove these by hand if you want a completely clean machine:
+
+| Left behind | Why | How to remove |
+| --- | --- | --- |
+| Empty `~/.agents`, `~/.claude`, `~/.codex`, `~/.cursor` folders | The installer created them as parents of the links; the uninstaller removes only the links. Claude Code, Codex, and Cursor also keep their own settings in the last three, so delete a folder only if it is empty. | `rmdir ~/.agents` (fails safely if not empty) |
+| `.aw_rules/AGENTS.md` in the clone | It is committed to Git, so it is source, not an install artifact. | Nothing to do. |
+| Docs site build output in the clone | `website/node_modules/`, `website/build/`, `website/.docusaurus/`, `website/generated/`, and the generated catalog pages come from building the docs site, not from the installer. | Delete the clone, or those folders. |
+| Project memory MCP registrations | You added them yourself (for example with `claude mcp add` or in `~/.codex/config.toml`); the installer never writes them. | Undo them as described in [Project Memory MCP Server](../project-memory/project-memory-mcp.md). |
+| Project memory in your projects | `.aw/memory/` folders and the hooks `aw-memory scaffold` or `aw-memory hooks install` added live in each project. | `aw-memory hooks uninstall` in that project; see [Automatic Hooks](../project-memory/project-memory-mcp.md#automatic-hooks). |
+| Nightly memory upkeep job | `aw-memory scaffold` installs a user-level scheduler job by default (launchd, a systemd user timer, or cron). | `aw-memory schedule uninstall` in that project; see [Scheduled Upkeep](../project-memory/project-memory-maintenance.md#scheduled-upkeep). |
+| The clone itself | | Delete the folder. |
+
+## Verify
+
+<Tabs groupId="os">
+<TabItem value="unix" label="macOS and Linux" default>
+
+```bash
+ls -ld ~/.claude/skills ~/.claude/CLAUDE.md ~/.codex/AGENTS.md ~/.agents/skills 2>&1 | grep -v 'No such file'
+```
+
+No output means the links are gone.
+
+</TabItem>
+<TabItem value="windows" label="Windows (PowerShell)">
+
+```powershell
+'.claude\skills', '.claude\CLAUDE.md', '.codex\AGENTS.md', '.agents\skills' |
+  ForEach-Object { Join-Path $env:USERPROFILE $_ } | Where-Object { Test-Path -LiteralPath $_ }
+```
+
+No output means the links are gone.
+
+</TabItem>
+</Tabs>

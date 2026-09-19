@@ -1,0 +1,178 @@
+---
+title: Install
+description: Clone the workspace, run the installer for macOS, Linux, or Windows, and check what it generated and linked.
+sidebar_position: 3
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+# Install
+
+**What you'll do:** clone the workspace, run one installer script, and confirm that your agents can see the skills and instructions.
+
+**Before you start:** check the [prerequisites](./prerequisites.md). You need Node.js on your `PATH`.
+
+## What the installer does
+
+The installer runs from the cloned repository and does two things.
+
+1. **Regenerates the tool-facing files inside the clone** by running three scripts:
+
+   | Script | Writes (inside the clone) |
+   | --- | --- |
+   | `scripts/sync-rules.mjs` | `.aw_rules/AGENTS.md`, a readable digest of the engineering rules |
+   | `scripts/sync-instructions.mjs` | `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, and `.cursor/rules/agentic-workspace.mdc` |
+   | `scripts/sync-skills.mjs` | `.agents/skills/` (one folder per skill plus a `README.md` catalog) and `.agents/references/` |
+
+   These outputs are not committed to Git, which is why a fresh clone needs this step.
+
+2. **Creates eight symbolic links in your home directory** that point back into the clone:
+
+   | Link in your home directory | Points to (in the clone) | Used by |
+   | --- | --- | --- |
+   | `~/.agents/skills` | `.agents/skills` | Codex, Cursor, and other Agent Skills readers |
+   | `~/.agents/references` | `.agents/references` | References the skills link to |
+   | `~/.claude/skills` | `.agents/skills` | Claude Code |
+   | `~/.claude/references` | `.agents/references` | References the skills link to |
+   | `~/.cursor/skills` | `.agents/skills` | Cursor |
+   | `~/.cursor/references` | `.agents/references` | References the skills link to |
+   | `~/.claude/CLAUDE.md` | `CLAUDE.md` | Claude Code user instructions |
+   | `~/.codex/AGENTS.md` | `AGENTS.md` | Codex global instructions |
+
+   Every `references` link sits next to a `skills` link because skills link to references with relative paths such as `../../references/<name>.md`.
+
+The installer does not register the optional project memory MCP server. It only prints the server path and points to [its setup page](../project-memory/project-memory-mcp.md).
+
+:::warning The installer replaces whatever is at those eight paths
+
+For each link, the installer first deletes the existing path (`rm -rf` on macOS and Linux, `Remove-Item -Recurse -Force` on Windows) and then creates the link. If you already have your own `~/.claude/CLAUDE.md`, your own skills in `~/.claude/skills`, or a `~/.codex/AGENTS.md`, they are deleted, not merged or backed up. Check first with the command in step 2 and move anything you want to keep.
+
+:::
+
+## Steps
+
+### 1. Clone the repository
+
+Clone it somewhere permanent: the links point into the clone, so moving or deleting it later breaks them.
+
+```bash
+git clone <repository-url> agentic-workspace
+cd agentic-workspace
+```
+
+### 2. Check what would be replaced
+
+<Tabs groupId="os">
+<TabItem value="unix" label="macOS and Linux" default>
+
+```bash
+for p in .agents/skills .agents/references \
+         .cursor/skills .cursor/references \
+         .claude/skills .claude/references \
+         .codex/AGENTS.md .claude/CLAUDE.md; do
+  t="$HOME/$p"
+  if [ -e "$t" ] && [ ! -L "$t" ]; then echo "Will be replaced: $t"; fi
+done
+```
+
+</TabItem>
+<TabItem value="windows" label="Windows (PowerShell)">
+
+```powershell
+$paths = '.agents\skills', '.agents\references',
+         '.cursor\skills', '.cursor\references',
+         '.claude\skills', '.claude\references',
+         '.codex\AGENTS.md', '.claude\CLAUDE.md'
+foreach ($p in $paths) {
+  $t = Join-Path $env:USERPROFILE $p
+  $item = Get-Item -LiteralPath $t -Force -ErrorAction SilentlyContinue
+  if ($item -and -not $item.LinkType) { "Will be replaced: $t" }
+}
+```
+
+</TabItem>
+</Tabs>
+
+No output means nothing of yours is in the way. Existing symbolic links are not listed; the installer replaces them too, which is how a re-run refreshes the links.
+
+### 3. Run the installer
+
+Run it from the repository root.
+
+<Tabs groupId="os">
+<TabItem value="unix" label="macOS and Linux" default>
+
+```bash
+bash scripts/install-aw-unix.sh
+```
+
+</TabItem>
+<TabItem value="windows" label="Windows (PowerShell)">
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\install-aw-windows.ps1
+```
+
+Windows needs Developer Mode, or a PowerShell session allowed to create symbolic links. See [Prerequisites](./prerequisites.md).
+
+</TabItem>
+</Tabs>
+
+The output lists the three sync steps and each link it created, and ends with the optional MCP server hint:
+
+```text
+Synced rule-manifest.json into .aw_rules/AGENTS.md.
+Synced canonical instructions into AGENTS.md, CLAUDE.md, AGENT.md, and .cursor/rules/agentic-workspace.mdc.
+Synced canonical skills into .agents/skills.
+Installed Agentic Workspace links:
+  /home/you/.agents/skills -> /path/to/agentic-workspace/.agents/skills
+  ...
+  /home/you/.claude/CLAUDE.md -> /path/to/agentic-workspace/CLAUDE.md
+Optional project memory MCP server (not registered automatically):
+  node /path/to/agentic-workspace/scripts/aw-memory-mcp.mjs
+  See website/docs/project-memory/project-memory-mcp.md for Claude Code and Codex setup.
+```
+
+:::tip Install somewhere other than your home directory
+
+Both installers read an `AW_HOME` environment variable and create the links under it instead of your home directory (the Windows installer defaults to `USERPROFILE`). This is useful for a dry run, for example `AW_HOME="$(mktemp -d)" bash scripts/install-aw-unix.sh`. Agents only look in your real home directory, so a normal install leaves `AW_HOME` unset.
+
+:::
+
+## Verify
+
+<Tabs groupId="os">
+<TabItem value="unix" label="macOS and Linux" default>
+
+```bash
+ls -l ~/.claude/skills ~/.claude/CLAUDE.md ~/.codex/AGENTS.md   # each shows "-> <clone>/..."
+ls ~/.agents/skills/ | grep -c '^aw-'                            # number of skills
+```
+
+</TabItem>
+<TabItem value="windows" label="Windows (PowerShell)">
+
+```powershell
+Get-Item "$env:USERPROFILE\.claude\skills", "$env:USERPROFILE\.claude\CLAUDE.md", "$env:USERPROFILE\.codex\AGENTS.md" |
+  Select-Object FullName, LinkType, Target
+(Get-ChildItem "$env:USERPROFILE\.agents\skills" -Directory -Filter 'aw-*').Count
+```
+
+</TabItem>
+</Tabs>
+
+The skill count matches the "Type `aw-` to see all ... workspace skills" line in `.agents/skills/README.md`. Then confirm your agent picked everything up; each agent guide has a "Confirm it loaded" section: [Claude Code](../guides/claude-code.md), [Codex](../guides/codex.md), [Cursor](../guides/cursor.md), [other agents](../guides/other-agents.md).
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+| --- | --- |
+| `Missing required command: node` | Node.js is not on your `PATH`. Install it and open a new terminal. |
+| `Failed to create symlink at '...'` (Windows) | Turn on Developer Mode, or run PowerShell with permission to create symbolic links, then run the installer again. |
+| A link exists but the agent sees no skills | The clone moved or was deleted, so the link is dangling. Run the installer again from the clone's new location. |
+| The skills are there but old | Generated files only change when a sync script runs. See [Update](./update.md). |
+
+## Next
+
+[Use a skill in your first session](./first-session.md).

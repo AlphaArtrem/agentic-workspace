@@ -1,6 +1,6 @@
 ---
 title: "Project Onboarding"
-sidebar_position: 60
+sidebar_position: 7
 ---
 
 # Project Onboarding

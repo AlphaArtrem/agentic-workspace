@@ -1,6 +1,6 @@
 ---
 title: "Project Memory Maintenance"
-sidebar_position: 57
+sidebar_position: 3
 ---
 
 # Project Memory Maintenance

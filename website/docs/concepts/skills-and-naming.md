@@ -1,0 +1,77 @@
+---
+title: Skills and naming
+description: What a skill is, how its aw-<category>-<slug> name is built, and what categories, phases, and statuses mean.
+sidebar_position: 5
+---
+
+# Skills and naming
+
+## What a skill is
+
+A skill is a folder with a `SKILL.md` file: YAML front matter with a `name` and a `description`, then a Markdown workflow (typically Goal, Workflow, Output, Guardrails). This is the Agent Skills format that Claude Code, Codex, and Cursor all read. An agent sees each skill's name and description up front and loads the full file only when it uses the skill, so a large catalog costs little context.
+
+A **reference** is supporting material a skill links to, such as a checklist or a pattern library. References are plain Markdown files; agents read them when a skill points at them.
+
+## Two names for every skill
+
+Every skill has a canonical name and a mirror name.
+
+| | Canonical name | Mirror name (what you type) |
+| --- | --- | --- |
+| Example | `workspace:codebase-discovery` | `aw-workspace-codebase-discovery` |
+| Where | `name` in `.aw_registry/registry.json` | Folder name in `.agents/skills/`, and the `name:` in the mirrored `SKILL.md` |
+| Form | `<domain>:<slug>` | `aw-<category>-<slug>` |
+
+The mirror name is what appears in your agent's skill picker and what you type to invoke a skill. Canonical names stay namespaced by domain so the registry can organize files by subtree.
+
+### How the mirror name is built
+
+`scripts/lib/registry.mjs` builds each name from three parts:
+
+1. **`aw`**, the workspace prefix. Typing `aw-` in a skill picker shows every workspace skill and nothing else.
+2. **The category**, derived from the entry's `domain` field (not its path). Typing `aw-review-` narrows the picker to one category.
+3. **The slug**: the name of the folder that holds `SKILL.md`, unless the entry sets `mirrorSlug`.
+
+`mirrorSlug` replaces only the slug. It exists to remove stutter and to break collisions inside one category. For example, `mobile-core-flutter:flutter-unit-tests` would become `aw-flutter-flutter-unit-tests`, so its `mirrorSlug` is `unit-tests` and the mirror name is `aw-flutter-unit-tests`. Each domain maps to a distinct category, so two domains can never produce the same mirror name, and the sync fails on a duplicate.
+
+## Categories
+
+| Category | Prefix | Domain | Covers |
+| --- | --- | --- | --- |
+| workspace | `aw-workspace-` | `workspace` | Everyday engineering workflows: onboarding, discovery, planning, review, release, project memory |
+| core | `aw-core-` | `platform-core` | Architecture, specs, incremental delivery, incident reports, skill authoring |
+| frontend | `aw-frontend-` | `platform-frontend` | Web frontend patterns, testing, accessibility, security |
+| services | `aw-services-` | `platform-services` | Backend services, APIs, workers, multi-tenancy, resilience |
+| review | `aw-review-` | `platform-review` | Findings-oriented review lenses and merge readiness |
+| design | `aw-design-` | `platform-design` | Design systems, typography, layout, design fidelity |
+| sdet | `aw-sdet-` | `platform-sdet` | Test strategy, scenarios, quality gates, performance testing |
+| data | `aw-data-` | `platform-data` | Data modeling, queries, indexing, migrations |
+| flutter | `aw-flutter-` | `mobile-core-flutter` | Flutter app engineering patterns and tests |
+| mobile-quality | `aw-mobile-quality-` | `mobile-core-quality` | Mobile QA data and validation checklists |
+| product | `aw-product-` | `mobile-core-product` | Engineering-adjacent product planning: PRDs, stories, pre-mortems |
+
+The skill counts per category are in `.agents/skills/README.md` (generated) and in the [Catalog](../catalog/skills/index.md).
+
+## Phases
+
+Each skill lists one or more task phases in the registry's `phases` field. Phases answer "what am I doing right now?", which a name prefix cannot express:
+
+| Phase | Meaning |
+| --- | --- |
+| `plan` | Deciding what and how, before the code exists |
+| `build` | Writing or changing code |
+| `review` | Evaluating existing work against a standard |
+| `ship` | Merging, releasing, communicating |
+| `operate` | Running the system after release |
+
+Browse skills by phase in the [Catalog](../catalog/skills/phases/index.md) or in the "By phase" section of `.agents/skills/README.md`.
+
+## Status
+
+| Status | Meaning |
+| --- | --- |
+| `stable` | Ready for everyday use. |
+| `experimental` | Usable, but its workflow or the tooling behind it may still change. Catalog pages show an "Experimental" callout. The project memory skills are experimental. |
+| `deprecated` | Kept for compatibility. The entry must name a `replacement`, and its catalog page links to it. |
+
+The registry fields behind all of this (`name`, `type`, `path`, `description`, `domain`, `phases`, `status`, `reviewedAt`, `mirrorSlug`, `replacement`) are described in [Agent Registry](./registry.md).

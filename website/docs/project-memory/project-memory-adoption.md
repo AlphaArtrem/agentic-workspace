@@ -1,6 +1,6 @@
 ---
 title: "Adopting Project Memory"
-sidebar_position: 61
+sidebar_position: 1
 ---
 
 # Adopting Project Memory

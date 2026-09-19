@@ -1,6 +1,6 @@
 ---
 title: "Project Memory System Plan"
-sidebar_position: 55
+sidebar_position: 1
 ---
 
 # Project Memory System Plan

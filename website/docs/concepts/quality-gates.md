@@ -1,6 +1,6 @@
 ---
 title: "Quality Gates"
-sidebar_position: 50
+sidebar_position: 8
 ---
 
 # Quality Gates

@@ -1,0 +1,15 @@
+---
+title: Concepts
+description: How the workspace is put together, and why it is split into canonical sources and generated outputs.
+sidebar_position: 1
+---
+
+import DocCardList from '@theme/DocCardList';
+
+# Concepts
+
+The workspace rests on one idea: **write everything once, in a canonical place, and generate what each tool needs from it.** Skills, references, rules, and instructions are edited only under `.aw_registry/` and `.aw_rules/`. Scripts turn them into the files Claude Code, Codex, Cursor, and this docs site read, and checks fail when a generated file drifts from its source.
+
+Start with [Architecture](./architecture.md) for the whole picture, then read the page for the part you are working with. Unfamiliar term? See the [Glossary](./glossary.md).
+
+<DocCardList />

@@ -1,6 +1,6 @@
 ---
 title: "Rules System"
-sidebar_position: 30
+sidebar_position: 6
 ---
 
 # Rules System
@@ -29,3 +29,7 @@ The universal rules steer agents and developers toward:
 ## Local Overrides
 
 Consuming projects can add `.aw_rules.local/` for project-specific rules. Local rules may narrow guidance but should not weaken security, privacy, or test requirements.
+
+`.aw_rules.local/` is a naming convention, not a feature: no script in this workspace reads it, and nothing from it is compiled into the generated instruction files. Put project rules where the project's own agents will load them, for example in that project's `AGENTS.md` or `CLAUDE.md`. See [Customize the template](../guides/customize-the-template.md).
+
+Browse every rule, grouped by domain, in [Engineering rules](../reference/generated/rules.md).

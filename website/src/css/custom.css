@@ -27,3 +27,34 @@
   --ifm-color-primary-lightest: #d9e7ff;
   --docusaurus-highlighted-code-line-bg: rgba(0, 0, 0, 0.3);
 }
+
+/*
+ * Home page cards (website/docs/index.mdx). Built from Infima variables so
+ * they follow the light and dark color modes.
+ */
+.aw-home-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
+  gap: var(--ifm-spacing-horizontal);
+  margin-bottom: var(--ifm-leading);
+}
+
+.aw-home-card {
+  border: 1px solid var(--ifm-color-emphasis-300);
+  border-radius: var(--ifm-card-border-radius);
+  padding: var(--ifm-spacing-vertical) var(--ifm-spacing-horizontal);
+  background: var(--ifm-card-background-color);
+  transition: border-color var(--ifm-transition-fast) ease;
+}
+
+.aw-home-card:hover {
+  border-color: var(--ifm-color-primary);
+}
+
+.aw-home-card h3 {
+  margin-top: 0;
+}
+
+.aw-home-card p:last-child {
+  margin-bottom: 0;
+}

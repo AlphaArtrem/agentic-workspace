@@ -1,0 +1,56 @@
+---
+title: Claude Code
+description: Where the installer puts skills and instructions for Claude Code, how to invoke a workspace skill, and how to confirm it loaded.
+sidebar_position: 2
+---
+
+# Claude Code
+
+**What you'll do:** check that Claude Code sees the workspace skills and instructions, and invoke a skill.
+
+**Before you start:** run the [installer](../getting-started/install.mdx).
+
+## Where things land
+
+| Installer link | Points to (in the clone) | What Claude Code does with it |
+| --- | --- | --- |
+| `~/.claude/skills` | `.agents/skills` | Personal skills folder: every `aw-*` skill is available in all your projects. |
+| `~/.claude/references` | `.agents/references` | Not read by Claude Code itself. Skills link to `../../references/<name>.md`, which resolves here. |
+| `~/.claude/CLAUDE.md` | `CLAUDE.md` | User instructions, loaded at the start of every session in every project. They contain the workspace instructions and the compiled engineering rules. |
+
+:::caution Your own `~/.claude/CLAUDE.md` and personal skills
+
+The installer deletes whatever was at `~/.claude/CLAUDE.md` and `~/.claude/skills` before linking. After installing, `~/.claude/skills` is the workspace mirror, so a skill you add there lands inside the clone's generated `.agents/skills/` and is deleted the next time `sync-skills.mjs` runs. Keep your own skills in a project's `.claude/skills/` folder instead, and project-specific instructions in that project's `CLAUDE.md`.
+
+:::
+
+## Invoke a skill
+
+Type `/` followed by the skill's mirror name, then your request:
+
+```text
+/aw-workspace-codebase-discovery Where is the retry policy for outgoing webhooks decided?
+```
+
+Claude Code also picks a skill on its own when your request matches the skill's `description`, so "find where the retry policy for webhooks is decided" may load the same skill without the slash command. Typing `/aw-` lists every workspace skill in the command menu; `/aw-review-` narrows it to one [category](../concepts/skills-and-naming.md#categories).
+
+## Confirm it loaded
+
+1. Run `/skills`. The list includes the `aw-` skills.
+2. Run `/memory`, or `/context` for what is loaded in the current session. `~/.claude/CLAUDE.md` is listed as the user instructions file.
+3. Ask a question. Answers end with a `---` separator and a **Summary**, the "Answer Shape" rule from the workspace instructions.
+
+If skills are missing, check the link with `ls -l ~/.claude/skills`; if it points at a folder that no longer exists, run the installer again from the clone.
+
+## How it interacts with project files
+
+`~/.claude/CLAUDE.md` loads alongside a project's own `CLAUDE.md`; it does not replace it. When you open this workspace repository itself in Claude Code, its generated `CLAUDE.md` at the repository root loads as the project file as well.
+
+## Optional: project memory
+
+To give Claude Code a project's memory through MCP (`.mcp.json` or `claude mcp add`) and automatic hooks, see [Project Memory MCP Server](../project-memory/project-memory-mcp.md#claude-code). The installer never registers it.
+
+## See also
+
+- [Tooling integration](./tool-integration.md#claude-code)
+- [Find and use skills](./find-and-use-skills.md)

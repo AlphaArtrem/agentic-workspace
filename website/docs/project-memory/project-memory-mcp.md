@@ -1,6 +1,6 @@
 ---
 title: "Project Memory MCP Server"
-sidebar_position: 56
+sidebar_position: 2
 ---
 
 # Project Memory MCP Server
