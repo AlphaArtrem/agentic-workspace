@@ -21,6 +21,8 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
+          cache: npm
+          cache-dependency-path: website/package-lock.json
 
       - name: Setup Hugo
         uses: peaceiris/actions-hugo@v3
@@ -65,6 +67,14 @@ jobs:
 
       - name: Build docs
         run: hugo --quiet
+
+      - name: Install docs site dependencies
+        run: npm ci
+        working-directory: website
+
+      - name: Build docs site
+        run: npm run build
+        working-directory: website
 
       - name: Check whitespace
         run: git diff --check

@@ -18,3 +18,9 @@ coverage/
 *.log
 docs/superpowers/
 .aw/shared-memory/
+website/node_modules/
+website/build/
+website/.docusaurus/
+website/generated/
+website/docs/catalog/
+website/docs/reference/generated/

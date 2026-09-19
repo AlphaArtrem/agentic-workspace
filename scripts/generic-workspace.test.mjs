@@ -26,6 +26,7 @@ import { loadNeutralityPatterns } from './lib/neutrality.mjs';
 const execFile = promisify(execFileCallback);
 
 const ignoredDirs = new Set([
+  '.docusaurus',
   '.git',
   '.worktrees',
   'node_modules',
@@ -36,9 +37,13 @@ const ignoredDirs = new Set([
 
 const ignoredFiles = new Set([
   'scripts/generic-workspace.test.mjs',
+  // npm lockfile integrity hashes can resemble secret-like tokens.
+  'website/package-lock.json',
 ]);
 const ignoredPathPrefixes = [
   '.aw_registry/quality/',
+  // Docusaurus production build output (gitignored).
+  'website/build/',
 ];
 
 const textExtensions = new Set([
@@ -46,7 +51,9 @@ const textExtensions = new Set([
   '.html',
   '.js',
   '.json',
+  '.jsx',
   '.md',
+  '.mdx',
   '.mjs',
   '.scss',
   '.sh',
@@ -75,7 +82,11 @@ async function collectTextFiles(dir) {
     const relPath = relative(root, fullPath);
 
     if (entry.isDirectory()) {
-      if (!ignoredDirs.has(entry.name)) {
+      const dirPath = `${relPath}/`;
+      if (
+        !ignoredDirs.has(entry.name)
+        && !ignoredPathPrefixes.some((prefix) => dirPath.startsWith(prefix))
+      ) {
         files.push(...await collectTextFiles(fullPath));
       }
       continue;
