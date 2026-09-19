@@ -104,7 +104,7 @@ The server exposes twelve tools. Each runs the same code as a CLI command:
 
 Every input field and its schema is on the generated [Memory MCP tools](../reference/generated/memory-mcp-tools.md) page. The session close fields are described in [Session Close](./hooks-and-guard.md#session-close), and guard outcomes in [Pre-Action Guard](./hooks-and-guard.md#pre-action-guard).
 
-`aw_memory_boot`, `aw_memory_search`, and `aw_tool_lookup` also take `adapters` (for example `["embeddings", "code-graph"]` or `["none"]`) to override the project's optional retrieval adapters for one call, and `explain` to add a report of which adapters ran and how each result ranked (`structuredContent.retrieval`). The CLI flags are `--adapters embeddings,code-graph` and `--explain`. Adapters are configured in the `retrieval` section of `policy.yaml`, described under Retrieval in the `workspace:project-memory-policy` reference. Status and currency filters run before any adapter, so no adapter can surface a superseded, rejected, or unrequested candidate record.
+`aw_memory_boot`, `aw_memory_search`, and `aw_tool_lookup` also take `adapters` (for example `["embeddings", "code-graph"]` or `["none"]`) to override the project's optional retrieval adapters for one call, and `explain` to add a report of which adapters ran and how each result ranked (`structuredContent.retrieval`). The CLI flags are `--adapters embeddings,code-graph` and `--explain`. Adapters are configured in the `retrieval` section of `policy.yaml`, described under [`retrieval`](../reference/memory-config.md#retrieval) in Memory configuration. Status and currency filters run before any adapter, so no adapter can surface a superseded, rejected, or unrequested candidate record.
 
 ### CLI-Only Operations
 

@@ -55,4 +55,4 @@ Skills marked **Experimental** work, but their workflow may still change.
 
 ## When no skill fits
 
-Work without one; the engineering rules still apply. If the gap keeps coming up, a new skill can be added to the registry: the `aw-core-skills-developer` skill describes how.
+Work without one; the engineering rules still apply. If the gap keeps coming up, a new skill can be added to the registry: see [Add a skill](../contributing/add-a-skill.md), or use the `aw-core-skills-developer` skill.

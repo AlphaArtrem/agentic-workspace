@@ -29,7 +29,7 @@ Check the result with `npm --prefix website run build`; the build fails on broke
    node scripts/sync-instructions.mjs
    ```
 
-Your agents pick up the change in their next session, because the installed links point at the regenerated files.
+Your agents pick up the change in their next session, because the installed links point at the regenerated files. See [Edit the agent instructions](../contributing/edit-instructions.md) for the full steps.
 
 ## Change the engineering rules
 
@@ -41,7 +41,7 @@ Your agents pick up the change in their next session, because the installed link
    node scripts/sync-instructions.mjs
    ```
 
-`sync-instructions.mjs` stops if the compiled rules grow beyond 8 KiB, because they are loaded into every session; keep statements short. The `aw-workspace-repo-rule-generation` skill helps write rules that are specific and enforceable. See [Rules system](../concepts/rules-system.md).
+`sync-instructions.mjs` stops if the compiled rules grow beyond 8 KiB, because they are loaded into every session; keep statements short. The `aw-workspace-repo-rule-generation` skill helps write rules that are specific and enforceable. See [Rules system](../concepts/rules-system.md) and [Add a rule](../contributing/add-a-rule.md).
 
 ## Add project-specific rules
 
@@ -69,7 +69,7 @@ No script in this workspace reads `.aw_rules.local/`. Its rules reach agents onl
    node scripts/validate-skill-quality.mjs
    ```
 
-The `aw-core-skills-developer` skill walks through writing a skill that stays concise, registered, mirrored, and validated. See [Agent Registry](../concepts/registry.md) for the registry contract.
+The `aw-core-skills-developer` skill walks through writing a skill that stays concise, registered, mirrored, and validated. [Add a skill](../contributing/add-a-skill.md) covers every field, check, and failure message; [Agent Registry](../concepts/registry.md) describes the registry contract.
 
 ## Keep it project-neutral, or fork deliberately
 

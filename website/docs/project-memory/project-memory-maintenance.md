@@ -166,7 +166,7 @@ Maintain never accepts, rejects, or supersedes records. Every fix still goes thr
 
 ### Configuration
 
-The `maintenance` section of `.aw/memory/policy.yaml` sets which docs are checked and the age thresholds (defaults: candidates 14 days, open questions 30 days, compaction 180 days). See Maintenance in the `workspace:project-memory-policy` reference.
+The `maintenance` section of `.aw/memory/policy.yaml` sets which docs are checked and the age thresholds (defaults: candidates 14 days, open questions 30 days, compaction 180 days). See [`maintenance`](../reference/memory-config.md#maintenance) in Memory configuration.
 
 ```json
 {

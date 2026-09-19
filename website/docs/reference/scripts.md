@@ -1,0 +1,183 @@
+---
+title: Scripts
+description: Every script in scripts/ and .githooks/, with what it does, when to run it, and what it reads and writes.
+keywords: [scripts, sync-skills, sync-rules, sync-instructions, sync-docs, validate-skill-quality, run-skill-evals, installability smoke test, installer, pre-commit, aw-memory]
+---
+
+# Scripts
+
+Every script runs with plain Node.js (20 or newer) from the repository root, or with Bash or PowerShell for the installers. None of them has npm dependencies; only the docs site in `website/` does. Scripts that have a `--check` mode write nothing in that mode and exit 1 when the generated files differ from what they would write.
+
+## Install and uninstall
+
+### `install-aw-unix.sh` and `install-aw-windows.ps1`
+
+```bash
+bash scripts/install-aw-unix.sh
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\install-aw-windows.ps1
+```
+
+- **Does**: requires `node`, runs `sync-rules`, `sync-instructions`, and `sync-skills`, then replaces eight user-level paths with symlinks into the clone and prints them, plus how to register the optional memory MCP server (it does not register it).
+- **When**: first setup, and after pulling changes to skills or instructions. See [Install](../getting-started/install.mdx).
+- **Reads**: the canonical sources; `AW_HOME` (default `$HOME`, or `%USERPROFILE%` on Windows).
+- **Writes**: the generated instruction files and mirror, and the links `~/.agents/skills`, `~/.agents/references`, `~/.cursor/skills`, `~/.cursor/references`, `~/.claude/skills`, `~/.claude/references`, `~/.codex/AGENTS.md`, and `~/.claude/CLAUDE.md`. An existing file or directory at one of those paths is deleted first, without a backup.
+
+### `uninstall-aw-unix.sh` and `uninstall-aw-windows.ps1`
+
+```bash
+bash scripts/uninstall-aw-unix.sh
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\uninstall-aw-windows.ps1
+```
+
+- **Does**: removes the eight user-level links and the repo-local generated files `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/agentic-workspace.mdc`, `.agents/skills/`, and `.agents/references/`.
+- **When**: to remove the workspace from a machine. See [Uninstall](../getting-started/uninstall.mdx).
+- **Reads**: `AW_HOME`.
+- **Writes**: deletes only. It leaves `.aw_rules/AGENTS.md` (committed) and the now-empty `~/.agents`, `~/.claude`, `~/.codex`, and `~/.cursor` folders.
+
+## Generators
+
+Each generator is deterministic: running it twice produces the same bytes. See [Generated outputs](./generated-outputs.md) for every output in one table.
+
+### `sync-rules.mjs`
+
+`node scripts/sync-rules.mjs [--check]`
+
+- **Does**: validates the rule manifest (unique ids, known severities and domains, non-empty statements, registered references) and compiles the rules digest.
+- **When**: after editing `.aw_rules/rule-manifest.json`.
+- **Reads**: `.aw_rules/rule-manifest.json`, `.aw_registry/registry.json`.
+- **Writes**: `.aw_rules/AGENTS.md` (committed).
+
+### `sync-instructions.mjs`
+
+`node scripts/sync-instructions.mjs`
+
+- **Does**: joins the canonical instructions and the compiled rules digest into every agent's instruction file. Fails when the digest is over 8 KiB. It has no `--check` mode.
+- **When**: after editing the instruction source or the rule manifest (run `sync-rules` first).
+- **Reads**: `.aw_registry/workspace/instructions/agent-workspace.md`, the rule manifest, the registry.
+- **Writes**: `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/agentic-workspace.mdc`.
+
+### `sync-skills.mjs`
+
+`node scripts/sync-skills.mjs [--check]`
+
+- **Does**: rebuilds the mirror from the registry: one `aw-<category>-<slug>/SKILL.md` per skill with its links rewritten to mirror paths, a verbatim copy of each reference, and a README catalog grouped by category and phase. Without `--check` it deletes and rewrites both directories, then verifies them.
+- **When**: after adding, renaming, or editing a skill or reference.
+- **Reads**: `.aw_registry/registry.json` and every registered file.
+- **Writes**: `.agents/skills/`, `.agents/references/`.
+
+### `sync-docs.mjs`
+
+`node scripts/sync-docs.mjs [--check]`
+
+- **Does**: generates the docs catalog (one page per skill and reference, category and phase pages), the rules page, the memory CLI page, the memory MCP tools page, and the edit-link map. Writes only changed files and removes stale ones. Fails on a missing registry path, a skill without frontmatter, an unresolved link, a category without a blurb, or an unknown phase.
+- **When**: after changing a skill, reference, rule, the memory CLI usage, or the MCP tool definitions. `npm --prefix website run start` and `run build` run it first.
+- **Reads**: the registry and its files, the rule manifest, the output of `node scripts/aw-memory.mjs`, and `scripts/lib/memory/mcp-tools.mjs`.
+- **Writes**: `website/docs/catalog/`, `website/docs/reference/generated/`, `website/generated/edit-sources.json`.
+
+### `generate-coverage-matrix.mjs`
+
+`node scripts/generate-coverage-matrix.mjs`
+
+- **Does**: counts skills, references, eval fixtures, and quality passes per registry domain.
+- **When**: optional, before previewing the reports; CI runs it.
+- **Reads**: the registry, the quality rubric and exceptions, `.aw_registry/evals/fixtures/`.
+- **Writes**: `website/docs/reference/reports/coverage-matrix.md`.
+
+### `generate-fidelity-report.mjs`
+
+`node scripts/generate-fidelity-report.mjs --backup <dir>`
+
+- **Does**: compares each entry in `.aw_registry/fidelity-map.json` with a backup copy (word counts, exact or changed). Without `--backup` it prints a skip message and exits 0.
+- **When**: only when you have a backup workspace to compare against.
+- **Reads**: `.aw_registry/fidelity-map.json`, the backup directory.
+- **Writes**: `website/docs/reference/reports/fidelity-report.md`.
+
+## Validators and tests
+
+### `generic-workspace.test.mjs`
+
+`node --test scripts/generic-workspace.test.mjs`
+
+- **Checks** (20 tests): the project-neutrality and secret scan over every text file (patterns in `.aw_registry/quality/neutrality-patterns.json`); documentation entry points; the registry schema and contract (every registered file exists, every canonical file is registered, unique names, paths, and mirror slugs, domain to category mapping, no slug stutter, lifecycle metadata, phases); frontmatter names matching the registry; the mirror matching the registry; relative Markdown links in registry files, hand-written docs, and the README (links into generated pages are checked against the generator output); the rules digest in every instruction file; the restoration backlog; and skill quality.
+- **When**: before every commit; the pre-commit hook runs it.
+
+### `installer-setup.test.mjs`
+
+`node --test scripts/installer-setup.test.mjs`
+
+- **Checks**: the installers exist and print the MCP server path and the MCP docs page without registering anything, the instruction source exists, and the README documents clone-and-run usage for both platforms.
+- **When**: after changing an installer, the README install section, or the MCP docs page.
+
+### `validate-skill-quality.mjs`
+
+`node scripts/validate-skill-quality.mjs`
+
+- **Checks**: every registered skill against `.aw_registry/quality/skill-rubric.json`: frontmatter with a `description` that starts with an allowed prefix and fits 200 characters, the required `##` sections, resolvable relative links, and no banned terms or phrases. Across the corpus: no line of 60 characters or more repeated in five or more skills, no two skills sharing over 40% of those lines, and no identical descriptions. Exceptions come from `.aw_registry/quality/skill-exceptions.json`.
+- **When**: after writing or editing a skill.
+
+### `run-skill-evals.mjs`
+
+`node scripts/run-skill-evals.mjs`
+
+- **Checks**: for each fixture in `.aw_registry/evals/fixtures/*.json`, the named skill must exist and contain every `requiredConcepts` string and none of the `forbiddenConcepts` strings from the file of the same name in `.aw_registry/evals/expected/` (case-insensitive substring match).
+- **When**: after editing a skill that has a fixture, or adding a fixture.
+
+### `installability-smoke-test.mjs`
+
+`node scripts/installability-smoke-test.mjs`
+
+- **Checks**: copies `.agents/` into a temporary target repository and looks for leaked absolute workspace paths, banned terms, broken relative links, and duplicate skill folders. Run `sync-skills` first.
+- **When**: before release, and in CI.
+
+### `sync-docs.test.mjs`
+
+`node --test scripts/sync-docs.test.mjs`
+
+- **Checks**: the docs generator (one page per registry entry, JSON front matter, every generated link resolves, deterministic output, blurbs and phase pages, rule anchors, edit sources, and the `--check` failure modes on a scratch copy of the repository); that every docs page is in a sidebar; and that the defaults on the [Memory configuration](./memory-config.md) page match the code.
+- **When**: after changing the generator, the sidebars, or the memory configuration page.
+
+### Project memory tests
+
+`node --test scripts/project-memory-contract.test.mjs scripts/memory-*.test.mjs`
+
+- **Checks**: 205 tests across the record contract and fixtures, ledger, projections, index, retrieval, guard, importers, MCP server, session close, docs drift, reports, archive and compaction, scaffold, hooks, auto-review, freshness, semantic judgement, upkeep, concurrency and self-repair, and AI providers. They are hermetic: temporary directories, `AW_MEMORY_DISCOVERY=off`, fake CLIs and schedulers, and a mocked network.
+- **Files**, one per area: `memory-ledger`, `memory-projections`, `memory-index`, `memory-retrieval`, `memory-guard`, `memory-importers`, `memory-mcp`, `memory-session-close`, `memory-docs-drift`, `memory-report`, `memory-archive`, `memory-scaffold`, `memory-hooks`, `memory-auto-review`, `memory-freshness`, `memory-semantic`, `memory-upkeep`, `memory-concurrency`, `memory-ai-providers`, and `project-memory-contract`.
+- **When**: after changing `scripts/aw-memory.mjs` or anything under `scripts/lib/memory/`.
+
+## Project memory
+
+### `aw-memory.mjs`
+
+`node scripts/aw-memory.mjs <command> [--root <dir>]`
+
+The project memory CLI: init and scaffold, record and review, boot and search, the guard, hooks, freshness, upkeep, sharing, export and import. It works on the project in the current directory or `--root`. With no arguments it prints its usage and exits 0; that usage is the [Memory CLI](./generated/memory-cli.md) page. Start from [Project Memory](../project-memory/index.md).
+
+### `aw-memory-mcp.mjs`
+
+`node scripts/aw-memory-mcp.mjs [--root <dir>]`
+
+A local stdio MCP server (newline-delimited JSON-RPC 2.0) that serves the [memory tools](./generated/memory-mcp-tools.md) for one project root, fixed at startup: `--root`, else `AW_MEMORY_ROOT`, else the working directory. Diagnostics go to stderr. Registration is in [MCP Server](../project-memory/project-memory-mcp.md).
+
+## Supporting files
+
+| Path | What it is |
+| --- | --- |
+| `scripts/lib/` | Shared modules: `paths.mjs` (repository paths), `registry.mjs` (registry loading, `MIRROR_CATEGORIES`, mirror slugs), `mirror.mjs` (mirror contents, `SKILL_PHASES`, link rewriting), `rules.mjs` (manifest validation and the digest), `quality.mjs` (the skill rubric checks), `markdown.mjs` (frontmatter, headings, links), `neutrality.mjs` (neutrality patterns), `reporting.mjs` (report tables and paths), `docs-catalog.mjs` (the docs generator), and `memory/` (the project memory system). |
+| `scripts/codemods/remove-ponytail-lens-bullets.mjs` | A one-off codemod kept for history: it removed a restated bullet from every canonical skill when that guidance became a compiled rule. Running it again changes nothing. |
+| `scripts/fixtures/empty-target-repo/` | Documents the shape of the empty target repository the installability smoke test copies into. |
+
+## Git hooks
+
+| File | What it does |
+| --- | --- |
+| `.githooks/install.sh` | Run from the repository root (`./.githooks/install.sh`). Sets `git config core.hooksPath .githooks` and makes the pre-commit hook executable. Git does not use these hooks until you run it. |
+| `.githooks/pre-commit` | Runs `sync-rules --check`, `sync-skills --check`, the workspace tests, `sync-docs --check`, and `git diff --check`. Any failure stops the commit. It does not build the docs site or run the memory tests; CI does. Because the generated docs are gitignored, run `node scripts/sync-docs.mjs` once before the first commit. |
+| `.githooks/README.md` | The same instructions in the repository. |
+
+These are this repository's own hooks. Project memory installs separate hooks into the projects that use it; see [Hooks And The Guard](../project-memory/hooks-and-guard.md).

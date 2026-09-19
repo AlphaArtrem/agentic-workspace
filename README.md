@@ -69,36 +69,16 @@ The uninstallers:
 
 Generated tool-facing outputs are intentionally not committed to git. Run the installer, or run the sync scripts locally, whenever you need them in your working copy.
 
-After installer setup, use the following to validate the workspace and preview the docs site locally (the docs site needs Node.js 20 or newer):
+The full local validation stack (the same checks CI runs; see `website/docs/contributing/validation-and-ci.md`) is:
 
 ```bash
-node scripts/sync-instructions.mjs
-node scripts/sync-skills.mjs
-node --test scripts/generic-workspace.test.mjs
-node --test scripts/installer-setup.test.mjs
-node scripts/validate-skill-quality.mjs
-node scripts/run-skill-evals.mjs
-node scripts/installability-smoke-test.mjs
-npm --prefix website ci
-npm --prefix website run start
-```
-
-Build the static site into `website/build/`:
-
-```bash
-npm --prefix website run build
-```
-
-Site URL, base path, and repository link come from the `DOCS_SITE_URL`, `DOCS_BASE_URL`, and `DOCS_REPO_URL` environment variables; see `website/docs/contributing/docs-site.md`.
-
-The full local validation stack is:
-
-```bash
+node scripts/sync-rules.mjs --check
 node scripts/sync-instructions.mjs
 node scripts/sync-skills.mjs
 node scripts/sync-skills.mjs --check
 node --test scripts/generic-workspace.test.mjs
 node --test scripts/installer-setup.test.mjs
+node --test scripts/project-memory-contract.test.mjs scripts/memory-*.test.mjs
 node scripts/validate-skill-quality.mjs
 node scripts/run-skill-evals.mjs
 node scripts/installability-smoke-test.mjs
@@ -112,6 +92,31 @@ git diff --check
 ```
 
 The pre-commit hook intentionally stays lighter and runs only the sync checks (including `node scripts/sync-docs.mjs --check`) plus generic workspace tests.
+
+## Documentation
+
+The documentation site is a Docusaurus 3 site in `website/`. Its pages are Markdown files in `website/docs/`; the skill catalog and the rules, memory CLI, and memory MCP reference pages are generated from the canonical sources by `node scripts/sync-docs.mjs` and are not committed.
+
+Where to start reading:
+
+- `website/docs/getting-started/`: prerequisites, install, a first session, update, and uninstall
+- `website/docs/guides/`: setup for Claude Code, Codex, Cursor, and other agents, and customizing the template
+- `website/docs/project-memory/index.md`: the project memory system, with a quickstart
+- `website/docs/reference/`: engineering rules, the memory CLI and configuration, every script, and every generated output
+- `website/docs/contributing/`: adding skills, references, and rules, editing instructions, validation and CI, and the docs site itself
+
+Run it locally (Node.js 20 or newer):
+
+```bash
+npm --prefix website ci           # install the locked dependencies
+npm --prefix website run start    # dev server on http://localhost:3000 (runs sync-docs first)
+npm --prefix website run build    # static site in website/build/ (runs sync-docs first)
+npm --prefix website run serve    # serve the build; search works only here, not under start
+```
+
+The build fails on broken links and anchors. Every page must be listed in `website/sidebars.js`; `node --test scripts/sync-docs.test.mjs` checks that.
+
+Publishing: the build output in `website/build/` is a static site that any static host can serve. Set `DOCS_SITE_URL` (the origin), `DOCS_BASE_URL` (the path it is served under, such as `/agentic-workspace/`), and optionally `DOCS_REPO_URL` (enables "Edit this page" and repository links) when building for that host. Nothing about the host is hardcoded in the repository. See `website/docs/contributing/docs-site.md`.
 
 ## Skill Catalog
 

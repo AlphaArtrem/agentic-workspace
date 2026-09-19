@@ -1,6 +1,6 @@
 ---
 title: "Portable Restoration Backlog"
-sidebar_position: 9
+sidebar_position: 8
 ---
 
 # Portable Restoration Backlog

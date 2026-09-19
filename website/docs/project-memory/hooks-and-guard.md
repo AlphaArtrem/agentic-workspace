@@ -120,7 +120,7 @@ Where hooks are not trusted or not wanted, the `AGENTS.md` protocol from the sca
 
 ## Pre-Action Guard
 
-`aw-memory guard` checks one proposed action before it runs. It reads `.aw/memory/policy.yaml` (written by `aw-memory init` and the scaffold, warn-only by default; format in the [`workspace:project-memory-policy`](../catalog/references/workspace/project-memory-policy.md) reference) and the accepted records in the ledger. Unreviewed candidates are listed as notes and never change the outcome.
+`aw-memory guard` checks one proposed action before it runs. It reads `.aw/memory/policy.yaml` (written by `aw-memory init` and the scaffold, warn-only by default; format and every key in [Memory configuration](../reference/memory-config.md)) and the accepted records in the ledger. Unreviewed candidates are listed as notes and never change the outcome.
 
 ```bash
 aw-memory guard --cmd "node scripts/export.mjs --out data/live/x.csv" --path data/live/x.csv

@@ -57,6 +57,48 @@ if (repoUrl) {
   navbarItems.push({ href: repoUrl, label: 'Repository', position: 'right' });
 }
 
+// Footer columns mirror the four navbar sections. `to` values are site routes;
+// Docusaurus prefixes the base URL and fails the build if one is broken.
+const footerLinks = [
+  {
+    title: 'Docs',
+    items: [
+      { label: 'Getting Started', to: '/getting-started' },
+      { label: 'Guides', to: '/guides' },
+      { label: 'Contributing', to: '/contributing' },
+      { label: 'Changelog', to: '/changelog' },
+    ],
+  },
+  {
+    title: 'Project Memory',
+    items: [
+      { label: 'Overview', to: '/project-memory' },
+      { label: 'Quickstart', to: '/project-memory/quickstart' },
+      { label: 'Troubleshooting', to: '/project-memory/troubleshooting' },
+    ],
+  },
+  {
+    title: 'Catalog',
+    items: [
+      { label: 'Overview', to: '/catalog' },
+      { label: 'Skills', to: '/catalog/skills' },
+      { label: 'References', to: '/catalog/references' },
+    ],
+  },
+  {
+    title: 'Reference',
+    items: [
+      { label: 'Overview', to: '/reference' },
+      { label: 'Engineering rules', to: '/reference/rules' },
+      { label: 'Memory configuration', to: '/reference/memory-config' },
+    ],
+  },
+];
+
+if (repoUrl) {
+  footerLinks.push({ title: 'Source', items: [{ label: 'Repository', href: repoUrl }] });
+}
+
 /** @type {import('@docusaurus/types').Config} */
 const config = {
   title: 'Agentic Engineering Workspace',
@@ -138,6 +180,7 @@ const config = {
       },
       footer: {
         style: 'dark',
+        links: footerLinks,
         copyright: 'Agentic Engineering Workspace documentation.',
       },
       prism: {

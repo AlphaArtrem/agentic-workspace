@@ -1,0 +1,183 @@
+---
+title: Add a skill
+description: Write a canonical skill, register it, give it phases and an optional eval, regenerate the mirror and the docs catalog, and pass validation.
+sidebar_position: 2
+keywords: [add a skill, new skill, SKILL.md, registry.json, mirrorSlug, phases, skill quality, evals, skills-developer]
+---
+
+# Add a skill
+
+A skill is one `SKILL.md` file in `.aw_registry/`, listed in `.aw_registry/registry.json`. Everything else (the `.agents/skills/` mirror, the catalog page, the phase listings) is generated from those two. The steps below were run end to end on a scratch copy of this repository with a sample skill, `workspace:changelog-entry`; every command passed, and the failure messages quoted here are what the validators printed when a step was skipped.
+
+To have an agent do this with you, use the `aw-core-skills-developer` skill ([Skills Developer](../catalog/skills/core/skills-developer.md)). It follows the same steps.
+
+## 1. Pick the domain and folder
+
+The `domain` decides where the file lives, which catalog category it lands in, and the prefix of its mirror slug.
+
+| Domain | Skill folder under `.aw_registry/` | Category | Mirror slug prefix |
+| --- | --- | --- | --- |
+| `workspace` | `workspace/skills/` | workspace | `aw-workspace-` |
+| `platform-core` | `platform/core/skills/` | core | `aw-core-` |
+| `platform-frontend` | `platform/frontend/skills/` | frontend | `aw-frontend-` |
+| `platform-services` | `platform/services/skills/` | services | `aw-services-` |
+| `platform-review` | `platform/review/skills/` | review | `aw-review-` |
+| `platform-design` | `platform/design/skills/` | design | `aw-design-` |
+| `platform-sdet` | `platform/sdet/skills/` | sdet | `aw-sdet-` |
+| `platform-data` | `platform/data/skills/common/` | data | `aw-data-` |
+| `mobile-core-flutter` | `mobile/core/flutter/skills/` | flutter | `aw-flutter-` |
+| `mobile-core-quality` | `mobile/core/quality/skills/` | mobile-quality | `aw-mobile-quality-` |
+| `mobile-core-product` | `mobile/core/product/skills/` | product | `aw-product-` |
+
+The mapping lives in `MIRROR_CATEGORIES` in `scripts/lib/registry.mjs`. A new domain needs an entry there and a one-sentence blurb in `CATEGORY_BLURBS` in `scripts/lib/docs-catalog.mjs`; the tests and the docs generator fail without them.
+
+Search the [Catalog](../catalog/index.md) first. The quality check fails when two skills share more than 40% of their longer content lines (60 characters or more) or have the same description, so extend a close skill instead of adding a near copy.
+
+## 2. Write `SKILL.md`
+
+Create `<skill folder>/<slug>/SKILL.md`. The folder name is the slug: lowercase words joined by hyphens.
+
+```markdown
+---
+name: workspace:changelog-entry
+description: Use when a merged change needs a short changelog entry that says what changed for users and how to adopt it.
+---
+
+# Changelog Entry
+
+## Goal
+
+Record one user-visible change as a short, dated changelog entry.
+
+## Workflow
+
+1. Read the merged diff and its pull request description.
+2. Name the change in one line, from the reader's point of view.
+3. Add how to adopt it when readers must act.
+
+## Output
+
+- one dated heading
+- one to three bullets
+
+## Guardrails
+
+- Do not list internal refactors that change nothing for readers.
+```
+
+An optional `## References` section links the references the skill relies on. The sample linked the release notes template with the relative path `../../references/release-notes-template.md`.
+
+The rules, from `.aw_registry/quality/skill-rubric.json` and the workspace tests:
+
+- **Frontmatter** with `name` and `description`. `name` is `<domain>:<slug>` and must equal the registry name.
+- **`description`** starts with `Use when`, `Use at`, `Trigger when`, or `Apply when`, is at most 200 characters, and is not identical to another skill's. It is what agents read to decide whether to load the skill, so name the situation, not the topic.
+- **Sections**: `## Goal`, `## Workflow`, `## Output`, and `## Guardrails`, exactly as level-two headings. A skill that genuinely has no workflow or output can be excused in `.aw_registry/quality/skill-exceptions.json` (`allowMissingSections`); say why in the pull request.
+- **Links** are relative file links to other registered files, such as a reference in the same domain or in `.aw_registry/platform/core/references/`. They must resolve; the mirror and the catalog rewrite them for their own layout.
+- **Neutral content**: no company, product, or customer names, private URLs, or secrets. The rubric's banned terms and phrases and the neutrality scan (`.aw_registry/quality/neutrality-patterns.json`) enforce part of this.
+- **Short and specific**. Move long checklists into a reference and link to it.
+
+## 3. Register it
+
+Add an entry to the `entries` array in `.aw_registry/registry.json`:
+
+```json
+{
+  "name": "workspace:changelog-entry",
+  "type": "skill",
+  "path": "workspace/skills/changelog-entry/SKILL.md",
+  "description": "Workflow for writing a short, user-facing changelog entry for a merged change.",
+  "phases": ["ship"],
+  "status": "experimental",
+  "domain": "workspace",
+  "reviewedAt": "2026-09-19"
+}
+```
+
+| Field | Required | Contract |
+| --- | --- | --- |
+| `name` | yes | `<domain>:<slug>`, unique across the registry, equal to the frontmatter `name`. |
+| `type` | yes | `skill` (or `reference`). |
+| `path` | yes | Relative to `.aw_registry/`, ends in `/SKILL.md`, unique. |
+| `description` | yes | One-line summary shown in catalog tables. The frontmatter `description` is the "when to use" text. |
+| `domain` | yes (tests) | One of the domains above. |
+| `status` | yes (tests) | `stable`, `experimental`, or `deprecated`. Start new skills as `experimental`; the catalog page shows a caution banner. |
+| `phases` | yes for skills (tests) | One or more of `plan`, `build`, `review`, `ship`, `operate`, no duplicates. The skill is listed on each phase page. |
+| `reviewedAt` | no | The date you last checked the skill against current practice (`YYYY-MM-DD`). Shown as "Last reviewed". |
+| `mirrorSlug` | no | Replaces the folder name in the mirror slug. Use it when the folder repeats the category, for example folder `flutter-unit-tests` in the flutter category would otherwise become `aw-flutter-flutter-unit-tests`; the tests reject that stutter. |
+| `replacement` | when deprecated | The `name` of the registered entry that replaces a deprecated one. |
+
+The mirror slug, which users type in their agent, is `aw-<category>-<mirrorSlug or folder name>`; the sample became `aw-workspace-changelog-entry`. `registry.schema.json` documents these fields. No script validates the registry against the schema as a whole, so a misspelled optional field (`phase` instead of `phases`) is not reported by name; the tests catch it only indirectly, for example as a skill without phases.
+
+## 4. Add an eval (optional)
+
+A deterministic eval checks that the skill's text keeps the concepts it must teach. Add two files with the same name:
+
+```json title=".aw_registry/evals/fixtures/changelog-entry.json"
+{
+  "skill": "workspace:changelog-entry",
+  "prompt": "Write a changelog entry for a merged change that renames a CLI flag."
+}
+```
+
+```json title=".aw_registry/evals/expected/changelog-entry.json"
+{
+  "requiredConcepts": ["user-visible", "adopt"],
+  "forbiddenConcepts": ["internal refactor details"]
+}
+```
+
+`node scripts/run-skill-evals.mjs` passes when the `SKILL.md` contains every required concept and none of the forbidden ones (case-insensitive substrings). The `prompt` is documentation for a human or a future model-based eval; nothing sends it anywhere yet.
+
+A skill with an eval must be `stable`. With the sample still `experimental`, the workspace tests failed with `skills with deterministic eval fixtures are marked stable` naming `workspace:changelog-entry`. Mark the skill `stable` when you add the eval, or add the eval later.
+
+If you add the fixture without the expected file, `run-skill-evals.mjs` currently stops with an `ENOENT` error naming the missing `expected/` file rather than its own "missing expected files" message.
+
+## 5. Regenerate
+
+`sync-skills` rewrites `.agents/skills/` and `.agents/references/`; `sync-docs` rewrites the catalog page and the phase listings.
+
+```bash
+node scripts/sync-skills.mjs
+node scripts/sync-docs.mjs
+```
+
+The skill is now in `.agents/skills/aw-workspace-changelog-entry/SKILL.md` and, because the installer links that directory into your home, available to your agents without reinstalling. Its docs page is `website/docs/catalog/skills/workspace/changelog-entry.md`, and the reference it links to lists it under "Used by skills".
+
+## 6. Validate
+
+```bash
+node scripts/sync-skills.mjs --check
+node scripts/validate-skill-quality.mjs
+node scripts/run-skill-evals.mjs
+node --test scripts/generic-workspace.test.mjs
+node scripts/installability-smoke-test.mjs
+node scripts/sync-docs.mjs --check
+node --test scripts/sync-docs.test.mjs
+npm --prefix website run build
+git diff --check
+```
+
+With the sample skill all of these passed: 105 skills validated, the 20 workspace tests and 8 docs tests passed, 223 generated docs files, and the site built. Preview the page with `npm --prefix website run start`.
+
+## What the checks catch
+
+| Mistake | Fails in | What it prints |
+| --- | --- | --- |
+| Description does not start with an allowed prefix | skill quality | `description must start with one of: ...` and the four prefixes |
+| A required section missing, or not a `##` heading | skill quality | `missing required section: Output` |
+| A relative link that does not resolve | skill quality, sync-docs | `broken relative reference: ...`, and from sync-docs "does not resolve to a registered entry" |
+| File added but not registered | workspace tests | the path, under the test for unregistered canonical files |
+| Frontmatter `name` differs from the registry | workspace tests | `registry=<name> frontmatter=<name>` for the file |
+| Skill edited, mirror not regenerated | `sync-skills --check` | "generated skill content mismatch for" the mirror file |
+| Skill edited, docs not regenerated | `sync-docs --check` | `changed:` and the catalog page path |
+| Eval on an experimental skill | workspace tests | the test "skills with deterministic eval fixtures are marked stable", naming the skill |
+
+"Skill quality" is `node scripts/validate-skill-quality.mjs` and "workspace tests" is `node --test scripts/generic-workspace.test.mjs`.
+
+## Change, deprecate, or remove a skill
+
+- **Change**: edit the canonical `SKILL.md`, update `reviewedAt`, and run steps 5 and 6. Never edit `.agents/` or `website/docs/catalog/`; the next sync overwrites them.
+- **Deprecate**: set `status` to `deprecated` and `replacement` to the successor's name. The catalog page gets a warning that links to the replacement.
+- **Remove**: delete the folder, its registry entry, and any eval fixture, then fix links that pointed to it. The generators remove the stale mirror folder and catalog page.
+
+Then open a pull request; see [Validation and CI](./validation-and-ci.md) for what CI runs.

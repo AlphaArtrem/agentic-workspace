@@ -148,7 +148,7 @@ Hooks inherit the harness environment. The nightly job does not read your shell 
 | `anthropic` (explicit only) | Messages API with `ANTHROPIC_API_KEY`, `claude-haiku-4-5-20251001` for low risk and `claude-opus-5` for high risk (both configurable), a per-call timeout, up to 2 retries on 408/409/429/5xx/529 and network errors, and a 64 KB response cap. |
 | `command` | Runs a local argv without a shell: JSON on stdin (`instructions`, `input`, and the structured `request`), one `{"verdict", "confidence", "reason"}` object on stdout. |
 
-`retrieval.adapters.embeddings.provider` accepts `auto`, `openai`, `lmstudio`, `ollama`, `voyage`, `local`, or `command`. Field details are in the [`workspace:project-memory-policy`](../catalog/references/workspace/project-memory-policy.md) reference, sections Auto Review, Retrieval, and Which AI It Uses.
+`retrieval.adapters.embeddings.provider` accepts `auto`, `openai`, `lmstudio`, `ollama`, `voyage`, `local`, or `command`. Every field is listed in [Memory configuration](../reference/memory-config.md), and the [`workspace:project-memory-policy`](../catalog/references/workspace/project-memory-policy.md) reference explains them in its Auto Review, Retrieval, and Which AI It Uses sections.
 
 ## In-Session Review
 

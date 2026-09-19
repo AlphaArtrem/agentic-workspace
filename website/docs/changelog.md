@@ -1,0 +1,64 @@
+---
+title: Changelog
+description: Notable changes to the workspace, grouped by milestone, newest first, with the commits that made them.
+keywords: [changelog, history, release notes, milestones]
+---
+
+# Changelog
+
+Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
+
+## 2026-09-19: Docusaurus docs site
+
+The documentation moved from a Hugo site to the Docusaurus 3 site in `website/`, built from the same canonical sources as everything else.
+
+- Docs site skeleton beside the old site: pinned Docusaurus 3.10.2, offline search, Mermaid, strict broken-link checks, and site URLs from `DOCS_SITE_URL`, `DOCS_BASE_URL`, and `DOCS_REPO_URL` (`3470a9b`).
+- Existing pages moved into `website/docs/` with their Git history, and the Hugo site removed (`c80f5ba`, `8b3dbea`).
+- Generated catalog: one page per skill and reference, category and phase pages, the engineering rules, the memory CLI, and the memory MCP tools, from `node scripts/sync-docs.mjs` with a `--check` mode in CI and the pre-commit hook (`c2079c8`).
+- Getting Started, Concepts, and per-agent Guides (`302e3ff`).
+- The Project Memory section: overview, quickstart, hooks and the guard, MCP server, maintenance, AI providers, federation, and troubleshooting (`a15f261`).
+- Reference and Contributing sections, this changelog, and a test that every page is in a sidebar and that the memory configuration defaults match the code.
+
+## 2026-09-19: Project memory
+
+A local, cited, reviewable memory of a project's decisions, traps, scripts, and open questions, driven by `node scripts/aw-memory.mjs` and an MCP server. Built in phases; the design is in the [system plan](./project-memory/design/project-memory-system-plan.md).
+
+- Phases 0 to 11: the append-only ledger and schema validation, redaction, the SQLite full-text index, boot context, search, tool lookup and projections, candidate-only importers and the review queue, the MCP server, the pre-action guard with a project policy, session close, docs marker blocks and drift checks, retrieval adapters, the health report, export and import, opt-in cross-project sharing, the scaffold command, and five workspace skills (`4655ebc`).
+- Phase 12: automatic Claude Code, Codex, and Git hooks (`a7d0d0f`).
+- Phase 13: evidence verification and automatic review (`f206bd3`).
+- Phase 14: evidence freshness and automatic recheck (`2b9df33`).
+- Phase 15: meaning-based retrieval and AI judgement (`e6222f5`).
+- Phase 16: scheduled nightly upkeep (`ae89568`).
+- Phase 17: safe concurrent writes and self-repair (`1059f59`).
+- Phase 18: the owner's own AI with no mandatory API keys: a configured endpoint, the Claude Code CLI, or the Codex CLI (`de22af9`).
+
+## 2026-09-17: Answer shape
+
+- Agent instructions now require the full technical answer followed by a short plain-language summary (`33f3b37`).
+
+## 2026-09-03 to 2026-09-04: Skill naming and phases
+
+- Mirrored skills are named `aw-<category>-<slug>`, the registry gained the `phases` field, and the mirror publishes a catalog by category and task phase (`5ea65fb`, `b9657c8`).
+- The installer also links the mirror into `~/.cursor` (`9dc297d`).
+- New `project-docs-scaffold` workspace skill (`5a3d39c`).
+- Four generic team rituals moved from the mobile domain into `workspace` (`2c38fc7`).
+- CI generates the mirror before checking it (`1030981`).
+
+## 2026-07-14: Compiled rules
+
+- Engineering rules moved into `.aw_rules/rule-manifest.json` and are compiled into every generated instruction file, so agents follow them without loading them (`b6d3dd8`, `6b0451c`).
+- The simplification ladder became one canonical reference plus an always-on rule (`b9165f5`).
+- Overlapping skills merged: platform and mobile pull request flows, test scenarios and test data, the rules skill into repository rule generation, and review skills pointed at shared security and performance checklists (`54ded1c`, `9560321`, `fe14a7f`, `68ca5a4`, `61cd7a1`).
+- Stricter skill quality checks: banned phrase patterns, description length, duplicate descriptions, and repeated-line detection across skills; 19 skill descriptions rewritten as a trigger plus a concrete scope (`7ac8c53`).
+
+## 2026-07-02 to 2026-07-03: Generic workspace and validation
+
+- The initial project-neutral workspace (`b4e77f3`).
+- Registry restored domain by domain from a backup workspace in portable form: workspace, platform core, services, design, review, SDET, frontend, and data, and mobile workflow, Flutter, quality, and product (`b81568b` to `c3e2441`, `88601fc`), then further portable skill waves (`57cc1a2`, `b1833f6`, `8b54645`, `14b0957`, `970621a`) and framework skills for FastAPI, Next.js, and React (`8f5193b`).
+- Validation foundation: shared registry validation, source-of-truth registry docs and tests, the skill quality rubric, deterministic evals, the installability smoke test, reports, and lifecycle metadata (`c843ad7`, `64f3e76`, `6f747da`, `1a21fc1`, `8975cf6`, `1a37361`, `2212310`).
+- Universal authoring principles as rules (`2e5645a`) and simplification defaults across skills (`fad34ef`).
+- The source-only install flow: generated files are no longer committed, and the installers generate and link them (`8159615`).
+
+## Adding an entry
+
+Add a bullet to the top milestone, or a new `## <date>: <milestone>` heading above it, in the same pull request as any change a user or contributor would notice: a new or removed skill, reference, or rule, a changed command, configuration key, or default, or a new docs section. Say what changed from the reader's side, and add the commit hash once it exists (or leave it out, as in the latest entry). Routine fixes and internal refactors do not need an entry.
