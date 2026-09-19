@@ -12,8 +12,9 @@
 //   on stdin and writes {"vectors": [[number, ...], ...]} with one vector per
 //   text, all the same length. Whether it calls a local model or a service is
 //   the project's choice.
-// - `ollama`, `voyage`, `auto`: see embedding-providers.mjs. `auto` falls back
-//   to `local` for the rest of the session when the chosen provider fails.
+// - `openai`, `lmstudio`, `ollama`, `voyage`, `auto`: see
+//   embedding-providers.mjs. `auto` falls back to `local` for the rest of the
+//   session when the chosen provider fails.
 //
 // Record vectors are cached under .aw/memory/cache/embeddings/<provider>.json.
 // The file is stamped with the provider key (provider and model, plus the argv
@@ -21,6 +22,9 @@
 // embedded text, so a model change invalidates the whole file and an unchanged
 // record is embedded once. The cache is disposable: a missing, corrupt, or
 // unwritable cache only costs recomputation. Query texts are never cached.
+// The `openai` and `lmstudio` keys include the model and the server origin
+// (`lmstudio:<model>@http://127.0.0.1:1234`), so switching model or server
+// invalidates the file too.
 import { createHash } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -31,9 +35,14 @@ import { runJsonCommand } from './command.mjs';
 import {
   checkVectors,
   createOllamaProvider,
+  createOpenAiEmbeddingsProvider,
   createVoyageProvider,
+  DEFAULT_LMSTUDIO_URL,
+  lmStudioEndpoint,
+  probeLmStudio,
   resolveAutoProvider,
 } from './embedding-providers.mjs';
+import { loadUserConfig, machineContext, parseBaseUrl, resolveEndpoint } from '../ai-config.mjs';
 
 export const LOCAL_DIMENSIONS = 512;
 const LOCAL_PROVIDER_VERSION = 'local-v1';
@@ -168,12 +177,43 @@ function createCommandProvider(settings, { root }) {
   };
 }
 
-// The provider for one explicit name (not `auto`).
-function createNamedProvider(name, settings, { root, env, fetchImpl }) {
-  const options = { env, ...(fetchImpl ? { fetchImpl } : {}) };
+// The OpenAI-compatible endpoint for an explicit `openai` provider: the
+// policy's base_url and model when set, else the owner's (environment or user
+// config). Throws when there is none.
+async function explicitOpenAiEndpoint(settings, context) {
+  const userConfig = await loadUserConfig(context);
+  const policyEndpoint = settings.base_url ? { base_url: settings.base_url, model: settings.model } : null;
+  const endpoint = resolveEndpoint('embeddings', { userConfig, policyEndpoint, env: context.env });
+  if (!endpoint) throw new Error('openai embeddings: no base URL configured (policy retrieval.adapters.embeddings.base_url, the user config, or AW_MEMORY_EMBEDDINGS_BASE_URL)');
+  return { endpoint, aiEndpoint: resolveEndpoint('ai', { userConfig, env: context.env }) };
+}
+
+// An explicit `lmstudio` provider: the configured base URL (default the local
+// server) and model, or the model LM Studio lists first by preference.
+async function explicitLmStudioEndpoint(settings, fetchImpl) {
+  const base = parseBaseUrl(settings.base_url ?? DEFAULT_LMSTUDIO_URL);
+  if (settings.model) return lmStudioEndpoint(base.url, settings.model);
+  const probe = await probeLmStudio({ fetchImpl, baseUrl: base.url, timeoutMs: Math.min(settings.timeout_ms ?? 10000, 2000) });
+  if (!probe.ok) throw new Error(`lmstudio: ${probe.reason}`);
+  return lmStudioEndpoint(base.url, probe.model);
+}
+
+// The provider for one explicit name (not `auto`). `endpoint` (openai and
+// lmstudio) skips the lookup when `auto` already resolved one.
+async function createNamedProvider(name, settings, { root, env, fetchImpl, endpoint = null, aiEndpoint = null }) {
+  const context = machineContext({ env, ...(fetchImpl ? { fetchImpl } : {}) });
+  const options = { env, ...(fetchImpl ? { fetchImpl } : {}), context };
   if (name === 'command') return createCommandProvider(settings, { root });
   if (name === 'ollama') return createOllamaProvider(settings, options);
   if (name === 'voyage') return createVoyageProvider(settings, options);
+  if (name === 'openai') {
+    const resolved = endpoint ? { endpoint, aiEndpoint } : await explicitOpenAiEndpoint(settings, context);
+    return createOpenAiEmbeddingsProvider(settings, resolved.endpoint, { ...options, name: 'openai', aiEndpoint: resolved.aiEndpoint });
+  }
+  if (name === 'lmstudio') {
+    const resolved = endpoint ?? await explicitLmStudioEndpoint(settings, context.fetchImpl);
+    return createOpenAiEmbeddingsProvider(settings, resolved, { ...options, name: 'lmstudio' });
+  }
   return createLocalProvider();
 }
 
@@ -193,7 +233,11 @@ export async function readAutoResolution(root) {
   }
   try {
     const parsed = JSON.parse(text);
-    return parsed?.schema === AUTO_SCHEMA && ['local', 'ollama', 'voyage'].includes(parsed.provider) ? parsed : null;
+    if (parsed?.schema !== AUTO_SCHEMA || !['local', 'ollama', 'voyage', 'openai', 'lmstudio'].includes(parsed.provider)) return null;
+    // An HTTP endpoint provider must carry a valid base URL and model.
+    if (['openai', 'lmstudio'].includes(parsed.provider)
+      && (!parseBaseUrl(parsed.base_url).ok || typeof parsed.model !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$/.test(parsed.model))) return null;
+    return parsed;
   } catch {
     // A corrupt record only means the hook skips its semantic step once.
     return null;
@@ -209,7 +253,9 @@ async function writeAutoResolution(root, provider, notes) {
     const written = await withCacheLock(root, 'embeddings', async () => {
       const previous = await readAutoResolution(root);
       if (previous?.provider === provider.name && previous?.key === provider.key) return true;
-      await atomicWriteFile(autoPath(root), `${JSON.stringify({ schema: AUTO_SCHEMA, provider: provider.name, key: provider.key, resolved_at: new Date().toISOString() })}\n`, { fsync: false });
+      // Base URL and model only (no key), so the hook can rebuild the provider.
+      const endpoint = provider.base_url ? { base_url: provider.base_url, model: provider.model } : {};
+      await atomicWriteFile(autoPath(root), `${JSON.stringify({ schema: AUTO_SCHEMA, provider: provider.name, key: provider.key, ...endpoint, resolved_at: new Date().toISOString() })}\n`, { fsync: false });
       return true;
     }, { onBusy: () => false });
     if (!written) notes.push('auto provider resolution not recorded (the embeddings cache is busy)');
@@ -232,11 +278,30 @@ export async function resolveEmbeddingProvider(settings, { root, env = process.e
     const recorded = await readAutoResolution(root);
     if (!recorded) return null;
     choice = { provider: recorded.provider, reason: 'recorded auto resolution' };
+    if (recorded.base_url) {
+      // The record is a cache file inside the project, so it is not trusted to
+      // choose where texts go: LM Studio must be loopback, and an openai
+      // endpoint must still be the owner's current one.
+      const base = parseBaseUrl(recorded.base_url);
+      if (recorded.provider === 'lmstudio') {
+        if (!base.loopback) return null;
+        choice.endpoint = lmStudioEndpoint(base.url, recorded.model);
+      } else {
+        const context = machineContext({ env, ...(fetchImpl ? { fetchImpl } : {}) });
+        const userConfig = await loadUserConfig(context);
+        const owner = resolveEndpoint('embeddings', { userConfig, env });
+        if (!owner || owner.base_url !== base.url || owner.model !== recorded.model) return null;
+        choice.endpoint = owner;
+        choice.aiEndpoint = resolveEndpoint('ai', { userConfig, env });
+      }
+    }
   } else {
     choice = await resolveAutoProvider({ env, ...(fetchImpl ? { fetchImpl } : {}), ...(probeTimeoutMs ? { probeTimeoutMs } : {}) });
+    for (const note of choice.notes ?? []) notes.push(note);
   }
-  // `model` is not configurable with auto; each provider uses its default.
-  const provider = createNamedProvider(choice.provider, { ...settings, model: null }, { root, env, fetchImpl });
+  // `model` is not configurable with auto; each provider uses its default
+  // (openai and lmstudio use the endpoint's model).
+  const provider = await createNamedProvider(choice.provider, { ...settings, model: null }, { root, env, fetchImpl, endpoint: choice.endpoint ?? null, aiEndpoint: choice.aiEndpoint ?? null });
   if (mode !== 'cache-only' && persist) await writeAutoResolution(root, provider, notes);
   return {
     ...provider,

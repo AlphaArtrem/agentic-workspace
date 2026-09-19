@@ -13,6 +13,11 @@ import {
 } from './lib/memory/scaffold.mjs';
 import { PROJECTION_FILENAMES } from './lib/memory/projections.mjs';
 
+// Hermetic: never discover AI CLIs, LM Studio, the user config, or the Keychain
+// on the machine running the tests (ai-config.mjs). Tests that exercise
+// discovery pass their own environment.
+process.env.AW_MEMORY_DISCOVERY = 'off';
+
 const execFile = promisify(execFileCallback);
 const cliPath = fromRepoRoot('scripts', 'aw-memory.mjs');
 const templatePath = fromRepoRoot('.aw_registry', 'workspace', 'references', 'project-memory-scaffold-template.md');

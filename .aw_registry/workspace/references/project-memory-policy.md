@@ -156,9 +156,10 @@ unknown records. See Retrieval in [project-memory-model](project-memory-model.md
 | --- | --- | --- |
 | `rrf_k` | `60` | Reciprocal rank fusion constant, integer 1 to 1000. |
 | `adapters.embeddings.enabled` | `false` | Turns on semantic ranking. |
-| `adapters.embeddings.provider` | `local` | `local` is a built-in hashed-token model with no network or dependency. `command` runs `command`. `ollama` calls a local Ollama server (`OLLAMA_HOST`, default `http://127.0.0.1:11434`). `voyage` calls the Voyage AI API with the key from `VOYAGE_API_KEY`. `auto` picks ollama, then voyage, then local at run time (see Retrieval in the model reference). |
+| `adapters.embeddings.provider` | `local` | `local` is a built-in hashed-token model with no network or dependency. `command` runs `command`. `openai` calls an OpenAI-compatible `POST <base_url>/embeddings` (`base_url` and `model` here, or the owner's user config or environment). `lmstudio` calls a local LM Studio server (`base_url` default `http://127.0.0.1:1234/v1`; without `model` it picks a loaded Qwen3-Embedding, then nomic-embed-text, then any model id containing `embed`). `ollama` calls a local Ollama server (`OLLAMA_HOST`, default `http://127.0.0.1:11434`). `voyage` calls the Voyage AI API with the key from `VOYAGE_API_KEY` (environment or macOS Keychain). `auto` picks, at run time: the owner's OpenAI-compatible endpoint, then LM Studio, then ollama, then voyage, then local (see Retrieval in the model reference and Which AI It Uses below). |
 | `adapters.embeddings.command` | none | Required for `provider: command`. An argv array run without a shell in the project root. It reads `{"model", "texts"}` as JSON on stdin and writes `{"vectors": [[...], ...]}`. |
-| `adapters.embeddings.model` | provider default | Passed to the command as `model`; the model for `ollama` (default `nomic-embed-text`) or `voyage` (default `voyage-4`). Not allowed with `local` or `auto`. Changing it invalidates the vector cache. |
+| `adapters.embeddings.model` | provider default | Passed to the command as `model`; the model for `openai` (required with `base_url`), `lmstudio` (default: picked from the server), `ollama` (default `nomic-embed-text`), or `voyage` (default `voyage-4`). Not allowed with `local` or `auto`. Changing it invalidates the vector cache. |
+| `adapters.embeddings.base_url` | none | Only for `openai` and `lmstudio`: an http(s) base URL without credentials, query, or fragment, such as `https://api.openai.com/v1`. A key is sent to it only under the trust rule in Which AI It Uses. |
 | `adapters.embeddings.batch_size` | `64` | Texts per HTTP request, 1 to 1000. |
 | `adapters.embeddings.max_retries` | `2` | Retries for retryable statuses and network errors, 0 to 5. |
 | `adapters.embeddings.min_score` | `0.2` | Cosine similarity below this is not a hit. |
@@ -175,6 +176,10 @@ The `command` argv goes through the same secret checks as the rest of the
 policy. Whether a command reaches the network is the project's decision. There
 is no field for an API key or host: keys come from the environment at call
 time and are never stored, logged, or cached.
+
+Models with task prefixes get them automatically: Qwen3-Embedding models get
+`Instruct: <task>\nQuery: ` on queries only (stored records are sent as-is),
+and nomic-embed-text models get `search_query: ` and `search_document: `.
 
 ## Semantic
 
@@ -243,7 +248,8 @@ default shared store. The fields, checks, and workflow are in
 Without the section, hooks never start it (`trigger` is empty), no AI reviewer
 is called (`provider` is `none`), and a manual `review auto` runs the machine
 stages only. `aw-memory scaffold` writes
-`{"trigger": ["session-end", "post-commit"], "ai": {"provider": "auto"}}`.
+`{"trigger": ["session-end", "post-commit"], "ai": {"provider": "auto"}}`,
+so the reviewer is whatever the owner's machine offers (see Which AI It Uses).
 
 ```json
 {
@@ -256,11 +262,16 @@ stages only. `aw-memory scaffold` writes
     "allow_auto_block": false,
     "limit": 25,
     "timeout_ms": 120000,
+    "in_session_review": true,
+    "in_session_limit": 5,
     "ai": {
       "provider": "auto",
       "model": "claude-haiku-4-5-20251001",
       "escalation_model": "claude-opus-5",
+      "endpoint": null,
       "timeout_ms": 30000,
+      "cli_timeout_ms": 120000,
+      "max_reviews_per_run": 10,
       "max_retries": 2,
       "max_response_bytes": 65536,
       "max_evidence_chars": 8000
@@ -278,21 +289,114 @@ stages only. `aw-memory scaffold` writes
 | `allow_auto_block` | `false` | When false, the guard caps every record accepted by reviewer `auto` at `warn`. Set true only when the project owner accepts that an automatically reviewed record can stop an action. |
 | `limit` | `25` | Candidates per run (1 to 500); the rest wait for the next run. |
 | `timeout_ms` | `120000` | Time box of a background run (1000 to 600000). No new candidate starts after it, and AI calls are cut to the time left. |
-| `ai.provider` | `none` | `none`, `auto` (anthropic when `ANTHROPIC_API_KEY` is set at run time, else none), `anthropic`, or `command`. |
-| `ai.model` | `claude-haiku-4-5-20251001` | Model for low-risk items. |
-| `ai.escalation_model` | `claude-opus-5` | Model for high-risk items. |
+| `in_session_review` | `true` | At Stop, ask the working agent (once per session) to review low-risk candidates that escalated only because the AI reviewer failed or was unavailable. High-risk items are never offered, and an agent cannot accept a candidate auto-review tiered high. |
+| `in_session_limit` | `5` | Most candidates offered in one in-session review (1 to 20). |
+| `ai.provider` | `none` | `none`, `auto` (the order in Which AI It Uses), `openai` (an OpenAI-compatible endpoint), `claude-cli`, `codex-cli`, `anthropic` (the Messages API with `ANTHROPIC_API_KEY`; only when named here or pinned by the owner), or `command`. |
+| `ai.model` | `claude-haiku-4-5-20251001` | Model for low-risk items with `claude-cli` and `anthropic`. `openai` uses the endpoint's `model`; `codex-cli` uses Codex's default unless the owner sets `codex_model`. |
+| `ai.escalation_model` | `claude-opus-5` | Model for high-risk items and confirmations with `claude-cli` and `anthropic`. |
+| `ai.endpoint` | none | `{"base_url", "model", "escalation_model"}` of an OpenAI-compatible chat endpoint (`escalation_model` defaults to `model`). A project-named endpoint gets only its provider's well-known key (for example `DEEPSEEK_API_KEY` for `https://api.deepseek.com`), never the owner's `AW_MEMORY_AI_API_KEY`; put the endpoint in the user config to use that. Credential fields are refused. |
+| `ai.cli_timeout_ms` | `120000` | Per-call timeout (10000 to 600000) for a headless `claude-cli` or `codex-cli` review, which starts a whole agent session. |
+| `ai.max_reviews_per_run` | `10` | Reviewer calls one run may make (1 to 500). Candidates and possibly stale records beyond it are deferred, not escalated, and wait for the next run. `aw-memory upkeep` shares one budget across the recheck and auto-review, which keeps subscription and API use small. |
 | `ai.command` | none | argv run without a shell, required for `command`: it gets `{"version": 1, "kind": "aw-memory.auto-review", "model", "high_risk", "instructions", "input", "request"}` on stdin and must print exactly `{"verdict", "confidence", "reason"}`. |
 | `ai.timeout_ms` | `30000` | Per-call timeout (1000 to 300000). |
-| `ai.max_retries` | `2` | Retries (0 to 5) for 408, 409, 429, 5xx, 529, and network errors (anthropic only). |
+| `ai.max_retries` | `2` | Retries (0 to 5) for 408, 409, 429, 5xx, 529, and network errors (`anthropic` and `openai`). |
 | `ai.max_response_bytes` | `65536` | Response size cap (1024 to 1048576); a larger answer escalates. |
 | `ai.max_evidence_chars` | `8000` | Total evidence excerpt characters sent (500 to 50000), after redaction. |
 
-There is no field for an API key, and unknown fields are errors: the anthropic
-provider reads `ANTHROPIC_API_KEY` from the environment of the process that
-runs the review and never stores, logs, or prints it. Choosing `anthropic` or
-`auto` sends redacted, size-capped evidence excerpts and related accepted
-records to the Anthropic API; `command` sends them wherever the command does.
-Leave `provider` at `none` when project content must not leave the machine.
+There is no field for an API key, and unknown fields are errors: keys come
+from the environment or the macOS Keychain of the process that runs the review
+(see Which AI It Uses) and are never stored, logged, placed on a command line,
+or printed. Choosing a model provider sends redacted, size-capped evidence
+excerpts and related accepted records to that model: an API, a signed-in
+Claude Code or Codex CLI (which sends them to Anthropic or OpenAI under the
+owner's account), or a local server; `command` sends them wherever the
+command does. Leave `provider` at `none` when project content must not
+leave the machine: `none` in the project policy is final, whatever the owner
+pins.
+
+## Which AI It Uses
+
+The same resolution serves auto-review, the freshness recheck, semantic
+confirmation, hooks, and scheduled upkeep, so a launchd job at night picks the
+same AI as a session. `aw-memory ai status [--json]` shows what each role
+resolved to on this machine and why, without key values.
+
+AI reviewer, with `auto_review.ai.provider: auto` (first available wins):
+
+1. An OpenAI-compatible chat endpoint the owner configured: base URL, model,
+   and optional escalation model, from `AW_MEMORY_AI_BASE_URL` /
+   `AW_MEMORY_AI_MODEL` / `AW_MEMORY_AI_ESCALATION_MODEL`, else the user
+   config, else `auto_review.ai.endpoint`. Used when a key is available or the
+   host is loopback (a local LM Studio chat model needs none). This covers
+   OpenAI, DeepSeek, OpenRouter, local servers, and Anthropic: to point tier 1
+   at Anthropic, set the base URL to `https://api.anthropic.com/v1` and a
+   Claude model id; `ANTHROPIC_API_KEY` is that origin's well-known key.
+2. The Claude Code CLI (`claude -p`), headless, on the owner's existing login:
+   no key. Skipped when `claude auth status` reports it signed out.
+3. The Codex CLI (`codex exec`), headless, on the owner's login. Skipped when
+   `codex login status` reports it signed out.
+4. None: machine checks only; high-risk items escalate.
+
+`ANTHROPIC_API_KEY` alone never selects a provider. The owner may pin one with
+`AW_MEMORY_AI_PROVIDER` or the user config's `ai.provider` when the policy
+says `auto`; an explicit policy provider wins over a pin, and policy `none`
+is final.
+
+Embeddings, with `retrieval.adapters.embeddings.provider: auto`:
+
+1. The owner's OpenAI-compatible embeddings endpoint
+   (`AW_MEMORY_EMBEDDINGS_BASE_URL` / `AW_MEMORY_EMBEDDINGS_MODEL`, else the
+   user config), with a key or on loopback.
+2. LM Studio at `http://127.0.0.1:1234/v1` when `GET /v1/models` answers
+   within 300 ms with an embedding model (Qwen3-Embedding first, then
+   nomic-embed-text, then any id containing `embed`).
+3. Ollama with `nomic-embed-text` pulled.
+4. Voyage AI when `VOYAGE_API_KEY` is set (environment or Keychain).
+5. The built-in offline `local` provider.
+
+`AW_MEMORY_EMBEDDINGS_PROVIDER` or the user config's `embeddings.provider`
+pins one of these.
+
+CLI discovery: `AW_MEMORY_CLAUDE_BIN` / `AW_MEMORY_CODEX_BIN` (an absolute
+path, or `none` to disable), then `PATH`, then `~/.local/bin`,
+`~/.claude/local`, `/opt/homebrew/bin`, and `/usr/local/bin` (a launchd job
+has a minimal PATH), then on macOS the newest Claude Code build bundled with
+the desktop app (`~/Library/Application Support/Claude/claude-code/<version>/claude.app/Contents/MacOS/claude`).
+`AW_MEMORY_DISCOVERY=off` turns off CLI discovery, the LM Studio probe, the
+user config, and Keychain reads (for CI and tests).
+
+User config: `~/.aw-memory/config.json`, non-secret settings only, strictly
+validated (unknown fields, credential-looking field names, and secret-looking
+values are refused, and an invalid file is ignored as a whole):
+
+```json
+{
+  "version": 1,
+  "ai": {
+    "provider": "auto",
+    "endpoint": { "base_url": "https://api.deepseek.com/v1", "model": "deepseek-chat", "escalation_model": "deepseek-reasoner" },
+    "codex_model": "gpt-5-codex"
+  },
+  "embeddings": {
+    "provider": "auto",
+    "endpoint": { "base_url": "http://127.0.0.1:1234/v1", "model": "text-embedding-qwen3-embedding-0.6b" }
+  }
+}
+```
+
+Keys: `AW_MEMORY_AI_API_KEY` and `AW_MEMORY_EMBEDDINGS_API_KEY` (the embeddings
+role also accepts the AI key when both endpoints share an origin), plus a
+provider's well-known key (`OPENAI_API_KEY`, `DEEPSEEK_API_KEY`,
+`ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`, `MISTRAL_API_KEY`, `GROQ_API_KEY`,
+`TOGETHER_API_KEY`, `VOYAGE_API_KEY`) only for that provider's official
+origin. Each is read from the environment, else on macOS from the login
+Keychain item with service `aw-memory` and the variable name as account, so
+scheduled jobs that do not inherit the shell environment still find it. Store
+one with `aw-memory ai set-key <ENV_NAME>`, which reads the key from stdin
+(hidden when typed at a terminal) and never from an argument. Trust rule: the
+`AW_MEMORY_*` keys go only to an endpoint set in the environment or user
+config, never to one only the project policy names, and no key goes over
+plain http except to a loopback host.
 
 ## Freshness
 

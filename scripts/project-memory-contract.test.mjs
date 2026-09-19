@@ -4,6 +4,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fromRepoRoot } from './lib/paths.mjs';
 
+// Hermetic: never discover AI CLIs, LM Studio, the user config, or the Keychain
+// on the machine running the tests (ai-config.mjs). Tests that exercise
+// discovery pass their own environment.
+process.env.AW_MEMORY_DISCOVERY = 'off';
+
 const fixturesDir = fromRepoRoot('.aw_registry', 'evals', 'fixtures', 'project-memory');
 const expectedPath = fromRepoRoot(
   '.aw_registry',

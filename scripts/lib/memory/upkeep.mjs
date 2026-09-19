@@ -45,7 +45,8 @@ import { normalizeMaintenanceConfig } from './maintenance-config.mjs';
 import { loadProjectDocs } from './doc-files.mjs';
 import { parseDocBlocks } from './doc-blocks.mjs';
 import { REPORT_HTML_FILENAME } from './report.mjs';
-import { REVIEW_DIGEST_FILENAME } from './auto-review.mjs';
+import { createAiBudget, REVIEW_DIGEST_FILENAME } from './auto-review.mjs';
+import { normalizeAutoReviewConfig } from './auto-review-config.mjs';
 import {
   checkDocsDrift,
   compactMemory,
@@ -208,6 +209,7 @@ async function freshnessUpkeep(ctx) {
     waitForLock: true,
     now: ctx.now,
     env: ctx.env,
+    aiBudget: ctx.aiBudget,
     ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
   });
   if (!recheck.ok) throw new Error(`freshness recheck failed: ${codes(recheck)}`);
@@ -235,6 +237,7 @@ async function autoReviewUpkeep(ctx) {
       deadline: ctx.deadline,
       now: ctx.now,
       env: ctx.env,
+      aiBudget: ctx.aiBudget,
       ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
     });
     if (!result.ok) throw new Error(`auto-review failed: ${codes(result)}`);
@@ -436,6 +439,10 @@ async function runSteps(root, { dryRun, config, policy, budget, now, env, fetchI
     env,
     fetchImpl,
     deadline: startedMs + budget * 1000,
+    // One reviewer call budget for the whole run (recheck and auto-review), so
+    // a large inbox cannot spend more than auto_review.ai.max_reviews_per_run
+    // CLI or API reviews in one night; the rest wait for the next run.
+    aiBudget: createAiBudget(normalizeAutoReviewConfig(policy.ok ? policy.policy.auto_review : undefined)),
     memory: null,
     maintenance: null,
     needsReview: 0,

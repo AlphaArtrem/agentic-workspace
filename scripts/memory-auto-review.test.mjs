@@ -16,6 +16,11 @@ import { runHook } from './lib/memory/hooks.mjs';
 import { callMemoryTool, findTool } from './lib/memory/mcp-tools.mjs';
 import { ANTHROPIC_MESSAGES_URL } from './lib/memory/ai-reviewer.mjs';
 
+// Hermetic: never discover AI CLIs, LM Studio, the user config, or the Keychain
+// on the machine running the tests (ai-config.mjs). Tests that exercise
+// discovery pass their own environment.
+process.env.AW_MEMORY_DISCOVERY = 'off';
+
 const execFile = promisify(execFileCallback);
 const cliPath = fromRepoRoot('scripts', 'aw-memory.mjs');
 const T0 = '2026-09-01T10:00:00Z';
@@ -423,12 +428,13 @@ test('the anthropic provider calls the Messages API with the env key, retries, a
     statement: 'Run npm run build before every release.',
     evidence: [{ kind: 'file', ref: 'docs/build.md:3', quote: 'npm run build before every release', observed_at: T0 }],
   });
-  const policy = { auto_review: { ai: { provider: 'auto' } } };
+  const policy = { auto_review: { ai: { provider: 'anthropic' } } };
   const supports = JSON.stringify({ verdict: 'supports', confidence: 0.9, reason: 'Stated on line 3.' });
 
-  // auto without a key means machine-only.
-  const noKey = await project({ policy, inbox: [candidate()] });
-  assert.equal((await review(noKey)).provider, 'none');
+  // auto with only ANTHROPIC_API_KEY set is machine-only here (no endpoint and
+  // no CLI): the key alone never selects the native provider.
+  const noKey = await project({ policy: { auto_review: { ai: { provider: 'auto' } } }, inbox: [candidate()] });
+  assert.equal((await review(noKey, { env: cleanEnv({ ANTHROPIC_API_KEY: FAKE_KEY }) })).provider, 'none');
 
   const cases = [
     ['supports', [anthropicResponse(supports)], 'accept'],

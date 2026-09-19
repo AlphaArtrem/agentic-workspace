@@ -20,13 +20,18 @@ import { importGitCandidates } from './lib/memory/importers/git.mjs';
 import { runHook } from './lib/memory/hooks.mjs';
 import { importMemoryBundle, writeMemoryBundle } from './lib/memory/bundle.mjs';
 
+// Hermetic: never discover AI CLIs, LM Studio, the user config, or the Keychain
+// on the machine running the tests (ai-config.mjs). Tests that exercise
+// discovery pass their own environment.
+process.env.AW_MEMORY_DISCOVERY = 'off';
+
 const execFile = promisify(execFileCallback);
 const cliPath = fromRepoRoot('scripts', 'aw-memory.mjs');
 const lib = (name) => pathToFileURL(fromRepoRoot('scripts', 'lib', 'memory', name)).href;
 const NOW = '2026-01-10T12:00:00Z';
 const QUIET_SPAWN = () => ({ on() {}, unref() {} });
 // No real AI provider or API key may reach a child process.
-const CHILD_ENV = { PATH: process.env.PATH, HOME: process.env.HOME, AW_MEMORY_EMBEDDINGS_PROVIDER: 'local' };
+const CHILD_ENV = { PATH: process.env.PATH, HOME: process.env.HOME, AW_MEMORY_EMBEDDINGS_PROVIDER: 'local', AW_MEMORY_DISCOVERY: 'off' };
 
 // ---------------------------------------------------------------------------
 // Helpers

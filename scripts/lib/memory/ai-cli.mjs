@@ -1,0 +1,378 @@
+// Coding-agent CLIs as AI reviewers: Claude Code (`claude -p`) and Codex
+// (`codex exec`), run headless with the owner's existing login, so no API key
+// is needed.
+//
+// Discovery, per tool (cached for a minute per environment):
+// 1. AW_MEMORY_CLAUDE_BIN / AW_MEMORY_CODEX_BIN: an absolute path to use, or
+//    `none` to disable that CLI. An unusable path is reported, not searched
+//    past, so a typo is visible in `aw-memory ai status`.
+// 2. With discovery on (AW_MEMORY_DISCOVERY is not off): PATH, then a few
+//    install locations a launchd job cannot see on its minimal PATH
+//    (~/.local/bin, ~/.claude/local, /opt/homebrew/bin, /usr/local/bin).
+// 3. macOS, Claude only: the newest Claude Code build bundled with the
+//    desktop app, ~/Library/Application Support/Claude/claude-code/<version>/
+//    claude.app/Contents/MacOS/claude (highest semver; `claude-code-vm` and
+//    anything that is not a version directory are ignored).
+//
+// Every headless call:
+// - runs in a fresh temporary directory (removed afterwards), so the reviewer
+//   cannot read or change the project;
+// - gets no tools: Claude with `--tools ""`, a deny list, `--permission-mode
+//   dontAsk`, no MCP servers, no slash commands, user settings only with all
+//   hooks disabled, and no session persistence; Codex with `--sandbox read-only`;
+// - gets a minimal environment (no API keys; AW_MEMORY_HOOKS_DISABLED=1 so a
+//   project hook can never fire recursively inside the reviewer);
+// - sends the prompt on stdin (never argv), capped in size, with the project
+//   data inside the <review_data> block built by ai-reviewer.mjs;
+// - has a hard timeout and an output cap; stderr is discarded;
+// - is parsed strictly: anything but the verdict JSON is an error, which
+//   auto-review turns into an escalation.
+import { spawn } from 'node:child_process';
+import { access, constants, mkdtemp, readdir, readFile, realpath, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { delimiter, isAbsolute, join } from 'node:path';
+import { discoveryEnabled } from './ai-config.mjs';
+
+export const CLI_TOOLS = Object.freeze({
+  claude: { env: 'AW_MEMORY_CLAUDE_BIN', binary: 'claude', provider: 'claude-cli', label: 'Claude Code CLI' },
+  codex: { env: 'AW_MEMORY_CODEX_BIN', binary: 'codex', provider: 'codex-cli', label: 'Codex CLI' },
+});
+
+export const HOOKS_DISABLED_ENV = 'AW_MEMORY_HOOKS_DISABLED';
+export const CLI_LIMITS = Object.freeze({
+  maxPromptChars: 200000,
+  maxOutputBytes: 1024 * 1024,
+  discoveryCacheMs: 60000,
+});
+
+// Built-in Claude Code tools denied on top of `--tools ""`, in case a version
+// ignores the empty tool list.
+const CLAUDE_DENIED_TOOLS = Object.freeze([
+  'Bash', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Read', 'Glob', 'Grep', 'LS',
+  'WebFetch', 'WebSearch', 'Task', 'Agent', 'TodoWrite', 'KillShell', 'BashOutput', 'SlashCommand', 'Skill',
+]);
+
+// Environment variables passed to a headless CLI. Everything else, including
+// every API key, is left out.
+const CHILD_ENV_ALLOWLIST = Object.freeze([
+  'HOME', 'USER', 'LOGNAME', 'PATH', 'SHELL', 'TMPDIR', 'LANG', 'LC_ALL', 'LC_CTYPE',
+  'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME',
+  'CLAUDE_CONFIG_DIR', 'CODEX_HOME',
+  'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'no_proxy', 'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE',
+]);
+
+// ---------------------------------------------------------------------------
+// Discovery
+
+let discoveryCache = new Map();
+
+export function clearCliDiscoveryCache() {
+  discoveryCache = new Map();
+}
+
+async function isExecutableFile(path) {
+  try {
+    const info = await stat(path);
+    if (!info.isFile()) return false;
+    await access(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Parses `2.1.271` (optionally with a pre-release tail). Returns null for
+// anything else.
+export function parseVersion(name) {
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:[-+][0-9A-Za-z.-]+)?$/.exec(name);
+  return match ? match.slice(1, 4).map(Number) : null;
+}
+
+export function compareVersions(left, right) {
+  for (let index = 0; index < 3; index += 1) {
+    if (left[index] !== right[index]) return left[index] - right[index];
+  }
+  return 0;
+}
+
+export function desktopClaudeRoot(home) {
+  return join(home, 'Library', 'Application Support', 'Claude', 'claude-code');
+}
+
+// The desktop app's bundled Claude Code builds, newest first:
+// [{ version, path }] for version directories whose binary is executable.
+export async function desktopClaudeBuilds(home) {
+  let entries;
+  try {
+    entries = await readdir(desktopClaudeRoot(home), { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const builds = [];
+  for (const entry of entries) {
+    const version = entry.isDirectory() ? parseVersion(entry.name) : null;
+    if (!version) continue;
+    const path = join(desktopClaudeRoot(home), entry.name, 'claude.app', 'Contents', 'MacOS', 'claude');
+    if (await isExecutableFile(path)) builds.push({ version: entry.name, parsed: version, path });
+  }
+  return builds.sort((left, right) => compareVersions(right.parsed, left.parsed)).map(({ version, path }) => ({ version, path }));
+}
+
+function searchDirs(context) {
+  const pathDirs = String(context.env.PATH ?? '').split(delimiter).filter((dir) => dir !== '' && isAbsolute(dir));
+  const extra = [join(context.home, '.local', 'bin'), join(context.home, '.claude', 'local'), ...context.systemDirs];
+  return [...new Set([...pathDirs, ...extra])];
+}
+
+// Finds one CLI. Returns { found, path, source, reason }: `source` is `env`,
+// `path`, `desktop`, or null.
+export async function discoverCli(tool, context) {
+  const spec = CLI_TOOLS[tool];
+  const explicit = typeof context.env[spec.env] === 'string' ? context.env[spec.env].trim() : '';
+  const cacheKey = JSON.stringify([tool, explicit, context.env.PATH ?? '', context.home, context.platform, discoveryEnabled(context.env), context.systemDirs]);
+  const cached = discoveryCache.get(cacheKey);
+  if (cached && context.now() - cached.at < CLI_LIMITS.discoveryCacheMs) return cached.result;
+
+  const result = await findCli(tool, spec, explicit, context);
+  discoveryCache.set(cacheKey, { at: context.now(), result });
+  return result;
+}
+
+async function findCli(tool, spec, explicit, context) {
+  if (explicit.toLowerCase() === 'none') return { found: false, path: null, source: null, reason: `disabled by ${spec.env}=none` };
+  if (explicit !== '') {
+    if (!isAbsolute(explicit)) return { found: false, path: null, source: null, reason: `${spec.env} must be an absolute path or none` };
+    return await isExecutableFile(explicit)
+      ? { found: true, path: explicit, source: 'env', reason: `${spec.env}` }
+      : { found: false, path: null, source: null, reason: `${spec.env} is not an executable file` };
+  }
+  if (!discoveryEnabled(context.env)) return { found: false, path: null, source: null, reason: 'discovery is off (AW_MEMORY_DISCOVERY=off)' };
+  for (const dir of searchDirs(context)) {
+    const candidate = join(dir, spec.binary);
+    if (await isExecutableFile(candidate)) return { found: true, path: candidate, source: 'path', reason: `found at ${candidate}` };
+  }
+  if (tool === 'claude' && context.platform === 'darwin') {
+    const [newest] = await desktopClaudeBuilds(context.home);
+    if (newest) return { found: true, path: newest.path, source: 'desktop', reason: `bundled with the Claude desktop app (${newest.version})` };
+  }
+  return { found: false, path: null, source: null, reason: `${spec.binary} not found on PATH${tool === 'claude' ? ', in the usual install locations, or in the Claude desktop app' : ' or in the usual install locations'}` };
+}
+
+// ---------------------------------------------------------------------------
+// Headless runs
+
+// The environment a headless CLI runs with: allowlisted variables only, no
+// API keys, and the recursion guard for aw-memory hooks.
+export function headlessEnv(env) {
+  const child = {};
+  for (const name of CHILD_ENV_ALLOWLIST) {
+    if (typeof env[name] === 'string') child[name] = env[name];
+  }
+  child[HOOKS_DISABLED_ENV] = '1';
+  return child;
+}
+
+// Arguments for one Claude Code review. The prompt goes on stdin.
+export function claudeReviewArgs({ model, instructions, schema }) {
+  return [
+    '-p',
+    '--output-format', 'json',
+    '--model', model,
+    '--system-prompt', instructions,
+    '--json-schema', JSON.stringify(schema),
+    '--tools', '',
+    '--disallowedTools', CLAUDE_DENIED_TOOLS.join(','),
+    '--permission-mode', 'dontAsk',
+    '--strict-mcp-config',
+    '--disable-slash-commands',
+    '--setting-sources', 'user',
+    '--settings', JSON.stringify({ disableAllHooks: true }),
+    '--no-session-persistence',
+  ];
+}
+
+// Arguments for one Codex review in `cwd`; the last message is written to
+// `outputFile` and the prompt is read from stdin (`-`).
+export function codexReviewArgs({ model, cwd, outputFile }) {
+  return [
+    'exec',
+    '--sandbox', 'read-only',
+    '--skip-git-repo-check',
+    '--cd', cwd,
+    '--color', 'never',
+    '--output-last-message', outputFile,
+    ...(model ? ['--model', model] : []),
+    '-',
+  ];
+}
+
+// Spawns `bin` without a shell in `cwd`, writes `input` to stdin, and
+// collects stdout up to `maxBytes`. Resolves { code, stdout } or rejects with
+// a fixed-text error (never stderr, never the input).
+export function runHeadless(bin, args, { input, cwd, env, timeoutMs, maxBytes = CLI_LIMITS.maxOutputBytes, label }) {
+  return new Promise((resolvePromise, reject) => {
+    let settled = false;
+    let timer = null;
+    const finish = (error, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) reject(error);
+      else resolvePromise(value);
+    };
+    let child;
+    try {
+      child = spawn(bin, args, { cwd, env, stdio: ['pipe', 'pipe', 'ignore'], shell: false });
+    } catch (error) {
+      finish(new Error(`${label} could not start (${error.code ?? 'error'})`));
+      return;
+    }
+    const chunks = [];
+    let bytes = 0;
+    timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      finish(new Error(`${label} timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    child.stdout.on('data', (chunk) => {
+      bytes += chunk.length;
+      if (bytes > maxBytes) {
+        child.kill('SIGKILL');
+        finish(new Error(`${label} wrote more than ${maxBytes} bytes`));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    child.on('error', (error) => finish(new Error(`${label} could not run (${error.code ?? 'error'})`)));
+    child.on('close', (code, signal) => finish(null, { code, signal, stdout: Buffer.concat(chunks).toString('utf8') }));
+    child.stdin.on('error', () => {});
+    child.stdin.end(input);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Login status: a CLI that is installed but not signed in cannot review, so
+// `auto` skips it instead of escalating every candidate. Checked with
+// `claude auth status --json` and `codex login status` (no model call, a few
+// hundred milliseconds), cached for a minute per binary. Anything that cannot
+// be read as a clear answer is `unknown` and the CLI is still used.
+
+export const LOGIN_HINT = Object.freeze({
+  claude: 'run `claude auth login`, or `claude setup-token` for a long-lived token',
+  codex: 'run `codex login`',
+});
+const LOGIN_TIMEOUT_MS = 10000;
+let loginCache = new Map();
+
+export function clearCliLoginCache() {
+  loginCache = new Map();
+}
+
+function loginArgs(tool) {
+  return tool === 'claude' ? ['auth', 'status', '--json'] : ['login', 'status'];
+}
+
+// Reads one login answer. Returns { state: 'logged-in' | 'logged-out' |
+// 'unknown', detail }.
+export function parseLoginStatus(tool, { code, stdout }) {
+  if (tool === 'claude') {
+    try {
+      const status = JSON.parse(String(stdout).trim());
+      if (status?.loggedIn === true) return { state: 'logged-in', detail: `signed in (${typeof status.authMethod === 'string' && /^[A-Za-z_.-]{1,40}$/.test(status.authMethod) ? status.authMethod : 'unknown method'})` };
+      if (status?.loggedIn === false) return { state: 'logged-out', detail: `not logged in; ${LOGIN_HINT.claude}` };
+    } catch {
+      // Older versions without `auth status`: unknown.
+    }
+    return { state: 'unknown', detail: 'login status unknown' };
+  }
+  if (/not logged in/i.test(stdout)) return { state: 'logged-out', detail: `not logged in; ${LOGIN_HINT.codex}` };
+  if (code === 0 && /logged in/i.test(stdout)) return { state: 'logged-in', detail: 'signed in' };
+  return { state: 'unknown', detail: 'login status unknown' };
+}
+
+export async function cliLoginStatus(tool, bin, { env, now = () => Date.now() }) {
+  const cached = loginCache.get(bin);
+  if (cached && now() - cached.at < CLI_LIMITS.discoveryCacheMs) return cached.result;
+  let result;
+  try {
+    result = await withTempDir(async (dir) => {
+      const run = await runHeadless(bin, loginArgs(tool), { input: '', cwd: dir, env: headlessEnv(env), timeoutMs: LOGIN_TIMEOUT_MS, maxBytes: 64 * 1024, label: CLI_TOOLS[tool].label });
+      return parseLoginStatus(tool, run);
+    });
+  } catch {
+    result = { state: 'unknown', detail: 'login status unknown' };
+  }
+  loginCache.set(bin, { at: now(), result });
+  return result;
+}
+
+// Runs `task(dir)` in a fresh temporary directory that is always removed.
+export async function withTempDir(task) {
+  // realpath: on macOS the temp directory is behind the /var symlink.
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'aw-memory-review-')));
+  try {
+    return await task(dir);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+// Extracts the model's answer from `claude -p --output-format json` output:
+// the `structured_output` object when `--json-schema` produced one, else the
+// `result` text. Returns { ok, value } (an object) or { ok, text } or
+// { ok: false, error }.
+export function parseClaudeOutput(stdout) {
+  let message;
+  try {
+    message = JSON.parse(String(stdout).trim());
+  } catch {
+    return { ok: false, error: 'Claude Code output is not valid JSON' };
+  }
+  if (message === null || typeof message !== 'object' || Array.isArray(message)) return { ok: false, error: 'Claude Code output is not a JSON object' };
+  if (message.type !== 'result') return { ok: false, error: 'Claude Code output is not a result message' };
+  if (message.is_error === true || message.subtype !== 'success') {
+    // The result text is untrusted; only a recognised login failure is named.
+    if (typeof message.result === 'string' && /not logged in|\/login/i.test(message.result)) {
+      return { ok: false, error: `AI reviewer unavailable: Claude Code is not logged in (${LOGIN_HINT.claude})` };
+    }
+    const subtype = typeof message.subtype === 'string' && /^[a-z_]{1,64}$/.test(message.subtype) ? message.subtype : 'unknown';
+    return { ok: false, error: `Claude Code returned an error (${subtype})` };
+  }
+  if (message.structured_output !== undefined && message.structured_output !== null) {
+    return { ok: true, value: message.structured_output };
+  }
+  if (typeof message.result === 'string' && message.result.trim() !== '') return { ok: true, text: message.result };
+  return { ok: false, error: 'Claude Code returned no answer' };
+}
+
+// One review through a CLI. `tool` is claude or codex. Returns
+// { ok: true, text | value } or { ok: false, error }; never throws.
+export async function runCliReview(tool, { bin, model, instructions, userText, schema, timeoutMs, env }) {
+  const label = CLI_TOOLS[tool].label;
+  const prompt = tool === 'claude' ? userText : `${instructions}\n\n${userText}`;
+  if (prompt.length > CLI_LIMITS.maxPromptChars) return { ok: false, error: `review prompt is longer than ${CLI_LIMITS.maxPromptChars} characters` };
+  try {
+    return await withTempDir(async (dir) => {
+      const childEnv = headlessEnv(env);
+      if (tool === 'claude') {
+        const run = await runHeadless(bin, claudeReviewArgs({ model, instructions, schema }), { input: prompt, cwd: dir, env: childEnv, timeoutMs, label });
+        const parsed = parseClaudeOutput(run.stdout);
+        // A failed run still prints a result message that says why.
+        if (run.code !== 0) return parsed.ok ? { ok: false, error: `${label} exited with status ${run.code ?? run.signal}` } : { ok: false, error: parsed.error.startsWith('Claude Code output') ? `${label} exited with status ${run.code ?? run.signal}` : parsed.error };
+        return parsed;
+      }
+      const outputFile = join(dir, 'last-message.txt');
+      const run = await runHeadless(bin, codexReviewArgs({ model, cwd: dir, outputFile }), { input: prompt, cwd: dir, env: childEnv, timeoutMs, label });
+      if (run.code !== 0) return { ok: false, error: `${label} exited with status ${run.code ?? run.signal}` };
+      let text;
+      try {
+        text = await readFile(outputFile, 'utf8');
+      } catch {
+        return { ok: false, error: `${label} wrote no final message` };
+      }
+      if (Buffer.byteLength(text) > CLI_LIMITS.maxOutputBytes) return { ok: false, error: `${label} final message is too large` };
+      return { ok: true, text };
+    });
+  } catch (error) {
+    return { ok: false, error: String(error.message).slice(0, 200) };
+  }
+}

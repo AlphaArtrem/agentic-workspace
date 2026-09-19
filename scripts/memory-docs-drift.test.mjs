@@ -11,6 +11,11 @@ import { parseDocBlocks, syncDocBlockContents } from './lib/memory/doc-blocks.mj
 import { analyzeDocsDrift, mentionsPath } from './lib/memory/docs-drift.mjs';
 import { DOC_SECTION_NAMES, buildMemoryProjections } from './lib/memory/projections.mjs';
 
+// Hermetic: never discover AI CLIs, LM Studio, the user config, or the Keychain
+// on the machine running the tests (ai-config.mjs). Tests that exercise
+// discovery pass their own environment.
+process.env.AW_MEMORY_DISCOVERY = 'off';
+
 const execFile = promisify(execFileCallback);
 const cliPath = fromRepoRoot('scripts', 'aw-memory.mjs');
 const serverPath = fromRepoRoot('scripts', 'aw-memory-mcp.mjs');

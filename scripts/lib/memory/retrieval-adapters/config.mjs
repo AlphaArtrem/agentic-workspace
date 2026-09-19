@@ -14,19 +14,23 @@
 // }
 //
 // Embedding providers: `local` (built-in, offline), `command` (a project argv),
+// `openai` (an OpenAI-compatible endpoint: `base_url` and `model` here or in
+// the owner's user config), `lmstudio` (a local LM Studio server),
 // `ollama` (local HTTP), `voyage` (Voyage AI API, key from VOYAGE_API_KEY), and
-// `auto` (ollama when it answers with the model pulled, else voyage when its
-// key is set, else local). No API key or host is ever configured here: keys
-// come from the environment at call time and OLLAMA_HOST picks the host.
+// `auto` (the owner's endpoint, then LM Studio, then ollama, then voyage when
+// its key is set, else local; see embedding-providers.mjs). No API key is ever
+// configured here: keys come from the environment or the macOS Keychain at
+// call time, and OLLAMA_HOST picks the ollama host.
+import { parseBaseUrl } from '../ai-config.mjs';
 
 export const LEXICAL_ADAPTER = 'sqlite-fts';
 export const OPTIONAL_ADAPTERS = Object.freeze(['embeddings', 'code-graph']);
-export const EMBEDDING_PROVIDERS = Object.freeze(['auto', 'local', 'command', 'ollama', 'voyage']);
+export const EMBEDDING_PROVIDERS = Object.freeze(['auto', 'local', 'command', 'openai', 'lmstudio', 'ollama', 'voyage']);
 export const CODE_GRAPH_FILE_SOURCES = Object.freeze(['records', 'git']);
 
 const RETRIEVAL_FIELDS = Object.freeze(['rrf_k', 'adapters']);
 const ADAPTER_FIELDS = Object.freeze({
-  embeddings: Object.freeze(['enabled', 'provider', 'command', 'model', 'timeout_ms', 'batch_size', 'max_retries', 'weight', 'min_score']),
+  embeddings: Object.freeze(['enabled', 'provider', 'command', 'model', 'base_url', 'timeout_ms', 'batch_size', 'max_retries', 'weight', 'min_score']),
   'code-graph': Object.freeze(['enabled', 'files', 'command', 'timeout_ms', 'weight']),
 });
 const MAX_COMMAND_ARGS = 20;
@@ -41,6 +45,7 @@ export function defaultRetrievalConfig() {
         provider: 'local',
         command: null,
         model: null,
+        base_url: null,
         timeout_ms: 10000,
         batch_size: 64,
         max_retries: 2,
@@ -125,7 +130,16 @@ function validateEmbeddings(diagnostics, value, path) {
     diagnostics.push(diagnostic('policy.type', `${path}.model`, 'must be a single-line string of at most 200 characters'));
   }
   if ((value.provider === 'auto' || value.provider === 'local') && value.model !== undefined && value.model !== null) {
-    diagnostics.push(diagnostic('policy.model', `${path}.model`, `is not used with provider "${value.provider}"; name an explicit provider (ollama, voyage, command) to choose a model`));
+    diagnostics.push(diagnostic('policy.model', `${path}.model`, `is not used with provider "${value.provider}"; name an explicit provider (openai, lmstudio, ollama, voyage, command) to choose a model`));
+  }
+  if (value.base_url !== undefined && value.base_url !== null) {
+    const base = parseBaseUrl(value.base_url);
+    if (!base.ok) diagnostics.push(diagnostic('policy.base_url', `${path}.base_url`, base.error));
+    if (!['openai', 'lmstudio'].includes(value.provider)) {
+      diagnostics.push(diagnostic('policy.base_url', `${path}.base_url`, 'is only used with provider "openai" or "lmstudio"'));
+    } else if (value.provider === 'openai' && (value.model === undefined || value.model === null)) {
+      diagnostics.push(diagnostic('policy.required', `${path}.model`, 'is required with base_url for provider "openai"'));
+    }
   }
   checkNumber(diagnostics, value.timeout_ms, `${path}.timeout_ms`, { min: 100, max: 120000, integer: true });
   checkNumber(diagnostics, value.batch_size, `${path}.batch_size`, { min: 1, max: 1000, integer: true });

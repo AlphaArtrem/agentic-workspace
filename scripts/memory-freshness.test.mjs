@@ -24,6 +24,11 @@ import { importGitCandidates } from './lib/memory/importers/git.mjs';
 import { runHook } from './lib/memory/hooks.mjs';
 import { callMemoryTool, findTool } from './lib/memory/mcp-tools.mjs';
 
+// Hermetic: never discover AI CLIs, LM Studio, the user config, or the Keychain
+// on the machine running the tests (ai-config.mjs). Tests that exercise
+// discovery pass their own environment.
+process.env.AW_MEMORY_DISCOVERY = 'off';
+
 const execFile = promisify(execFileCallback);
 const cliPath = fromRepoRoot('scripts', 'aw-memory.mjs');
 const T0 = '2026-09-01T10:00:00Z';

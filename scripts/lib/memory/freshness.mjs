@@ -49,7 +49,7 @@ import {
   verifyRecordEvidence,
   verifyTestEvidence,
 } from './evidence-verify.mjs';
-import { buildReviewRequest, createAiReviewer, resolveAiProvider } from './ai-reviewer.mjs';
+import { buildReviewRequest, createAiReviewer } from './ai-reviewer.mjs';
 import { acquireLock, oneLine, releaseLock, reviewDigest, riskTier, stage } from './auto-review.mjs';
 import { readHookState } from './hook-state.mjs';
 import { projectReviewQueue, retireAcceptedRecord } from './review.mjs';
@@ -571,13 +571,17 @@ function recheckEvidenceStage(verification) {
 // confidence threshold), contradicts with at least that confidence retires,
 // anything else escalates. Without a reviewer, low risk reconfirms on machine
 // verification and high risk escalates, as in Phase 13.
-async function recheckAiStage(reviewer, request, { tier, config, deadline }) {
+async function recheckAiStage(reviewer, request, { tier, config, deadline, budget }) {
   const highRisk = tier === 'high';
   if (reviewer.provider === 'none') {
     return highRisk
       ? { decision: 'escalate', result: stage('ai', 'escalate', 'high risk and no AI reviewer is configured'), model: null, ai: null }
       : { decision: 'reconfirm', result: stage('ai', 'skip', 'no AI reviewer configured; low risk reconfirms on machine verification'), model: null, ai: null };
   }
+  // Out of reviewer calls for this run (auto_review.ai.max_reviews_per_run):
+  // the record stays needs_recheck for the next run.
+  if (budget.remaining <= 0) return { decision: 'defer', result: stage('ai', 'skip', 'reviewer call budget used up for this run'), model: null, ai: null };
+  budget.remaining -= 1;
   const answer = await reviewer.review(request, { highRisk, deadline });
   if (!answer.ok) return { decision: 'escalate', result: stage('ai', 'escalate', `AI reviewer failed: ${answer.error}`), model: answer.model, ai: null };
   const { verdict, confidence } = answer.verdict;
@@ -607,8 +611,9 @@ async function decideRecheck(root, record, context) {
   stages.push(risk.result);
   const related = searchMemoryRecords(ledger, `${record.subject} ${record.statement}`, { limit: 5 }).filter((item) => item.id !== record.id);
   const request = buildReviewRequest(record, verification, related, { maxEvidenceChars: autoConfig.ai.max_evidence_chars });
-  const ai = await recheckAiStage(reviewer, request, { tier: risk.tier, config: autoConfig, deadline });
+  const ai = await recheckAiStage(reviewer, request, { tier: risk.tier, config: autoConfig, deadline, budget: context.aiBudget });
   stages.push(ai.result);
+  if (ai.decision === 'defer') return { decision: 'defer', hash, verification };
   const extra = { tier: risk.tier, model: ai.model, ai: ai.ai };
   if (ai.decision === 'retire') return retireOrEscalate(record, decide, `${ai.result.detail}; the current evidence no longer supports the record`, extra);
   if (ai.decision === 'escalate') return decide('escalate', ai.result.detail, extra);
@@ -736,8 +741,9 @@ function renderRecheck(output) {
 
 // Rechecks needs_recheck records. Options: dryRun, limit (default
 // freshness.limit), noAi, deadline (epoch ms), waitForLock (retry the review
-// lock until the deadline; the background run uses it), now, env, fetchImpl,
-// and sleep (AI provider injection for tests).
+// lock until the deadline; the background run uses it), aiBudget (shared
+// reviewer call budget from auto-review.mjs createAiBudget; upkeep passes one),
+// now, env, fetchImpl, sleep, and context (AI provider injection for tests).
 export async function recheckFreshness(root, {
   dryRun = false,
   limit,
@@ -748,6 +754,8 @@ export async function recheckFreshness(root, {
   env = process.env,
   fetchImpl,
   sleep,
+  context: machine,
+  aiBudget,
 } = {}) {
   if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 500)) {
     return failure([diagnostic('input.invalid', 'limit', 'must be an integer from 1 to 500')]);
@@ -756,8 +764,9 @@ export async function recheckFreshness(root, {
   if (!inputs.ok) return inputs;
   const autoConfig = normalizeAutoReviewConfig(inputs.policy.auto_review);
   const ai = noAi ? { ...autoConfig.ai, provider: 'none' } : autoConfig.ai;
-  const reviewer = createAiReviewer(ai, { root, env, ...(fetchImpl ? { fetchImpl } : {}), ...(sleep ? { sleep } : {}) });
-  const provider = resolveAiProvider(ai, env);
+  const reviewer = await createAiReviewer(ai, { root, env, ...(fetchImpl ? { fetchImpl } : {}), ...(sleep ? { sleep } : {}), ...(machine ? { context: machine } : {}) });
+  const provider = reviewer.provider;
+  const budget = aiBudget ?? { remaining: autoConfig.ai.max_reviews_per_run };
   const base = { ok: true, dry_run: dryRun, provider, items: [], counts: emptyRecheckCounts() };
   if (!inputs.config.enabled) {
     const output = { ...base, skipped: 'Freshness checks are disabled (freshness.enabled is false in the policy).' };
@@ -787,6 +796,7 @@ export async function recheckFreshness(root, {
       hookState: await readHookState(root),
       now,
       deadline,
+      aiBudget: budget,
     };
 
     for (const [position, stored] of pending.slice(0, max).entries()) {
@@ -799,6 +809,10 @@ export async function recheckFreshness(root, {
       const decision = await decideRecheck(root, record, { ...context, ledger, escalationHash: state.escalation_hash });
       if (decision.decision === 'unchanged') {
         counts.unchanged += 1;
+        continue;
+      }
+      if (decision.decision === 'defer') {
+        counts.deferred += 1;
         continue;
       }
       const item = { id: record.id, type: record.type, subject: record.subject, decision: decision.decision, tier: decision.tier, reason: decision.reason, stages: decision.stages, model: decision.model, written: false };

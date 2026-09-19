@@ -13,6 +13,11 @@ import { extractRelativeMarkdownLinks } from './lib/markdown.mjs';
 import { loadRegistry, loadRegistrySchema } from './lib/registry.mjs';
 import { validateRegistryDraft } from './lib/memory/federation.mjs';
 
+// Hermetic: never discover AI CLIs, LM Studio, the user config, or the Keychain
+// on the machine running the tests (ai-config.mjs). Tests that exercise
+// discovery pass their own environment.
+process.env.AW_MEMORY_DISCOVERY = 'off';
+
 const execFile = promisify(execFileCallback);
 const cliPath = fromRepoRoot('scripts', 'aw-memory.mjs');
 const serverPath = fromRepoRoot('scripts', 'aw-memory-mcp.mjs');

@@ -28,6 +28,12 @@ import {
   resolveAutoProvider,
 } from './lib/memory/retrieval-adapters/embedding-providers.mjs';
 
+// Hermetic: never discover AI CLIs, LM Studio, the user config, or the Keychain
+// on the machine running the tests (ai-config.mjs). Tests that exercise
+// discovery pass their own environment.
+process.env.AW_MEMORY_DISCOVERY = 'off';
+const NO_DISCOVERY = Object.freeze({ AW_MEMORY_DISCOVERY: 'off' });
+
 const execFile = promisify(execFileCallback);
 const T0 = '2026-09-01T10:00:00Z';
 const T1 = '2026-09-05T10:00:00Z';
@@ -257,27 +263,27 @@ async function corpusProject(retrieval) {
 
 test('auto picks ollama, then voyage, then local, and search falls back to local when ollama fails', async () => {
   const down = mockFetch({});
-  assert.deepEqual((await resolveAutoProvider({ env: {}, fetchImpl: down.fetchImpl })).provider, 'local');
-  assert.equal((await resolveAutoProvider({ env: { VOYAGE_API_KEY: FAKE_VOYAGE_KEY }, fetchImpl: down.fetchImpl })).provider, 'voyage');
+  assert.deepEqual((await resolveAutoProvider({ env: NO_DISCOVERY, fetchImpl: down.fetchImpl })).provider, 'local');
+  assert.equal((await resolveAutoProvider({ env: { ...NO_DISCOVERY, VOYAGE_API_KEY: FAKE_VOYAGE_KEY }, fetchImpl: down.fetchImpl })).provider, 'voyage');
   const up = mockFetch(ollamaRoutes());
-  const chosen = await resolveAutoProvider({ env: { VOYAGE_API_KEY: FAKE_VOYAGE_KEY }, fetchImpl: up.fetchImpl });
+  const chosen = await resolveAutoProvider({ env: { ...NO_DISCOVERY, VOYAGE_API_KEY: FAKE_VOYAGE_KEY }, fetchImpl: up.fetchImpl });
   assert.equal(chosen.provider, 'ollama', 'a running ollama with the model wins over a voyage key');
   assert.equal(up.calls[0].url, 'http://127.0.0.1:11434/api/tags');
-  const unpulled = await resolveAutoProvider({ env: {}, fetchImpl: mockFetch(ollamaRoutes({ models: ['llama3:8b'] })).fetchImpl });
+  const unpulled = await resolveAutoProvider({ env: NO_DISCOVERY, fetchImpl: mockFetch(ollamaRoutes({ models: ['llama3:8b'] })).fetchImpl });
   assert.equal(unpulled.provider, 'local');
   assert.match(unpulled.reason, /nomic-embed-text is not pulled/);
-  assert.equal((await resolveAutoProvider({ env: { AW_MEMORY_EMBEDDINGS_PROVIDER: 'local' }, fetchImpl: up.fetchImpl })).provider, 'local');
+  assert.equal((await resolveAutoProvider({ env: { ...NO_DISCOVERY, AW_MEMORY_EMBEDDINGS_PROVIDER: 'local' }, fetchImpl: up.fetchImpl })).provider, 'local');
 
   // The probe is cached per process: a second resolution makes no request.
   const cached = mockFetch(ollamaRoutes());
-  await resolveAutoProvider({ env: {}, fetchImpl: cached.fetchImpl });
-  await resolveAutoProvider({ env: {}, fetchImpl: cached.fetchImpl });
+  await resolveAutoProvider({ env: NO_DISCOVERY, fetchImpl: cached.fetchImpl });
+  await resolveAutoProvider({ env: NO_DISCOVERY, fetchImpl: cached.fetchImpl });
   assert.equal(cached.calls.length, 1);
 
   // A hanging ollama costs at most the probe timeout.
   const hanging = (url, init) => new Promise((resolvePromise, reject) => init.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))));
   const started = Date.now();
-  const slow = await resolveAutoProvider({ env: {}, fetchImpl: hanging, probeTimeoutMs: 50 });
+  const slow = await resolveAutoProvider({ env: NO_DISCOVERY, fetchImpl: hanging, probeTimeoutMs: 50 });
   assert.equal(slow.provider, 'local');
   assert.match(slow.reason, /did not answer within 50ms/);
   assert.ok(Date.now() - started < 1000);

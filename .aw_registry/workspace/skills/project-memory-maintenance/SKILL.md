@@ -24,7 +24,12 @@ stays trustworthy.
    (MCP `aw_memory_review_digest`) first: it lists only the candidates escalated to a human, each
    with its reason, plus automatic rejections and counts. `aw_memory_review_auto_preview` shows what
    a run would decide without writing. The full queue: MCP `aw_memory_review` with
-   `action: "list"`, CLI `aw-memory review list`.
+   `action: "list"`, CLI `aw-memory review list`. `aw-memory ai status` shows which AI reviewer
+   and embeddings provider this machine uses and why; an escalation reading "AI reviewer failed"
+   or "unavailable" usually means that AI is signed out or unreachable, not that the fact is wrong.
+   When the Stop hook asks you (once per session) to review a few such low-risk candidates, read
+   each one's evidence and accept or reject it with `aw_memory_review`; leave anything unsure,
+   and never try to accept a high-risk escalation (it is refused for reviewer `agent`).
 3. Resolve possibly stale memory.
    Records whose cited evidence changed after review are labeled `POSSIBLY STALE` and counted by
    the report, `doctor`, and `aw-memory freshness status` (MCP `aw_memory_freshness_status`).

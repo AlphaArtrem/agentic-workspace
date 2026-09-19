@@ -623,10 +623,11 @@ export function normalizeScaffoldOptions(input = {}) {
   }
 
   const humanOnly = [...new Set(input.humanOnly ?? [])];
-  // Auto-review is on from hooks in machine-only mode unless ANTHROPIC_API_KEY
-  // is set when it runs (provider auto); see auto-review-config.mjs. Semantic
-  // retrieval is on with the best embeddings provider available at run time
-  // (ollama, then voyage, then the offline local provider).
+  // Auto-review is on from hooks with provider auto: the owner's configured
+  // OpenAI-compatible endpoint, else the Claude Code CLI, else the Codex CLI,
+  // else machine checks only (ai-resolve.mjs). Semantic retrieval is on with
+  // the best embeddings provider available at run time (the owner's endpoint,
+  // LM Studio, ollama, voyage, then the offline local provider).
   const policy = {
     ...defaultPolicy(),
     mode: guardMode,

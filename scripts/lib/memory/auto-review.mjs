@@ -54,7 +54,7 @@ import {
   verificationCounts,
   verifyRecordEvidence,
 } from './evidence-verify.mjs';
-import { buildReviewRequest, createAiReviewer, resolveAiProvider } from './ai-reviewer.mjs';
+import { buildReviewRequest, createAiReviewer } from './ai-reviewer.mjs';
 import { recordGuardOutcome } from './guard.mjs';
 import { findMemoryConflicts, MEMORY_DATA_NOTICE } from './projections.mjs';
 import { currentAcceptedRecords, searchMemoryRecords, sortMemoryRecords } from './search.mjs';
@@ -239,13 +239,23 @@ export function riskTier(candidate, policy, config, { supersedesAccepted = false
       : `low risk: type ${candidate.type} with verified evidence`) };
 }
 
-async function aiStage(reviewer, request, { tier, config, deadline }) {
+// A per-run reviewer call budget (auto_review.ai.max_reviews_per_run), shared
+// by every candidate and, in upkeep, by the recheck too.
+export function createAiBudget(config) {
+  return { remaining: config.ai.max_reviews_per_run };
+}
+
+async function aiStage(reviewer, request, { tier, config, deadline, budget }) {
   const highRisk = tier === 'high';
   if (reviewer.provider === 'none') {
     return highRisk
       ? { accept: false, result: stage('ai', 'escalate', 'high risk and no AI reviewer is configured'), model: null, ai: null }
       : { accept: true, result: stage('ai', 'skip', 'no AI reviewer configured; low risk accepts on machine verification'), model: null, ai: null };
   }
+  // Out of reviewer calls for this run: leave the candidate for the next run
+  // instead of deciding it without the reviewer that is configured.
+  if (budget.remaining <= 0) return { defer: true, accept: false, result: stage('ai', 'skip', `auto_review.ai.max_reviews_per_run (${config.ai.max_reviews_per_run}) used up for this run`), model: null, ai: null };
+  budget.remaining -= 1;
   const answer = await reviewer.review(request, { highRisk, deadline });
   if (!answer.ok) return { accept: false, result: stage('ai', 'escalate', `AI reviewer failed: ${answer.error}`), model: answer.model, ai: null };
   const { verdict, confidence } = answer.verdict;
@@ -325,8 +335,9 @@ async function decideCandidate(root, candidate, context) {
   stages.push(risk.result);
 
   const request = buildReviewRequest(candidate, verification, duplicates.related, { maxEvidenceChars: config.ai.max_evidence_chars });
-  const ai = await aiStage(reviewer, request, { tier: risk.tier, config, deadline });
+  const ai = await aiStage(reviewer, request, { tier: risk.tier, config, deadline, budget: context.aiBudget });
   stages.push(ai.result);
+  if (ai.defer) return decision('defer', ai.result.detail, { verification, tier: risk.tier });
   const extra = { verification, tier: risk.tier, model: ai.model, ai: ai.ai };
   if (!ai.accept) return decision('escalate', ai.result.detail, extra);
   return decision('accept', `${risk.tier} risk, machine-verified evidence; ${ai.result.detail}`, extra);
@@ -437,8 +448,10 @@ function renderAutoReview(result) {
 
 // Runs auto-review over the inbox. Options: dryRun (write nothing), limit,
 // noAi (skip the AI stage; high-risk items escalate), deadline (epoch ms after
-// which no new candidate starts and AI calls are cut short), now, env,
-// fetchImpl and sleep (AI provider injection for tests).
+// which no new candidate starts and AI calls are cut short), aiBudget (a
+// createAiBudget object shared across runs; default one per run), now, env,
+// fetchImpl and sleep (AI provider injection for tests), and context (a
+// machineContext, for tests).
 export async function runAutoReview(root, {
   dryRun = false,
   limit,
@@ -448,6 +461,8 @@ export async function runAutoReview(root, {
   env = process.env,
   fetchImpl,
   sleep,
+  context,
+  aiBudget,
 } = {}) {
   if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 500)) {
     return failure([diagnostic('input.invalid', 'limit', 'must be an integer from 1 to 500')]);
@@ -457,8 +472,9 @@ export async function runAutoReview(root, {
 
   const config = normalizeAutoReviewConfig(inputs.policy.auto_review);
   const ai = noAi ? { ...config.ai, provider: 'none' } : config.ai;
-  const reviewer = createAiReviewer(ai, { root, env, ...(fetchImpl ? { fetchImpl } : {}), ...(sleep ? { sleep } : {}) });
-  const provider = resolveAiProvider(ai, env);
+  const reviewer = await createAiReviewer(ai, { root, env, ...(fetchImpl ? { fetchImpl } : {}), ...(sleep ? { sleep } : {}), ...(context ? { context } : {}) });
+  const provider = reviewer.provider;
+  const budget = aiBudget ?? createAiBudget(config);
   const base = { ok: true, dry_run: dryRun, provider, items: [], counts: emptyCounts() };
   const opened = await openSemantic(root, inputs.policy, { env, ...(fetchImpl ? { fetchImpl } : {}), reviewer, persist: !dryRun });
   const semantic = opened.off ? null : opened;
@@ -492,6 +508,7 @@ export async function runAutoReview(root, {
       now,
       deadline,
       semantic,
+      aiBudget: budget,
     };
     const closed = [];
     for (const [position, { candidate, hash }] of pending.slice(0, max).entries()) {
@@ -500,6 +517,10 @@ export async function runAutoReview(root, {
         break;
       }
       const result = await decideCandidate(root, candidate, { ...context, ledger, hash });
+      if (result.decision === 'defer') {
+        counts.deferred += 1;
+        continue;
+      }
       const item = {
         id: candidate.id,
         type: candidate.type,
@@ -758,8 +779,8 @@ export const TRIGGER_BY_EVENT = Object.freeze({
 // Starts `aw-memory review auto --background` detached when the policy
 // enables the trigger for this hook event and some candidate is unreviewed.
 // Returns at once; the child is time-boxed by auto_review.timeout_ms and logs
-// to hook.log. The environment (including any ANTHROPIC_API_KEY) is inherited,
-// never passed on the command line.
+// to hook.log. The environment is inherited (keys stay out of the command
+// line; the child reads them from the environment or the Keychain).
 export async function triggerAutoReview(root, event, { spawnImpl = spawn, env = process.env } = {}) {
   const trigger = TRIGGER_BY_EVENT[event];
   if (!trigger) return { triggered: false, reason: 'event has no auto-review trigger' };

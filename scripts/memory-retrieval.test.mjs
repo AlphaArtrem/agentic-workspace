@@ -15,6 +15,11 @@ import { defaultRetrievalConfig, parseAdapterSelection } from './lib/memory/retr
 import { cosineSimilarity, localEmbedding, stemWord } from './lib/memory/retrieval-adapters/embeddings.mjs';
 import { extractPaths } from './lib/memory/retrieval-adapters/code-graph.mjs';
 
+// Hermetic: never discover AI CLIs, LM Studio, the user config, or the Keychain
+// on the machine running the tests (ai-config.mjs). Tests that exercise
+// discovery pass their own environment.
+process.env.AW_MEMORY_DISCOVERY = 'off';
+
 const execFile = promisify(execFileCallback);
 const cliPath = fromRepoRoot('scripts', 'aw-memory.mjs');
 const serverPath = fromRepoRoot('scripts', 'aw-memory-mcp.mjs');

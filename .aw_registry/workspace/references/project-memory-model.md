@@ -265,16 +265,61 @@ recheck, open questions closed automatically, and writes
 `.aw/memory/projections/review-digest.md`. It is the one page a human needs
 to read. MCP `aw_memory_review_auto_preview` is `review auto --dry-run --no-ai`.
 
-The AI reviewer (`auto_review.ai`) is `none`, `anthropic` (Messages API, key
-from `ANTHROPIC_API_KEY` in the environment only), `command` (a local argv
-with a JSON contract), or `auto` (anthropic when the key is set, else none). Its
+The AI reviewer (`auto_review.ai`) is `none`, `openai` (an
+OpenAI-compatible chat endpoint), `claude-cli` or `codex-cli` (a coding-agent
+CLI run headless on the owner's login), `anthropic` (Messages API with
+`ANTHROPIC_API_KEY`, only when named), `command` (a local argv with a JSON
+contract), or `auto`: the owner's configured endpoint, else a signed-in Claude
+Code CLI, else a signed-in Codex CLI, else none (see AI Providers). Its
 input is the candidate, the evidence with each entry's machine status and a
 redacted excerpt capped at `max_evidence_chars`, and up to five related
 accepted records, all inside a `<review_data>` block the instructions call
 untrusted data. Its output is parsed strictly: one JSON object with exactly
 `verdict` (`supports`, `contradicts`, or `insufficient`), `confidence` (0 to
-1), and `reason`. A timeout, error status, refusal, truncated or oversized
-answer, or anything else escalates.
+1), and `reason` (a chat answer may wrap it in one code fence or follow one
+leading `<think>` block, whose content is discarded). A timeout, error status,
+refusal, truncated or oversized answer, or anything else escalates. Each run
+makes at most `auto_review.ai.max_reviews_per_run` reviewer calls; candidates
+beyond that are deferred, not escalated.
+
+## AI Providers
+
+Memory uses the owner's own AI and needs no API key by default. One
+resolution (`scripts/lib/memory/ai-resolve.mjs`) serves auto-review, the
+freshness recheck, semantic confirmation, hooks, and scheduled upkeep, and
+`aw-memory ai status [--json]` shows what each role resolved to and why,
+without key values. The full order, the user config, and the key rules are in
+[project-memory-policy](project-memory-policy.md), Which AI It Uses.
+
+| Role | Order with `auto` |
+| --- | --- |
+| AI reviewer | owner-configured OpenAI-compatible endpoint (with a key, or loopback) → Claude Code CLI `claude -p` → Codex CLI `codex exec` → none (machine checks only) |
+| Embeddings | owner-configured OpenAI-compatible endpoint → LM Studio at `127.0.0.1:1234` (Qwen3-Embedding, then nomic, then any `embed` model) → Ollama → Voyage (key set) → offline `local` |
+
+Settings that are not secret (base URLs, model ids, provider pins) come from
+the environment, then `~/.aw-memory/config.json`, then the project policy.
+Keys come only from the environment or, on macOS, the login Keychain (service
+`aw-memory`, account = variable name; `aw-memory ai set-key <ENV_NAME>` stores
+one from stdin), so a launchd job without the shell environment still has
+them. The owner's `AW_MEMORY_AI_API_KEY` and `AW_MEMORY_EMBEDDINGS_API_KEY` go
+only to endpoints the owner configured, a well-known provider key only to that
+provider's official origin, and no key goes over plain http except to
+loopback. `ANTHROPIC_API_KEY` alone selects nothing; to use it, point the
+endpoint at `https://api.anthropic.com/v1` or name `anthropic` explicitly.
+
+Headless CLI reviews: the binary is `AW_MEMORY_CLAUDE_BIN` /
+`AW_MEMORY_CODEX_BIN` (a path, or `none`), else `PATH`, else common install
+directories, else (macOS, Claude) the newest build bundled with the desktop
+app. A CLI that reports itself signed out (`claude auth status`,
+`codex login status`) is skipped by `auto`. Each call runs in a fresh
+temporary directory with no tools (`--tools ""`, a deny list,
+`--permission-mode dontAsk`, no MCP servers, no slash commands, hooks disabled,
+no session persistence; Codex `--sandbox read-only`), a minimal environment
+without keys, the prompt on stdin, a hard timeout (`ai.cli_timeout_ms`), and
+an output cap. The child environment sets `AW_MEMORY_HOOKS_DISABLED=1`, which
+turns every `aw-memory hook` event into a no-op, so a reviewer session can
+never fire the project's hooks. `AW_MEMORY_DISCOVERY=off` turns off CLI
+discovery, the LM Studio probe, the user config, and Keychain reads.
 
 ## Evidence Freshness
 
@@ -614,9 +659,15 @@ scaffold enables `embeddings` with provider `auto`. Embedding providers:
 | --- | --- | --- |
 | `local` | nothing; hashed stemmed words and trigrams | deterministic, offline, knows no synonyms |
 | `command` | a project argv, JSON on stdin and stdout | the project decides what runs |
+| `openai` | `POST <base_url>/embeddings` (OpenAI-compatible) | `base_url` and `model` from the policy, the user config, or the environment; key under the trust rule in AI Providers |
+| `lmstudio` | `POST <http://127.0.0.1:1234/v1 or base_url>/embeddings` | model from the policy or the first loaded Qwen3-Embedding, nomic-embed-text, or `embed` model; no key on loopback |
 | `ollama` | `POST <OLLAMA_HOST or http://127.0.0.1:11434>/api/embed` | default model `nomic-embed-text`, with its query and document prefixes |
-| `voyage` | `POST https://api.voyageai.com/v1/embeddings` | default model `voyage-4`; `input_type` query or document; key only from `VOYAGE_API_KEY` |
-| `auto` | ollama if it answers a 300 ms probe with the model pulled, else voyage if `VOYAGE_API_KEY` is set, else `local` | the probe is cached per process; `AW_MEMORY_EMBEDDINGS_PROVIDER` forces one; a failing provider falls back to `local` for the session |
+| `voyage` | `POST https://api.voyageai.com/v1/embeddings` | default model `voyage-4`; `input_type` query or document; key from `VOYAGE_API_KEY` (environment or Keychain) |
+| `auto` | the owner's endpoint, else LM Studio if it answers a 300 ms probe with an embedding model, else ollama if it answers with the model pulled, else voyage if `VOYAGE_API_KEY` is set, else `local` | probes are cached per process; `AW_MEMORY_EMBEDDINGS_PROVIDER` or the user config pins one; a failing provider falls back to `local` for the session |
+
+Task prefixes come from one table by model family: Qwen3-Embedding gets
+`Instruct: <task>\nQuery: ` on queries only (records are embedded as-is), and
+nomic-embed-text gets `search_query: ` and `search_document: `.
 
 HTTP providers have a timeout, a retry limit (retryable statuses and network
 errors only), batches of `batch_size`, an 8000-character cap per text, and a
@@ -624,10 +675,13 @@ errors only), batches of `batch_size`, an 8000-character cap per text, and a
 sending. Keys are read at call time and never stored, logged, cached, or put in
 errors or configuration. Record vectors are cached under
 `.aw/memory/cache/embeddings/<provider>.json`, stamped with the provider and
-model and keyed by a hash of that key plus the text, so a model change
-invalidates the cache and an unchanged record is embedded once; queries are
-never cached. What `auto` resolved to is recorded in `auto-provider.json` for
-the pre-tool-use hook. A failing adapter is reported and skipped. `--explain` / `explain` shows which adapters ran and each result's
+model (and, for `openai` and `lmstudio`, the server origin) and keyed by a
+hash of that key plus the text, so a model or server change invalidates the
+cache and an unchanged record is embedded once; queries are never cached. What
+`auto` resolved to is recorded in `auto-provider.json` (provider, key, and for
+HTTP endpoints the base URL and model, never a secret) for the pre-tool-use
+hook, which uses a recorded LM Studio endpoint only on loopback and a recorded
+`openai` endpoint only while it is still the owner's configured one. A failing adapter is reported and skipped. `--explain` / `explain` shows which adapters ran and each result's
 per-adapter rank. Adapters rank records; they never decide status, trust, or
 guard outcomes.
 
@@ -801,7 +855,7 @@ and git. It adds no record shape:
 | --- | --- | --- |
 | `session-start` (`startup`, `resume`, `clear`, `compact`) | `boot` with a 3,000-character budget | boot context returned as `additionalContext`, with "N memories may be stale" when any are and "N items need your review" when the last upkeep left escalations; re-injected after compaction; with `upkeep.catch_up_hours`, a background upkeep catch-up when the last run is overdue |
 | `pre-tool-use` (shell commands, `Edit`, `Write`, `MultiEdit`, `NotebookEdit`, `apply_patch`) | `guard` on the command or file paths | `block` and `needs_human` exit 2 with the cited guard text on stderr; `warn` and `needs_review` allow the call with the cited text as `additionalContext`; nothing is auto-approved |
-| `stop`, `session-end` | `close-session`, non-strict, from the transcript | failed commands that were never re-run successfully and new files under `scripts/`, `bin/`, or `tools/` become `candidate` records tagged `session-close` and `auto-capture`, citing `transcript:<session>:<line>`; commands and edited files are context only |
+| `stop`, `session-end` | `close-session`, non-strict, from the transcript | failed commands that were never re-run successfully and new files under `scripts/`, `bin/`, or `tools/` become `candidate` records tagged `session-close` and `auto-capture`, citing `transcript:<session>:<line>`; commands and edited files are context only; `stop` may also ask for an in-session review (below) |
 | `pre-commit` (git, opt-in) | `guard` on staged paths | `block` and `needs_human` exit 2 and stop the commit |
 | `post-commit` (git) | the git importer on `HEAD` | one `artifact` candidate per commit, except commits that touch only `.aw/`; with `freshness.trigger`, a background incremental freshness check |
 
@@ -811,6 +865,21 @@ When the policy's `auto_review.trigger` lists `session-end` (for `stop` and
 The background run is time-boxed by `auto_review.timeout_ms`, refreshes the
 review digest, and writes a one-line summary to `hook.log`. It is skipped when
 no candidate is unreviewed or another run holds the lock.
+
+In-session review: when `auto_review.in_session_review` is on (the default)
+and the inbox holds low-risk candidates that auto-review escalated only
+because its AI reviewer failed or was unavailable, the `stop` hook answers
+`{"decision": "block", "reason": ...}` once per session (recorded in
+`hook-state.json`; never when the input has `stop_hook_active`). The reason
+lists at most `auto_review.in_session_limit` ids, marked as data, and asks the
+agent to accept or reject each with the `aw_memory_review` MCP tool (reviewer
+`agent`) after reading its evidence. High-risk escalations are never offered,
+and `review accept`, `supersede`, or `merge` by reviewer `agent` is refused
+(`review.human_required`) for any candidate auto-review tiered high.
+`session-end` never blocks.
+
+Every event is a no-op that exits 0 when `AW_MEMORY_HOOKS_DISABLED=1`, which
+headless AI reviewer runs set so they cannot fire the project's hooks.
 
 Hooks fail open: bad input, an invalid ledger or policy, or any internal error
 is logged to `.aw/memory/cache/hook.log` and exits 0. Only a guard block exits
@@ -1001,9 +1070,21 @@ tool output, or generated files. The core defenses are:
 - records accepted by the automatic reviewer cannot block or gate actions
   (capped at `warn`) unless the project owner opts in with
   `auto_review.allow_auto_block`
-- the Anthropic API key is read only from the environment at call time; it is
-  never a policy field, never passed on a command line, and never logged or
-  stored
+- API keys are read only from the environment or the macOS login Keychain at
+  call time; they are never policy or user-config fields (credential-looking
+  fields are refused), never passed on a command line (`ai set-key` reads
+  stdin, and the Keychain write goes through `security -i` on stdin), and
+  never logged, stored, or shown by `ai status`
+- a cloned repository cannot redirect the owner's key: `AW_MEMORY_*` keys go
+  only to endpoints set in the environment or `~/.aw-memory/config.json`, a
+  well-known provider key only to its official origin, and no key over plain
+  http except to loopback
+- a headless CLI reviewer runs with no tools, in an empty temporary
+  directory, without keys in its environment, and with hooks disabled, so
+  poisoned evidence can at most produce a verdict, which is parsed strictly
+- the working agent is asked to review only low-risk items no AI could
+  confirm, once per session, and can never accept an item auto-review tiered
+  high
 - every automatic decision carries reviewer `auto`, its stage results, model
   id, and evidence fingerprints, and is reversible through supersede, reject,
   or a new record
@@ -1021,7 +1102,7 @@ tool output, or generated files. The core defenses are:
   AI confirmation or high lexical agreement, semantic guard matches only warn,
   suggestions are labeled as such, and an open question closes only on a
   confident AI confirmation recorded as an `auto` review event
-- embedding keys (`VOYAGE_API_KEY`) follow the same rules as the Anthropic key,
+- embedding keys (`VOYAGE_API_KEY`, `AW_MEMORY_EMBEDDINGS_API_KEY`) follow the same rules as reviewer keys,
   and text sent to an embedding service has secret-looking lines withheld
 - scheduled upkeep changes memory only through automatic review and recheck,
   writes marker blocks only in docs that already have markers, and never

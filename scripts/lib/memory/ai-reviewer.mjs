@@ -7,19 +7,29 @@
 // model can never accept anything on its own: auto-review also requires
 // machine-verified evidence, and a machine contradiction always wins.
 //
-// Providers:
-// - anthropic: the Messages API through built-in fetch. The API key is read
-//   from the ANTHROPIC_API_KEY environment variable at call time only; it is
-//   never stored, logged, echoed in errors, or read from configuration.
+// Providers (ai-resolve.mjs picks one; `auto` tries them in this order):
+// - openai: an OpenAI-compatible chat completions endpoint (base URL + model)
+//   the owner configured: OpenAI, DeepSeek, Anthropic's OpenAI-compatible
+//   endpoint, OpenRouter, LM Studio, and similar. The key is read at call
+//   time from the environment or the macOS Keychain (ai-config.mjs), only
+//   for an origin the owner chose, and goes only into the request header.
+// - claude-cli / codex-cli: the Claude Code or Codex CLI run headless with
+//   the owner's login, in a temporary directory with no tools (ai-cli.mjs).
+// - anthropic (explicit only): the Messages API with ANTHROPIC_API_KEY.
 // - command: a project-configured argv run without a shell, with JSON on stdin
 //   and one verdict object on stdout (the same contract as the embeddings
 //   command provider).
 // - none: no AI stage.
-// - auto (policy value): anthropic when ANTHROPIC_API_KEY is set, else none.
+// No key is ever stored, logged, echoed in errors, placed in argv, or read
+// from configuration.
 import { findRedactionIssues } from './redaction.mjs';
 import { AI_VERDICTS } from './schema.mjs';
 import { runJsonCommand } from './retrieval-adapters/command.mjs';
 import { RETRYABLE_STATUSES, defaultSleep, describeFetchError, errorType, readCappedText, retryDelay } from './http.mjs';
+import { machineContext, resolveEndpointKey } from './ai-config.mjs';
+import { keychainReader } from './keychain.mjs';
+import { runCliReview } from './ai-cli.mjs';
+import { resolveAiReviewer } from './ai-resolve.mjs';
 
 export const ANTHROPIC_MESSAGES_URL = 'https://api.anthropic.com/v1/messages';
 export const ANTHROPIC_VERSION = '2023-06-01';
@@ -163,14 +173,10 @@ function parseMessage(body) {
   return parseVerdictText(text);
 }
 
-async function callAnthropic({ apiKey, model, userText, instructions, ai, fetchImpl, sleep, deadline }) {
-  const body = JSON.stringify({
-    model,
-    max_tokens: MAX_OUTPUT_TOKENS,
-    system: instructions,
-    messages: [{ role: 'user', content: userText }],
-    output_config: { format: { type: 'json_schema', schema: AI_VERDICT_SCHEMA } },
-  });
+// POSTs `body` with retries on retryable statuses and network errors, each
+// attempt cut at min(timeout_ms, time left). Returns parse(text) on success or
+// { ok: false, error } with a fixed description (never the body or a header).
+async function postWithRetries(url, { headers, body, ai, fetchImpl, sleep, deadline, parse }) {
   let lastError = 'no attempt made';
   for (let attempt = 0; attempt <= ai.max_retries; attempt += 1) {
     const remaining = deadline === null ? ai.timeout_ms : Math.min(ai.timeout_ms, deadline - Date.now());
@@ -179,19 +185,10 @@ async function callAnthropic({ apiKey, model, userText, instructions, ai, fetchI
     const timer = setTimeout(() => controller.abort(), remaining);
     let response;
     try {
-      response = await fetchImpl(ANTHROPIC_MESSAGES_URL, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-api-key': apiKey,
-          'anthropic-version': ANTHROPIC_VERSION,
-        },
-        body,
-        signal: controller.signal,
-      });
+      response = await fetchImpl(url, { method: 'POST', headers, body, signal: controller.signal });
       if (response.ok) {
         const text = await readCappedText(response, ai.max_response_bytes);
-        return parseMessage(text);
+        return parse(text);
       }
       lastError = `status ${response.status} (${await errorType(response, ai.max_response_bytes)})`;
       if (!RETRYABLE_STATUSES.has(response.status)) return { ok: false, error: lastError };
@@ -207,55 +204,155 @@ async function callAnthropic({ apiKey, model, userText, instructions, ai, fetchI
   return { ok: false, error: `${lastError} after ${ai.max_retries + 1} attempt(s)` };
 }
 
+async function callAnthropic({ apiKey, model, userText, instructions, ai, fetchImpl, sleep, deadline }) {
+  const body = JSON.stringify({
+    model,
+    max_tokens: MAX_OUTPUT_TOKENS,
+    system: instructions,
+    messages: [{ role: 'user', content: userText }],
+    output_config: { format: { type: 'json_schema', schema: AI_VERDICT_SCHEMA } },
+  });
+  return postWithRetries(ANTHROPIC_MESSAGES_URL, {
+    headers: {
+      'content-type': 'application/json',
+      'x-api-key': apiKey,
+      'anthropic-version': ANTHROPIC_VERSION,
+    },
+    body,
+    ai,
+    fetchImpl,
+    sleep,
+    deadline,
+    parse: parseMessage,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// OpenAI-compatible provider (chat completions)
+
+// Accepts the verdict object alone, or wrapped in one Markdown code fence
+// (chat models often add one), after at most one leading <think>...</think>
+// reasoning block (local reasoning models such as Qwen3 emit one; its content
+// is discarded, never read). Anything else around the object is refused.
+export function parseVerdictAnswer(text) {
+  const trimmed = String(text).trim().replace(/^<think>[\s\S]*?<\/think>\s*/, '');
+  const fenced = /^```(?:json)?[ \t]*\n([\s\S]*?)\n?```$/.exec(trimmed);
+  return parseVerdictText(fenced ? fenced[1] : trimmed);
+}
+
+function parseChatCompletion(body) {
+  let completion;
+  try {
+    completion = JSON.parse(body);
+  } catch {
+    return { ok: false, error: 'response is not valid JSON' };
+  }
+  const choice = Array.isArray(completion?.choices) ? completion.choices[0] : null;
+  if (!choice) return { ok: false, error: 'response has no choices' };
+  if (choice.finish_reason !== 'stop') {
+    return { ok: false, error: `response stopped with ${typeof choice.finish_reason === 'string' ? oneLine(choice.finish_reason, 40) : 'no finish reason'}` };
+  }
+  const content = choice.message?.content;
+  if (typeof content !== 'string' || content.trim() === '') return { ok: false, error: 'response has no text' };
+  return parseVerdictAnswer(content);
+}
+
+async function callOpenAiCompatible({ endpoint, apiKey, model, userText, instructions, ai, fetchImpl, sleep, deadline }) {
+  const body = JSON.stringify({
+    model,
+    max_tokens: MAX_OUTPUT_TOKENS,
+    temperature: 0,
+    messages: [
+      { role: 'system', content: instructions },
+      { role: 'user', content: userText },
+    ],
+  });
+  const headers = { 'content-type': 'application/json' };
+  if (apiKey) headers.authorization = `Bearer ${apiKey}`;
+  return postWithRetries(`${endpoint.base_url}/chat/completions`, { headers, body, ai, fetchImpl, sleep, deadline, parse: parseChatCompletion });
+}
+
 // ---------------------------------------------------------------------------
 // Reviewer factory
 
-// The provider that will run: `auto` resolves to anthropic when
-// ANTHROPIC_API_KEY is set in `env`, else none.
-export function resolveAiProvider(ai, env = process.env) {
-  if (ai.provider !== 'auto') return ai.provider;
-  return typeof env.ANTHROPIC_API_KEY === 'string' && env.ANTHROPIC_API_KEY.trim() !== '' ? 'anthropic' : 'none';
-}
+// Returns { provider, resolution, review(request, { highRisk, deadline,
+// instructions, kind }) }. The provider is resolved once, here (see
+// ai-resolve.mjs for the order). review resolves to { ok: true, verdict,
+// model } or { ok: false, error, model }; it never throws for provider
+// failures. `instructions` and `kind` default to the candidate review; the
+// semantic judge (semantic.mjs) passes its own, with the same verdict
+// contract. Options: root, env, fetchImpl, sleep, context (a machineContext;
+// built from env and fetchImpl when absent), resolution (reuse one).
+export async function createAiReviewer(ai, { root, env = process.env, fetchImpl = globalThis.fetch, sleep = defaultSleep, context = null, resolution = null } = {}) {
+  const machine = context ?? machineContext({ env, fetchImpl });
+  const resolved = resolution ?? await resolveAiReviewer(ai, { context: machine });
+  const provider = resolved.provider;
+  const fetcher = machine.fetchImpl;
+  const env_ = machine.env;
 
-// Returns { provider, review(request, { highRisk, deadline, instructions, kind }) }.
-// review resolves to { ok: true, verdict, model } or { ok: false, error, model };
-// it never throws for provider failures. `instructions` and `kind` default to
-// the candidate review; the semantic judge (semantic.mjs) passes its own, with
-// the same verdict contract.
-export function createAiReviewer(ai, { root, env = process.env, fetchImpl = globalThis.fetch, sleep = defaultSleep } = {}) {
-  const provider = resolveAiProvider(ai, env);
+  async function reviewWithOpenAi(configuredModel, { userText, instructions, deadline }) {
+    const model = configuredModel ? `openai:${configuredModel}` : 'openai';
+    if (!resolved.endpoint) return { ok: false, error: 'no OpenAI-compatible endpoint is configured', model };
+    if (typeof fetcher !== 'function') return { ok: false, error: 'fetch is not available in this Node.js', model };
+    // Read at call time; the value goes only into the request header.
+    const key = await resolveEndpointKey('ai', resolved.endpoint, { env: env_, readSecret: keychainReader(machine) });
+    if (!key.value && !resolved.endpoint.loopback) return { ok: false, error: `AI reviewer unavailable: no API key for ${resolved.endpoint.origin}`, model };
+    const result = await callOpenAiCompatible({ endpoint: resolved.endpoint, apiKey: key.value, model: configuredModel, userText, instructions, ai, fetchImpl: fetcher, sleep, deadline });
+    return { ...result, model };
+  }
+
+  async function reviewWithCli(configuredModel, { userText, instructions, remaining }) {
+    const tool = provider === 'claude-cli' ? 'claude' : 'codex';
+    const model = `${provider}:${configuredModel ?? 'default'}`;
+    if (!resolved.bin) return { ok: false, error: `AI reviewer unavailable: ${resolved.cli?.reason ?? 'CLI not found'}`, model };
+    if (resolved.login?.state === 'logged-out') return { ok: false, error: `AI reviewer unavailable: ${resolved.login.detail}`, model };
+    const timeoutMs = remaining === null ? ai.cli_timeout_ms : Math.min(ai.cli_timeout_ms, remaining);
+    const answer = await runCliReview(tool, { bin: resolved.bin, model: configuredModel, instructions, userText, schema: AI_VERDICT_SCHEMA, timeoutMs, env: env_ });
+    if (!answer.ok) return { ok: false, error: answer.error, model };
+    return { ...(answer.value !== undefined ? parseVerdictObject(answer.value) : parseVerdictAnswer(answer.text)), model };
+  }
+
+  async function reviewWithCommand(configuredModel, { userText, instructions, request, highRisk, kind, remaining }) {
+    const model = `command:${configuredModel}`;
+    const timeoutMs = remaining === null ? ai.timeout_ms : Math.min(ai.timeout_ms, remaining);
+    try {
+      const output = await runJsonCommand(ai.command, {
+        version: 1,
+        kind,
+        model: configuredModel,
+        high_risk: highRisk,
+        instructions,
+        input: userText,
+        request,
+      }, { cwd: root, timeoutMs, maxBytes: ai.max_response_bytes });
+      return { ...parseVerdictObject(output), model };
+    } catch (error) {
+      return { ok: false, error: oneLine(error.message, 200), model };
+    }
+  }
+
   return {
     provider,
+    resolution: resolved,
     async review(request, { highRisk = false, deadline = null, instructions = AI_REVIEW_INSTRUCTIONS, kind = AI_REVIEW_KIND } = {}) {
-      const configuredModel = highRisk ? ai.escalation_model : ai.model;
       if (provider === 'none') return { ok: false, error: 'no AI reviewer configured', model: null };
+      const configuredModel = resolved.models ? (highRisk ? resolved.models.escalation_model : resolved.models.model) : null;
       const userText = renderReviewData(request);
+      const remaining = deadline === null ? null : deadline - Date.now();
+      if (remaining !== null && remaining <= 0) return { ok: false, error: 'run time box reached', model: configuredModel };
+
       if (provider === 'anthropic') {
-        const apiKey = env.ANTHROPIC_API_KEY;
+        const apiKey = env_.ANTHROPIC_API_KEY;
         if (typeof apiKey !== 'string' || apiKey.trim() === '') {
-          return { ok: false, error: 'ANTHROPIC_API_KEY is not set', model: configuredModel };
+          return { ok: false, error: 'AI reviewer unavailable: ANTHROPIC_API_KEY is not set', model: configuredModel };
         }
-        if (typeof fetchImpl !== 'function') return { ok: false, error: 'fetch is not available in this Node.js', model: configuredModel };
-        const result = await callAnthropic({ apiKey: apiKey.trim(), model: configuredModel, userText, instructions, ai, fetchImpl, sleep, deadline });
+        if (typeof fetcher !== 'function') return { ok: false, error: 'fetch is not available in this Node.js', model: configuredModel };
+        const result = await callAnthropic({ apiKey: apiKey.trim(), model: configuredModel, userText, instructions, ai, fetchImpl: fetcher, sleep, deadline });
         return { ...result, model: configuredModel };
       }
-      const model = `command:${configuredModel}`;
-      const remaining = deadline === null ? ai.timeout_ms : Math.min(ai.timeout_ms, deadline - Date.now());
-      if (remaining <= 0) return { ok: false, error: 'run time box reached', model };
-      try {
-        const output = await runJsonCommand(ai.command, {
-          version: 1,
-          kind,
-          model: configuredModel,
-          high_risk: highRisk,
-          instructions,
-          input: userText,
-          request,
-        }, { cwd: root, timeoutMs: remaining, maxBytes: ai.max_response_bytes });
-        return { ...parseVerdictObject(output), model };
-      } catch (error) {
-        return { ok: false, error: oneLine(error.message, 200), model };
-      }
+      if (provider === 'openai') return reviewWithOpenAi(configuredModel, { userText, instructions, deadline });
+      if (provider === 'claude-cli' || provider === 'codex-cli') return reviewWithCli(configuredModel, { userText, instructions, remaining });
+      return reviewWithCommand(configuredModel, { userText, instructions, request, highRisk, kind, remaining });
     },
   };
 }

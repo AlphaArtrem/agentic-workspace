@@ -11,20 +11,26 @@
 //     "allow_auto_block": false,
 //     "limit": 25,
 //     "timeout_ms": 120000,
-//     "ai": { "provider": "auto" }
+//     "in_session_review": true,
+//     "in_session_limit": 5,
+//     "ai": { "provider": "auto", "max_reviews_per_run": 10 }
 //   }
 // }
 //
 // Without the section, auto-review never runs from hooks (trigger []) and the
 // AI reviewer is off (provider "none"); `aw-memory review auto` still runs the
 // machine stages when called by hand. The scaffold writes the section with
-// both triggers and provider "auto". An API key is never configured here: the
-// anthropic provider reads ANTHROPIC_API_KEY from the environment at run time.
+// both triggers and provider "auto" (ai-resolve.mjs: a configured
+// OpenAI-compatible endpoint, else the Claude Code CLI, else the Codex CLI,
+// else machine checks only). An API key is never configured here: keys come
+// from the environment or the macOS Keychain at run time (ai-config.mjs), and
+// `ai.endpoint` holds only a base URL and model ids.
 
 import { MEMORY_TYPES } from './schema.mjs';
+import { validateEndpoint } from './ai-config.mjs';
 
 export const AUTO_REVIEW_TRIGGERS = Object.freeze(['session-end', 'post-commit']);
-export const AI_PROVIDERS = Object.freeze(['none', 'auto', 'anthropic', 'command']);
+export const AI_PROVIDERS = Object.freeze(['none', 'auto', 'openai', 'claude-cli', 'codex-cli', 'anthropic', 'command']);
 
 // Types that are always high risk: they can block or gate actions, or rewrite
 // what accepted memory means. The policy cannot list them as low risk.
@@ -34,8 +40,8 @@ export const DEFAULT_LOW_RISK_TYPES = Object.freeze(['script', 'workflow', 'resu
 export const DEFAULT_AI_MODEL = 'claude-haiku-4-5-20251001';
 export const DEFAULT_AI_ESCALATION_MODEL = 'claude-opus-5';
 
-const AUTO_REVIEW_FIELDS = Object.freeze(['trigger', 'low_risk_types', 'low_risk_commit_artifacts', 'min_confidence', 'allow_auto_block', 'limit', 'timeout_ms', 'ai']);
-const AI_FIELDS = Object.freeze(['provider', 'model', 'escalation_model', 'command', 'timeout_ms', 'max_retries', 'max_response_bytes', 'max_evidence_chars']);
+const AUTO_REVIEW_FIELDS = Object.freeze(['trigger', 'low_risk_types', 'low_risk_commit_artifacts', 'min_confidence', 'allow_auto_block', 'limit', 'timeout_ms', 'in_session_review', 'in_session_limit', 'ai']);
+const AI_FIELDS = Object.freeze(['provider', 'model', 'escalation_model', 'endpoint', 'command', 'timeout_ms', 'cli_timeout_ms', 'max_reviews_per_run', 'max_retries', 'max_response_bytes', 'max_evidence_chars']);
 const MAX_COMMAND_ARGS = 20;
 const MAX_ARG_LENGTH = 300;
 
@@ -53,12 +59,23 @@ export function defaultAutoReviewConfig() {
     allow_auto_block: false,
     limit: 25,
     timeout_ms: 120000,
+    // At Stop, ask the working agent (once per session) to review up to
+    // in_session_limit low-risk candidates that escalated only because the AI
+    // reviewer failed or was unavailable (in-session-review.mjs).
+    in_session_review: true,
+    in_session_limit: 5,
     ai: {
       provider: 'none',
       model: DEFAULT_AI_MODEL,
       escalation_model: DEFAULT_AI_ESCALATION_MODEL,
+      endpoint: null,
       command: null,
       timeout_ms: 30000,
+      // A headless CLI review starts a whole agent session, so it gets longer.
+      cli_timeout_ms: 120000,
+      // Reviewer calls per run (auto-review and recheck; upkeep shares one
+      // budget across both), to keep subscription and API use small.
+      max_reviews_per_run: 10,
       max_retries: 2,
       max_response_bytes: 65536,
       max_evidence_chars: 8000,
@@ -67,7 +84,7 @@ export function defaultAutoReviewConfig() {
 }
 
 // The section the scaffold writes: hooks trigger auto-review, and the AI
-// reviewer is chosen at run time (anthropic when ANTHROPIC_API_KEY is set).
+// reviewer is chosen at run time (see ai-resolve.mjs).
 export function scaffoldAutoReviewSection() {
   return { trigger: [...AUTO_REVIEW_TRIGGERS], ai: { provider: 'auto' } };
 }
@@ -130,6 +147,9 @@ function validateAi(diagnostics, ai, path) {
   }
   checkModel(diagnostics, ai.model, `${path}.model`);
   checkModel(diagnostics, ai.escalation_model, `${path}.escalation_model`);
+  // An OpenAI-compatible endpoint: base URL and model ids only. A key sent to
+  // it must come from the owner (ai-config.mjs); credential fields are refused.
+  diagnostics.push(...validateEndpoint(ai.endpoint, `${path}.endpoint`, { code: 'policy' }));
 
   // A command is an argv array run without a shell, like the retrieval
   // command providers.
@@ -149,6 +169,8 @@ function validateAi(diagnostics, ai, path) {
     diagnostics.push(diagnostic('policy.command', `${path}.command`, 'is only used when provider is "command"'));
   }
   checkInteger(diagnostics, ai.timeout_ms, `${path}.timeout_ms`, 1000, 300000);
+  checkInteger(diagnostics, ai.cli_timeout_ms, `${path}.cli_timeout_ms`, 10000, 600000);
+  checkInteger(diagnostics, ai.max_reviews_per_run, `${path}.max_reviews_per_run`, 1, 500);
   checkInteger(diagnostics, ai.max_retries, `${path}.max_retries`, 0, 5);
   checkInteger(diagnostics, ai.max_response_bytes, `${path}.max_response_bytes`, 1024, 1048576);
   checkInteger(diagnostics, ai.max_evidence_chars, `${path}.max_evidence_chars`, 500, 50000);
@@ -168,12 +190,13 @@ export function validateAutoReviewConfig(raw, path) {
     && (typeof raw.min_confidence !== 'number' || !(raw.min_confidence >= 0.5 && raw.min_confidence <= 1))) {
     diagnostics.push(diagnostic('policy.range', `${path}.min_confidence`, 'must be a number from 0.5 to 1'));
   }
-  for (const field of ['allow_auto_block', 'low_risk_commit_artifacts']) {
+  for (const field of ['allow_auto_block', 'low_risk_commit_artifacts', 'in_session_review']) {
     if (raw[field] !== undefined && typeof raw[field] !== 'boolean') {
       diagnostics.push(diagnostic('policy.type', `${path}.${field}`, 'must be a boolean'));
     }
   }
   checkInteger(diagnostics, raw.limit, `${path}.limit`, 1, 500);
+  checkInteger(diagnostics, raw.in_session_limit, `${path}.in_session_limit`, 1, 20);
   checkInteger(diagnostics, raw.timeout_ms, `${path}.timeout_ms`, 1000, 600000);
   validateAi(diagnostics, raw.ai, `${path}.ai`);
   return diagnostics;
@@ -183,13 +206,18 @@ export function validateAutoReviewConfig(raw, path) {
 export function normalizeAutoReviewConfig(raw) {
   const config = defaultAutoReviewConfig();
   if (raw === undefined) return config;
-  for (const field of ['min_confidence', 'allow_auto_block', 'low_risk_commit_artifacts', 'limit', 'timeout_ms']) {
+  for (const field of ['min_confidence', 'allow_auto_block', 'low_risk_commit_artifacts', 'limit', 'timeout_ms', 'in_session_review', 'in_session_limit']) {
     if (raw[field] !== undefined) config[field] = raw[field];
   }
   if (raw.trigger !== undefined) config.trigger = [...raw.trigger];
   if (raw.low_risk_types !== undefined) config.low_risk_types = [...raw.low_risk_types];
   if (raw.ai !== undefined) {
-    config.ai = { ...config.ai, ...raw.ai, command: raw.ai.command ? [...raw.ai.command] : null };
+    config.ai = {
+      ...config.ai,
+      ...raw.ai,
+      command: raw.ai.command ? [...raw.ai.command] : null,
+      endpoint: raw.ai.endpoint ? { base_url: raw.ai.endpoint.base_url, model: raw.ai.endpoint.model, escalation_model: raw.ai.endpoint.escalation_model ?? null } : null,
+    };
   }
   return config;
 }

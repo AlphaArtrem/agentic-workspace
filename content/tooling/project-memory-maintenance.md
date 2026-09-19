@@ -41,15 +41,51 @@ Configured under `auto_review.ai` in `policy.yaml` (see the `workspace:project-m
 | Provider | Behaviour |
 | --- | --- |
 | `none` (default without the section) | Machine checks only; high-risk candidates escalate. |
-| `auto` (what the scaffold writes) | `anthropic` when `ANTHROPIC_API_KEY` is set in the environment of the run, else `none`. |
-| `anthropic` | Messages API with `claude-haiku-4-5-20251001` for low risk and `claude-opus-5` for high risk (both configurable), a per-call timeout, up to 2 retries on 408/409/429/5xx/529 and network errors, and a 64 KB response cap. |
+| `auto` (what the scaffold writes) | The first available of `openai`, `claude-cli`, `codex-cli`, then `none` (see Which AI It Uses below). |
+| `openai` | An OpenAI-compatible `POST <base_url>/chat/completions` endpoint (OpenAI, DeepSeek, Anthropic's OpenAI-compatible endpoint, OpenRouter, LM Studio, and similar), with the endpoint's model and escalation model, a per-call timeout, retries, and a response cap. |
+| `claude-cli` | `claude -p --output-format json` headless on the owner's login, in an empty temporary directory, with no tools, no MCP servers, hooks disabled, and `claude-haiku-4-5-20251001` / `claude-opus-5` (configurable). |
+| `codex-cli` | `codex exec --sandbox read-only` headless on the owner's login, in an empty temporary directory, reading the final message from `--output-last-message`. |
+| `anthropic` (explicit only) | Messages API with `ANTHROPIC_API_KEY`, `claude-haiku-4-5-20251001` for low risk and `claude-opus-5` for high risk (both configurable), a per-call timeout, up to 2 retries on 408/409/429/5xx/529 and network errors, and a 64 KB response cap. |
 | `command` | Runs a local argv without a shell: JSON on stdin (`instructions`, `input`, and the structured `request`), one `{"verdict", "confidence", "reason"}` object on stdout. |
 
-The key is read only from `ANTHROPIC_API_KEY` at call time. It cannot be put in the policy, is never passed on a command line, and never appears in output, logs, or memory files. What leaves the machine is the candidate, each evidence entry's machine status and a redacted excerpt (8,000 characters in total by default), and up to five related accepted records. The model's answer is treated as untrusted: anything other than exactly one JSON object with a valid verdict, confidence, and reason, including refusals, truncated answers, timeouts, and errors, escalates. Evidence text is sent as data inside a delimited block, and no answer can override a machine contradiction.
+Keys are read at call time from the environment or the macOS Keychain. They cannot be put in the policy or the user config, are never passed on a command line, and never appear in output, logs, or memory files. A run makes at most `auto_review.ai.max_reviews_per_run` reviewer calls (default 10; upkeep shares one budget across recheck and auto-review); the rest are deferred to the next run. What leaves the machine is the candidate, each evidence entry's machine status and a redacted excerpt (8,000 characters in total by default), and up to five related accepted records. The model's answer is treated as untrusted: anything other than exactly one JSON object with a valid verdict, confidence, and reason, including refusals, truncated answers, timeouts, and errors, escalates. Evidence text is sent as data inside a delimited block, and no answer can override a machine contradiction.
+
+### Which AI It Uses
+
+Run `aw-memory ai status` (or `--json`) to see what this machine resolves to and why. It never prints a key.
+
+| Role | With `auto`, the first available wins |
+| --- | --- |
+| AI reviewer (auto-review, freshness recheck, semantic confirmation) | 1. an OpenAI-compatible endpoint you configured (with a key, or on loopback); 2. the Claude Code CLI, signed in; 3. the Codex CLI, signed in; 4. none (machine checks only) |
+| Embeddings | 1. your OpenAI-compatible embeddings endpoint; 2. LM Studio at `http://127.0.0.1:1234/v1` with an embedding model (Qwen3-Embedding preferred, then nomic-embed-text); 3. Ollama; 4. Voyage AI with `VOYAGE_API_KEY`; 5. the offline `local` provider |
+
+No API key is needed by default: the Claude Code or Codex CLI uses your existing login. The CLI is found through `AW_MEMORY_CLAUDE_BIN` / `AW_MEMORY_CODEX_BIN` (a path, or `none` to disable), then `PATH` and common install directories, then on macOS the newest Claude Code build bundled with the Claude desktop app. A CLI that reports itself signed out is skipped; sign it in with `claude auth login` (or `claude setup-token` for a long-lived token) or `codex login`. `ANTHROPIC_API_KEY` on its own selects nothing.
+
+To use an API instead, configure tier 1 in `~/.aw-memory/config.json` (non-secret settings only; credential-looking fields are refused):
+
+```json
+{
+  "version": 1,
+  "ai": { "endpoint": { "base_url": "https://api.anthropic.com/v1", "model": "claude-haiku-4-5", "escalation_model": "claude-opus-5" } },
+  "embeddings": { "endpoint": { "base_url": "https://api.openai.com/v1", "model": "text-embedding-3-small" } }
+}
+```
+
+The example points the reviewer at Anthropic's OpenAI-compatible endpoint, which takes `ANTHROPIC_API_KEY`; DeepSeek (`https://api.deepseek.com/v1`, `DEEPSEEK_API_KEY`), OpenAI (`OPENAI_API_KEY`), OpenRouter (`OPENROUTER_API_KEY`), and a local LM Studio chat model (`http://127.0.0.1:1234/v1`, no key) work the same way. `AW_MEMORY_AI_BASE_URL`, `AW_MEMORY_AI_MODEL`, and `AW_MEMORY_AI_ESCALATION_MODEL` (and the `AW_MEMORY_EMBEDDINGS_*` pair) do the same from the environment, and `AW_MEMORY_AI_PROVIDER` pins one provider. A project policy can also name an endpoint (`auto_review.ai.endpoint`), but then only that provider's well-known key is sent, never your `AW_MEMORY_AI_API_KEY`.
+
+Setting a key: export it in your shell, or on macOS store it in the login Keychain so the nightly launchd job finds it too:
+
+```sh
+pbpaste | aw-memory ai set-key AW_MEMORY_AI_API_KEY   # or: aw-memory ai set-key DEEPSEEK_API_KEY, then paste at the hidden prompt
+```
+
+The key is read from stdin only (never from an argument) and stored as service `aw-memory`, account `<ENV_NAME>`. Remove it with `security delete-generic-password -s aw-memory -a <ENV_NAME>`. `AW_MEMORY_DISCOVERY=off` turns off CLI discovery, the LM Studio probe, the user config, and Keychain reads, for CI.
 
 ### From Hooks
 
 With `auto_review.trigger` set (the scaffold writes `["session-end", "post-commit"]`), the Stop, SessionEnd, and git post-commit hooks start `review auto --background` detached after capturing, so the hook returns at once. The run is time-boxed by `auto_review.timeout_ms`, never overlaps another run, refreshes `review-digest.md`, and logs a summary line to `.aw/memory/cache/hook.log`. Set `"trigger": []` to run auto-review only by hand or from a schedule.
+
+When a low-risk candidate escalates only because the AI reviewer failed or was unavailable (a signed-out CLI, a network error, a timeout), the Stop hook asks the working agent once per session to review up to `auto_review.in_session_limit` (default 5) of them with the `aw_memory_review` MCP tool, recorded with reviewer `agent`. It never offers high-risk items, never fires while Claude Code reports `stop_hook_active`, and an agent cannot accept a candidate auto-review tiered high. Turn it off with `"in_session_review": false`. A headless reviewer run sets `AW_MEMORY_HOOKS_DISABLED=1`, so it never fires the project's hooks.
 
 ## Evidence Freshness
 
@@ -275,7 +311,7 @@ The workflow runs nightly (the derived time, in UTC) and on demand, checks out t
 - Uses only `actions/checkout@v4`, `actions/setup-node@v4`, and the `gh` CLI preinstalled on GitHub-hosted runners; no third-party action.
 - `permissions: {}` at the top; the job has `contents: write` and `pull-requests: write` only.
 - Needs the repository variable `AW_WORKSPACE_REPOSITORY` (`owner/name` of the workspace; optional `AW_WORKSPACE_REF`, default `main`) and "Allow GitHub Actions to create and approve pull requests" under Settings > Actions > General. A private workspace repository also needs a read token passed to that checkout step.
-- No AI reviewer runs in CI unless you add `ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}` to the upkeep step's `env`; without it auto-review is machine-only.
+- No AI reviewer runs in CI by default (runners have no signed-in CLI); to add one, set `AW_MEMORY_AI_BASE_URL`, `AW_MEMORY_AI_MODEL`, and `AW_MEMORY_AI_API_KEY: ${{ secrets.AW_MEMORY_AI_API_KEY }}` in the upkeep step's `env`. Without them auto-review is machine-only.
 - Pull requests opened with the default token do not trigger other workflows; close and reopen the pull request, or use a separate token, to run checks.
 
 The command never overwrites an existing workflow file; delete it to regenerate. It is opt-in because it needs repository settings, and it is not part of the scaffold.

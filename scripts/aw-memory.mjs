@@ -68,6 +68,7 @@ import { scaffoldProject } from './lib/memory/scaffold.mjs';
 import { runHookCli, writeHookLog } from './lib/memory/hooks.mjs';
 import { runBackgroundAutoReview } from './lib/memory/auto-review.mjs';
 import { runBackgroundFreshness } from './lib/memory/freshness.mjs';
+import { aiStatus, setKey } from './lib/memory/ai-status.mjs';
 import { readJsonlFile } from './lib/memory/store.mjs';
 import {
   applyHooks,
@@ -152,6 +153,13 @@ function usage() {
     '                 digest, and report; writes .aw/memory/cache/upkeep-last.json; an overlapping run skips',
     '                 exit 0 for any findings, 1 only when memory is invalid',
     '  aw-memory embeddings warm [--root <dir>] [--json]',
+    '  aw-memory ai status [--root <dir>] [--json]',
+    '                 shows which AI each memory role uses on this machine and why: the reviewer (a configured',
+    '                 OpenAI-compatible endpoint, else the Claude Code CLI, else the Codex CLI, else machine checks',
+    '                 only) and embeddings (configured endpoint, LM Studio, Ollama, Voyage, local); never shows keys',
+    '  aw-memory ai set-key <ENV_NAME>',
+    '                 stores an API key in the macOS login Keychain (service aw-memory, account <ENV_NAME>);',
+    '                 the key is read from stdin, never from an argument',
     '                 embeds every current accepted record into the embedding cache',
     '  aw-memory schedule install|uninstall|status [--scheduler <launchd|systemd|cron>] [--dry-run] [--root <dir>] [--json]',
     '  aw-memory schedule install --ci github [--dry-run] [--root <dir>]',
@@ -1142,6 +1150,57 @@ async function commandUpkeep(options) {
   return undefined;
 }
 
+// Reads a key from stdin: piped input as is, or typed at a terminal without
+// echo. Never from argv.
+async function readKeyFromStdin() {
+  if (!stdin.isTTY) return readStdin();
+  process.stderr.write('Paste the key and press Enter (input is hidden): ');
+  return new Promise((resolvePromise) => {
+    let value = '';
+    stdin.setRawMode(true);
+    stdin.resume();
+    stdin.setEncoding('utf8');
+    const onData = (chunk) => {
+      for (const char of chunk) {
+        if (char === '\r' || char === '\n' || char === '\u0004') {
+          stdin.setRawMode(false);
+          stdin.pause();
+          stdin.removeListener('data', onData);
+          process.stderr.write('\n');
+          resolvePromise(value);
+          return;
+        }
+        if (char === '\u0003') {
+          stdin.setRawMode(false);
+          process.stderr.write('\n');
+          process.exit(130);
+        }
+        value = char === '\u007f' ? value.slice(0, -1) : value + char;
+      }
+    };
+    stdin.on('data', onData);
+  });
+}
+
+async function commandAi(options) {
+  const [action, ...extra] = options.positional;
+  if (action === 'status') {
+    if (extra.length > 0) throw new Error('ai status takes no arguments');
+    const result = unwrap(await aiStatus(options.root));
+    if (options.json) writeStructured(result);
+    else process.stdout.write(result.text);
+    return;
+  }
+  if (action === 'set-key') {
+    if (extra.length !== 1) throw new Error('ai set-key requires exactly one ENV_NAME; the key itself is read from stdin, never from an argument');
+    const result = unwrap(await setKey(extra[0], readKeyFromStdin));
+    if (options.json) writeStructured(result);
+    else process.stdout.write(result.text);
+    return;
+  }
+  throw new Error('ai requires status or set-key');
+}
+
 async function commandEmbeddings(options) {
   const [action, ...extra] = options.positional;
   if (action !== 'warm' || extra.length > 0) throw new Error('embeddings requires the warm subcommand');
@@ -1172,7 +1231,7 @@ async function commandSchedule(options) {
   else process.stdout.write(renderScheduleChanges(result, { heading: `# Project Memory Upkeep Schedule (${action}${result.dry_run ? ', dry run' : ''})` }));
 }
 
-const STARTUP_RECOVERY_SKIPPED = new Set(['init', 'scaffold', 'schedule', 'hooks']);
+const STARTUP_RECOVERY_SKIPPED = new Set(['init', 'scaffold', 'schedule', 'hooks', 'ai']);
 
 async function main() {
   const { command, options } = parseArgs(process.argv.slice(2));
@@ -1211,6 +1270,7 @@ async function main() {
   if (command === 'compact') return commandCompact(options);
   if (command === 'upkeep') return commandUpkeep(options);
   if (command === 'embeddings') return commandEmbeddings(options);
+  if (command === 'ai') return commandAi(options);
   if (command === 'schedule') return commandSchedule(options);
   if (command === 'export') return commandExport(options);
   if (command === 'share') return commandShare(options);

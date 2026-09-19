@@ -14,7 +14,10 @@
 // - stop and session-end: run close-session in non-strict mode over the
 //   transcript, adding candidates only. Skipped when the transcript has not
 //   changed since the last capture for that session. Always exit 0, because a
-//   Stop hook that exits 2 would force the agent to keep going.
+//   Stop hook that exits 2 would force the agent to keep going. Once per
+//   session, a Stop may instead answer {"decision": "block", "reason": ...} to
+//   ask the agent to review a few low-risk candidates no AI reviewer could
+//   confirm (in-session-review.mjs); never while `stop_hook_active` is set.
 // - pre-commit (git): guards the staged paths; block and needs_human exit 2.
 // - post-commit (git): imports HEAD as a candidate.
 // - After a stop/session-end capture or a post-commit import, when the policy's
@@ -32,6 +35,10 @@
 //   upkeep run is older than that, `aw-memory upkeep --background` is started
 //   detached (upkeep.mjs triggerUpkeepCatchUp), for machines that were asleep
 //   at the scheduled time.
+//
+// Recursion guard: with AW_MEMORY_HOOKS_DISABLED=1 (set for every headless AI
+// reviewer run, ai-cli.mjs) every event is a no-op that exits 0, so a Claude
+// Code or Codex review started by a hook can never fire the project's hooks.
 //
 // Fail-open: an internal error, bad input, or an unscaffolded project never
 // breaks the harness. Errors are logged to `.aw/memory/cache/hook.log` (when
@@ -51,6 +58,8 @@ import { staleNote, triggerFreshness } from './freshness.mjs';
 import { loadPolicy } from './policy.mjs';
 import { normalizeFreshnessConfig } from './freshness-config.mjs';
 import { triggerUpkeepCatchUp, upkeepReviewNote } from './upkeep.mjs';
+import { planInSessionReview } from './in-session-review.mjs';
+import { HOOKS_DISABLED_ENV } from './ai-cli.mjs';
 
 const execFile = promisify(execFileCallback);
 
@@ -276,12 +285,13 @@ export async function sessionCaptureHook(root, input, event, { now = new Date() 
   }
   if (!info.isFile()) return respond({ log: 'capture skipped: transcript is not a file' });
 
-  // Debounce: repeated Stop events over an unchanged transcript do nothing.
+  // Debounce: repeated Stop events over an unchanged transcript capture
+  // nothing (the in-session review check still runs).
   const key = sessionKey(input, transcriptPath);
   const state = await readHookState(root);
   const previous = state.sessions[key];
   if (previous && previous.size === info.size && previous.mtime_ms === info.mtimeMs) {
-    return respond();
+    return event === 'stop' ? withInSessionReview(root, input, state, key, respond(), { now }) : respond();
   }
 
   const parsed = parseTranscript(await readTranscriptTail(transcriptPath, info.size), { root });
@@ -306,13 +316,40 @@ export async function sessionCaptureHook(root, input, event, { now = new Date() 
     spooled = result.spooled ?? 0;
   }
 
-  state.sessions[key] = { size: info.size, mtime_ms: info.mtimeMs, captured_at: now.toISOString(), event, transcript_path: transcriptPath };
+  state.sessions[key] = {
+    ...(previous?.in_session_review_at ? { in_session_review_at: previous.in_session_review_at } : {}),
+    size: info.size,
+    mtime_ms: info.mtimeMs,
+    captured_at: now.toISOString(),
+    event,
+    transcript_path: transcriptPath,
+  };
   const saved = await writeHookState(root, state, { entries: [key] });
-  return respond({
+  const response = respond({
     log: `captured ${captured} candidate(s)${spooled > 0 ? ` (spooled ${spooled}: memory was busy)` : ''}, ${already} already recorded (${parsed.format} transcript: ${parsed.commands.length} command(s), ${parsed.files.length} edited file(s), ${parsed.failures.length} lasting failure(s))${saved ? '' : '; hook state busy, not saved'}`,
     level: 'info',
     trigger: true,
   });
+  return event === 'stop' ? withInSessionReview(root, input, state, key, response, { now }) : response;
+}
+
+// Adds the once-per-session review request to a Stop response when there is
+// something only an AI reviewer could have confirmed. The request is recorded
+// first; when the hook state cannot be saved, nothing is asked, so a busy
+// cache can never make the agent loop.
+async function withInSessionReview(root, input, state, key, response, { now }) {
+  const plan = await planInSessionReview(root, input, state.sessions[key]);
+  if (!plan.ask) return response;
+  const entry = { ...(state.sessions[key] ?? { captured_at: now.toISOString(), event: 'stop' }), in_session_review_at: now.toISOString() };
+  const saved = await writeHookState(root, { ...state, sessions: { ...state.sessions, [key]: entry } }, { entries: [key] });
+  if (!saved) return response;
+  const note = `asked the agent to review ${plan.ids.length} low-risk candidate(s): ${plan.ids.join(', ')}`;
+  return {
+    ...response,
+    stdout: `${JSON.stringify({ decision: 'block', reason: plan.reason })}\n`,
+    log: response.log ? `${response.log}; ${note}` : note,
+    level: 'info',
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -390,6 +427,11 @@ async function startUpkeepCatchUp(root, event, { env, now, spawnImpl }) {
   }
 }
 
+// True when AW_MEMORY_HOOKS_DISABLED is set to 1, true, or yes.
+export function hooksDisabled(env = process.env) {
+  return ['1', 'true', 'yes'].includes(String(env[HOOKS_DISABLED_ENV] ?? '').trim().toLowerCase());
+}
+
 // Parses hook stdin. Empty input is `{}`; anything else must be a JSON object.
 export function parseHookInput(raw) {
   const text = String(raw ?? '').trim();
@@ -403,6 +445,7 @@ export function parseHookInput(raw) {
 // Returns { exitCode, stdout, stderr }.
 export async function runHook(event, rawInput, { root: rootOption, env = process.env, cwd = process.cwd(), now = new Date(), spawnImpl } = {}) {
   let root = null;
+  if (hooksDisabled(env)) return { exitCode: 0, stdout: '', stderr: '' };
   try {
     let input = {};
     let parseError = null;
@@ -475,6 +518,8 @@ export async function readHookStdin(stream = process.stdin) {
 // CLI: `aw-memory hook <event> [--root <dir>]`. Argument problems fail open
 // like everything else.
 export async function runHookCli(argv) {
+  // The recursion guard applies before stdin is even read.
+  if (hooksDisabled()) return;
   const [event, ...rest] = argv;
   let root;
   for (let index = 0; index < rest.length; index += 1) {

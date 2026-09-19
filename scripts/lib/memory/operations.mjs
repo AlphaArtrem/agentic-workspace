@@ -314,6 +314,17 @@ function describeReviewOutcome(action, id, result) {
 
 // Dispatches one review action to review.mjs, the only module that writes
 // review outcomes. Callers decide who the reviewer is.
+// An agent may not accept a candidate that auto-review escalated as high risk:
+// those need a human (the in-session review and MCP tool are agent paths).
+async function agentRefusals(root, ids) {
+  const inbox = await readMemoryInbox(root);
+  if (inbox.diagnostics.length > 0) return [];
+  const wanted = new Set(ids);
+  return inbox.records
+    .filter((record) => wanted.has(record.id) && record.review?.reviewed_by === 'auto' && record.review?.auto_review?.tier === 'high')
+    .map((record) => diagnostic('review.human_required', record.id, 'auto-review escalated this candidate as high risk; only a human reviewer (--reviewer human) may accept it'));
+}
+
 export async function runReviewAction(root, {
   action,
   id,
@@ -329,6 +340,11 @@ export async function runReviewAction(root, {
   }
   if (typeof id !== 'string' || id === '') {
     return failure([diagnostic('input.required', 'id', `review ${action} requires a candidate id`)]);
+  }
+
+  if (reviewer === 'agent' && ['accept', 'supersede', 'merge'].includes(action)) {
+    const refused = await agentRefusals(root, [id, ...(action === 'merge' ? from : [])]);
+    if (refused.length > 0) return failure(refused);
   }
 
   let result;
@@ -502,7 +518,7 @@ function checkGuardInput(input) {
 
 // The AI reviewer for semantic judge calls, from the auto_review section
 // (provider none when the section is absent).
-function semanticReviewer(root, policy, { env, fetchImpl } = {}) {
+async function semanticReviewer(root, policy, { env, fetchImpl } = {}) {
   return createAiReviewer(normalizeAutoReviewConfig(policy.auto_review).ai, { root, env, ...(fetchImpl ? { fetchImpl } : {}) });
 }
 
@@ -513,7 +529,7 @@ async function withSemanticGuard(root, result, records, policy, input, { semanti
     || result.notes.some((note) => note.record_ids.length > 0);
   if (semantic === 'off' || pathMatched) return { ...result, semantic: { status: 'off', detail: pathMatched ? 'a record matched by path or pattern' : 'not requested' } };
 
-  const reviewer = semantic === 'full' ? semanticReviewer(root, policy, { env, fetchImpl }) : null;
+  const reviewer = semantic === 'full' ? await semanticReviewer(root, policy, { env, fetchImpl }) : null;
   let found;
   try {
     found = await semanticGuardFindings(root, policy, records, input, { mode: semantic, env, fetchImpl, reviewer });
@@ -663,7 +679,7 @@ export async function closeSession(root, input, {
 async function semanticQuestionSuggestions(root, records, sessionRecords, { env, fetchImpl, persist = true }) {
   const policy = await loadPolicy(root);
   if (!policy.ok) return { suggestions: [], status: 'off (policy is invalid)' };
-  const reviewer = semanticReviewer(root, policy.policy, { env, fetchImpl });
+  const reviewer = await semanticReviewer(root, policy.policy, { env, fetchImpl });
   const context = await openSemantic(root, policy.policy, { env, fetchImpl, reviewer, persist });
   if (context.off) return { suggestions: [], status: `off (${context.off})` };
   try {
@@ -713,7 +729,7 @@ export async function checkDocsDrift(root, { paths = [], semantic = true, persis
 async function paraphraseSuggestions(root, records, docs, { env, fetchImpl, persist = true }) {
   const policy = await loadPolicy(root);
   if (!policy.ok) return { suggestions: [], semantic: 'off (policy is invalid)' };
-  const reviewer = semanticReviewer(root, policy.policy, { env, fetchImpl });
+  const reviewer = await semanticReviewer(root, policy.policy, { env, fetchImpl });
   const context = await openSemantic(root, policy.policy, { env, fetchImpl, reviewer, persist });
   if (context.off) return { suggestions: [], semantic: `off (${context.off})` };
   try {

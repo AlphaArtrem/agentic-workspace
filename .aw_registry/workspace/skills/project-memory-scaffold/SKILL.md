@@ -27,13 +27,17 @@ protocol, without overwriting local work or accepting anything automatically.
    chains existing git hooks, keeping user hooks. Agent instructions for an existing file go to
    `.aw/memory/proposals/agent-instructions.patch.md`; show that proposal instead of applying it silently.
    A new policy turns on automatic review from the stop and post-commit hooks with AI provider
-   `auto`: machine checks only, unless `ANTHROPIC_API_KEY` is set when a review runs, in which case
-   redacted evidence excerpts go to the Anthropic API. Tell the user, and set `auto_review.ai.provider`
-   to `none` when project content must stay on the machine. It also turns on the post-commit
-   freshness check with automatic recheck (`freshness`), which re-fingerprints the evidence of
-   records a commit touched, and semantic retrieval with embeddings provider `auto` (a local
-   Ollama, else Voyage AI when `VOYAGE_API_KEY` is set, else offline); set the provider to `local`
-   when record text must stay on the machine.
+   `auto`, which uses the owner's own AI with no key by default: an OpenAI-compatible endpoint the
+   owner configured, else a signed-in Claude Code CLI (`claude -p`, including the build bundled
+   with the Claude desktop app), else a signed-in Codex CLI, else machine checks only. Redacted
+   evidence excerpts go to whichever model that is. Run `aw-memory ai status` and tell the user
+   what it resolved to; set `auto_review.ai.provider` to `none` when project content must stay
+   on the machine. It also turns on the post-commit freshness check with automatic recheck
+   (`freshness`), which re-fingerprints the evidence of records a commit touched, and semantic
+   retrieval with embeddings provider `auto` (the owner's endpoint, else a local LM Studio with an
+   embedding model, else Ollama, else Voyage AI when `VOYAGE_API_KEY` is set, else offline); set
+   the provider to `local` when record text must stay on the machine. Keys never go in files:
+   `aw-memory ai set-key <ENV_NAME>` stores one in the macOS Keychain from stdin.
 4. Initialize the memory directory.
    Run the command without `--dry-run`, passing what the user decided: `--import docs,scripts,git`
    or `--import none`, `--human-only "<pattern>"` for each operator-only command, and

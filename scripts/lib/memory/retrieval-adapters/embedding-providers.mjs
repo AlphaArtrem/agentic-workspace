@@ -1,15 +1,31 @@
 // Embedding providers that call a model over HTTP, and `auto` resolution.
 //
+// - openai: an OpenAI-compatible embeddings endpoint (POST <base>/embeddings)
+//   with a base URL and model the owner configured (environment, user config,
+//   or policy). The key, when one is needed, comes from the environment or the
+//   macOS Keychain under the trust rule in ai-config.mjs.
+// - lmstudio: the same protocol against a local LM Studio server
+//   (http://127.0.0.1:1234/v1 unless configured), choosing a loaded embedding
+//   model: Qwen3-Embedding first, then nomic-embed-text, then any id with
+//   "embed".
 // - ollama: a local Ollama server at OLLAMA_HOST (default
 //   http://127.0.0.1:11434), POST /api/embed, default model nomic-embed-text.
 // - voyage: the Voyage AI embeddings API, POST https://api.voyageai.com/v1/embeddings,
 //   default model voyage-4, with input_type `query` or `document`. The key is
 //   read from VOYAGE_API_KEY at call time only; it is never stored, logged,
 //   cached, echoed in errors, or read from configuration.
-// - auto: ollama when it answers within a short probe with the model pulled,
-//   else voyage when VOYAGE_API_KEY is set, else the built-in local provider.
-//   The probe result is cached per process. AW_MEMORY_EMBEDDINGS_PROVIDER
-//   (local, ollama, or voyage) overrides the choice, for CI and tests.
+// - auto, in order: an OpenAI-compatible endpoint the owner configured
+//   (environment or user config), LM Studio when it answers a short probe
+//   with an embedding model, ollama when it answers with the model pulled,
+//   voyage when VOYAGE_API_KEY is set (environment or Keychain), else the
+//   built-in local provider. Probe results are cached per process.
+//   AW_MEMORY_EMBEDDINGS_PROVIDER (or the user config's embeddings.provider)
+//   pins one choice. AW_MEMORY_DISCOVERY=off skips the LM Studio probe, the
+//   user config, and the Keychain.
+//
+// Model families that expect task prefixes get them from EMBEDDING_PREFIXES:
+// Qwen3-Embedding takes an instruction on queries only (documents are sent
+// as-is); nomic-embed-text takes `search_query: ` / `search_document: `.
 //
 // Every call has a timeout, a retry limit (retryable statuses and network
 // errors only), batches of at most `batch_size` texts, a per-text character
@@ -17,6 +33,17 @@
 // line that looks like it carries a secret is never sent.
 import { findRedactionIssues } from '../redaction.mjs';
 import { RETRYABLE_STATUSES, defaultSleep, describeFetchError, errorType, readCappedText, retryDelay } from '../http.mjs';
+import {
+  describeEndpointKey,
+  discoveryEnabled,
+  loadUserConfig,
+  machineContext,
+  parseBaseUrl,
+  resolveEndpoint,
+  resolveEndpointKey,
+  userProviderOverride,
+} from '../ai-config.mjs';
+import { keychainReader } from '../keychain.mjs';
 
 export const DEFAULT_OLLAMA_HOST = 'http://127.0.0.1:11434';
 export const DEFAULT_OLLAMA_MODEL = 'nomic-embed-text';
@@ -25,6 +52,23 @@ export const VOYAGE_EMBEDDINGS_URL = 'https://api.voyageai.com/v1/embeddings';
 // 2026-09): voyage-4, 1024 dimensions, 1000 texts and 320K tokens per request.
 export const DEFAULT_VOYAGE_MODEL = 'voyage-4';
 export const PROVIDER_OVERRIDE_ENV = 'AW_MEMORY_EMBEDDINGS_PROVIDER';
+export const DEFAULT_LMSTUDIO_URL = 'http://127.0.0.1:1234/v1';
+export const AUTO_PROVIDERS = Object.freeze(['openai', 'lmstudio', 'ollama', 'voyage', 'local']);
+
+// Task prefixes by model family: [pattern, query prefix, document prefix].
+// Qwen3-Embedding is instruction-aware on the query side only.
+export const QWEN3_QUERY_TASK = 'Given a question or note about a software project, retrieve the project memory records that answer or match it';
+export const EMBEDDING_PREFIXES = Object.freeze([
+  Object.freeze({ family: 'qwen3-embedding', pattern: /qwen3[-_.]?embedding/i, query: `Instruct: ${QWEN3_QUERY_TASK}\nQuery: `, document: '' }),
+  Object.freeze({ family: 'nomic-embed-text', pattern: /nomic-embed-text/i, query: 'search_query: ', document: 'search_document: ' }),
+]);
+
+// The prefix for one text of `inputType` (query or document) for `model`.
+export function embeddingPrefix(model, inputType) {
+  const family = EMBEDDING_PREFIXES.find((entry) => entry.pattern.test(String(model ?? '')));
+  if (!family) return '';
+  return inputType === 'query' ? family.query : family.document;
+}
 
 export const EMBEDDING_LIMITS = Object.freeze({
   maxTextChars: 8000,
@@ -78,6 +122,13 @@ function voyageKey(env) {
   return typeof key === 'string' && key.trim() !== '' ? key.trim() : null;
 }
 
+// VOYAGE_API_KEY from the environment, else (macOS, discovery on) the Keychain.
+async function voyageKeyWithKeychain(env, context) {
+  const fromEnv = voyageKey(env);
+  if (fromEnv || !context) return fromEnv;
+  return keychainReader(context)('VOYAGE_API_KEY');
+}
+
 // POSTs JSON and returns the parsed body. Throws Errors with fixed messages.
 // `deadline` (epoch ms) cuts the timeout short; retries stop at the deadline.
 async function postJson(url, body, { headers = {}, timeoutMs, maxRetries, deadline = null, fetchImpl, sleep, label }) {
@@ -129,12 +180,6 @@ async function embedInBatches(texts, batchSize, embedBatch) {
   return vectors;
 }
 
-// nomic-embed-text expects task prefixes on each text.
-function ollamaPrefix(model, inputType) {
-  if (!/^nomic-embed-text/.test(model)) return '';
-  return inputType === 'query' ? 'search_query: ' : 'search_document: ';
-}
-
 export function createOllamaProvider(settings, { env = process.env, fetchImpl = globalThis.fetch, sleep = defaultSleep } = {}) {
   const model = settings.model ?? DEFAULT_OLLAMA_MODEL;
   const host = ollamaHost(env);
@@ -146,7 +191,7 @@ export function createOllamaProvider(settings, { env = process.env, fetchImpl = 
     inputTypes: true,
     description: `ollama provider (${model})`,
     async embed(texts, { inputType = 'document', deadline = null, maxRetries = settings.max_retries ?? 2 } = {}) {
-      const prefix = ollamaPrefix(model, inputType);
+      const prefix = embeddingPrefix(model, inputType);
       return embedInBatches(texts, settings.batch_size ?? 64, async (batch) => {
         const body = await postJson(`${host}/api/embed`, {
           model,
@@ -159,7 +204,7 @@ export function createOllamaProvider(settings, { env = process.env, fetchImpl = 
   };
 }
 
-export function createVoyageProvider(settings, { env = process.env, fetchImpl = globalThis.fetch, sleep = defaultSleep } = {}) {
+export function createVoyageProvider(settings, { env = process.env, fetchImpl = globalThis.fetch, sleep = defaultSleep, context = null } = {}) {
   const model = settings.model ?? DEFAULT_VOYAGE_MODEL;
   return {
     name: 'voyage',
@@ -170,7 +215,7 @@ export function createVoyageProvider(settings, { env = process.env, fetchImpl = 
     description: `voyage provider (${model})`,
     async embed(texts, { inputType = 'document', deadline = null, maxRetries = settings.max_retries ?? 2 } = {}) {
       // Read at call time and passed only in the header.
-      const apiKey = voyageKey(env);
+      const apiKey = await voyageKeyWithKeychain(env, context);
       if (!apiKey) throw new Error('voyage: VOYAGE_API_KEY is not set');
       return embedInBatches(texts, settings.batch_size ?? 64, async (batch) => {
         const body = await postJson(VOYAGE_EMBEDDINGS_URL, {
@@ -184,6 +229,81 @@ export function createVoyageProvider(settings, { env = process.env, fetchImpl = 
       });
     },
   };
+}
+
+// OpenAI-compatible embeddings (`openai`, and `lmstudio` for a local LM
+// Studio server). `endpoint` is { base_url, model, origin, loopback, source }
+// from ai-config.mjs resolveEndpoint (or the LM Studio probe). The key is
+// resolved per call and goes only into the Authorization header.
+export function createOpenAiEmbeddingsProvider(settings, endpoint, { name = 'openai', env = process.env, fetchImpl = globalThis.fetch, sleep = defaultSleep, context = null, aiEndpoint = null } = {}) {
+  const model = endpoint.model;
+  const host = parseBaseUrl(endpoint.base_url);
+  return {
+    name,
+    key: `${name}:${model}@${host.ok ? host.origin : endpoint.base_url}`,
+    model,
+    base_url: endpoint.base_url,
+    remote: true,
+    inputTypes: true,
+    description: `${name} provider (${model} at ${endpoint.base_url})`,
+    async embed(texts, { inputType = 'document', deadline = null, maxRetries = settings.max_retries ?? 2 } = {}) {
+      const key = await resolveEndpointKey('embeddings', endpoint, { env, readSecret: context ? keychainReader(context) : null, aiEndpoint });
+      if (!key.value && !endpoint.loopback) throw new Error(`${name}: no API key for ${endpoint.origin}`);
+      const headers = key.value ? { authorization: `Bearer ${key.value}` } : {};
+      const prefix = embeddingPrefix(model, inputType);
+      return embedInBatches(texts, settings.batch_size ?? 64, async (batch) => {
+        const body = await postJson(`${endpoint.base_url}/embeddings`, {
+          model,
+          input: batch.map((text) => `${prefix}${prepareEmbeddingText(text)}`),
+          encoding_format: 'float',
+        }, { headers, timeoutMs: settings.timeout_ms ?? 10000, maxRetries, deadline, fetchImpl, sleep, label: name });
+        const data = Array.isArray(body?.data) ? [...body.data].sort((left, right) => (left?.index ?? 0) - (right?.index ?? 0)) : null;
+        return checkVectors(data?.map((item) => item?.embedding), batch.length, name);
+      });
+    },
+  };
+}
+
+// The LM Studio endpoint object for a base URL and model.
+export function lmStudioEndpoint(baseUrl, model) {
+  const base = parseBaseUrl(baseUrl ?? DEFAULT_LMSTUDIO_URL);
+  return { base_url: base.url, model, origin: base.origin, loopback: base.loopback, source: 'lmstudio' };
+}
+
+// Picks the embedding model from LM Studio model ids: Qwen3-Embedding (ids
+// LM Studio names `text-embedding-...` first), then nomic-embed-text, then any
+// id containing "embed". Ties sort by id. Returns null when none qualifies.
+export function pickLmStudioModel(ids) {
+  const valid = [...new Set(ids.filter((id) => typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$/.test(id)))];
+  const rank = (id) => {
+    const family = /qwen3[-_.]?embedding/i.test(id) ? 0 : /nomic-embed-text/i.test(id) ? 2 : /embed/i.test(id) ? 4 : null;
+    if (family === null) return null;
+    return family + (id.startsWith('text-embedding-') ? 0 : 1);
+  };
+  const ranked = valid.map((id) => ({ id, rank: rank(id) })).filter((item) => item.rank !== null);
+  ranked.sort((left, right) => left.rank - right.rank || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+  return ranked[0]?.id ?? null;
+}
+
+// True when LM Studio answers GET <base>/models within the timeout with an
+// embedding model. Returns { ok, model, base_url } or { ok: false, reason }.
+// Never throws.
+export async function probeLmStudio({ fetchImpl = globalThis.fetch, baseUrl = DEFAULT_LMSTUDIO_URL, timeoutMs = EMBEDDING_LIMITS.probeTimeoutMs } = {}) {
+  if (typeof fetchImpl !== 'function') return { ok: false, reason: 'fetch is not available' };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetchImpl(`${baseUrl}/models`, { method: 'GET', signal: controller.signal });
+    if (!response.ok) return { ok: false, reason: `LM Studio answered status ${response.status}` };
+    const body = JSON.parse(await readCappedText(response, 1024 * 1024));
+    const ids = (Array.isArray(body?.data) ? body.data : []).map((item) => item?.id);
+    const model = pickLmStudioModel(ids);
+    return model ? { ok: true, model, base_url: baseUrl } : { ok: false, reason: 'LM Studio is running but lists no embedding model' };
+  } catch (error) {
+    return { ok: false, reason: controller.signal.aborted ? `LM Studio did not answer within ${timeoutMs}ms` : `LM Studio is not reachable (${describeFetchError(error, { aborted: false, timeoutMs })})` };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -217,19 +337,64 @@ export function clearProbeCache() {
   probeCache = new WeakMap();
 }
 
-// Picks the provider `auto` means right now: { provider, reason }. The probe
-// is cached per process and host; `probeTimeoutMs` bounds it.
-export async function resolveAutoProvider({ env = process.env, fetchImpl = globalThis.fetch, probeTimeoutMs = EMBEDDING_LIMITS.probeTimeoutMs } = {}) {
-  const override = env[PROVIDER_OVERRIDE_ENV];
-  if (['local', 'ollama', 'voyage'].includes(override)) return { provider: override, reason: `${PROVIDER_OVERRIDE_ENV}=${override}` };
-
-  const cacheKey = `${ollamaHost(env)}|${probeTimeoutMs}`;
+function cachedProbe(fetchImpl, cacheKey, run) {
   const owner = typeof fetchImpl === 'function' ? fetchImpl : resolveAutoProvider;
   if (!probeCache.has(owner)) probeCache.set(owner, new Map());
   const probes = probeCache.get(owner);
-  if (!probes.has(cacheKey)) probes.set(cacheKey, probeOllama({ env, fetchImpl, timeoutMs: probeTimeoutMs }));
-  const probe = await probes.get(cacheKey);
-  if (probe.ok) return { provider: 'ollama', reason: `ollama answered with ${DEFAULT_OLLAMA_MODEL}` };
-  if (voyageKey(env)) return { provider: 'voyage', reason: `${probe.reason}; VOYAGE_API_KEY is set` };
-  return { provider: 'local', reason: `${probe.reason}; VOYAGE_API_KEY is not set` };
+  if (!probes.has(cacheKey)) probes.set(cacheKey, run());
+  return probes.get(cacheKey);
+}
+
+// The owner's OpenAI-compatible embeddings endpoint (environment or user
+// config), usable when a key is available or the host is loopback. The
+// project policy cannot name one for `auto`.
+async function ownerEndpoint(userConfig, context, notes) {
+  const endpoint = resolveEndpoint('embeddings', { userConfig, env: context.env, notes });
+  if (!endpoint) return { usable: false, reason: 'no OpenAI-compatible embeddings endpoint configured' };
+  const aiEndpoint = resolveEndpoint('ai', { userConfig, env: context.env });
+  const key = await describeEndpointKey('embeddings', endpoint, { env: context.env, readSecret: keychainReader(context), aiEndpoint });
+  if (key.set || endpoint.loopback) return { usable: true, endpoint, aiEndpoint, reason: `${endpoint.base_url} (${endpoint.model}) from ${endpoint.source}` };
+  return { usable: false, reason: `${endpoint.base_url} from ${endpoint.source} has no usable key (${key.reason})` };
+}
+
+// Picks the provider `auto` means right now: { provider, reason, tiers,
+// endpoint? } (endpoint for openai and lmstudio). Probes are cached per
+// process and host; `probeTimeoutMs` bounds each. Options: env, fetchImpl,
+// probeTimeoutMs, context (a machineContext; built from env and fetchImpl
+// when absent), userConfig (a loadUserConfig result).
+export async function resolveAutoProvider({ env = process.env, fetchImpl = globalThis.fetch, probeTimeoutMs = EMBEDDING_LIMITS.probeTimeoutMs, context = null, userConfig = null } = {}) {
+  const machine = context ?? machineContext({ env, fetchImpl });
+  const config = userConfig ?? await loadUserConfig(machine);
+  const notes = [];
+  const pinned = userProviderOverride('embeddings', config, env, notes);
+  const tiers = [];
+  const pin = pinned && pinned.provider !== 'auto' ? pinned : null;
+
+  if (!pin || pin.provider === 'openai') {
+    const owner = await ownerEndpoint(config, machine, notes);
+    tiers.push({ tier: 'openai', status: owner.usable ? 'used' : 'skipped', detail: owner.reason });
+    if (owner.usable) return { provider: 'openai', reason: `OpenAI-compatible endpoint ${owner.reason}${pin ? ` (pinned by ${pin.source})` : ''}`, endpoint: owner.endpoint, aiEndpoint: owner.aiEndpoint, tiers, notes };
+    if (pin) return { provider: 'local', reason: `pinned openai by ${pin.source}, but ${owner.reason}; using local`, tiers, notes };
+  }
+  if (pin && pin.provider !== 'lmstudio') {
+    return { provider: pin.provider, reason: pin.source.startsWith('env') ? `${PROVIDER_OVERRIDE_ENV}=${pin.provider}` : `pinned by ${pin.source}`, tiers, notes };
+  }
+
+  if (discoveryEnabled(env) || pin?.provider === 'lmstudio') {
+    const lm = await cachedProbe(fetchImpl, `lmstudio|${DEFAULT_LMSTUDIO_URL}|${probeTimeoutMs}`, () => probeLmStudio({ fetchImpl, timeoutMs: probeTimeoutMs }));
+    tiers.push({ tier: 'lmstudio', status: lm.ok ? 'used' : 'skipped', detail: lm.ok ? `${lm.model} at ${DEFAULT_LMSTUDIO_URL}` : lm.reason });
+    if (lm.ok) return { provider: 'lmstudio', reason: `LM Studio answered with ${lm.model}`, endpoint: lmStudioEndpoint(DEFAULT_LMSTUDIO_URL, lm.model), tiers, notes };
+    if (pin) return { provider: 'local', reason: `pinned lmstudio by ${pin.source}, but ${lm.reason}; using local`, tiers, notes };
+  } else {
+    tiers.push({ tier: 'lmstudio', status: 'skipped', detail: 'discovery is off (AW_MEMORY_DISCOVERY=off)' });
+  }
+
+  const probe = await cachedProbe(fetchImpl, `ollama|${ollamaHost(env)}|${probeTimeoutMs}`, () => probeOllama({ env, fetchImpl, timeoutMs: probeTimeoutMs }));
+  tiers.push({ tier: 'ollama', status: probe.ok ? 'used' : 'skipped', detail: probe.ok ? `${DEFAULT_OLLAMA_MODEL} at ${ollamaHost(env)}` : probe.reason });
+  if (probe.ok) return { provider: 'ollama', reason: `ollama answered with ${DEFAULT_OLLAMA_MODEL}`, tiers, notes };
+  const voyage = voyageKey(env) ? 'env' : (await keychainReader(machine)('VOYAGE_API_KEY')) ? 'keychain' : null;
+  tiers.push({ tier: 'voyage', status: voyage ? 'used' : 'skipped', detail: voyage ? `VOYAGE_API_KEY from ${voyage}` : 'VOYAGE_API_KEY is not set' });
+  if (voyage) return { provider: 'voyage', reason: `${probe.reason}; VOYAGE_API_KEY is set${voyage === 'keychain' ? ' (Keychain)' : ''}`, tiers, notes };
+  tiers.push({ tier: 'local', status: 'used', detail: 'built-in offline provider' });
+  return { provider: 'local', reason: `${probe.reason}; VOYAGE_API_KEY is not set`, tiers, notes };
 }
