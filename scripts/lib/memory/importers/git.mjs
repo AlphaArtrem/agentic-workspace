@@ -29,7 +29,7 @@ export async function importGitCandidates(root, { limit = 10, now = new Date() }
     type: 'artifact',
     scope: 'repo',
     subject: `commit ${commit.sha.slice(0, 12)}`,
-    statement: `Review git commit ${commit.sha.slice(0, 12)} for durable project memory: ${shortQuote(commit.subject)}.`,
+    statement: `Commit ${commit.sha.slice(0, 12)}: ${shortQuote(commit.subject)}.`,
     evidence: [{
       kind: 'commit',
       ref: commit.sha,

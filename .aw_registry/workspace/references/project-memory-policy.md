@@ -84,10 +84,20 @@ characters, and the whole policy gets the same secret checks as memory records.
 ## Matching
 
 - **Command patterns** match each simple command in the action. The command is
-  split on `&&`, `||`, `;`, `|`, and newlines, whitespace is collapsed, and
-  leading `VAR=value` assignments are dropped. A pattern matches a prefix that
-  ends on a word boundary, and `*` matches any text. `git push --force` matches
+  split on unquoted `&&`, `||`, `;`, `|`, `&`, and newlines (quotes are
+  respected and removed), whitespace is collapsed, and leading `VAR=value`
+  assignments are dropped. A pattern matches a prefix that ends on a word
+  boundary, and `*` matches any text. `git push --force` matches
   `git push --force origin main` but not `git push --force-with-lease`.
+- **Wrapped commands are checked too.** Each simple command is also matched
+  with its wrappers removed (`env`, `time`, `nohup`, `command`, `exec`,
+  `builtin`, `nice`, `timeout`, `stdbuf`, `xargs`, `sudo`, `doas`, with their
+  options), and the script of `bash|sh|zsh -c '...'`, the remote command of
+  `ssh [options] host '...'`, and `$(...)` or backquoted substitutions are
+  split and matched as commands of their own. So `ssh` stops `env A=1 ssh host`
+  and `node *--send` stops `ssh host 'node x.mjs --send'`, while
+  `git commit -m "... --send"` stays allowed. Avoid patterns that start with
+  `*`: they match inside quoted text.
 - **Path globs** match the paths passed with `--path` and the path-like
   arguments of the command. `**` matches across directories, `*` and `?` stay
   within one directory, and a pattern also covers everything under it, so
@@ -264,6 +274,13 @@ so the reviewer is whatever the owner's machine offers (see Which AI It Uses).
     "timeout_ms": 120000,
     "in_session_review": true,
     "in_session_limit": 5,
+    "inventory_without_ai": true,
+    "priority": {
+      "types": [["operator_action", "trap", "invariant", "decision", "failure"],
+                ["open_question", "result", "experiment"],
+                ["script", "workflow", "artifact", "supersession"]],
+      "sources": ["recorded", "docs", "sessions", "commits", "tests", "scripts", "other"]
+    },
     "ai": {
       "provider": "auto",
       "model": "claude-haiku-4-5-20251001",
@@ -287,8 +304,11 @@ so the reviewer is whatever the owner's machine offers (see Which AI It Uses).
 | `low_risk_commit_artifacts` | `true` | Treat commit artifacts created by the git importer (type `artifact`, `created_by: importer`, tag `git`, a `mem_import_git_` id, and only commit evidence) as low risk when every commit entry is machine-verified. They only state that a commit exists, an `artifact` never drives a guard rule, and an automatically accepted record cannot block anyway; without this every commit lands on the human digest. Artifacts recorded by an agent or a person do not qualify. Set `false` to escalate them like other high-risk items. |
 | `min_confidence` | `0.8` | AI confidence (0.5 to 1) a high-risk item needs to be accepted. |
 | `allow_auto_block` | `false` | When false, the guard caps every record accepted by reviewer `auto` at `warn`. Set true only when the project owner accepts that an automatically reviewed record can stop an action. |
-| `limit` | `25` | Candidates per run (1 to 500); the rest wait for the next run. |
-| `timeout_ms` | `120000` | Time box of a background run (1000 to 600000). No new candidate starts after it, and AI calls are cut to the time left. |
+| `limit` | `25` | Candidates per run (1 to 500), taken in `priority` order; the rest wait for the next run. |
+| `timeout_ms` | `120000` | Time box of a background run (1000 to 600000). No new candidate starts after it, and no reviewer call starts with less than 15 s (CLI) or 3 s (HTTP, command) left. A call the time box cuts short defers its candidate to the next run instead of escalating it. |
+| `inventory_without_ai` | `true` | Accept low-risk imported inventory without a reviewer call when every evidence entry is machine-verified: script inventory from the scripts importer (not tagged `retired-tool`) and commit artifacts from the git importer. Doc facts and anything recorded by an agent or person still go to the reviewer. |
+| `priority.types` | three tiers (below) | Review order by type, most valuable first: `operator_action`, `trap`, `invariant`, `decision`, `failure`; then `open_question`, `result`, `experiment`; then `script`, `workflow`, `artifact`, `supersession`. A type in no tier comes last; each type at most once. |
+| `priority.sources` | `recorded`, `docs`, `sessions`, `commits`, `tests`, `scripts`, `other` | Order within a tier by source: recorded by an agent or person, doc facts, session captures, commits, test output, script inventory. Then oldest first. |
 | `in_session_review` | `true` | At Stop, ask the working agent (once per session) to review low-risk candidates that escalated only because the AI reviewer failed or was unavailable. High-risk items are never offered, and an agent cannot accept a candidate auto-review tiered high. |
 | `in_session_limit` | `5` | Most candidates offered in one in-session review (1 to 20). |
 | `ai.provider` | `none` | `none`, `auto` (the order in Which AI It Uses), `openai` (an OpenAI-compatible endpoint), `claude-cli`, `codex-cli`, `anthropic` (the Messages API with `ANTHROPIC_API_KEY`; only when named here or pinned by the owner), or `command`. |
@@ -449,7 +469,7 @@ and nothing starts it from a hook. `aw-memory scaffold` writes
     "time": "03:17",
     "time_budget_s": 600,
     "catch_up_hours": 36,
-    "steps": ["freshness", "auto-review", "embeddings", "index", "projections", "doc-blocks", "docs-drift", "compaction", "digest", "report"]
+    "steps": ["freshness", "doc-import", "auto-review", "embeddings", "index", "projections", "doc-blocks", "docs-drift", "compaction", "digest", "report"]
   }
 }
 ```
@@ -458,14 +478,54 @@ and nothing starts it from a hook. `aw-memory scaffold` writes
 | --- | --- | --- |
 | `enabled` | `true` | When false, `aw-memory upkeep` (scheduled, catch-up, or by hand) does nothing and exits 0, `schedule install` installs nothing, and no catch-up starts. |
 | `time` | `null` | Local time of the nightly run as 24-hour `HH:MM`, written into the schedule by `schedule install`. `null` derives a fixed time between 02:00 and 04:59 from the project path. The CI workflow uses the same time in UTC. Re-run `schedule install` after changing it. |
-| `time_budget_s` | `600` | Seconds for the slow steps (30 to 3600): freshness, auto-review, and embeddings are skipped once it is spent, and AI and embedding calls are cut to the time left. `--time-budget` overrides it for one run (1 to 3600). |
+| `time_budget_s` | `600` | Seconds for the slow steps (30 to 3600). Freshness, doc-import, and auto-review stop at the budget minus a reserve (10%, 5 to 60 s) and are skipped once it is spent; the reserve is embeddings' own, so records accepted in the run are embedded in the run. `--time-budget` overrides it for one run (1 to 3600). |
 | `catch_up_hours` | `0` | When above 0 (at most 720), the session-start hook starts a background upkeep run if the last one finished longer ago than this or never ran. `0` turns catch-up off. |
-| `steps` | all | Which steps run, from `freshness`, `auto-review`, `embeddings`, `index`, `projections`, `doc-blocks`, `docs-drift`, `compaction`, `digest`, `report`; they always run in that order. Validation always runs and is not listed. Leaving a step out shows it as `disabled`. |
+| `steps` | all | Which steps run, from `freshness`, `doc-import`, `auto-review`, `embeddings`, `index`, `projections`, `doc-blocks`, `docs-drift`, `compaction`, `digest`, `report`; they always run in that order. Validation always runs and is not listed. Leaving a step out shows it as `disabled`. `doc-import` continues docs already in `doc-coverage.json` (changed docs, unfinished AI sections) and never starts on a new doc. |
 
 Unknown fields, a malformed `time`, an out-of-range number, an unknown or
 duplicated step, and `validate` in `steps` are errors. The steps themselves
 follow their own sections: `freshness`, `auto_review`, `semantic` and
 `retrieval` (embeddings), and `maintenance` (the doc set and compaction age).
+
+## Doc Import
+
+`doc_import` controls how `aw-memory import docs`, the scaffold, and the
+upkeep `doc-import` step turn docs into memory (see
+[project-memory-model](project-memory-model.md), Importers).
+
+```json
+{
+  "version": 1,
+  "doc_import": {
+    "mode": "facts",
+    "ai": "auto",
+    "heading_hints": [{ "pattern": "runbook", "type": "operator_action" }],
+    "max_facts_per_doc": 80,
+    "max_docs_per_run": 100,
+    "max_ai_calls_per_run": 20,
+    "max_chunk_chars": 6000,
+    "max_chunks_per_doc": 40,
+    "ai_timeout_ms": 300000
+  }
+}
+```
+
+| Field | Default | Contract |
+| --- | --- | --- |
+| `mode` | `facts` | `facts`: typed candidates (`decision`, `trap`, `invariant`, `operator_action`, `script`, `workflow`, `open_question`, `result`, `failure`), each citing `file:start-end` with a verbatim quote of at most 25 words. `placeholder`: the old import, one `artifact` per file that only points at it. |
+| `ai` | `auto` | `auto` adds AI extraction through the `auto_review.ai` provider when one resolves (a project with `provider: none` never sends docs to a model); `off` uses the rules only. `--ai off` overrides it for one run. |
+| `heading_hints` | `[]` | Up to 50 `{"pattern", "type"}`: list items, table rows, and paragraphs under a heading that contains `pattern` (1 to 60 characters, any case) get `type`. Checked before the built-in hints (Traps, Invariants or Rules, Decisions, Open Questions, Results, Failures, Operator). |
+| `max_facts_per_doc` | `80` | Rule facts per doc (1 to 500). |
+| `max_docs_per_run` | `100` | Docs extracted per run (1 to 1000); the rest are pending. |
+| `max_ai_calls_per_run` | `20` | AI extraction calls per run (1 to 500), separate from `auto_review.ai.max_reviews_per_run`. |
+| `max_chunk_chars` | `6000` | Characters of doc text per AI call (1000 to 30000); sections are packed up to it, and a larger section is split at blank lines. |
+| `max_chunks_per_doc` | `40` | AI calls per doc per run (1 to 500). |
+| `ai_timeout_ms` | `300000` | Timeout of one extraction call (10000 to 900000), in place of the reviewer's per-call timeout: an answer lists many facts. A failed call leaves its sections for the next run. |
+
+An AI-extracted fact is kept only when its quote is found at its cited lines
+by evidence verification; every other one is dropped and counted. Progress is
+tracked per section content hash in `.aw/memory/doc-coverage.json`, so a
+capped run continues next time without resending finished sections.
 
 ## Adoption Guidance
 

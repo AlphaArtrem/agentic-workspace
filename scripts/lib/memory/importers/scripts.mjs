@@ -8,7 +8,7 @@ import {
   readProjectFile,
   shortQuote,
   stableMemoryId,
-  subjectFromPath,
+  subjectFromQualifiedPath,
 } from './common.mjs';
 
 const SCRIPT_EXTENSIONS = new Set(['.js', '.mjs', '.cjs', '.ts', '.sh', '.py', '.rb', '.go']);
@@ -26,6 +26,20 @@ const ENV_VAR_PATTERNS = Object.freeze([
 const DOC_REFERENCE_PATTERN = /(?:^|[\s('"`])((?:[\w.-]+\/)*[\w.-]+\.mdx?)\b/g;
 const MAX_ENV_TAGS = 5;
 const MAX_OWNING_DOCS = 3;
+
+// What the script says it does: its first comment line after any shebang,
+// or null. Comment markers are removed; the text is bounded.
+export function scriptDescription(contents) {
+  for (const raw of contents.split(/\r?\n/).slice(0, 40)) {
+    const line = raw.trim();
+    if (line === '' || line.startsWith('#!') || /^['"]use strict['"];?$/.test(line)) continue;
+    const comment = line.match(/^(?:\/\/+|#+|\/\*+|\*+|"{3}|'{3})\s*(.*?)\s*(?:\*\/)?$/);
+    if (!comment) return null;
+    const text = comment[1].replace(/("{3}|'{3})$/, '').replace(/^[-=*]+$/, '').trim().replace(/[.:;]+$/, '');
+    if (text.length >= 3) return shortQuote(text);
+  }
+  return null;
+}
 
 function commandFor(file) {
   if (file.endsWith('.sh')) return `bash ${file}`;
@@ -85,14 +99,16 @@ export async function importScriptCandidates(root, paths = ['scripts'], { now = 
     const tags = ['imported', 'script', ...envVarNames(contents).map(envVarTag)];
     if (retired) tags.push('retired-tool');
 
+    const description = scriptDescription(contents);
     records.push(candidateRecord({
       id: stableMemoryId('import_script', [file, command, quote]),
       type: 'script',
       scope: 'command',
-      subject: subjectFromPath(file),
+      // Path-qualified, so scripts/a/run.sh and scripts/b/run.sh never collide.
+      subject: subjectFromQualifiedPath(file),
       statement: retired
-        ? `Review whether ${command} is retired before use; imported script text mentions a retired or legacy status.`
-        : `Review imported script command ${command} before adding it to accepted tool memory.`,
+        ? `Script \`${command}\` may be retired: its text mentions a retired, deprecated, or legacy status; check before use.`
+        : `Script \`${command}\`: ${description ?? 'no description in the file'}.`,
       evidence: [
         { kind: 'file', ref: file, quote: shortQuote(quote), observed_at: observedAt },
         ...await owningDocEvidence(root, file, contents, observedAt),

@@ -1,38 +1,291 @@
+// Doc importer: turns documentation into typed, line-cited fact candidates.
+//
+// Default (`doc_import.mode: facts`): for each doc, the deterministic rules
+// (doc-rules.mjs) and, when a reviewer provider is available, AI extraction
+// (doc-extract-ai.mjs) produce fact drafts; each becomes a candidate whose
+// evidence is `file:<start>-<end>` with a verbatim quote of at most 25 words.
+// When an AI fact and a rule fact cite overlapping lines (prose with prose,
+// commands with commands), the AI fact (better worded) is kept; it takes the
+// rule's type when the rule's own wording marks that type ("Always",
+// "Never", "only the operator runs"), which the rules detect more reliably. Candidate ids come from type and statement, so a
+// re-run, or the same fact in two docs, never adds a duplicate.
+//
+// `placeholder` mode is the pre-Phase-20 import: one `artifact` per file that
+// only points at the doc. It is kept for projects that want it.
+import { createHash } from 'node:crypto';
+import { normalizeText } from '../evidence-verify.mjs';
+import { extractChunk, buildChunks, sectionHash } from '../doc-extract-ai.mjs';
+import { defaultDocImportConfig } from '../doc-import-config.mjs';
+import { extractRuleFacts, phraseType } from './doc-rules.mjs';
 import {
   candidateRecord,
   collectFiles,
   firstUsefulLine,
+  isoNow,
   readProjectFile,
   shortQuote,
   stableMemoryId,
-  subjectFromPath,
+  subjectFromQualifiedPath,
 } from './common.mjs';
 
-const DOC_EXTENSIONS = new Set(['.md', '.mdx', '.txt']);
+export const DOC_EXTENSIONS = new Set(['.md', '.mdx', '.txt']);
+export const PLACEHOLDER_STATEMENT_PREFIX = 'Review imported documentation from ';
+const MAX_EVIDENCE = 3;
+const MAX_DOC_BYTES = 2 * 1024 * 1024;
+const COMMAND_TYPES = new Set(['script', 'workflow']);
 
-export async function importDocCandidates(root, paths = [], { now = new Date() } = {}) {
-  const files = await collectFiles(root, paths, DOC_EXTENSIONS);
+export function sha256Text(text) {
+  return `sha256:${createHash('sha256').update(text, 'utf8').digest('hex')}`;
+}
+
+// A pre-Phase-20 placeholder record (one artifact per doc file).
+export function isDocPlaceholder(record) {
+  return record.type === 'artifact'
+    && typeof record.id === 'string' && record.id.startsWith('mem_import_doc_')
+    && String(record.statement).startsWith(PLACEHOLDER_STATEMENT_PREFIX);
+}
+
+// ---------------------------------------------------------------------------
+// Placeholder mode
+
+export async function importDocPlaceholders(root, files, { now = new Date() } = {}) {
   const records = [];
-
   for (const file of files) {
-    const contents = await readProjectFile(root, file);
-    const quote = firstUsefulLine(contents);
+    const quote = firstUsefulLine(await readProjectFile(root, file));
     records.push(candidateRecord({
       id: stableMemoryId('import_doc', [file, quote]),
       type: 'artifact',
       scope: 'file',
-      subject: subjectFromPath(file),
-      statement: `Review imported documentation from ${file}: ${shortQuote(quote)}.`,
-      evidence: [{
-        kind: 'file',
-        ref: file,
-        quote: shortQuote(quote),
-        observed_at: now.toISOString().replace(/\.\d{3}Z$/, 'Z'),
-      }],
+      // Path-qualified, so README.md and docs/README.md never collide.
+      subject: subjectFromQualifiedPath(file),
+      statement: `${PLACEHOLDER_STATEMENT_PREFIX}${file}: ${shortQuote(quote)}.`,
+      evidence: [{ kind: 'file', ref: file, quote: shortQuote(quote), observed_at: isoNow(now) }],
       tags: ['imported', 'docs'],
       now,
     }));
   }
+  return records;
+}
 
+// ---------------------------------------------------------------------------
+// Fact mode
+
+function overlaps(left, right) {
+  return left.start <= right.end && right.start <= left.end;
+}
+
+// Commands and prose are deduplicated only against their own kind, so a
+// procedure is not lost to a trap stated in one of its steps.
+function sameKind(left, right) {
+  return COMMAND_TYPES.has(left.type) === COMMAND_TYPES.has(right.type);
+}
+
+// A rule type backed by the text's own wording ("Always", "Never", "only the
+// operator", "we decided") is more reliable than a model's label: in the live
+// eval the model typed "Always run X" as an operator action and a trap as an
+// invariant.
+function explicitRuleType(rule) {
+  return !COMMAND_TYPES.has(rule.type) && phraseType(rule.statement) === rule.type ? rule.type : null;
+}
+
+// AI drafts and the rule drafts they do not duplicate. An AI fact that
+// overlaps a rule fact of explicit wording takes the rule's type.
+function mergeDrafts(aiDrafts, ruleDrafts) {
+  const ai = aiDrafts.map((fact) => {
+    const rule = ruleDrafts.find((item) => explicitRuleType(item) && sameKind(item, fact) && overlaps(item, fact));
+    return rule && rule.type !== fact.type ? { ...fact, type: rule.type } : fact;
+  });
+  const rules = ruleDrafts.filter((rule) => !ai.some((fact) => sameKind(rule, fact) && overlaps(rule, fact)));
+  return { ai, rules };
+}
+
+function factKey(draft) {
+  return `${draft.type}\u0000${normalizeText(draft.statement).toLowerCase()}`;
+}
+
+function evidenceRef(file, draft) {
+  return draft.start === draft.end ? `${file}:${draft.start}` : `${file}:${draft.start}-${draft.end}`;
+}
+
+function factRecord(file, draft, now) {
+  const tags = ['imported', 'docs', 'doc-fact', draft.method === 'ai' ? 'ai-extract' : 'rule-extract', ...(draft.tags ?? [])];
+  return candidateRecord({
+    id: stableMemoryId('import_doc', [draft.type, normalizeText(draft.statement).toLowerCase()]),
+    type: draft.type,
+    scope: COMMAND_TYPES.has(draft.type) ? 'command' : 'project',
+    subject: draft.subject || draft.section?.toLowerCase() || subjectFromQualifiedPath(file),
+    statement: draft.statement,
+    evidence: [{ kind: 'file', ref: evidenceRef(file, draft), quote: draft.quote, observed_at: isoNow(now) }],
+    tags: [...new Set(tags)].slice(0, 8),
+    confidence: 'medium',
+    now,
+  });
+}
+
+// Runs AI extraction over the sections of one doc not yet done, within the
+// shared call budget and deadline. Returns the AI part of the coverage entry
+// and the verified drafts.
+async function extractWithAi(file, parsed, previous, { reviewer, budget, deadline, config }) {
+  const allHashes = parsed.sections.map((section) => sectionHash(file, section, parsed.lines));
+  const done = new Set((previous?.ai?.sections_done ?? []).filter((hash) => allHashes.includes(hash)));
+  const { chunks, empty } = buildChunks(file, parsed.sections, parsed.lines, { done, maxChars: config.max_chunk_chars });
+  for (const hash of empty) done.add(hash);
+  const ai = { calls: 0, facts: 0, dropped: 0, malformed: 0, failed: 0, error: null, drop_reasons: {} };
+  const drafts = [];
+  let stopped = null;
+  for (const [index, chunk] of chunks.entries()) {
+    if (index >= config.max_chunks_per_doc) {
+      stopped = `doc_import.max_chunks_per_doc (${config.max_chunks_per_doc}) reached`;
+      break;
+    }
+    if (budget.remaining <= 0) {
+      stopped = `doc_import.max_ai_calls_per_run (${config.max_ai_calls_per_run}) used up`;
+      break;
+    }
+    if (deadline !== null && Date.now() >= deadline) {
+      stopped = 'time budget used up';
+      break;
+    }
+    budget.remaining -= 1;
+    ai.calls += 1;
+    const result = await extractChunk(reviewer, file, parsed.lines, chunk, { deadline, timeoutMs: config.ai_timeout_ms });
+    if (!result.ok) {
+      ai.failed += 1;
+      ai.error ??= result.error;
+      continue;
+    }
+    for (const hash of chunk.sections) done.add(hash);
+    ai.facts += result.facts.length;
+    ai.dropped += result.dropped.length;
+    ai.malformed += result.malformed;
+    for (const item of result.dropped) ai.drop_reasons[item.reason] = (ai.drop_reasons[item.reason] ?? 0) + 1;
+    ai.model = result.model;
+    drafts.push(...result.facts.map((fact) => ({ ...fact, method: 'ai' })));
+  }
+  const complete = allHashes.every((hash) => done.has(hash));
+  let state = 'partial';
+  if (complete) state = 'complete';
+  else if (ai.failed > 0 && ai.failed === ai.calls) state = 'failed';
+  return {
+    drafts,
+    ai: {
+      state,
+      sections_total: allHashes.length,
+      sections_done: [...done],
+      facts: ai.facts,
+      dropped: ai.dropped,
+      malformed: ai.malformed,
+      calls: ai.calls,
+      failed: ai.failed,
+      provider: reviewer.provider,
+      ...(ai.model ? { model: ai.model } : {}),
+      ...(Object.keys(ai.drop_reasons).length > 0 ? { drop_reasons: ai.drop_reasons } : {}),
+      ...(ai.error ? { error: String(ai.error).slice(0, 200) } : {}),
+      ...(stopped ? { stopped } : {}),
+    },
+  };
+}
+
+// Extracts fact drafts from `files` without writing anything. Options:
+// config (normalized doc_import), reviewer (from createAiReviewer, or null
+// for rules only), aiOff (AI turned off on purpose: state `off`), coverage
+// (from readDocCoverage), budget ({ remaining } AI calls), deadline, now.
+// Returns { records, docs, coverage, totals }: `records` deduplicated across
+// docs, `docs` one report per file, `coverage` the updated entries (fact_ids
+// filled), `totals` the counts for the run.
+export async function extractDocFacts(root, files, { config, reviewer = null, aiOff = false, coverage = { docs: {} }, budget = { remaining: 0 }, deadline = null, now = new Date() }) {
+  const started = Date.now();
+  const byKey = new Map();
+  const docs = [];
+  const entries = {};
+  const docKeys = new Map();
+  let processed = 0;
+
+  for (const file of files) {
+    const text = await readProjectFile(root, file);
+    if (Buffer.byteLength(text) > MAX_DOC_BYTES) {
+      docs.push({ path: file, state: 'skipped', reason: `larger than ${MAX_DOC_BYTES} bytes` });
+      continue;
+    }
+    const hash = sha256Text(text);
+    const previous = coverage.docs[file];
+    const aiWanted = reviewer !== null;
+    if (previous && previous.sha256 === hash && (previous.complete || (!aiWanted && ['unavailable', 'off'].includes(previous.ai.state)))) {
+      docs.push({ path: file, state: 'unchanged', facts: previous.fact_ids.length, ai: previous.ai.state });
+      continue;
+    }
+    if (processed >= config.max_docs_per_run) {
+      docs.push({ path: file, state: 'pending', reason: `doc_import.max_docs_per_run (${config.max_docs_per_run}) reached` });
+      continue;
+    }
+    processed += 1;
+
+    const rules = extractRuleFacts(text, { hints: config.heading_hints, maxFacts: config.max_facts_per_doc });
+    let aiResult;
+    if (aiWanted) aiResult = await extractWithAi(file, rules, previous, { reviewer, budget, deadline, config });
+    else aiResult = { drafts: [], ai: { state: aiOff ? 'off' : 'unavailable', sections_total: rules.sections.length, sections_done: previous?.ai?.sections_done ?? [], facts: 0, dropped: 0, malformed: 0, calls: 0 } };
+
+    const merged = mergeDrafts(aiResult.drafts, rules.drafts.map((draft) => ({ ...draft, method: 'rules' })));
+    const aiDrafts = merged.ai;
+    const ruleDrafts = merged.rules;
+    const keys = new Set();
+    for (const draft of [...aiDrafts, ...ruleDrafts]) {
+      const key = factKey(draft);
+      keys.add(key);
+      const existing = byKey.get(key);
+      if (!existing) {
+        byKey.set(key, factRecord(file, draft, now));
+      } else if (existing.evidence.length < MAX_EVIDENCE && !existing.evidence.some((entry) => entry.ref.startsWith(`${file}:`))) {
+        existing.evidence.push(factRecord(file, draft, now).evidence[0]);
+      }
+    }
+    docKeys.set(file, keys);
+    entries[file] = {
+      sha256: hash,
+      lines: rules.lines.length,
+      rules: { facts: rules.drafts.length, ...(rules.truncated ? { truncated: true } : {}) },
+      ai: aiResult.ai,
+      fact_ids: [],
+      complete: aiResult.ai.state === 'complete' || aiResult.ai.state === 'off',
+      updated_at: isoNow(now),
+    };
+    docs.push({
+      path: file,
+      state: 'extracted',
+      facts: keys.size,
+      rule_facts: ruleDrafts.length,
+      ai: aiResult.ai,
+    });
+  }
+
+  const records = [...byKey.values()];
+  for (const [file, keys] of docKeys) {
+    entries[file].fact_ids = [...keys].map((key) => byKey.get(key).id);
+  }
+  const extracted = docs.filter((doc) => doc.state === 'extracted');
+  const totals = {
+    docs: files.length,
+    extracted: extracted.length,
+    unchanged: docs.filter((doc) => doc.state === 'unchanged').length,
+    pending: docs.filter((doc) => doc.state === 'pending').length,
+    ai_incomplete: extracted.filter((doc) => ['partial', 'failed'].includes(entries[doc.path].ai.state)).length,
+    facts: records.length,
+    rule_facts: extracted.reduce((sum, doc) => sum + doc.rule_facts, 0),
+    ai_facts: extracted.reduce((sum, doc) => sum + doc.ai.facts, 0),
+    ai_calls: extracted.reduce((sum, doc) => sum + doc.ai.calls, 0),
+    ai_failed_calls: extracted.reduce((sum, doc) => sum + (doc.ai.failed ?? 0), 0),
+    ai_dropped: extracted.reduce((sum, doc) => sum + doc.ai.dropped, 0),
+    ai_malformed: extracted.reduce((sum, doc) => sum + doc.ai.malformed, 0),
+    elapsed_ms: Date.now() - started,
+  };
+  return { records, docs, coverage: { docs: { ...coverage.docs, ...entries } }, entries, totals };
+}
+
+// Rules-only records for `paths` (compatibility entry point for callers that
+// want candidate records and nothing else).
+export async function importDocCandidates(root, paths = [], { now = new Date(), config, mode = 'facts' } = {}) {
+  const files = await collectFiles(root, paths, DOC_EXTENSIONS);
+  if (mode === 'placeholder') return importDocPlaceholders(root, files, { now });
+  const { records } = await extractDocFacts(root, files, { config: config ?? defaultDocImportConfig(), now });
   return records;
 }

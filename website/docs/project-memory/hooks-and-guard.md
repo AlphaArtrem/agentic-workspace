@@ -19,7 +19,7 @@ Examples use the `aw-memory` alias from the [Quickstart](./quickstart.mdx) and `
 | When the agent stops | `Stop`, and `SessionEnd` in Claude Code | Transcript capture into candidates, then background auto-review. | On (Claude Code) |
 | After each commit | git `post-commit` | The commit imported as a candidate, then background auto-review and a freshness check of the records whose evidence the commit touched. | On |
 | Before each commit | git `pre-commit` | The guard on the staged paths. | Opt-in |
-| Nightly | launchd, systemd timer, or cron | `aw-memory upkeep`: freshness, auto-review, embeddings, index, projections, drift, compaction, digest, report. See [Scheduled Upkeep](./project-memory-maintenance.md#scheduled-upkeep). | On (macOS and Linux) |
+| Nightly | launchd, systemd timer, or cron | `aw-memory upkeep`: freshness, doc import (continues imported docs), auto-review, embeddings, index, projections, drift, compaction, digest, report. See [Scheduled Upkeep](./project-memory-maintenance.md#scheduled-upkeep). | On (macOS and Linux) |
 
 The scaffold installs the Claude Code and git hooks and the nightly schedule. Codex hooks and the git `pre-commit` guard are opt-in.
 
@@ -98,7 +98,11 @@ f="${AW_MEMORY_BIN:-<aw>/scripts/aw-memory.mjs}"; [ -f "$f" ] || exit 0; exec no
 
 `<aw>` is the absolute path of the workspace that ran `hooks install`. `AW_MEMORY_BIN` overrides it per machine, which is how a team that checks in `.claude/settings.json` points each clone at its own workspace. When the file is missing (a moved or deleted workspace), the hook exits 0 and does nothing, so a stale path never breaks the harness. `aw-memory hooks status` reports each target, the path it calls, and whether that path exists; reinstalling rewrites the path in place. The commands need a POSIX shell and `node` on `PATH`, which Claude Code and Codex provide on macOS and Linux; on Windows they need Git Bash or WSL.
 
-The project root is `--root`, else `CLAUDE_PROJECT_DIR`, else the nearest ancestor of the hook's `cwd` that contains `.aw/memory/`, so the same entries work in every clone.
+The project root is `--root`, else `CLAUDE_PROJECT_DIR`, else the nearest ancestor of the hook's `cwd` that contains `.aw/memory/`, so the same entries work in every clone. The search stops at the checkout (the nearest directory with `.git`) and never walks into an enclosing one.
+
+**Git worktrees** share `.git/hooks` and the project's harness settings. In a linked worktree that has no `.aw/memory/` of its own (the usual case when `.aw/` is not committed), session start, the pre-tool-use guard, and pre-commit use the main checkout's memory, with paths taken relative to the worktree, and start no background work. Stop, session end, and post-commit are skipped, with a line in the main checkout's `hook.log`, because they would record the worktree's evidence into the main checkout's memory.
+
+**Running memory commands.** `aw-memory` is usually only a shell alias, which an agent does not have. `hooks install` therefore writes `.aw/bin/aw-memory`, a small shim with the same CLI resolution, and session start tells the agent to run memory commands through its absolute path (or `node <aw>/scripts/aw-memory.mjs` when the shim is missing). The shim names this machine's workspace, so keep `.aw/bin/` out of version control; the scaffold excludes it locally. `hooks uninstall` of the Claude Code or Codex hooks removes it.
 
 ### Merge And Chaining Rules
 
@@ -174,6 +178,8 @@ Outcome: needs_human
 - needs_human: Policy human-only command pattern `npm publish*` matches `npm publish`.
 [exit 2]
 ```
+
+Command patterns match each simple command, also with wrappers removed: `env A=1 ssh host`, `time ssh host`, `nohup ...`, `sudo -u x ...`, `xargs ... ssh`, the script of `bash -c '...'`, the remote command of `ssh host '...'`, and `$(...)` are all checked, so a human-only `ssh` or `node *--send` cannot be hidden behind a prefix. Quoted text such as a commit message is not a command and does not match.
 
 Only switch to `block-capable` after the guard has run in warn-only mode long enough that its warnings are ones you agree with. Records that auto-review accepted only ever warn unless the policy sets `auto_review.allow_auto_block`. Pattern matching rules, domains, and `record_outcomes` are in the policy reference.
 

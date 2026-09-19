@@ -45,7 +45,10 @@ protocol, without overwriting local work or accepting anything automatically.
 5. Register initial accepted memory sparingly.
    The command accepts nothing. Record explicit user decisions with `aw-memory record decision ...`
    and `aw-memory review accept <id> --reviewer human`. Imported docs, old session notes, and inferred
-   traps stay in the review queue for the `workspace:project-memory-maintenance` workflow.
+   traps stay in the review queue for the `workspace:project-memory-maintenance` workflow. Docs
+   import as typed facts citing their lines (rules only in the scaffold); run
+   `aw-memory import docs` afterwards to add AI extraction, which drops any fact whose quote is not
+   at its cited lines and continues across runs.
 6. Generate projections.
    The command writes `.aw/memory/projections/`. After review, run `aw-memory project docs`, and
    `aw-memory project docs --sync-blocks <docs>` for docs that hold marker blocks.

@@ -538,14 +538,19 @@ test('malformed or failed CLI output escalates, and a fenced JSON answer is acce
     }
   }
 
-  // A timeout escalates too, within the configured limit.
+  // Pilot bug B7: a run time box too short for a CLI call defers the candidate
+  // to the next run without starting the call, instead of escalating it.
   await writeFile(claude.path, `#!${process.execPath}\nsetTimeout(() => {}, 60000);\n`, 'utf8');
   const root = await project({ policy: { auto_review: { ai: { provider: 'claude-cli', cli_timeout_ms: 10000 } } }, inbox: [candidate('mem_cli_slow')] });
   const started = Date.now();
   const slow = await runAutoReview(root, { now: NOW, env, deadline: Date.now() + 1500 });
-  assert.equal(slow.items[0].decision, 'escalate');
-  assert.match(slow.items[0].reason, /timed out/);
-  assert.ok(Date.now() - started < 8000);
+  assert.equal(slow.items.length, 0);
+  assert.equal(slow.counts.deferred, 1);
+  assert.equal(slow.counts.escalated, 0);
+  assert.equal(slow.timing.ai_calls, 0);
+  assert.ok(Date.now() - started < 1500);
+  const [pending] = await readJsonl(root, 'inbox.jsonl');
+  assert.equal(pending.review.state, 'unreviewed');
 });
 
 test('headless Codex runs read-only in a temp cwd and reads the last message file', async () => {

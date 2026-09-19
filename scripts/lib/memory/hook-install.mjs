@@ -24,6 +24,12 @@
 // machine with the AW_MEMORY_BIN environment variable. When the file is
 // missing the hook exits 0, so a moved workspace never breaks the harness;
 // `aw-memory hooks status` reports it.
+//
+// Install also writes `.aw/bin/aw-memory`, a small shim with the same
+// resolution, so agents can run memory commands in this project without an
+// `aw-memory` on PATH (pilot bug B10). The session-start hook names it by
+// absolute path (memoryCommand). It is machine-specific: the scaffold
+// excludes `.aw/bin/` in .git/info/exclude.
 import { execFile as execFileCallback } from 'node:child_process';
 import { chmod, lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -38,6 +44,8 @@ export const CLAUDE_SETTINGS_PATH = '.claude/settings.json';
 export const CODEX_HOOKS_PATH = '.codex/hooks.json';
 export const CHAINED_SUFFIX = '.aw-chained';
 export const GIT_HOOK_MARKER = '# aw-memory managed hook';
+export const SHIM_PATH = '.aw/bin/aw-memory';
+const SHIM_MARKER = '# aw-memory command shim';
 
 // Default CLI path: this workspace's scripts/aw-memory.mjs.
 export const DEFAULT_MEMORY_BIN = fileURLToPath(new URL('../../aw-memory.mjs', import.meta.url));
@@ -370,6 +378,50 @@ async function gitHookStatus(root, dir, target, name) {
 }
 
 // ---------------------------------------------------------------------------
+// Command shim
+
+export function renderShim(bin = DEFAULT_MEMORY_BIN) {
+  return [
+    '#!/bin/sh',
+    `${SHIM_MARKER}. Installed by \`aw-memory hooks install\`; removed by \`aw-memory hooks uninstall\`.`,
+    '# It names this machine\'s agentic workspace, so keep it out of version control.',
+    `f=${binShellWord(bin)}`,
+    'if [ ! -f "$f" ]; then',
+    '  echo "aw-memory: $f not found; set AW_MEMORY_BIN or run aw-memory hooks install again" >&2',
+    '  exit 1',
+    'fi',
+    'exec node "$f" "$@"',
+    '',
+  ].join('\n');
+}
+
+async function applyShim(root, { action, bin, dryRun }) {
+  const path = join(root, SHIM_PATH);
+  const existing = await readIfFile(path);
+  if (action === 'uninstall') {
+    if (existing === null || !existing.includes(SHIM_MARKER)) return { path: SHIM_PATH, result: 'unchanged', reason: 'no aw-memory shim' };
+    if (!dryRun) await rm(path);
+    return { path: SHIM_PATH, result: 'removed', reason: 'command shim removed' };
+  }
+  const wanted = renderShim(bin);
+  if (existing === wanted) return { path: SHIM_PATH, result: 'unchanged', reason: 'command shim already installed' };
+  if (existing !== null && !existing.includes(SHIM_MARKER)) return { path: SHIM_PATH, result: 'skipped', reason: 'a file that is not aw-memory\'s shim exists there' };
+  if (!dryRun) {
+    await mkdir(dirname(path), { recursive: true });
+    await writeExecutable(path, wanted);
+  }
+  return { path: SHIM_PATH, result: existing === null ? 'created' : 'updated', reason: 'runs aw-memory for this project without a PATH entry' };
+}
+
+// How an agent runs aw-memory in this project: the absolute path of the
+// installed shim, else node on this workspace's CLI.
+export async function memoryCommand(root, { bin = DEFAULT_MEMORY_BIN } = {}) {
+  const shim = join(resolve(root), SHIM_PATH);
+  if (await fileKind(shim) === 'file' && (await readFile(shim, 'utf8')).includes(SHIM_MARKER)) return /\s/.test(shim) ? `"${shim}"` : shim;
+  return `node ${/\s/.test(bin) ? `"${bin}"` : bin}`;
+}
+
+// ---------------------------------------------------------------------------
 // Entry points
 
 const JSON_TARGETS = Object.freeze({
@@ -400,7 +452,12 @@ export async function applyHooks(root, { action = 'install', targets = DEFAULT_H
       changes.push(await uninstallGitHook(projectRoot, hooksDir, target, name, { dryRun }));
     }
   }
-  return { ok: true, action, dry_run: dryRun, bin, changes };
+  // The shim comes with any install, and goes when the harness hooks that
+  // name it (claude, codex) are removed.
+  let shim = null;
+  if (action === 'install' && targets.length > 0) shim = await applyShim(projectRoot, { action, bin, dryRun });
+  if (action === 'uninstall' && targets.some((target) => JSON_TARGETS[target])) shim = await applyShim(projectRoot, { action, bin, dryRun });
+  return { ok: true, action, dry_run: dryRun, bin, changes, ...(shim ? { shim } : {}) };
 }
 
 async function binExists(path) {
@@ -441,6 +498,10 @@ export function renderHookChanges(result, { heading = '## Harness Hooks' } = {})
   for (const change of result.changes) {
     const verb = result.dry_run && !['unchanged', 'skipped'].includes(change.result) ? `would be ${change.result}` : change.result;
     lines.push(`- ${change.target}: \`${change.path}\` ${verb}: ${change.reason}`);
+  }
+  if (result.shim) {
+    const verb = result.dry_run && !['unchanged', 'skipped'].includes(result.shim.result) ? `would be ${result.shim.result}` : result.shim.result;
+    lines.push(`- shim: \`${result.shim.path}\` ${verb}: ${result.shim.reason}`);
   }
   if (result.changes.some((change) => change.result !== 'skipped' && change.result !== 'removed') && result.action === 'install') {
     lines.push('', `Hooks run \`node \${AW_MEMORY_BIN:-${result.bin}}\`; set AW_MEMORY_BIN where the workspace lives elsewhere.`);

@@ -243,6 +243,7 @@ const policyDefaults = normalizePolicy({
   auto_review: {},
   freshness: {},
   upkeep: {},
+  doc_import: {},
 });
 
 function flattenDefaults(value, prefix = '') {

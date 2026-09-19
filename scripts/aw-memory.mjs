@@ -58,7 +58,7 @@ import { DOCS_DRIFT_EXIT_CODE } from './lib/memory/docs-drift.mjs';
 import { loadPolicy } from './lib/memory/policy.mjs';
 import { GUARD_EXIT_CODES } from './lib/memory/guard.mjs';
 import { SESSION_CLOSE_STRICT_EXIT_CODE, SESSION_LIST_FIELDS } from './lib/memory/session-close.mjs';
-import { importDocCandidates } from './lib/memory/importers/docs.mjs';
+import { docImportPayload, runDocImport } from './lib/memory/doc-import.mjs';
 import { importGitCandidates } from './lib/memory/importers/git.mjs';
 import { importScriptCandidates } from './lib/memory/importers/scripts.mjs';
 import { importSessionCandidates } from './lib/memory/importers/sessions.mjs';
@@ -99,7 +99,11 @@ function usage() {
     '                 [--precondition <text>]... [--root <dir>] [--json]',
     '                 exit 0 allow/warn, 2 block/needs_human, 3 needs_review, 1 error',
     '  aw-memory index rebuild [--root <dir>]',
-    '  aw-memory import docs [paths...] [--root <dir>]',
+    '  aw-memory import docs [paths...] [--ai auto|off] [--placeholder] [--time-budget <s>] [--dry-run] [--root <dir>] [--json]',
+    '                 typed facts (decision, trap, invariant, operator_action, script, workflow, open_question,',
+    '                 result, failure) citing file:lines with a verbatim quote; rules always, AI extraction through',
+    '                 the reviewer provider when available (every AI quote is verified at its lines or dropped);',
+    '                 resumable: a re-run continues where a capped run stopped (.aw/memory/doc-coverage.json)',
     '  aw-memory import scripts [paths...] [--root <dir>]',
     '  aw-memory import git [--root <dir>] [--limit <n>]',
     '  aw-memory import sessions <paths...> [--root <dir>]',
@@ -378,6 +382,17 @@ function parseArgs(argv) {
 
     if (arg === '--no-ai') {
       options.noAi = true;
+      continue;
+    }
+
+    if (arg === '--ai') {
+      options.ai = rest[++index];
+      if (!['auto', 'off'].includes(options.ai)) throw new Error('--ai requires auto or off');
+      continue;
+    }
+
+    if (arg === '--placeholder') {
+      options.placeholder = true;
       continue;
     }
 
@@ -794,7 +809,17 @@ async function commandImport(options) {
   const paths = options.positional.slice(1);
 
   if (subcommand === 'docs') {
-    return appendNewImportCandidates(options, await importDocCandidates(options.root, paths));
+    const result = unwrap(await runDocImport(options.root, {
+      // Paths are relative to the project root, like the other importers.
+      paths,
+      ai: options.ai,
+      placeholder: Boolean(options.placeholder),
+      dryRun: Boolean(options.dryRun),
+      deadline: Number.isInteger(options.timeBudget) && options.timeBudget > 0 ? Date.now() + options.timeBudget * 1000 : null,
+    }));
+    if (options.json) process.stdout.write(`${JSON.stringify(docImportPayload(result), null, 2)}\n`);
+    else process.stdout.write(result.text);
+    return undefined;
   }
 
   if (subcommand === 'scripts') {
@@ -955,8 +980,12 @@ function renderDoctorText(report) {
 async function commandDoctor(options) {
   const repair = await repairMemory(options.root);
   const records = await readValidatedLedgerRecords(options.root);
+  // Candidates live in the inbox, not the ledger (pilot bug B5: doctor
+  // reported 0 while the inbox held 141).
+  const corpus = await readValidatedCorpusRecords(options.root);
   const report = {
     ...memoryDoctorReport(records),
+    candidates: memoryDoctorReport(corpus).candidates,
     possibly_stale: records.filter((record) => record.freshness?.state === 'needs_recheck'),
     self_repair: { repairs: repair.repairs, quarantine: repair.quarantine },
   };

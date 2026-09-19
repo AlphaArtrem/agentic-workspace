@@ -94,23 +94,228 @@ export function extractPathTokens(text, root) {
   return [...new Set(found)];
 }
 
-// Splits a shell command into simple-command segments and normalizes each:
-// whitespace collapsed, surrounding quotes removed, leading VAR=value dropped.
+// ---------------------------------------------------------------------------
+// Shell command segments
+//
+// A command is split into simple commands on unquoted `&&`, `||`, `;`, `|`,
+// `&`, and newlines, with quotes respected. Each simple command is then
+// normalized (quotes removed, whitespace collapsed, leading VAR=value
+// dropped) and unwrapped, so a human-only command cannot hide behind a
+// prefix. Every form is kept as its own segment, and patterns match from the
+// start of any of them:
+//
+// - wrappers: `env [-i] [-u NAME] [VAR=value]...`, `time [-p]`, `nohup`,
+//   `command [-p]`, `exec [-a name] [-c] [-l]`, `builtin`, `nice [-n N]`,
+//   `timeout [options] DURATION`, `stdbuf [options]`, `xargs [options]`,
+//   `sudo [options] [-u user]`, `doas [-u user]`: the wrapped command;
+// - `bash|sh|zsh|dash|ksh [options] -c '<script>'`: the script, split again;
+// - `ssh [options] host '<remote command>'`: the remote command, split again
+//   (policy patterns like `ssh *--send*` still see the whole segment);
+// - `$(...)` and backquoted substitutions: their commands.
+// Nesting is followed up to a small depth. More segments can only add
+// matches, so unwrapping never weakens a rule.
+
+const MAX_UNWRAP_DEPTH = 4;
+const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh']);
+// Wrapper options that take a value, per wrapper.
+const WRAPPER_VALUE_OPTIONS = Object.freeze({
+  env: new Set(['-u', '--unset', '-C', '--chdir', '-S', '--split-string']),
+  time: new Set(['-f', '--format', '-o', '--output']),
+  nohup: new Set(),
+  command: new Set(),
+  builtin: new Set(),
+  exec: new Set(['-a']),
+  nice: new Set(['-n', '--adjustment']),
+  timeout: new Set(['-s', '--signal', '-k', '--kill-after']),
+  stdbuf: new Set(['-i', '-o', '-e', '--input', '--output', '--error']),
+  xargs: new Set(['-I', '-i', '-n', '-P', '-L', '-l', '-d', '-E', '-e', '-s', '-a', '--max-args', '--max-procs', '--delimiter', '--arg-file', '--replace', '--max-lines', '--eof', '--max-chars']),
+  sudo: new Set(['-u', '--user', '-g', '--group', '-h', '--host', '-p', '--prompt', '-C', '--close-from', '-D', '--chdir', '-r', '--role', '-t', '--type', '-U', '--other-user', '-T', '--command-timeout']),
+  doas: new Set(['-u', '-C']),
+});
+const SSH_VALUE_OPTIONS = new Set(['-b', '-c', '-D', '-E', '-e', '-F', '-I', '-i', '-J', '-L', '-l', '-m', '-O', '-o', '-p', '-Q', '-R', '-S', '-W', '-w', '-B']);
+
+// Splits `command` into simple commands, each an array of words with quotes
+// removed. `$(...)` and backquote substitutions are returned separately as
+// raw strings.
+export function tokenizeCommand(command) {
+  const text = String(command ?? '');
+  const commands = [];
+  const substitutions = [];
+  let words = [];
+  let word = '';
+  let inWord = false;
+  const endWord = () => {
+    if (inWord) words.push(word);
+    word = '';
+    inWord = false;
+  };
+  const endCommand = () => {
+    endWord();
+    if (words.length > 0) commands.push(words);
+    words = [];
+  };
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    if (char === "'") {
+      const close = text.indexOf("'", index + 1);
+      const end = close === -1 ? text.length : close;
+      word += text.slice(index + 1, end);
+      inWord = true;
+      index = end;
+    } else if (char === '"') {
+      let value = '';
+      let position = index + 1;
+      while (position < text.length && text[position] !== '"') {
+        if (text[position] === '\\' && position + 1 < text.length) {
+          value += text[position + 1];
+          position += 2;
+          continue;
+        }
+        if (text[position] === '$' && text[position + 1] === '(') {
+          const close = text.indexOf(')', position + 2);
+          if (close !== -1) substitutions.push(text.slice(position + 2, close));
+        }
+        if (text[position] === '`') {
+          const close = text.indexOf('`', position + 1);
+          if (close !== -1) substitutions.push(text.slice(position + 1, close));
+        }
+        value += text[position];
+        position += 1;
+      }
+      word += value;
+      inWord = true;
+      index = position;
+    } else if (char === '\\' && index + 1 < text.length) {
+      if (text[index + 1] !== '\n') word += text[index + 1];
+      inWord = inWord || text[index + 1] !== '\n';
+      index += 1;
+    } else if (char === '$' && text[index + 1] === '(') {
+      let depth = 1;
+      let position = index + 2;
+      while (position < text.length && depth > 0) {
+        if (text[position] === '(') depth += 1;
+        else if (text[position] === ')') depth -= 1;
+        position += 1;
+      }
+      substitutions.push(text.slice(index + 2, depth === 0 ? position - 1 : position));
+      word += text.slice(index, position);
+      inWord = true;
+      index = position - 1;
+    } else if (char === '`') {
+      const close = text.indexOf('`', index + 1);
+      const end = close === -1 ? text.length : close;
+      substitutions.push(text.slice(index + 1, end));
+      word += text.slice(index, end + 1);
+      inWord = true;
+      index = end;
+    } else if (char === '&' && (text[index - 1] === '>' || text[index + 1] === '>' || text[index - 1] === '<')) {
+      // Redirections such as 2>&1 and &> stay part of the word.
+      word += char;
+      inWord = true;
+    } else if (char === ';' || char === '|' || char === '&' || char === '\n' || char === '(' || char === ')') {
+      endCommand();
+    } else if (/\s/.test(char)) {
+      endWord();
+    } else {
+      word += char;
+      inWord = true;
+    }
+  }
+  endCommand();
+  return { commands, substitutions };
+}
+
+function dropAssignments(words) {
+  let index = 0;
+  while (index < words.length && ENV_ASSIGNMENT.test(words[index])) index += 1;
+  return words.slice(index);
+}
+
+function commandName(word) {
+  return String(word ?? '').split('/').pop();
+}
+
+// The words after a wrapper's own options, or null when `words` does not
+// start with a wrapper.
+function unwrapWrapper(words) {
+  const name = commandName(words[0]);
+  const valueOptions = WRAPPER_VALUE_OPTIONS[name];
+  if (!valueOptions) return null;
+  let index = 1;
+  while (index < words.length) {
+    const word = words[index];
+    if (word === '--') {
+      index += 1;
+      break;
+    }
+    if (name === 'env' && ENV_ASSIGNMENT.test(word)) {
+      index += 1;
+      continue;
+    }
+    if (!word.startsWith('-') || word === '-') break;
+    index += valueOptions.has(word) ? 2 : 1;
+  }
+  // `timeout` takes a duration before the command.
+  if (name === 'timeout' && index < words.length) index += 1;
+  return dropAssignments(words.slice(index));
+}
+
+// The script of `bash -c '<script>'` (and other shells), or null.
+function shellScript(words) {
+  if (!SHELLS.has(commandName(words[0]))) return null;
+  for (let index = 1; index < words.length; index += 1) {
+    const word = words[index];
+    if (!word.startsWith('-')) return null;
+    if (/^-[a-zA-Z]*c[a-zA-Z]*$/.test(word)) return words[index + 1] ?? null;
+  }
+  return null;
+}
+
+// The remote command of `ssh [options] host <command...>`, or null.
+function sshRemoteCommand(words) {
+  if (commandName(words[0]) !== 'ssh') return null;
+  let index = 1;
+  while (index < words.length && words[index].startsWith('-')) {
+    const option = words[index];
+    index += SSH_VALUE_OPTIONS.has(option) ? 2 : 1;
+  }
+  const rest = words.slice(index + 1);
+  return rest.length > 0 ? rest.join(' ') : null;
+}
+
+// Splits a shell command into simple-command segments, normalized and
+// unwrapped as described above.
 export function commandSegments(command) {
-  return String(command ?? '')
-    .split(/\s*(?:&&|\|\||;|\||\n)\s*/)
-    .map((segment) => {
-      const tokens = segment.trim().split(/\s+/).filter(Boolean).map((token) => token.replace(/^['"]|['"]$/g, ''));
-      while (tokens.length > 0 && ENV_ASSIGNMENT.test(tokens[0])) tokens.shift();
-      return tokens.join(' ');
-    })
-    .filter(Boolean);
+  const segments = [];
+  const add = (words) => {
+    const value = words.join(' ').replace(/\s+/g, ' ').trim();
+    if (value !== '' && !segments.includes(value)) segments.push(value);
+  };
+  const visit = (text, depth) => {
+    const { commands, substitutions } = tokenizeCommand(text);
+    for (const rawWords of commands) {
+      let words = dropAssignments(rawWords);
+      for (let level = 0; words.length > 0 && level <= MAX_UNWRAP_DEPTH; level += 1) {
+        add(words);
+        if (depth < MAX_UNWRAP_DEPTH) {
+          const script = shellScript(words) ?? sshRemoteCommand(words);
+          if (script) visit(script, depth + 1);
+        }
+        const inner = unwrapWrapper(words);
+        if (!inner) break;
+        words = inner;
+      }
+    }
+    if (depth < MAX_UNWRAP_DEPTH) for (const substitution of substitutions) visit(substitution, depth + 1);
+  };
+  visit(command, 0);
+  return segments;
 }
 
 export function normalizeAction({ command = '', paths = [], scripts = [], tags = [], preconditions = [] } = {}, { root } = {}) {
   const explicitPaths = paths.map((path) => normalizePath(path, root)).filter(Boolean);
   const segments = commandSegments(command);
-  const commandPaths = segments.flatMap((segment) => extractPathTokens(segment, root));
+  const commandPaths = [...new Set(segments.flatMap((segment) => extractPathTokens(segment, root)))];
   return {
     command: String(command ?? '').trim(),
     segments,

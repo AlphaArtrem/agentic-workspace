@@ -100,7 +100,7 @@ The SQLite search cache is optional. Without the `sqlite3` command, `aw-memory i
 
 ### The nightly job does not run
 
-`aw-memory schedule status` shows the installed entry, the CLI it calls, and the last run from `.aw/memory/cache/upkeep-last.json`. The job exits quietly when the CLI or the project's `.aw/memory/` is gone. A laptop that was off catches up at the next session start when `upkeep.catch_up_hours` is set. The real scheduler run has not been verified on a machine yet (see [Current Limitations](./index.md#current-limitations)); if it never runs, `aw-memory upkeep` by hand does the same work.
+`aw-memory schedule status` shows the installed entry, the CLI it calls, and the last run from `.aw/memory/cache/upkeep-last.json`. Each scheduled run also appends its start, output, and exit status to `.aw/memory/cache/schedule.log`; `upkeep skipped: node not found` there means neither the recorded node nor a `node` on the job's PATH exists (reinstall with `aw-memory schedule install` from a shell where `node` works). The job exits quietly when the CLI or the project's `.aw/memory/` is gone. A laptop that was off catches up at the next session start when `upkeep.catch_up_hours` is set. The real scheduler run has not been verified on a machine yet (see [Current Limitations](./index.md#current-limitations)); if it never runs, `aw-memory upkeep` by hand does the same work.
 
 ### The guard blocks something you need to do
 

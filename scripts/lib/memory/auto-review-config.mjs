@@ -13,9 +13,25 @@
 //     "timeout_ms": 120000,
 //     "in_session_review": true,
 //     "in_session_limit": 5,
+//     "inventory_without_ai": true,
+//     "priority": {
+//       "types": [["operator_action", "trap", "invariant", "decision", "failure"],
+//                 ["open_question", "result", "experiment"],
+//                 ["script", "workflow", "artifact", "supersession"]],
+//       "sources": ["recorded", "docs", "sessions", "commits", "tests", "scripts", "other"]
+//     },
 //     "ai": { "provider": "auto", "max_reviews_per_run": 10 }
 //   }
 // }
+//
+// Review order (`priority`): candidates are reviewed tier by tier (`types`,
+// most valuable first; a type in no tier comes last), then by source within
+// a tier (`sources`: recorded by an agent or human, doc facts, session
+// captures, commits, test output, script inventory), then oldest first, so a
+// large imported inventory can never starve the traps and invariants behind
+// it. `inventory_without_ai` accepts low-risk imported inventory (script
+// inventory and commit artifacts from the importers, not marked retired) on
+// machine-verified evidence alone, without a reviewer call.
 //
 // Without the section, auto-review never runs from hooks (trigger []) and the
 // AI reviewer is off (provider "none"); `aw-memory review auto` still runs the
@@ -40,7 +56,16 @@ export const DEFAULT_LOW_RISK_TYPES = Object.freeze(['script', 'workflow', 'resu
 export const DEFAULT_AI_MODEL = 'claude-haiku-4-5-20251001';
 export const DEFAULT_AI_ESCALATION_MODEL = 'claude-opus-5';
 
-const AUTO_REVIEW_FIELDS = Object.freeze(['trigger', 'low_risk_types', 'low_risk_commit_artifacts', 'min_confidence', 'allow_auto_block', 'limit', 'timeout_ms', 'in_session_review', 'in_session_limit', 'ai']);
+const AUTO_REVIEW_FIELDS = Object.freeze(['trigger', 'low_risk_types', 'low_risk_commit_artifacts', 'min_confidence', 'allow_auto_block', 'limit', 'timeout_ms', 'in_session_review', 'in_session_limit', 'inventory_without_ai', 'priority', 'ai']);
+const PRIORITY_FIELDS = Object.freeze(['types', 'sources']);
+
+// Where a candidate came from, for review order (see candidateSource).
+export const CANDIDATE_SOURCES = Object.freeze(['recorded', 'docs', 'sessions', 'commits', 'tests', 'scripts', 'other']);
+export const DEFAULT_PRIORITY_TYPES = Object.freeze([
+  Object.freeze(['operator_action', 'trap', 'invariant', 'decision', 'failure']),
+  Object.freeze(['open_question', 'result', 'experiment']),
+  Object.freeze(['script', 'workflow', 'artifact', 'supersession']),
+]);
 const AI_FIELDS = Object.freeze(['provider', 'model', 'escalation_model', 'endpoint', 'command', 'timeout_ms', 'cli_timeout_ms', 'max_reviews_per_run', 'max_retries', 'max_response_bytes', 'max_evidence_chars']);
 const MAX_COMMAND_ARGS = 20;
 const MAX_ARG_LENGTH = 300;
@@ -64,6 +89,13 @@ export function defaultAutoReviewConfig() {
     // reviewer failed or was unavailable (in-session-review.mjs).
     in_session_review: true,
     in_session_limit: 5,
+    // Imported script inventory and commit artifacts whose evidence is all
+    // machine-verified are accepted without a reviewer call (low risk only).
+    inventory_without_ai: true,
+    priority: {
+      types: DEFAULT_PRIORITY_TYPES.map((tier) => [...tier]),
+      sources: [...CANDIDATE_SOURCES],
+    },
     ai: {
       provider: 'none',
       model: DEFAULT_AI_MODEL,
@@ -176,6 +208,31 @@ function validateAi(diagnostics, ai, path) {
   checkInteger(diagnostics, ai.max_evidence_chars, `${path}.max_evidence_chars`, 500, 50000);
 }
 
+function validatePriority(diagnostics, priority, path) {
+  if (priority === undefined) return;
+  if (!isPlainObject(priority)) {
+    diagnostics.push(diagnostic('policy.type', path, `must be an object with any of: ${PRIORITY_FIELDS.join(', ')}`));
+    return;
+  }
+  checkKnownFields(diagnostics, priority, PRIORITY_FIELDS, path, 'auto_review.priority');
+  if (priority.types !== undefined) {
+    if (!Array.isArray(priority.types) || priority.types.length === 0 || priority.types.length > MEMORY_TYPES.length || !priority.types.every((tier) => Array.isArray(tier) && tier.length > 0)) {
+      diagnostics.push(diagnostic('policy.type', `${path}.types`, 'must be a non-empty array of non-empty arrays of memory types (tiers, most valuable first)'));
+    } else {
+      const seen = new Set();
+      priority.types.forEach((tier, tierIndex) => tier.forEach((type, index) => {
+        if (!MEMORY_TYPES.includes(type)) {
+          diagnostics.push(diagnostic('policy.enum', `${path}.types[${tierIndex}][${index}]`, `must be one of: ${MEMORY_TYPES.join(', ')} (got ${JSON.stringify(type)})`));
+        } else if (seen.has(type)) {
+          diagnostics.push(diagnostic('policy.duplicate', `${path}.types[${tierIndex}][${index}]`, `duplicates ${JSON.stringify(type)}`));
+        }
+        seen.add(type);
+      }));
+    }
+  }
+  checkList(diagnostics, priority.sources, CANDIDATE_SOURCES, `${path}.sources`, { allowEmpty: false });
+}
+
 // Returns policy-style diagnostics for the `auto_review` section.
 export function validateAutoReviewConfig(raw, path) {
   if (raw === undefined) return [];
@@ -190,7 +247,8 @@ export function validateAutoReviewConfig(raw, path) {
     && (typeof raw.min_confidence !== 'number' || !(raw.min_confidence >= 0.5 && raw.min_confidence <= 1))) {
     diagnostics.push(diagnostic('policy.range', `${path}.min_confidence`, 'must be a number from 0.5 to 1'));
   }
-  for (const field of ['allow_auto_block', 'low_risk_commit_artifacts', 'in_session_review']) {
+  validatePriority(diagnostics, raw.priority, `${path}.priority`);
+  for (const field of ['allow_auto_block', 'low_risk_commit_artifacts', 'in_session_review', 'inventory_without_ai']) {
     if (raw[field] !== undefined && typeof raw[field] !== 'boolean') {
       diagnostics.push(diagnostic('policy.type', `${path}.${field}`, 'must be a boolean'));
     }
@@ -206,8 +264,14 @@ export function validateAutoReviewConfig(raw, path) {
 export function normalizeAutoReviewConfig(raw) {
   const config = defaultAutoReviewConfig();
   if (raw === undefined) return config;
-  for (const field of ['min_confidence', 'allow_auto_block', 'low_risk_commit_artifacts', 'limit', 'timeout_ms', 'in_session_review', 'in_session_limit']) {
+  for (const field of ['min_confidence', 'allow_auto_block', 'low_risk_commit_artifacts', 'limit', 'timeout_ms', 'in_session_review', 'in_session_limit', 'inventory_without_ai']) {
     if (raw[field] !== undefined) config[field] = raw[field];
+  }
+  if (raw.priority !== undefined) {
+    config.priority = {
+      types: raw.priority.types !== undefined ? raw.priority.types.map((tier) => [...tier]) : config.priority.types,
+      sources: raw.priority.sources !== undefined ? [...raw.priority.sources] : config.priority.sources,
+    };
   }
   if (raw.trigger !== undefined) config.trigger = [...raw.trigger];
   if (raw.low_risk_types !== undefined) config.low_risk_types = [...raw.low_risk_types];
@@ -233,4 +297,55 @@ export function isImportedCommitArtifact(candidate) {
     && Array.isArray(candidate.tags) && candidate.tags.includes('git')
     && Array.isArray(candidate.evidence) && candidate.evidence.length > 0
     && candidate.evidence.every((entry) => entry.kind === 'commit');
+}
+
+// Script inventory exactly as the scripts importer creates it: type `script`,
+// created by the importer with its `mem_import_script_` id and `script` tag,
+// not marked retired, with file evidence only.
+export function isImportedScriptInventory(candidate) {
+  return candidate.type === 'script'
+    && candidate.created_by === 'importer'
+    && typeof candidate.id === 'string'
+    && candidate.id.startsWith('mem_import_script_')
+    && Array.isArray(candidate.tags) && candidate.tags.includes('script') && !candidate.tags.includes('retired-tool')
+    && Array.isArray(candidate.evidence) && candidate.evidence.length > 0
+    && candidate.evidence.every((entry) => entry.kind === 'file');
+}
+
+// The source a candidate came from (CANDIDATE_SOURCES), from who created it
+// and the importer tags.
+export function candidateSource(candidate) {
+  const tags = Array.isArray(candidate.tags) ? candidate.tags : [];
+  if (candidate.created_by !== 'importer') return tags.includes('auto-capture') ? 'sessions' : 'recorded';
+  if (tags.includes('docs')) return 'docs';
+  if (tags.includes('git')) return 'commits';
+  if (tags.includes('script')) return 'scripts';
+  if (tags.includes('validation')) return 'tests';
+  if (tags.includes('session') || tags.includes('sessions')) return 'sessions';
+  return 'other';
+}
+
+// Sort key for review order under `priority` (normalized): [type tier,
+// source rank, created_at, id]. Lower sorts first.
+export function reviewPriorityKey(candidate, priority) {
+  const tier = priority.types.findIndex((types) => types.includes(candidate.type));
+  const source = priority.sources.indexOf(candidateSource(candidate));
+  return [
+    tier === -1 ? priority.types.length : tier,
+    source === -1 ? priority.sources.length : source,
+    String(candidate.created_at ?? ''),
+    String(candidate.id ?? ''),
+  ];
+}
+
+export function compareReviewPriority(priority) {
+  return (left, right) => {
+    const a = reviewPriorityKey(left, priority);
+    const b = reviewPriorityKey(right, priority);
+    for (let index = 0; index < a.length; index += 1) {
+      if (a[index] < b[index]) return -1;
+      if (a[index] > b[index]) return 1;
+    }
+    return 0;
+  };
 }

@@ -206,7 +206,12 @@ check detect that cited content changed after review.
 `aw-memory review auto [--dry-run] [--limit N] [--no-ai] [--json]` reviews
 every inbox candidate whose review state is `unreviewed`, plus candidates it
 escalated earlier whose inputs changed (an edit, or a new AI provider, model,
-or tier table). Stages run in order and the first that decides wins:
+or tier table). Candidates are taken in `auto_review.priority` order: type
+tier (operator actions, traps, invariants, decisions, and failures first;
+scripts, workflows, and artifacts last), then source (recorded by an agent or
+person, doc facts, session captures, commits, test output, script inventory),
+then oldest first, so a large import never starves the facts that matter.
+Stages run in order and the first that decides wins:
 
 | Stage | Check | Outcome |
 | --- | --- | --- |
@@ -227,7 +232,13 @@ is on (the default), because it only states that a commit exists and an
 `artifact` never drives a guard rule. Decisions:
 
 - low risk, machine-verified: accept when no AI reviewer is configured or it
-  answers `supports`; otherwise escalate
+  answers `supports`; otherwise escalate. With
+  `auto_review.inventory_without_ai` (the default), imported script inventory
+  (not tagged `retired-tool`) and imported commit artifacts are accepted
+  without a reviewer call when every evidence entry is verified
+- out of time: no reviewer call starts with less than 15 s (CLI) or 3 s
+  (HTTP, command) of the run's time box left, and a call the time box cuts
+  short defers the candidate to the next run instead of escalating it
 - high risk: accept only when machine-verified and the AI reviewer (the
   escalation model) answers `supports` with confidence at least
   `auto_review.min_confidence`; with no AI reviewer, always escalate
@@ -425,7 +436,41 @@ docs, scripts, git commits, session summaries or command transcripts, and saved
 test or validation output. A candidate that fails schema or redaction checks is
 skipped and reported by id and diagnostic code, never by value. Tags follow the
 tag pattern, so environment variables become `env-<name>`, for example
-`env-live-export-token`.
+`env-live-export-token`. Script and placeholder doc subjects are the
+path without its extension (`docs/readme`, `scripts/deploy`), so files with
+the same name never collide.
+
+Docs (`aw-memory import docs [paths] [--ai auto|off] [--placeholder]`) become
+typed facts, not one pointer per file (policy `doc_import`):
+
+- Rules (always): headings are the context; list items, table rows, and
+  prose sentences become facts when their wording marks a type ("Never",
+  "Do not", "MUST", "Always", "only the operator", "we decided", "did not
+  work", "we measured", a trailing `?`) or when a heading hints one (Traps,
+  Rules, Decisions, Open Questions, Results, and the policy's
+  `heading_hints`). Fenced shell blocks become a `script` (one command) or a
+  `workflow` (several), and an ordered list of steps with commands becomes a
+  `workflow`. Generated `aw-memory` blocks, comments, and front matter are
+  skipped.
+- AI (with `doc_import.ai: auto` and a reviewer provider): sections are
+  packed into chunks of at most `max_chunk_chars` and sent as numbered,
+  redacted lines inside the untrusted-data block, with the extraction task's
+  own instructions and JSON schema; the answer is parsed strictly. Each fact
+  must name its lines and a verbatim quote. The quote (trimmed to 25 words)
+  must be found at the cited lines by Evidence Verification, or the fact is
+  dropped and counted. An AI fact replaces a rule fact on overlapping lines
+  (prose with prose, commands with commands).
+- Every fact cites `file:<start>-<end>` with a verbatim quote of at most 25
+  words, so it passes Evidence Verification. Ids come from type and
+  statement, so the same fact in two docs or a re-run adds nothing.
+- `.aw/memory/doc-coverage.json` records each doc's content hash, its fact
+  ids, and how far AI extraction got (per section content hash). A doc is
+  complete when the rules ran on its current content and AI extraction
+  finished or is off. Per-run caps (`max_docs_per_run`,
+  `max_ai_calls_per_run`, `max_chunks_per_doc`) bound a run; the next
+  `import docs` or upkeep `doc-import` step continues it.
+- `--placeholder` (or `doc_import.mode: placeholder`) keeps the old import:
+  one `artifact` per file that only points at it.
 
 ## Agent Capture And MCP Access
 
@@ -463,6 +508,13 @@ optional changed preconditions. The check is deterministic and read-only.
 
 Exit 1 is an error, such as an invalid ledger or policy. The overall outcome is
 the most severe finding.
+
+Command patterns are matched against every simple command in the action, and
+also against each one with its wrappers removed (`env`, `time`, `nohup`,
+`command`, `exec`, `nice`, `timeout`, `xargs`, `sudo`, and similar), the
+script of `bash -c '...'` and other shells, the remote command of
+`ssh host '...'`, and `$(...)` substitutions (see
+[project-memory-policy](project-memory-policy.md), Matching).
 
 Which records can drive the outcome:
 
@@ -755,8 +807,12 @@ names each repair in its detail; a dry run skips it.
 - Exit 0 for every routine finding, including a failed step (recorded with
   its error; later steps still run); exit 1 only when the ledger, inbox,
   freshness log, or policy is invalid.
-- `upkeep.time_budget_s` (or `--time-budget`) bounds freshness, auto-review,
-  and embeddings; the local steps after them always run.
+- `upkeep.time_budget_s` (or `--time-budget`) bounds freshness, doc-import,
+  and auto-review, which stop at the budget minus a reserve (10%, 5 to 60 s)
+  kept for embeddings, so records accepted in a run are embedded in that run;
+  the local steps after them always run. The `doc-import` step continues docs
+  already in `doc-coverage.json` (changed content, unfinished AI sections)
+  and never starts on a new doc.
 - A run holds `.aw/memory/cache/upkeep.lock`; an overlapping run skips. Each
   real run writes `.aw/memory/cache/upkeep-last.json`
   (`aw-memory.upkeep-run.v1`: times, per-step status, duration, and counts,
@@ -769,7 +825,11 @@ names each repair in its detail; a dry run skips it.
   (Linux), each named by a hash of the project path so install and uninstall
   touch only this project's entry. The script uses the hooks' CLI resolution
   (`${AW_MEMORY_BIN:-<absolute path>}`) and exits quietly when the CLI or the
-  project memory is gone. The scaffold installs it by default (`--schedule
+  project memory is gone. It runs node from a path that survives upgrades (a
+  versioned Homebrew Cellar path becomes the Homebrew `bin/node` symlink),
+  falls back to `command -v node` on a PATH it sets itself (the launchd agent
+  sets the same PATH), and appends a start line, the output, and the exit
+  status of every run to `.aw/memory/cache/schedule.log`. The scaffold installs it by default (`--schedule
   none` skips it) and prints what it wrote and how to remove it.
 - Catch-up: when `upkeep.catch_up_hours` is set and the last run is older (or
   missing), the session-start hook starts `upkeep --background` detached.
@@ -840,7 +900,12 @@ it adds no new record shape: imports and unresolved setup choices are
 It writes a file outside `.aw/memory/projections/` only when the file does not
 exist, and it never edits an existing instruction file or policy. The one
 exception is hooks (`--hooks`, default `claude,git`): it merges its own entries
-into `.claude/settings.json` and chains existing git hooks. It also installs
+into `.claude/settings.json`, chains existing git hooks, and writes the
+`.aw/bin/aw-memory` shim. In a git repository it appends `.aw/memory/cache/`
+and `.aw/bin/` to `.git/info/exclude` (this clone only) and suggests the same
+lines for `.gitignore`. Doc imports are rule-extracted facts (see Importers);
+AI extraction continues later through `import docs` or upkeep. The inventory
+skips nested checkouts (submodules and linked worktrees). It also installs
 the nightly upkeep schedule outside the project (`--schedule`, default
 `local`; see Scheduled Upkeep) and reports the files and how to remove them.
 Details are in
@@ -880,6 +945,20 @@ and `review accept`, `supersede`, or `merge` by reviewer `agent` is refused
 
 Every event is a no-op that exits 0 when `AW_MEMORY_HOOKS_DISABLED=1`, which
 headless AI reviewer runs set so they cannot fire the project's hooks.
+
+Root resolution stops at the checkout boundary (the nearest directory with
+`.git`), so a hook never walks into an enclosing checkout. Linked git
+worktrees share `.git/hooks` and the project's harness settings: in a
+worktree without its own `.aw/memory/`, `session-start`, `pre-tool-use`, and
+`pre-commit` use the main checkout's memory (tool paths taken relative to the
+worktree, and no background work started), while `stop`, `session-end`, and
+`post-commit` are skipped with a note in the main checkout's `hook.log`,
+because their evidence would cite the worktree's files.
+
+`hooks install` also writes `.aw/bin/aw-memory`, a shim with the hooks' CLI
+resolution, and session-start names it by absolute path (or `node <CLI>` when
+it is absent), so an agent can run memory commands without `aw-memory` on
+PATH. It is machine-specific; the scaffold excludes `.aw/bin/` locally.
 
 Hooks fail open: bad input, an invalid ledger or policy, or any internal error
 is logged to `.aw/memory/cache/hook.log` and exits 0. Only a guard block exits

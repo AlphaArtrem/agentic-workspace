@@ -45,7 +45,7 @@ const enumSets = Object.freeze({
 const REVIEW_FIELDS = Object.freeze(['state', 'reviewed_by', 'reviewed_at', 'verification', 'auto_review']);
 const VERIFICATION_FIELDS = Object.freeze(['verified_at', 'head', 'evidence']);
 const VERIFICATION_ENTRY_FIELDS = Object.freeze(['index', 'kind', 'status', 'reason', 'fingerprint']);
-const AUTO_REVIEW_FIELDS = Object.freeze(['decision', 'tier', 'reason', 'stages', 'model', 'ai', 'input_hash', 'merged_into']);
+const AUTO_REVIEW_FIELDS = Object.freeze(['decision', 'tier', 'reason', 'stages', 'model', 'ai', 'input_hash', 'merged_into', 'elapsed_ms', 'ai_ms']);
 const STAGE_FIELDS = Object.freeze(['stage', 'status', 'detail']);
 const AI_FIELDS = Object.freeze(['verdict', 'confidence', 'reason']);
 const SHA256_FINGERPRINT = /^sha256:[0-9a-f]{64}$/;
@@ -239,6 +239,13 @@ function validateAutoReview(errors, autoReview, path, decisions = enumSets.decis
   }
   if (autoReview.merged_into !== undefined && !(typeof autoReview.merged_into === 'string' && /^mem_[a-z0-9_]+$/.test(autoReview.merged_into))) {
     errors.push(diagnostic('schema.id', fieldPath(path, 'merged_into'), 'must be a memory id'));
+  }
+  // Per-decision timing (optional): the whole decision and the reviewer call.
+  for (const field of ['elapsed_ms', 'ai_ms']) {
+    const value = autoReview[field];
+    if (value !== undefined && value !== null && !(Number.isInteger(value) && value >= 0 && value <= 86400000)) {
+      errors.push(diagnostic('schema.type', fieldPath(path, field), 'must be a whole number of milliseconds or null'));
+    }
   }
 }
 

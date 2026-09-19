@@ -7,7 +7,7 @@
 //     "time": "03:17",
 //     "time_budget_s": 600,
 //     "catch_up_hours": 36,
-//     "steps": ["freshness", "auto-review", "embeddings", "index", "projections",
+//     "steps": ["freshness", "doc-import", "auto-review", "embeddings", "index", "projections",
 //               "doc-blocks", "docs-drift", "compaction", "digest", "report"]
 //   }
 // }
@@ -16,8 +16,8 @@
 // report that it is disabled and do nothing. `time` is the local time of the
 // nightly run written into the schedule; null derives a time between 02:00
 // and 04:59 from the project path, so projects on one machine do not all run
-// at once. `time_budget_s` bounds the slow steps (freshness, auto-review,
-// embeddings). `catch_up_hours` is how old the last run may be before the
+// at once. `time_budget_s` bounds the slow steps (freshness, doc-import,
+// auto-review); a reserve at its end is kept for embeddings. `catch_up_hours` is how old the last run may be before the
 // session-start hook starts one in the background; 0 turns catch-up off.
 // `steps` lists the steps that run; validation always runs and is not listed.
 //
@@ -26,6 +26,7 @@
 
 export const UPKEEP_STEPS = Object.freeze([
   'freshness',
+  'doc-import',
   'auto-review',
   'embeddings',
   'index',

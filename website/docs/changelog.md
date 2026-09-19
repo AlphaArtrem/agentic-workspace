@@ -8,6 +8,12 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-09-19: Project memory holds the facts from your docs (Phase 20)
+
+- `aw-memory import docs` now imports typed facts (traps, invariants, decisions, operator actions, commands and workflows, open questions, results, failed approaches), each citing its lines with a verbatim quote, instead of one placeholder per file. Rules run always; AI extraction runs through the same AI as auto-review, and a fact whose quote is not at its cited lines is dropped. Runs are capped and resume where they stopped; `.aw/memory/doc-coverage.json` records what each doc contributed. `--placeholder` keeps the old import. See [Import docs as facts](./project-memory/project-memory-adoption.md#import-docs-as-facts).
+- Auto-review takes the most valuable candidates first (`auto_review.priority`) and accepts verified script and commit inventory without a reviewer call (`auto_review.inventory_without_ai`).
+- Fixes from the first pilot: the guard sees commands behind `env`, `time`, `nohup`, `sudo`, `xargs`, `bash -c`, `ssh host '...'`, and `$(...)`; README subjects no longer collide; `doctor` counts inbox candidates; each review records its own time and duration; a run's time box defers instead of escalating and leaves time for embeddings; the nightly job survives a Homebrew node upgrade and logs to `.aw/memory/cache/schedule.log`; hooks in a Git worktree never write the main checkout's memory; session start names a command that works (`.aw/bin/aw-memory`); the scaffold excludes the cache locally; and the test-file count skips nested worktrees.
+
 ## 2026-09-19: Superseding keeps the record type
 
 - `aw-memory review supersede` now keeps the candidate's own type instead of storing it as `supersession`. Re-recording a stale trap and superseding the old one, as the review digest advises, leaves a trap the guard still warns on. The [quickstart](./project-memory/quickstart.mdx) no longer needs a separate `supersession` record for this.

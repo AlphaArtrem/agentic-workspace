@@ -31,6 +31,7 @@ Commit these so the team shares the memory:
 | `freshness.jsonl` | Append-only log of evidence freshness checks. It never edits a record. | `freshness check` and `recheck`, `upkeep`, the post-commit hook |
 | `schemas.lock.json` | Locks the event schema version (`project-memory.event.v1`) and records the creation time. | `init`, only when absent |
 | `policy.yaml` | The project policy described below. | `init` and `scaffold`, only when absent; never overwritten |
+| `doc-coverage.json` | Which docs were imported as facts: each doc's content hash, fact ids, and how far AI extraction got, so the next run continues where one stopped. | `import docs`, `scaffold`, `upkeep` |
 
 Generated views, regenerated from the ledger. Commit them if you want them readable in the repository (the scheduled CI workflow commits all but the digest and report):
 
@@ -42,7 +43,7 @@ Generated views, regenerated from the ledger. Commit them if you want them reada
 | `projections/report.html` | The HTML health report. | `report --html`, `upkeep` |
 | `proposals/agent-instructions.patch.md` | The proposed memory protocol for `AGENTS.md` and `CLAUDE.md` when the scaffold does not create them. Delete it once applied. | `scaffold` |
 
-Local state in `cache/`. Never commit it: add `.aw/memory/cache/` to `.gitignore` (the scaffold writes that line only in `create-new` mode when no `.gitignore` exists).
+Local state in `cache/`. Never commit it: add `.aw/memory/cache/` (and `.aw/bin/`, the per-clone command shim) to `.gitignore`. The scaffold adds both to `.git/info/exclude` for its own clone and writes a `.gitignore` only in `create-new` mode when none exists.
 
 | Path | What it is | Written by |
 | --- | --- | --- |
@@ -53,14 +54,15 @@ Local state in `cache/`. Never commit it: add `.aw/memory/cache/` to `.gitignore
 | `cache/quarantine/` | Bytes that self-repair removed: a `.data` file and a `.json` report each. Never deleted automatically. | self-repair |
 | `cache/recovery.jsonl` | Log of every self-repair. | self-repair |
 | `cache/hook-state.json`, `hook-state.lock` | Per-session hook capture state and its lock. | hooks |
-| `cache/hook.log` | Hook errors and background-start notes. | hooks |
+| `cache/hook.log` | Hook errors and background-start notes, including hooks skipped in a linked worktree. | hooks |
+| `cache/schedule.log` | One start line, the output, and the exit status of each scheduled upkeep run (rotated past 256 KB). | the scheduled job |
 | `cache/embeddings/<provider>.json`, `embeddings/auto-provider.json`, `embeddings.lock` | Record vectors per provider, the cached `auto` provider choice, and their lock. | semantic search, `embeddings warm`, `upkeep` |
 | `cache/auto-review.lock` | Keeps two auto-review runs from overlapping. | `review auto`, hooks |
 | `cache/upkeep.lock`, `upkeep-last.json` | The upkeep lock and the last run's record (times, per-step results, `needs_review`). | `upkeep` |
 
 A transfer bundle (`aw-memory export <dir>`) contains `events.jsonl`, `inbox.jsonl`, `freshness.jsonl` when present, `policy.yaml`, `schemas.lock.json`, and a `manifest.json` with sha256 checksums. It never contains the cache or projections.
 
-Outside `.aw/memory/`, the scaffold and `aw-memory hooks install` write harness and Git hooks (`.claude/settings.json`, `.codex/hooks.json`, `.git/hooks/post-commit`, and optionally `pre-commit`), and `schedule install` writes a user-level launchd agent, systemd timer, or crontab line, or with `--ci github` a GitHub Actions workflow. See [Hooks And The Guard](../project-memory/hooks-and-guard.md) and [Maintenance](../project-memory/project-memory-maintenance.md).
+Outside `.aw/memory/`, the scaffold and `aw-memory hooks install` write harness and Git hooks (`.claude/settings.json`, `.codex/hooks.json`, `.git/hooks/post-commit`, and optionally `pre-commit`) and the command shim `.aw/bin/aw-memory`, and `schedule install` writes a user-level launchd agent, systemd timer, or crontab line, or with `--ci github` a GitHub Actions workflow. See [Hooks And The Guard](../project-memory/hooks-and-guard.md) and [Maintenance](../project-memory/project-memory-maintenance.md).
 
 ### The shared store
 
@@ -253,6 +255,16 @@ The automatic reviewer (`aw-memory review auto`) and the hooks that start it. Wi
 | `timeout_ms` | integer | `120000` | Time box of a background run, 1000 to 600000. |
 | `in_session_review` | boolean | `true` | At Stop, ask the working agent once per session to review low-risk candidates that escalated only because no AI reviewer answered. |
 | `in_session_limit` | integer | `5` | Most candidates offered in one in-session review, 1 to 20. |
+| `inventory_without_ai` | boolean | `true` | Accept low-risk imported inventory (script inventory and commit artifacts from the importers, not marked retired) on machine-verified evidence alone, without a reviewer call. |
+
+### `auto_review.priority`
+
+The order candidates are reviewed in, so a large imported inventory never starves the facts that matter.
+
+| Key | Type | Default | Validation and meaning |
+| --- | --- | --- | --- |
+| `types` | string[][] | `[["operator_action", "trap", "invariant", "decision", "failure"], ["open_question", "result", "experiment"], ["script", "workflow", "artifact", "supersession"]]` | Tiers of record types, most valuable first. A type in no tier comes last. Each type at most once. |
+| `sources` | string[] | `["recorded", "docs", "sessions", "commits", "tests", "scripts", "other"]` | Order within a tier by where the candidate came from: recorded by an agent or human, doc facts, session captures, commits, test output, script inventory. Then oldest first. |
 
 ### `auto_review.ai`
 
@@ -293,9 +305,25 @@ The nightly `aw-memory upkeep` job and its session-start catch-up.
 | --- | --- | --- | --- |
 | `enabled` | boolean | `true` | When false, `upkeep` does nothing and exits 0, `schedule install` installs nothing, and no catch-up starts. |
 | `time` | string or null | `null` | Local 24-hour `HH:MM` written into the schedule by `schedule install`. `null` derives a fixed time between 02:00 and 04:59 from the project path. Re-run `schedule install` after changing it. |
-| `time_budget_s` | integer | `600` | Seconds for the slow steps (freshness, auto-review, embeddings), 30 to 3600. `--time-budget` overrides it for one run. |
+| `time_budget_s` | integer | `600` | Seconds for the slow steps (freshness, doc-import, auto-review), 30 to 3600; the last 10% (5 to 60 s) is kept for embeddings. `--time-budget` overrides it for one run. |
 | `catch_up_hours` | integer | `0` | Above 0 (at most 720), the session-start hook starts a background run when the last one is older than this. `0` turns catch-up off. |
-| `steps` | string[] | `["freshness", "auto-review", "embeddings", "index", "projections", "doc-blocks", "docs-drift", "compaction", "digest", "report"]` | Which steps run; they always run in this order. Validation always runs and cannot be listed (`validate` is an error). No duplicates. |
+| `steps` | string[] | `["freshness", "doc-import", "auto-review", "embeddings", "index", "projections", "doc-blocks", "docs-drift", "compaction", "digest", "report"]` | Which steps run; they always run in this order. Validation always runs and cannot be listed (`validate` is an error). No duplicates. `doc-import` only continues docs already imported. |
+
+## `doc_import`
+
+How `aw-memory import docs`, the scaffold, and upkeep turn docs into facts.
+
+| Key | Type | Default | Validation and meaning |
+| --- | --- | --- | --- |
+| `mode` | string | `facts` | `facts`: typed facts citing lines with a verbatim quote. `placeholder`: the old one artifact per file. |
+| `ai` | string | `auto` | `auto` adds AI extraction through the `auto_review.ai` provider when one is available; `off` uses the rules only. |
+| `heading_hints` | object[] | `[]` | Up to 50 `{"pattern", "type"}`: facts under a heading containing `pattern` (1 to 60 characters, any case) get `type`. Checked before the built-in hints. |
+| `max_facts_per_doc` | integer | `80` | Rule facts per doc, 1 to 500. |
+| `max_docs_per_run` | integer | `100` | Docs extracted per run, 1 to 1000; the rest wait for the next run. |
+| `max_ai_calls_per_run` | integer | `20` | AI extraction calls per run, 1 to 500. |
+| `max_chunk_chars` | integer | `6000` | Characters of doc text per AI call, 1000 to 30000. Sections are packed up to this size. |
+| `max_chunks_per_doc` | integer | `40` | AI calls per doc per run, 1 to 500. |
+| `ai_timeout_ms` | integer | `300000` | Timeout of one AI extraction call, 10000 to 900000. An extraction answer lists many facts, so it gets longer than a review. |
 
 ## User config: `~/.aw-memory/config.json`
 

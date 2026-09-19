@@ -8,8 +8,12 @@
 //   validate      self-repair (self-repair.mjs), then ledger, inbox,
 //                 freshness log, and policy (always runs)
 //   freshness     full freshness check, then a recheck of what it flags
+//   doc-import    continues doc fact extraction for docs already imported
+//                 (doc-import.mjs): changed docs and unfinished AI sections
 //   auto-review   the whole inbox, in passes of 500 until done or out of time
 //   embeddings    warms the embedding cache for every current accepted record
+//                 (always runs: the end of the time budget is reserved for it,
+//                 so records accepted this run are embedded this run)
 //   index         rebuilds the SQLite index
 //   projections   rewrites every projection
 //   doc-blocks    refreshes aw-memory marker blocks in docs that already have
@@ -47,6 +51,7 @@ import { parseDocBlocks } from './doc-blocks.mjs';
 import { REPORT_HTML_FILENAME } from './report.mjs';
 import { createAiBudget, REVIEW_DIGEST_FILENAME } from './auto-review.mjs';
 import { normalizeAutoReviewConfig } from './auto-review-config.mjs';
+import { runDocImport } from './doc-import.mjs';
 import {
   checkDocsDrift,
   compactMemory,
@@ -72,9 +77,18 @@ export const UPKEEP_LOCK_FILENAME = 'upkeep.lock';
 export const UPKEEP_RECORD_SCHEMA = 'aw-memory.upkeep-run.v1';
 export const DIGEST_PATH = `.aw/memory/projections/${REVIEW_DIGEST_FILENAME}`;
 
-// Steps bounded by the time budget: once it is spent they are skipped. The
-// rest are local and fast, so they always run and the outputs stay coherent.
-const BUDGETED_STEPS = new Set(['freshness', 'auto-review', 'embeddings']);
+// Steps bounded by the time budget: once it is spent they are skipped. They
+// stop at the budget minus a reserve, which is kept for embeddings (pilot bug
+// B7: a budget spent on review left new records unembedded until the next
+// run). The rest are local and fast, so they always run and the outputs stay
+// coherent.
+const BUDGETED_STEPS = new Set(['freshness', 'doc-import', 'auto-review']);
+const RESERVE = Object.freeze({ share: 0.1, minMs: 5000, maxMs: 60000 });
+
+// Milliseconds at the end of the budget kept for embeddings.
+export function embeddingsReserveMs(budgetS) {
+  return Math.min(RESERVE.maxMs, Math.max(RESERVE.minMs, Math.round(budgetS * 1000 * RESERVE.share)));
+}
 // Auto-review runs in passes of this many candidates (its per-call maximum).
 const AUTO_REVIEW_PASS = 500;
 const AUTO_REVIEW_MAX_PASSES = 20;
@@ -188,7 +202,7 @@ export function resolveTimeBudget(value, config) {
 // `ctx.memory` is reloaded by the runner after steps that write memory.
 
 async function freshnessUpkeep(ctx) {
-  const check = await freshnessCheckStep(ctx.root, ctx.memory, { check: ctx.dryRun, now: ctx.now, deadline: ctx.deadline });
+  const check = await freshnessCheckStep(ctx.root, ctx.memory, { check: ctx.dryRun, now: ctx.now, deadline: ctx.reviewDeadline });
   if (!check.ok) throw new Error(`freshness check failed: ${codes(check)}`);
   if (!check.result) return { status: 'skipped', detail: check.step.detail, counts: {} };
   const possiblyStale = check.result.possibly_stale.length;
@@ -205,7 +219,7 @@ async function freshnessUpkeep(ctx) {
   const recheck = await recheckFreshness(ctx.root, {
     dryRun: ctx.dryRun,
     limit: AUTO_REVIEW_PASS,
-    deadline: ctx.deadline,
+    deadline: ctx.reviewDeadline,
     waitForLock: true,
     now: ctx.now,
     env: ctx.env,
@@ -234,7 +248,7 @@ async function autoReviewUpkeep(ctx) {
     const result = await runAutoReview(ctx.root, {
       dryRun: ctx.dryRun,
       limit: AUTO_REVIEW_PASS,
-      deadline: ctx.deadline,
+      deadline: ctx.reviewDeadline,
       now: ctx.now,
       env: ctx.env,
       aiBudget: ctx.aiBudget,
@@ -253,7 +267,7 @@ async function autoReviewUpkeep(ctx) {
     const progressed = result.items.length > 0;
     // A dry run writes nothing, so a second pass would repeat the first.
     if (ctx.dryRun || total.deferred === 0 || !progressed || passes >= AUTO_REVIEW_MAX_PASSES) break;
-    if (ctx.deadline !== null && Date.now() >= ctx.deadline) break;
+    if (ctx.reviewDeadline !== null && Date.now() >= ctx.reviewDeadline) break;
   }
   if (skipped) return { status: 'skipped', detail: oneLine(skipped, 160), counts: {} };
   return {
@@ -264,9 +278,31 @@ async function autoReviewUpkeep(ctx) {
   };
 }
 
+async function docImportUpkeep(ctx) {
+  const result = await runDocImport(ctx.root, {
+    resumeOnly: true,
+    dryRun: ctx.dryRun,
+    deadline: ctx.reviewDeadline,
+    now: ctx.now,
+    env: ctx.env,
+    ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
+  });
+  if (!result.ok) throw new Error(`doc import failed: ${codes(result)}`);
+  const totals = result.totals;
+  if (totals.docs === 0) return { status: 'none', detail: 'no imported docs to continue (aw-memory import docs starts coverage)', counts: {} };
+  return {
+    status: ctx.dryRun ? 'previewed' : 'imported',
+    detail: `${totals.extracted} doc(s) extracted, ${totals.unchanged} unchanged; ${result.appended} new candidate(s); ${totals.ai_calls} AI call(s), ${totals.ai_facts} verified, ${totals.ai_dropped} dropped; ${totals.pending + totals.ai_incomplete} doc(s) still to continue`,
+    counts: { docs: totals.extracted, facts: result.appended, ai_calls: totals.ai_calls, ai_dropped: totals.ai_dropped },
+    wrote: !ctx.dryRun && result.appended > 0,
+  };
+}
+
 async function embeddingsUpkeep(ctx) {
   if (ctx.dryRun) return { status: 'skipped', detail: 'dry run writes nothing', counts: {} };
-  const result = await embeddingsStep(ctx.root, ctx.memory.policy, ctx.memory.ledger, { env: ctx.env, fetchImpl: ctx.fetchImpl, deadline: ctx.deadline });
+  // The reserve at the end of the budget is this step's own time.
+  const deadline = Math.max(ctx.deadline, Date.now() + ctx.reserveMs);
+  const result = await embeddingsStep(ctx.root, ctx.memory.policy, ctx.memory.ledger, { env: ctx.env, fetchImpl: ctx.fetchImpl, deadline });
   if (result.warm.status === 'off') return { status: 'off', detail: result.warm.detail, counts: {} };
   const counts = { records: result.warm.records, embedded: result.warm.embedded };
   if (result.warm.status === 'failed') return { status: 'failed', detail: result.warm.detail, counts, error: result.warm.detail };
@@ -367,6 +403,7 @@ async function reportUpkeep(ctx) {
 
 const STEP_RUNNERS = Object.freeze({
   freshness: freshnessUpkeep,
+  'doc-import': docImportUpkeep,
   'auto-review': autoReviewUpkeep,
   embeddings: embeddingsUpkeep,
   index: indexUpkeep,
@@ -439,6 +476,9 @@ async function runSteps(root, { dryRun, config, policy, budget, now, env, fetchI
     env,
     fetchImpl,
     deadline: startedMs + budget * 1000,
+    // Budgeted steps stop here; the rest of the budget is kept for embeddings.
+    reviewDeadline: startedMs + budget * 1000 - embeddingsReserveMs(budget),
+    reserveMs: embeddingsReserveMs(budget),
     // One reviewer call budget for the whole run (recheck and auto-review), so
     // a large inbox cannot spend more than auto_review.ai.max_reviews_per_run
     // CLI or API reviews in one night; the rest wait for the next run.
@@ -473,7 +513,7 @@ async function runSteps(root, { dryRun, config, policy, budget, now, env, fetchI
       steps.push({ name, status: 'disabled', detail: 'not in upkeep.steps' });
       continue;
     }
-    if (BUDGETED_STEPS.has(name) && Date.now() >= ctx.deadline) {
+    if (BUDGETED_STEPS.has(name) && Date.now() >= ctx.reviewDeadline) {
       steps.push({ name, status: 'skipped', detail: 'time budget used up' });
       continue;
     }

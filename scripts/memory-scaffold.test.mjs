@@ -163,7 +163,7 @@ test('create-new scaffolds a small generic project that passes the memory comman
   assert.ok(agents.endsWith(renderAgentProtocolSection()), 'AGENTS.md ends with the canonical protocol');
   assert.match(await readFile(join(root, 'CLAUDE.md'), 'utf8'), /AGENTS\.md/);
   assert.match(await readFile(join(root, 'docs', 'state.md'), 'utf8'), /<!-- aw-memory:begin current-state -->\n_Generated/);
-  assert.equal(await readFile(join(root, '.gitignore'), 'utf8'), '.aw/memory/cache/\n');
+  assert.equal(await readFile(join(root, '.gitignore'), 'utf8'), '.aw/memory/cache/\n.aw/bin/\n');
 
   // Nothing accepted; the only candidate is the unanswered human-only question.
   assert.deepEqual(await readJsonl(join(root, '.aw', 'memory', 'events.jsonl')), []);
@@ -226,7 +226,22 @@ test('adopt-existing keeps every existing file byte-identical and imports candid
 
   // Imports land in the inbox as unreviewed candidates; the ledger stays empty.
   const imports = Object.fromEntries(result.imports.map((item) => [item.source, item]));
-  assert.equal(imports.docs.candidates, 7, 'README, AGENTS, CLAUDE, and the four docs/ files');
+  // Typed facts, not one placeholder per file: only docs/hazards.md states a
+  // rule-like fact (a trap under a "Hazards" heading).
+  assert.equal(imports.docs.candidates, 1);
+  const trap = (await readJsonl(join(root, '.aw', 'memory', 'inbox.jsonl'))).find((record) => record.tags.includes('doc-fact'));
+  assert.equal(trap.type, 'trap');
+  assert.equal(trap.evidence[0].ref, 'docs/hazards.md:3');
+  assert.equal(trap.evidence[0].quote, 'The export job double-counts rows when rerun.');
+  // Coverage records each doc and its content hash for later runs.
+  const coverage = JSON.parse(await readFile(join(root, '.aw', 'memory', 'doc-coverage.json'), 'utf8'));
+  assert.equal(coverage.docs['docs/hazards.md'].fact_ids[0], trap.id);
+  assert.match(coverage.docs['docs/hazards.md'].sha256, /^sha256:[0-9a-f]{64}$/);
+  // Pilot bug B11: the cache and the shim are excluded for this clone only.
+  if (withGit) {
+    assert.match(await readFile(join(root, '.git', 'info', 'exclude'), 'utf8'), /^\.aw\/memory\/cache\/\n\.aw\/bin\/$/m);
+    assert.equal(plan['.git/info/exclude'].result, 'updated');
+  }
   assert.equal(imports.scripts.candidates, 2);
   if (withGit) assert.equal(imports.git.candidates, 1);
   else assert.equal(imports.git.state, 'skipped');
@@ -298,7 +313,7 @@ test('dry run writes nothing in either mode', async () => {
   assertSnapshotIncludes(await snapshot(existing), before, 'dry run');
   const imports = Object.fromEntries(dryAdopt.imports.map((item) => [item.source, item]));
   assert.equal(imports.docs.state, 'planned');
-  assert.equal(imports.docs.candidates, 7);
+  assert.equal(imports.docs.candidates, 1);
   assert.match((await runCli(['scaffold', 'adopt-existing', '--root', existing, '--dry-run'])).stdout, /Dry run: nothing was written/);
 });
 
@@ -338,9 +353,9 @@ test('create-new composes with an existing docs scaffold and instruction file', 
   const root = await tempDir('aw-scaffold-compose-');
   await writeFiles(root, {
     'README.md': '# Tool\n',
-    'AGENTS.md': '# Agents\n\nConstraints live here.\n',
+    'AGENTS.md': '# Agents\n\nConstraints live here.\n\n- Never edit generated files by hand.\n',
     'docs/tracker.md': '# Tracker\n',
-    'docs/traps.md': '# Traps\n',
+    'docs/traps.md': '# Traps\n\n- The cache must be cleared after every dependency upgrade.\n',
   });
   const before = await snapshot(root);
   const result = await scaffold(root, 'create-new', ['--import', 'docs']);
@@ -361,7 +376,7 @@ test('create-new composes with an existing docs scaffold and instruction file', 
     .filter((record) => record.tags.includes('imported'))
     .map((record) => record.evidence[0].ref)
     .sort();
-  assert.deepEqual(imported, ['AGENTS.md', 'README.md', 'docs/tracker.md', 'docs/traps.md']);
+  assert.deepEqual(imported, ['AGENTS.md:5', 'docs/traps.md:3']);
   assert.match(await readFile(join(root, 'CLAUDE.md'), 'utf8'), new RegExp(PLACEHOLDER_NOTE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
 
   // A re-run with docs import skips the placeholder CLAUDE.md, so nothing is added.

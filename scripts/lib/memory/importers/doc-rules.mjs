@@ -1,0 +1,359 @@
+// Deterministic (tier a) fact extraction from Markdown docs.
+//
+// Walks the structure from doc-parse.mjs and turns rule-like text into typed
+// fact drafts, each citing the exact lines and a verbatim quote of at most 25
+// words:
+//
+// - list items, table rows, and prose sentences whose wording marks a type
+//   ("Never", "MUST", "Always", "the operator runs", "we decided", a trailing
+//   question mark, ...), or that sit under a heading hinting a type
+//   ("Traps", "Invariants", "Decisions", "Open questions", ...; the policy's
+//   doc_import.heading_hints are checked first);
+// - fenced shell blocks: one command becomes a `script`, several become one
+//   `workflow`, described by the sentence that introduces the block.
+//
+// A draft is { type, statement, subject, start, end, quote }. The quote is
+// always checked against the cited lines here, so a draft that would fail
+// evidence verification is never produced.
+import { normalizeText } from '../evidence-verify.mjs';
+import { parseMarkdownDoc } from './doc-parse.mjs';
+
+export const QUOTE_WORDS = 25;
+const MAX_STATEMENT = 400;
+const MAX_COMMANDS = 8;
+const MIN_WORDS = 4;
+
+// Built-in heading hints, checked after the policy's own. Each is a word
+// pattern on the lowercased heading.
+const BUILT_IN_HINTS = Object.freeze([
+  [/\b(traps?|hazards?|pitfalls?|gotchas?|caveats?|warnings?|known (issues?|problems?)|footguns?|do not|don'?t)\b/, 'trap'],
+  [/\b(invariants?|rules?|constraints?|principles?|guarantees?|requirements?|conventions?|polic(y|ies)|must)\b/, 'invariant'],
+  [/\b(decisions?|adrs?|rationale|design choices?|why we)\b/, 'decision'],
+  [/\b(operators?|human[- ]only|manual steps?|owner actions?|approvals?)\b/, 'operator_action'],
+  [/\b(open questions?|questions?|todos?|tbd|unknowns?|unresolved)\b/, 'open_question'],
+  [/\b(failures?|failed approaches?|dead ends?|abandoned|what didn'?t work)\b/, 'failure'],
+  [/\b(results?|findings?|benchmarks?|measurements?|outcomes?|lessons?( learned)?)\b/, 'result'],
+]);
+
+// Wording that marks a type, in priority order. Operator actions and open
+// questions win over a heading hint; the rest yield to it.
+const OPERATOR_PATTERN = /\b(only (the )?(operator|owner|human|maintainer)s?\b|the (operator|owner|human|maintainer) (runs?|presses|approves|does|must|decides|starts|stops)\b|(operator|human|owner)[- ]only\b|ask (the )?(user|operator|owner) (before|first)|requires? (human|operator|manual) (approval|sign-?off)|by hand only\b)/i;
+const QUESTION_PATTERN = /^(open question|todo|tbd|unknown|unresolved)\b\s*[:-]/i;
+const PHRASE_TYPES = Object.freeze([
+  // "Never", "Do not", and "Avoid" mark a trap as an instruction (at the start
+  // of the sentence, or after "you"/"agents"), not in a description such as
+  // "the cache is never needed".
+  ['trap', /(\b(trap|gotcha|pitfall|footgun|beware|caution|careful)\b|\bwarning:|^(never|do not|don'?t|avoid)\b|\b(you|agents?|we|callers?) (must not|should not|never|do not|don'?t)\b|\bmust not\b|\bwill (silently )?(break|fail|corrupt|lose|wipe|delete|hang)\b|\b(silently|corrupts?|corrupted|data loss|race condition|deadlocks?|stalls?)\b)/i],
+  ['invariant', /\b(must|always|shall|invariant|at all times|required)\b/i],
+  ['decision', /\b(we (chose|decided|picked|prefer|switched|moved|standardi[sz]ed)|decided to|decision:|in favou?r of|instead of|rather than)\b/i],
+  ['failure', /\b(did not work|didn'?t work|failed because|was abandoned|we reverted|turned out not to work)\b/i],
+  ['result', /(\b(we (found|measured|observed)|turned out|benchmark(ed|s)?|measured|p50|p95|p99|throughput|improved by|regress(ed|ion))\b|\b\d+(\.\d+)?\s?(ms|s|sec|min|h|gb|mb|kb|%)(?=[\s.,;)]|$))/i],
+]);
+const META_SENTENCE = /^(this (section|page|document|doc|file|guide)|the following|below|see |for (more|details)|read |refer to|note:? see|table of contents|contents)\b/i;
+
+const SHELL_LANGS = new Set(['sh', 'bash', 'shell', 'zsh', 'console', 'terminal', 'shell-session', 'sh-session', 'shellsession']);
+const COMMAND_START = /^(\$ |% )?(npm|npx|pnpm|yarn|node|deno|bun|git|make|docker|docker-compose|kubectl|helm|terraform|python3?|pip3?|uv|poetry|cargo|go|ruby|bundle|rake|bash|sh|zsh|ssh|scp|rsync|curl|wget|sudo|systemctl|journalctl|psql|mysql|redis-cli|aws|gcloud|az|gh|brew|apt(-get)?|launchctl|crontab|cd|ls|cat|cp|mv|rm|mkdir|chmod|export|source|\.\/|scripts\/|bin\/|tools\/)(\s|$)/;
+const SHELL_PROMPT = /^(\$|%) /;
+
+// ---------------------------------------------------------------------------
+// Text helpers
+
+// Markdown inline markup removed for statements: links keep their text,
+// emphasis markers go, code spans keep their backticks.
+export function cleanInline(text) {
+  return String(text ?? '')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\[[^\]]*\]/g, '$1')
+    .replace(/(\*\*|__)(?=\S)(.+?)(?<=\S)\1/g, '$2')
+    .replace(/(^|[\s(])[*_](?=\S)([^*_\n]+?)(?<=\S)[*_](?=[\s).,;:!?]|$)/g, '$1$2')
+    .replace(/^\s*>\s?/gm, '')
+    .replace(/^\[[ xX]\]\s+/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function words(text) {
+  return String(text ?? '').trim().split(/\s+/).filter(Boolean);
+}
+
+function bounded(text, limit = MAX_STATEMENT) {
+  const value = String(text ?? '').trim();
+  return value.length > limit ? `${value.slice(0, limit - 3).trimEnd()}...` : value;
+}
+
+// Splits prose into sentences on ., ?, or ! followed by space and a capital,
+// digit, quote, or backtick. Abbreviations like "e.g." stay intact.
+export function splitSentences(text) {
+  const parts = [];
+  let start = 0;
+  const pattern = /(?<!\b(?:e\.g|i\.e|etc|vs|cf|Mr|Dr|No))[.?!](?=\s+["'`(A-Z0-9])/g;
+  for (const match of text.matchAll(pattern)) {
+    parts.push(text.slice(start, match.index + 1).trim());
+    start = match.index + 1;
+  }
+  parts.push(text.slice(start).trim());
+  return parts.filter(Boolean);
+}
+
+// Lowercase subject: `<section>: <first words of the statement>`.
+export function factSubject(section, statement) {
+  const lead = words(String(statement).toLowerCase().replace(/[`*_[\]()"']/g, '')).slice(0, 8).join(' ').replace(/[.,;:!?]+$/, '') || 'doc fact';
+  const heading = String(section ?? '').toLowerCase().replace(/[`*_[\]()"']/g, '').replace(/\s+/g, ' ').trim();
+  return bounded(heading ? `${heading}: ${lead}` : lead, 160);
+}
+
+// ---------------------------------------------------------------------------
+// Classification
+
+// The type hinted by the nearest heading in `path` (outermost first). The
+// outermost heading of a deeper section is usually the doc title, so it only
+// counts when exactly one built-in hint matches it ("Known Traps" does,
+// "Measurements And Open Questions" does not).
+export function headingHintType(path, customHints = []) {
+  for (let index = path.length - 1; index >= 0; index -= 1) {
+    const lower = String(path[index]).toLowerCase();
+    const custom = customHints.find((hint) => lower.includes(hint.pattern.toLowerCase()));
+    if (custom) return custom.type;
+    const matches = [...new Set(BUILT_IN_HINTS.filter(([pattern]) => pattern.test(lower)).map(([, type]) => type))];
+    if (index === 0 && path.length > 1) {
+      if (matches.length === 1) return matches[0];
+      continue;
+    }
+    if (matches.length > 0) return matches[0];
+  }
+  return null;
+}
+
+// The type a piece of text marks by its own wording, or null.
+export function phraseType(text) {
+  const value = String(text ?? '').trim();
+  if (OPERATOR_PATTERN.test(value)) return 'operator_action';
+  if (QUESTION_PATTERN.test(value) || /\?\s*$/.test(value)) return 'open_question';
+  for (const [type, pattern] of PHRASE_TYPES) if (pattern.test(value)) return type;
+  return null;
+}
+
+// Heading hints decide the type within their section, except that explicit
+// operator, question, failure, or measurement wording wins. Prose
+// (`requirePhrase`) needs wording.
+const PHRASE_WINS = new Set(['operator_action', 'open_question', 'failure', 'result']);
+function decideType(text, hint, { requirePhrase = false } = {}) {
+  const phrase = phraseType(text);
+  if (PHRASE_WINS.has(phrase)) return phrase;
+  if (requirePhrase && !phrase) return null;
+  return hint ?? phrase;
+}
+
+function isUsefulText(text) {
+  const clean = cleanInline(text);
+  if (words(clean).length < MIN_WORDS) return false;
+  if (META_SENTENCE.test(clean)) return false;
+  // A lead-in to a nested list or code block carries no fact of its own.
+  if (/:\s*$/.test(clean) && words(clean).length < 12) return false;
+  // Only links or paths.
+  return /[a-z]{3,}/i.test(clean.replace(/`[^`]*`/g, '').replace(/\S+\/\S+/g, ''));
+}
+
+// ---------------------------------------------------------------------------
+// Quotes and line ranges
+
+// Finds the smallest line range in `entries` ([{ line, text }]) whose joined,
+// whitespace-normalized text contains `quote`. Returns { start, end } or null.
+export function locateInLines(entries, quote) {
+  const needle = normalizeText(quote);
+  if (needle === '') return null;
+  const head = normalizeText(words(quote).slice(0, 3).join(' '));
+  for (let from = 0; from < entries.length; from += 1) {
+    if (!normalizeText(entries.slice(from).map((entry) => entry.text).join(' ')).includes(head)) break;
+    let joined = '';
+    for (let to = from; to < entries.length; to += 1) {
+      joined = normalizeText(`${joined} ${entries[to].text}`);
+      if (joined.includes(needle)) {
+        // Narrow the start: the quote may not need the first lines.
+        let start = from;
+        while (start < to && normalizeText(entries.slice(start + 1, to + 1).map((entry) => entry.text).join(' ')).includes(needle)) start += 1;
+        return { start: entries[start].line, end: entries[to].line };
+      }
+    }
+  }
+  return null;
+}
+
+// The first QUOTE_WORDS words of `text` as they appear in the source lines,
+// with the lines they span. Falls back to a quote from one source line.
+function quoteFor(entries, text) {
+  const candidate = words(text).slice(0, QUOTE_WORDS).join(' ');
+  const found = locateInLines(entries, candidate);
+  if (found) return { quote: candidate, ...found };
+  for (const entry of entries) {
+    const lineQuote = words(entry.text).slice(0, QUOTE_WORDS).join(' ');
+    if (lineQuote && normalizeText(text).includes(normalizeText(words(entry.text).slice(0, 3).join(' ')))) {
+      return { quote: lineQuote, start: entry.line, end: entry.line };
+    }
+  }
+  const first = entries[0];
+  return first ? { quote: words(first.text).slice(0, QUOTE_WORDS).join(' '), start: first.line, end: first.line } : null;
+}
+
+// ---------------------------------------------------------------------------
+// Block extractors
+
+function listFacts(block, section, hint) {
+  const raw = block.lines.map((entry) => entry.text).join(' ');
+  if (!isUsefulText(raw)) return [];
+  const statement = bounded(cleanInline(raw));
+  const type = decideType(statement, hint);
+  if (!type || type === 'script' || type === 'workflow') return [];
+  const cited = quoteFor(block.lines, raw);
+  return cited ? [{ type, statement, subject: factSubject(section.title, statement), ...cited }] : [];
+}
+
+function paragraphFacts(block, section, hint) {
+  const raw = block.lines.map((entry) => entry.text).join(' ');
+  const facts = [];
+  for (const sentence of splitSentences(raw)) {
+    if (!isUsefulText(sentence)) continue;
+    const statement = bounded(cleanInline(sentence));
+    const type = decideType(statement, hint, { requirePhrase: true });
+    if (!type) continue;
+    const cited = quoteFor(block.lines, sentence);
+    if (cited) facts.push({ type, statement, subject: factSubject(section.title, statement), ...cited });
+  }
+  return facts;
+}
+
+function tableFacts(block, section, hint) {
+  const commandColumn = block.header.findIndex((cell) => /\b(command|script|cmd|usage)\b/i.test(cell));
+  const facts = [];
+  for (const row of block.rows) {
+    const cells = row.cells;
+    const inner = row.raw.trim().replace(/^\|/, '').replace(/\|$/, '').trim();
+    const entries = [{ line: row.line, text: inner }];
+    const commandCell = commandColumn >= 0 ? cells[commandColumn] ?? '' : '';
+    const command = commandCell.match(/`([^`]+)`/)?.[1];
+    if (command) {
+      const others = cells.filter((_, index) => index !== commandColumn).map(cleanInline).filter(Boolean).join(' - ');
+      const statement = bounded(`${others || section.title || 'Command'}: \`${command}\``);
+      const quote = words(command).slice(0, QUOTE_WORDS).join(' ');
+      facts.push({ type: 'script', statement, subject: factSubject(section.title, command), quote, start: row.line, end: row.line });
+      continue;
+    }
+    const pairs = cells
+      .map((cell, index) => [cleanInline(block.header[index] ?? ''), cleanInline(cell)])
+      .filter(([, value]) => value !== '' && value !== '-');
+    const text = pairs.map(([label, value]) => (label ? `${label}: ${value}` : value)).join('; ');
+    if (!isUsefulText(text)) continue;
+    const type = decideType(pairs.map(([, value]) => value).join(' '), hint);
+    if (!type || type === 'script' || type === 'workflow') continue;
+    const statement = bounded(text);
+    facts.push({ type, statement, subject: factSubject(section.title, pairs[0]?.[1] ?? statement), quote: words(inner).slice(0, QUOTE_WORDS).join(' '), start: row.line, end: row.line });
+  }
+  return facts;
+}
+
+// Commands in a fenced block: prompt lines only when the block uses prompts
+// (the rest is output), comments and blank lines skipped, `\` continuations
+// joined. Returns [{ command, line, first }] where `first` is the first
+// physical line's text (the quote source).
+export function fencedCommands(block) {
+  const shell = SHELL_LANGS.has(block.lang);
+  if (!shell && block.lang !== '') return [];
+  const lines = block.lines;
+  const prompted = lines.some((line) => SHELL_PROMPT.test(line.trim()));
+  if (!shell && !lines.every((line) => line.trim() === '' || line.trim().startsWith('#') || COMMAND_START.test(line.trim()))) return [];
+  const commands = [];
+  for (let index = 0; index < lines.length && commands.length < MAX_COMMANDS; index += 1) {
+    let text = lines[index].trim();
+    if (text === '' || text.startsWith('#')) continue;
+    if (prompted && !SHELL_PROMPT.test(text)) continue;
+    text = text.replace(SHELL_PROMPT, '');
+    const first = text;
+    const line = block.bodyStart + index;
+    // A trailing ` # comment` is documentation, not part of the command.
+    text = text.replace(/\s+#\s.*$/, (comment, offset) => ((text.slice(0, offset).match(/['"]/g) ?? []).length % 2 === 0 ? '' : comment));
+    while (text.endsWith('\\') && index + 1 < lines.length) {
+      index += 1;
+      text = `${text.slice(0, -1).trimEnd()} ${lines[index].trim()}`;
+    }
+    if (words(text).length === 0) continue;
+    commands.push({ command: text, line, first });
+  }
+  return commands;
+}
+
+// The sentence right before a block that introduces it (ends with a colon),
+// or null.
+function leadIn(section, block) {
+  const index = section.blocks.indexOf(block);
+  const previous = index > 0 ? section.blocks[index - 1] : null;
+  if (!previous || previous.kind !== 'paragraph' || block.start - previous.end > 2) return null;
+  const sentences = splitSentences(previous.lines.map((entry) => entry.text).join(' '));
+  const last = cleanInline(sentences.at(-1) ?? '');
+  if (!/:\s*$/.test(last)) return null;
+  const text = last.replace(/:\s*$/, '');
+  return words(text).length >= 2 ? bounded(text, 200) : null;
+}
+
+function codeFacts(block, section) {
+  const commands = fencedCommands(block);
+  if (commands.length === 0) return [];
+  const context = leadIn(section, block) ?? (section.title ? `Command for "${cleanInline(section.title)}"` : 'Documented command');
+  const first = commands[0];
+  const quote = words(first.first).slice(0, QUOTE_WORDS).join(' ');
+  if (commands.length === 1) {
+    return [{ type: 'script', statement: bounded(`${context}: \`${bounded(first.command, 300)}\``), subject: factSubject(section.title, first.command), quote, start: first.line, end: first.line }];
+  }
+  const steps = commands.map((item) => `\`${bounded(item.command, 160)}\``).join(', then ');
+  return [{ type: 'workflow', statement: bounded(`${context}: ${steps}`), subject: factSubject(section.title, first.command), quote, start: first.line, end: commands.at(-1).line }];
+}
+
+// Consecutive ordered-list items that name commands in code spans are one
+// procedure: a single `workflow` fact listing the steps in order. Items with
+// their own wording still become their own facts too.
+function orderedWorkflowFacts(section) {
+  const facts = [];
+  let run = [];
+  const flush = () => {
+    if (run.length >= 2 && run.some((block) => /`[^`]+`/.test(block.lines[0].text))) {
+      const steps = run.map((block, position) => `${position + 1}. ${bounded(cleanInline(block.lines.map((entry) => entry.text).join(' ')), 160)}`);
+      const first = run[0];
+      const statement = bounded(`${cleanInline(section.title) || 'Procedure'}: ${steps.join(' ')}`);
+      facts.push({ type: 'workflow', statement, subject: factSubject(section.title, 'procedure'), quote: words(first.lines[0].text).slice(0, QUOTE_WORDS).join(' '), start: first.start, end: run.at(-1).end - 1 < first.start ? first.start : run.at(-1).lines.at(-1).line });
+    }
+    run = [];
+  };
+  for (const block of section.blocks) {
+    if (block.kind === 'list' && block.ordered && (run.length === 0 || block.indent === run[0].indent)) run.push(block);
+    else if (!(block.kind === 'list' && block.indent > (run[0]?.indent ?? 0))) flush();
+  }
+  flush();
+  return facts;
+}
+
+// ---------------------------------------------------------------------------
+// Entry point
+
+// Returns { drafts, sections } for one document's text. `hints` are the
+// policy's doc_import.heading_hints; `maxFacts` caps the drafts.
+export function extractRuleFacts(text, { hints = [], maxFacts = 80 } = {}) {
+  const parsed = parseMarkdownDoc(text);
+  const drafts = [];
+  for (const section of parsed.sections) {
+    const hint = headingHintType(section.path, hints);
+    const procedures = orderedWorkflowFacts(section);
+    for (const block of [...section.blocks, ...procedures.map((fact) => ({ kind: 'procedure', fact }))]) {
+      let found = [];
+      if (block.kind === 'list') found = listFacts(block, section, hint);
+      else if (block.kind === 'paragraph') found = paragraphFacts(block, section, hint);
+      else if (block.kind === 'table') found = tableFacts(block, section, hint);
+      else if (block.kind === 'code') found = codeFacts(block, section);
+      else if (block.kind === 'procedure') found = [block.fact];
+      for (const draft of found) {
+        if (drafts.length >= maxFacts) return { drafts, sections: parsed.sections, lines: parsed.lines, truncated: true };
+        drafts.push({ ...draft, section: section.title });
+      }
+    }
+  }
+  return { drafts, sections: parsed.sections, lines: parsed.lines, truncated: false };
+}

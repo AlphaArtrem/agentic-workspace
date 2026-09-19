@@ -142,21 +142,22 @@ export function parseVerdictObject(value) {
   return { ok: true, verdict: { verdict: value.verdict, confidence: value.confidence, reason } };
 }
 
-// Parses model text: exactly one JSON object, nothing around it.
-export function parseVerdictText(text) {
+// Parses model text: exactly one JSON object, nothing around it. `parseObject`
+// checks the object (the verdict by default; doc extraction passes its own).
+export function parseVerdictText(text, parseObject = parseVerdictObject) {
   let value;
   try {
     value = JSON.parse(String(text).trim());
   } catch {
     return { ok: false, error: 'reviewer output is not valid JSON' };
   }
-  return parseVerdictObject(value);
+  return parseObject(value);
 }
 
 // ---------------------------------------------------------------------------
 // Anthropic provider
 
-function parseMessage(body) {
+function parseMessage(body, parseObject) {
   let message;
   try {
     message = JSON.parse(body);
@@ -170,7 +171,7 @@ function parseMessage(body) {
     ? message.content.filter((block) => block?.type === 'text' && typeof block.text === 'string').map((block) => block.text).join('')
     : '';
   if (text === '') return { ok: false, error: 'response has no text' };
-  return parseVerdictText(text);
+  return parseVerdictText(text, parseObject);
 }
 
 // POSTs `body` with retries on retryable statuses and network errors, each
@@ -204,13 +205,13 @@ async function postWithRetries(url, { headers, body, ai, fetchImpl, sleep, deadl
   return { ok: false, error: `${lastError} after ${ai.max_retries + 1} attempt(s)` };
 }
 
-async function callAnthropic({ apiKey, model, userText, instructions, ai, fetchImpl, sleep, deadline }) {
+async function callAnthropic({ apiKey, model, userText, instructions, ai, fetchImpl, sleep, deadline, schema, parseObject }) {
   const body = JSON.stringify({
     model,
     max_tokens: MAX_OUTPUT_TOKENS,
     system: instructions,
     messages: [{ role: 'user', content: userText }],
-    output_config: { format: { type: 'json_schema', schema: AI_VERDICT_SCHEMA } },
+    output_config: { format: { type: 'json_schema', schema } },
   });
   return postWithRetries(ANTHROPIC_MESSAGES_URL, {
     headers: {
@@ -223,7 +224,7 @@ async function callAnthropic({ apiKey, model, userText, instructions, ai, fetchI
     fetchImpl,
     sleep,
     deadline,
-    parse: parseMessage,
+    parse: (text) => parseMessage(text, parseObject),
   });
 }
 
@@ -234,13 +235,13 @@ async function callAnthropic({ apiKey, model, userText, instructions, ai, fetchI
 // (chat models often add one), after at most one leading <think>...</think>
 // reasoning block (local reasoning models such as Qwen3 emit one; its content
 // is discarded, never read). Anything else around the object is refused.
-export function parseVerdictAnswer(text) {
+export function parseVerdictAnswer(text, parseObject = parseVerdictObject) {
   const trimmed = String(text).trim().replace(/^<think>[\s\S]*?<\/think>\s*/, '');
   const fenced = /^```(?:json)?[ \t]*\n([\s\S]*?)\n?```$/.exec(trimmed);
-  return parseVerdictText(fenced ? fenced[1] : trimmed);
+  return parseVerdictText(fenced ? fenced[1] : trimmed, parseObject);
 }
 
-function parseChatCompletion(body) {
+function parseChatCompletion(body, parseObject) {
   let completion;
   try {
     completion = JSON.parse(body);
@@ -254,10 +255,10 @@ function parseChatCompletion(body) {
   }
   const content = choice.message?.content;
   if (typeof content !== 'string' || content.trim() === '') return { ok: false, error: 'response has no text' };
-  return parseVerdictAnswer(content);
+  return parseVerdictAnswer(content, parseObject);
 }
 
-async function callOpenAiCompatible({ endpoint, apiKey, model, userText, instructions, ai, fetchImpl, sleep, deadline }) {
+async function callOpenAiCompatible({ endpoint, apiKey, model, userText, instructions, ai, fetchImpl, sleep, deadline, parseObject }) {
   const body = JSON.stringify({
     model,
     max_tokens: MAX_OUTPUT_TOKENS,
@@ -269,50 +270,51 @@ async function callOpenAiCompatible({ endpoint, apiKey, model, userText, instruc
   });
   const headers = { 'content-type': 'application/json' };
   if (apiKey) headers.authorization = `Bearer ${apiKey}`;
-  return postWithRetries(`${endpoint.base_url}/chat/completions`, { headers, body, ai, fetchImpl, sleep, deadline, parse: parseChatCompletion });
+  return postWithRetries(`${endpoint.base_url}/chat/completions`, { headers, body, ai, fetchImpl, sleep, deadline, parse: (text) => parseChatCompletion(text, parseObject) });
 }
 
 // ---------------------------------------------------------------------------
 // Reviewer factory
 
 // Returns { provider, resolution, review(request, { highRisk, deadline,
-// instructions, kind }) }. The provider is resolved once, here (see
-// ai-resolve.mjs for the order). review resolves to { ok: true, verdict,
-// model } or { ok: false, error, model }; it never throws for provider
-// failures. `instructions` and `kind` default to the candidate review; the
-// semantic judge (semantic.mjs) passes its own, with the same verdict
-// contract. Options: root, env, fetchImpl, sleep, context (a machineContext;
+// instructions, kind, schema, parseObject }) }. The provider is resolved once,
+// here (see ai-resolve.mjs for the order). review resolves to { ok: true,
+// verdict, model } or { ok: false, error, model }; it never throws for
+// provider failures. `instructions` and `kind` default to the candidate
+// review; the semantic judge (semantic.mjs) passes its own, with the same
+// verdict contract. Doc extraction (doc-extract-ai.mjs) also passes its own
+// `schema` and strict `parseObject`, and `verdict` is then the parsed answer. Options: root, env, fetchImpl, sleep, context (a machineContext;
 // built from env and fetchImpl when absent), resolution (reuse one).
-export async function createAiReviewer(ai, { root, env = process.env, fetchImpl = globalThis.fetch, sleep = defaultSleep, context = null, resolution = null } = {}) {
+export async function createAiReviewer(baseAi, { root, env = process.env, fetchImpl = globalThis.fetch, sleep = defaultSleep, context = null, resolution = null } = {}) {
   const machine = context ?? machineContext({ env, fetchImpl });
-  const resolved = resolution ?? await resolveAiReviewer(ai, { context: machine });
+  const resolved = resolution ?? await resolveAiReviewer(baseAi, { context: machine });
   const provider = resolved.provider;
   const fetcher = machine.fetchImpl;
   const env_ = machine.env;
 
-  async function reviewWithOpenAi(configuredModel, { userText, instructions, deadline }) {
+  async function reviewWithOpenAi(configuredModel, { userText, instructions, deadline, parseObject, ai }) {
     const model = configuredModel ? `openai:${configuredModel}` : 'openai';
     if (!resolved.endpoint) return { ok: false, error: 'no OpenAI-compatible endpoint is configured', model };
     if (typeof fetcher !== 'function') return { ok: false, error: 'fetch is not available in this Node.js', model };
     // Read at call time; the value goes only into the request header.
     const key = await resolveEndpointKey('ai', resolved.endpoint, { env: env_, readSecret: keychainReader(machine) });
     if (!key.value && !resolved.endpoint.loopback) return { ok: false, error: `AI reviewer unavailable: no API key for ${resolved.endpoint.origin}`, model };
-    const result = await callOpenAiCompatible({ endpoint: resolved.endpoint, apiKey: key.value, model: configuredModel, userText, instructions, ai, fetchImpl: fetcher, sleep, deadline });
+    const result = await callOpenAiCompatible({ endpoint: resolved.endpoint, apiKey: key.value, model: configuredModel, userText, instructions, ai, fetchImpl: fetcher, sleep, deadline, parseObject });
     return { ...result, model };
   }
 
-  async function reviewWithCli(configuredModel, { userText, instructions, remaining }) {
+  async function reviewWithCli(configuredModel, { userText, instructions, remaining, schema, parseObject, ai }) {
     const tool = provider === 'claude-cli' ? 'claude' : 'codex';
     const model = `${provider}:${configuredModel ?? 'default'}`;
     if (!resolved.bin) return { ok: false, error: `AI reviewer unavailable: ${resolved.cli?.reason ?? 'CLI not found'}`, model };
     if (resolved.login?.state === 'logged-out') return { ok: false, error: `AI reviewer unavailable: ${resolved.login.detail}`, model };
     const timeoutMs = remaining === null ? ai.cli_timeout_ms : Math.min(ai.cli_timeout_ms, remaining);
-    const answer = await runCliReview(tool, { bin: resolved.bin, model: configuredModel, instructions, userText, schema: AI_VERDICT_SCHEMA, timeoutMs, env: env_ });
+    const answer = await runCliReview(tool, { bin: resolved.bin, model: configuredModel, instructions, userText, schema, timeoutMs, env: env_ });
     if (!answer.ok) return { ok: false, error: answer.error, model };
-    return { ...(answer.value !== undefined ? parseVerdictObject(answer.value) : parseVerdictAnswer(answer.text)), model };
+    return { ...(answer.value !== undefined ? parseObject(answer.value) : parseVerdictAnswer(answer.text, parseObject)), model };
   }
 
-  async function reviewWithCommand(configuredModel, { userText, instructions, request, highRisk, kind, remaining }) {
+  async function reviewWithCommand(configuredModel, { userText, instructions, request, highRisk, kind, remaining, parseObject, ai }) {
     const model = `command:${configuredModel}`;
     const timeoutMs = remaining === null ? ai.timeout_ms : Math.min(ai.timeout_ms, remaining);
     try {
@@ -325,7 +327,7 @@ export async function createAiReviewer(ai, { root, env = process.env, fetchImpl 
         input: userText,
         request,
       }, { cwd: root, timeoutMs, maxBytes: ai.max_response_bytes });
-      return { ...parseVerdictObject(output), model };
+      return { ...parseObject(output), model };
     } catch (error) {
       return { ok: false, error: oneLine(error.message, 200), model };
     }
@@ -334,8 +336,11 @@ export async function createAiReviewer(ai, { root, env = process.env, fetchImpl 
   return {
     provider,
     resolution: resolved,
-    async review(request, { highRisk = false, deadline = null, instructions = AI_REVIEW_INSTRUCTIONS, kind = AI_REVIEW_KIND } = {}) {
+    // `timeoutMs` replaces the per-call timeout for this call (doc extraction
+    // answers with many facts and needs longer than a verdict).
+    async review(request, { highRisk = false, deadline = null, instructions = AI_REVIEW_INSTRUCTIONS, kind = AI_REVIEW_KIND, schema = AI_VERDICT_SCHEMA, parseObject = parseVerdictObject, timeoutMs = null } = {}) {
       if (provider === 'none') return { ok: false, error: 'no AI reviewer configured', model: null };
+      const ai = timeoutMs ? { ...baseAi, timeout_ms: timeoutMs, cli_timeout_ms: timeoutMs } : baseAi;
       const configuredModel = resolved.models ? (highRisk ? resolved.models.escalation_model : resolved.models.model) : null;
       const userText = renderReviewData(request);
       const remaining = deadline === null ? null : deadline - Date.now();
@@ -347,12 +352,12 @@ export async function createAiReviewer(ai, { root, env = process.env, fetchImpl 
           return { ok: false, error: 'AI reviewer unavailable: ANTHROPIC_API_KEY is not set', model: configuredModel };
         }
         if (typeof fetcher !== 'function') return { ok: false, error: 'fetch is not available in this Node.js', model: configuredModel };
-        const result = await callAnthropic({ apiKey: apiKey.trim(), model: configuredModel, userText, instructions, ai, fetchImpl: fetcher, sleep, deadline });
+        const result = await callAnthropic({ apiKey: apiKey.trim(), model: configuredModel, userText, instructions, ai, fetchImpl: fetcher, sleep, deadline, schema, parseObject });
         return { ...result, model: configuredModel };
       }
-      if (provider === 'openai') return reviewWithOpenAi(configuredModel, { userText, instructions, deadline });
-      if (provider === 'claude-cli' || provider === 'codex-cli') return reviewWithCli(configuredModel, { userText, instructions, remaining });
-      return reviewWithCommand(configuredModel, { userText, instructions, request, highRisk, kind, remaining });
+      if (provider === 'openai') return reviewWithOpenAi(configuredModel, { userText, instructions, deadline, parseObject, ai });
+      if (provider === 'claude-cli' || provider === 'codex-cli') return reviewWithCli(configuredModel, { userText, instructions, remaining, schema, parseObject, ai });
+      return reviewWithCommand(configuredModel, { userText, instructions, request, highRisk, kind, remaining, parseObject, ai });
     },
   };
 }

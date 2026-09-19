@@ -36,6 +36,19 @@ export function subjectFromPath(path) {
     .toLowerCase();
 }
 
+// Subject from a project-relative path without its extension, keeping the
+// directories, so README.md, docs/README.md, and docs/book/README.md get
+// distinct subjects (readme, docs/readme, docs/book/readme).
+export function subjectFromQualifiedPath(path) {
+  const normalized = String(path).replace(/\\/g, '/');
+  const extension = extname(normalized);
+  return (extension ? normalized.slice(0, -extension.length) : normalized)
+    .replace(/[-_]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
 // Short lowercase subject derived from free text (first eight words).
 export function subjectFromText(text) {
   const words = String(text ?? '')

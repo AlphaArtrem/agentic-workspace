@@ -20,7 +20,9 @@
 //
 // Decision rule after the machine stages pass:
 // - low risk: accept when no AI reviewer is configured, or when it answers
-//   "supports"; anything else escalates.
+//   "supports"; anything else escalates. Imported inventory (script
+//   inventory, commit artifacts) with all evidence verified is accepted
+//   without a reviewer call when auto_review.inventory_without_ai is on.
 // - high risk: accept only when the AI reviewer (escalation model) answers
 //   "supports" with confidence >= auto_review.min_confidence; with no AI
 //   reviewer, or any other answer or failure, escalate.
@@ -32,6 +34,14 @@
 // the candidate in the inbox with review state needs-human, which is what the
 // digest lists. A re-run skips escalated candidates whose inputs have not
 // changed, so repeated runs are idempotent.
+//
+// Order: candidates are reviewed by value (auto_review.priority: type tier,
+// then source, then age), so imported inventory never starves the traps and
+// invariants behind it. A reviewer call that the run's time box would cut
+// short is not made, and one the time box did cut short defers the
+// candidate to the next run instead of escalating it. Each decision records
+// its own time (`reviewed_at` is the run start plus the elapsed time) and its
+// duration (`elapsed_ms`, and `ai_ms` for the reviewer call).
 //
 // After a result or decision is accepted, open questions it may answer are
 // found by similarity and closed only when the AI reviewer (escalation model)
@@ -46,7 +56,7 @@ import { fileURLToPath } from 'node:url';
 import { memoryPaths, readMemoryInbox, readMemoryLedger } from './store.mjs';
 import { validateMemoryRecord, validateMemoryRecords } from './validate.mjs';
 import { loadPolicy } from './policy.mjs';
-import { ALWAYS_HIGH_RISK_TYPES, isImportedCommitArtifact, normalizeAutoReviewConfig } from './auto-review-config.mjs';
+import { ALWAYS_HIGH_RISK_TYPES, compareReviewPriority, isImportedCommitArtifact, isImportedScriptInventory, normalizeAutoReviewConfig } from './auto-review-config.mjs';
 import {
   createGitRunner,
   normalizeText,
@@ -78,6 +88,11 @@ const RELATED_LIMIT = 5;
 const DETAIL_CHARS = 300;
 const DIGEST_REJECTED_LIMIT = 10;
 const CLI_PATH = fileURLToPath(new URL('../../aw-memory.mjs', import.meta.url));
+// Least time left in the run's time box worth starting a reviewer call with:
+// a headless CLI starts a whole agent session; an HTTP call is quicker.
+export const MIN_AI_CALL_MS = Object.freeze({ cli: 15000, http: 3000 });
+// A failed call that ends this close to the deadline was cut short by it.
+const DEADLINE_SLACK_MS = 250;
 
 function diagnostic(code, path, message) {
   return { code, path, message };
@@ -245,6 +260,19 @@ export function createAiBudget(config) {
   return { remaining: config.ai.max_reviews_per_run };
 }
 
+export function minAiCallMs(provider) {
+  return provider === 'claude-cli' || provider === 'codex-cli' ? MIN_AI_CALL_MS.cli : MIN_AI_CALL_MS.http;
+}
+
+// Imported inventory that needs no reviewer call: low risk, every evidence
+// entry machine-verified, and auto_review.inventory_without_ai on.
+function acceptsWithoutAi(candidate, tier, verification, config) {
+  return config.inventory_without_ai
+    && tier === 'low'
+    && allEvidenceVerified(verification)
+    && (isImportedScriptInventory(candidate) || isImportedCommitArtifact(candidate));
+}
+
 async function aiStage(reviewer, request, { tier, config, deadline, budget }) {
   const highRisk = tier === 'high';
   if (reviewer.provider === 'none') {
@@ -255,16 +283,27 @@ async function aiStage(reviewer, request, { tier, config, deadline, budget }) {
   // Out of reviewer calls for this run: leave the candidate for the next run
   // instead of deciding it without the reviewer that is configured.
   if (budget.remaining <= 0) return { defer: true, accept: false, result: stage('ai', 'skip', `auto_review.ai.max_reviews_per_run (${config.ai.max_reviews_per_run}) used up for this run`), model: null, ai: null };
+  // Too little time left for a reviewer call: defer rather than start a call
+  // the time box would cut short.
+  if (deadline !== null && deadline - Date.now() < minAiCallMs(reviewer.provider)) {
+    return { defer: true, accept: false, result: stage('ai', 'skip', 'too little of the run time box left for a reviewer call; deferred to the next run'), model: null, ai: null };
+  }
   budget.remaining -= 1;
+  const started = Date.now();
   const answer = await reviewer.review(request, { highRisk, deadline });
-  if (!answer.ok) return { accept: false, result: stage('ai', 'escalate', `AI reviewer failed: ${answer.error}`), model: answer.model, ai: null };
+  const aiMs = Date.now() - started;
+  if (!answer.ok && deadline !== null && Date.now() >= deadline - DEADLINE_SLACK_MS) {
+    // The run's time box cut the call short: not the reviewer's answer.
+    return { defer: true, accept: false, result: stage('ai', 'skip', `the run time box cut the reviewer call short (${answer.error}); deferred to the next run`), model: answer.model, ai: null, aiMs };
+  }
+  if (!answer.ok) return { accept: false, result: stage('ai', 'escalate', `AI reviewer failed: ${answer.error}`), model: answer.model, ai: null, aiMs };
   const { verdict, confidence } = answer.verdict;
   const label = `AI reviewer (${answer.model}) says ${verdict} with confidence ${confidence}`;
-  if (verdict !== 'supports') return { accept: false, result: stage('ai', 'escalate', label), model: answer.model, ai: answer.verdict };
+  if (verdict !== 'supports') return { accept: false, result: stage('ai', 'escalate', label), model: answer.model, ai: answer.verdict, aiMs };
   if (highRisk && confidence < config.min_confidence) {
-    return { accept: false, result: stage('ai', 'escalate', `${label}, below ${config.min_confidence} for high risk`), model: answer.model, ai: answer.verdict };
+    return { accept: false, result: stage('ai', 'escalate', `${label}, below ${config.min_confidence} for high risk`), model: answer.model, ai: answer.verdict, aiMs };
   }
-  return { accept: true, result: stage('ai', 'pass', label), model: answer.model, ai: answer.verdict };
+  return { accept: true, result: stage('ai', 'pass', label), model: answer.model, ai: answer.verdict, aiMs };
 }
 
 // Semantic near-duplicate and conflict check. A failure (provider down with no
@@ -290,6 +329,7 @@ async function decideCandidate(root, candidate, context) {
     ai: extra.ai ?? null,
     verification: extra.verification ?? null,
     mergedInto: extra.mergedInto,
+    aiMs: extra.aiMs ?? null,
     hash,
   });
 
@@ -334,11 +374,16 @@ async function decideCandidate(root, candidate, context) {
   const risk = riskTier(candidate, policy, config, { supersedesAccepted: duplicates.supersedesAccepted, verification });
   stages.push(risk.result);
 
+  if (reviewer.provider !== 'none' && acceptsWithoutAi(candidate, risk.tier, verification, config)) {
+    const skip = stage('ai', 'skip', 'imported inventory with machine-verified evidence; no reviewer call (auto_review.inventory_without_ai)');
+    stages.push(skip);
+    return decision('accept', `low risk, machine-verified evidence; ${skip.detail}`, { verification, tier: risk.tier });
+  }
   const request = buildReviewRequest(candidate, verification, duplicates.related, { maxEvidenceChars: config.ai.max_evidence_chars });
   const ai = await aiStage(reviewer, request, { tier: risk.tier, config, deadline, budget: context.aiBudget });
   stages.push(ai.result);
-  if (ai.defer) return decision('defer', ai.result.detail, { verification, tier: risk.tier });
-  const extra = { verification, tier: risk.tier, model: ai.model, ai: ai.ai };
+  if (ai.defer) return decision('defer', ai.result.detail, { verification, tier: risk.tier, aiMs: ai.aiMs });
+  const extra = { verification, tier: risk.tier, model: ai.model, ai: ai.ai, aiMs: ai.aiMs };
   if (!ai.accept) return decision('escalate', ai.result.detail, extra);
   return decision('accept', `${risk.tier} risk, machine-verified evidence; ${ai.result.detail}`, extra);
 }
@@ -352,6 +397,8 @@ function reviewDetails(result) {
     model: result.model,
     ai: result.ai,
     input_hash: result.hash,
+    elapsed_ms: result.elapsedMs ?? null,
+    ai_ms: result.aiMs ?? null,
   };
   if (result.mergedInto) autoReview.merged_into = result.mergedInto;
   return result.verification
@@ -431,8 +478,12 @@ function renderAutoReview(result) {
   const { counts } = result;
   lines.push(
     `Result: ${counts.accepted} accepted, ${counts.merged} merged, ${counts.rejected} rejected, ${counts.escalated} escalated to a human, ${counts.unchanged} already escalated and unchanged, ${counts.deferred} deferred, ${counts.failed} failed.`,
-    '',
   );
+  if (result.timing) {
+    const { ai_calls: calls, ai_ms: ms, elapsed_ms: elapsed } = result.timing;
+    lines.push(`Time: ${elapsed} ms; ${calls} reviewer call(s)${calls > 0 ? `, ${ms} ms in total, ${Math.round(ms / calls)} ms on average` : ''}.`);
+  }
+  lines.push('');
   for (const item of result.items) {
     const note = item.error ? ` (not written: ${item.error})` : '';
     lines.push(`- ${item.decision} \`${item.id}\` [${item.type}${item.tier ? `, ${item.tier} risk` : ''}] ${oneLine(item.subject, 120)}: ${item.reason}${note}`);
@@ -495,6 +546,12 @@ export async function runAutoReview(root, {
       if (needsReview(candidate, hash)) pending.push({ candidate, hash });
       else if (isUnchangedEscalation(candidate, hash)) counts.unchanged += 1;
     }
+    // Most valuable first (auto_review.priority), so a capped run never
+    // spends itself on inventory while traps and invariants wait.
+    const byPriority = compareReviewPriority(config.priority);
+    pending.sort((left, right) => byPriority(left.candidate, right.candidate));
+    const runStarted = Date.now();
+    const timing = { ai_calls: 0, ai_ms: 0 };
     const max = limit ?? config.limit;
     counts.deferred = Math.max(0, pending.length - max);
 
@@ -516,7 +573,13 @@ export async function runAutoReview(root, {
         counts.deferred += Math.min(max, pending.length) - position;
         break;
       }
+      const decisionStarted = Date.now();
       const result = await decideCandidate(root, candidate, { ...context, ledger, hash });
+      result.elapsedMs = Date.now() - decisionStarted;
+      if (result.aiMs !== null) {
+        timing.ai_calls += 1;
+        timing.ai_ms += result.aiMs;
+      }
       if (result.decision === 'defer') {
         counts.deferred += 1;
         continue;
@@ -530,6 +593,8 @@ export async function runAutoReview(root, {
         reason: result.reason,
         stages: result.stages,
         model: result.model,
+        elapsed_ms: result.elapsedMs,
+        ai_ms: result.aiMs,
         written: false,
       };
       if (result.decision === 'merge') item.merged_into = result.mergedInto;
@@ -537,7 +602,9 @@ export async function runAutoReview(root, {
       // A candidate that fails the schema stage cannot be written in any form.
       const writable = result.stages[0].status === 'pass';
       if (!dryRun && writable) {
-        const written = await commitDecision(root, candidate, result, now);
+        // The decision's own time, so per-call latency is visible in the ledger.
+        const decidedAt = new Date(now.getTime() + (Date.now() - runStarted));
+        const written = await commitDecision(root, candidate, result, decidedAt);
         if (written.ok) {
           item.written = true;
           const reloaded = await readMemoryLedger(root);
@@ -559,7 +626,7 @@ export async function runAutoReview(root, {
       items.push(item);
     }
 
-    const result = { ...base, items, counts, closed };
+    const result = { ...base, items, counts, closed, timing: { ...timing, elapsed_ms: Date.now() - runStarted } };
     return { ...result, text: renderAutoReview(result) };
   } finally {
     if (!dryRun) await releaseLock(root);

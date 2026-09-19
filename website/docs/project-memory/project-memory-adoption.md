@@ -55,7 +55,23 @@ aw-memory import scripts scripts
 aw-memory review list
 ```
 
-Imports only add candidates to `.aw/memory/inbox.jsonl`. Nothing is accepted automatically. An imported doc becomes one `artifact` candidate that points back at its file, so the reviewer records the individual facts in it with `aw-memory record <type>` and rejects the placeholder, or edits it into a specific fact and accepts it. Start with the hazards file and the invariant list, because accepted traps and invariants also feed the pre-action guard. The review workflow is in the `workspace:project-memory-maintenance` skill.
+Imports only add candidates to `.aw/memory/inbox.jsonl`. Nothing is accepted automatically. Auto-review takes them most valuable first: operator actions, traps, invariants, and decisions before results, then scripts and commits. Accepted traps and invariants also feed the pre-action guard. The review workflow is in the `workspace:project-memory-maintenance` skill.
+
+### Import docs as facts
+
+`aw-memory import docs` turns docs into typed facts: `decision`, `trap`, `invariant`, `operator_action`, `script`, `workflow`, `open_question`, `result`, and `failure`. Every fact cites `file:start-end` with a verbatim quote of at most 25 words, so evidence verification can check it.
+
+- **Rules (always, no model):** list items, table rows, and sentences whose wording marks a type ("Never", "MUST", "Always", "only the operator", "we decided", "did not work", "we measured", a trailing `?`), or that sit under a heading like Traps, Rules, Decisions, or Open Questions. Fenced shell blocks become scripts and workflows. Add your own heading hints in `doc_import.heading_hints`.
+- **AI (when a reviewer provider is available):** the doc is sent in chunks, as numbered lines with secrets withheld, through the same AI as auto-review. Each fact must quote its lines exactly. A fact whose quote is not at its cited lines is dropped and counted, so a model cannot add a fact the doc does not say. `--ai off` skips this.
+- **Bounded and resumable:** each run is capped (`doc_import.max_ai_calls_per_run`, `max_docs_per_run`). `.aw/memory/doc-coverage.json` records each doc's content hash, its facts, and how far AI extraction got, so the next `import docs` (or the nightly upkeep) continues where one stopped and skips unchanged docs. Re-runs never duplicate a fact.
+
+```bash
+aw-memory import docs README.md docs          # rules + AI when available
+aw-memory import docs docs --ai off           # rules only
+aw-memory import docs docs --placeholder      # the old import: one pointer per file
+```
+
+The scaffold imports docs with the rules only, so it stays fast; run `import docs` (or let upkeep run) to add the AI pass. Memory imported before this change may hold one `artifact` per doc ("Review imported documentation from ..."); `import docs` lists them. They carry no facts: reject the candidates, and replace accepted ones with one of the doc's facts (`aw-memory review supersede <fact id> --supersedes <old id>`).
 
 ## Stage 3: Put Generated Blocks In The Docs
 

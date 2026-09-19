@@ -83,21 +83,38 @@ test('doc importer writes reviewable candidates without changing default boot me
   await mkdir(join(projectRoot, 'docs'), { recursive: true });
   await writeFile(
     join(projectRoot, 'docs', 'memory.md'),
-    '# Memory Import\n\nImported docs should be reviewed before they become accepted memory.\n',
+    '# Memory Import\n\nThis page explains imports.\n\nImported docs must be reviewed before they become accepted memory.\n',
     'utf8',
   );
 
   const imported = await runCli(['import', 'docs', 'docs', '--root', projectRoot]);
-  assert.match(imported.stdout, /Imported 1 candidate/);
+  assert.match(imported.stdout, /Added 1 candidate/);
 
   const inbox = await readJsonl(join(projectRoot, '.aw', 'memory', 'inbox.jsonl'));
   assert.equal(inbox.length, 1);
   assert.equal(inbox[0].status, 'candidate');
   assert.equal(inbox[0].created_by, 'importer');
-  assert.equal(inbox[0].evidence[0].ref, 'docs/memory.md');
+  // A typed fact citing the exact line with a verbatim quote, not a pointer to the file.
+  assert.equal(inbox[0].type, 'invariant');
+  assert.equal(inbox[0].statement, 'Imported docs must be reviewed before they become accepted memory.');
+  assert.equal(inbox[0].evidence[0].ref, 'docs/memory.md:5');
+  assert.equal(inbox[0].evidence[0].quote, 'Imported docs must be reviewed before they become accepted memory.');
 
   const boot = await runCli(['boot', '--root', projectRoot, '--task', 'reviewed imported docs']);
   assert.doesNotMatch(boot.stdout, new RegExp(inbox[0].id));
+});
+
+test('placeholder doc import is optional and uses path-qualified subjects (README collisions)', async () => {
+  const projectRoot = await tempProject();
+  await writeLedger(projectRoot, []);
+  await mkdir(join(projectRoot, 'docs', 'book'), { recursive: true });
+  for (const path of ['README.md', 'docs/README.md', 'docs/book/README.md']) {
+    await writeFile(join(projectRoot, path), `# ${path}\n\nSome text.\n`, 'utf8');
+  }
+  await runCli(['import', 'docs', '--placeholder', '--root', projectRoot]);
+  const inbox = await readJsonl(join(projectRoot, '.aw', 'memory', 'inbox.jsonl'));
+  assert.deepEqual(inbox.map((record) => record.subject).sort(), ['docs/book/readme', 'docs/readme', 'readme']);
+  assert.ok(inbox.every((record) => record.type === 'artifact'));
 });
 
 test('script importer detects retired status phrases and environment variables', async () => {
@@ -281,7 +298,7 @@ test('review accept promotes a candidate and preserves original evidence', async
   await writeLedger(projectRoot, []);
   await mkdir(join(projectRoot, 'docs'), { recursive: true });
   await writeFile(join(projectRoot, 'docs', 'accepted.md'), 'Accepted candidate evidence.\n', 'utf8');
-  await runCli(['import', 'docs', 'docs', '--root', projectRoot]);
+  await runCli(['import', 'docs', 'docs', '--placeholder', '--root', projectRoot]);
 
   const [candidate] = await readJsonl(join(projectRoot, '.aw', 'memory', 'inbox.jsonl'));
   await runCli(['review', 'accept', candidate.id, '--root', projectRoot]);
@@ -300,7 +317,7 @@ test('review reject keeps rejected imports auditable but out of default search',
   await writeLedger(projectRoot, []);
   await mkdir(join(projectRoot, 'docs'), { recursive: true });
   await writeFile(join(projectRoot, 'docs', 'reject.md'), 'Rejected import marker.\n', 'utf8');
-  await runCli(['import', 'docs', 'docs', '--root', projectRoot]);
+  await runCli(['import', 'docs', 'docs', '--placeholder', '--root', projectRoot]);
 
   const [candidate] = await readJsonl(join(projectRoot, '.aw', 'memory', 'inbox.jsonl'));
   await runCli(['review', 'reject', candidate.id, '--root', projectRoot]);
@@ -329,7 +346,7 @@ test('review supersede promotes a candidate with its own type and updates the re
   await writeLedger(projectRoot, [memoryRecord()]);
   await mkdir(join(projectRoot, 'docs'), { recursive: true });
   await writeFile(join(projectRoot, 'docs', 'supersede.md'), 'Imported docs can supersede reviewed memory after review.\n', 'utf8');
-  await runCli(['import', 'docs', 'docs', '--root', projectRoot]);
+  await runCli(['import', 'docs', 'docs', '--placeholder', '--root', projectRoot]);
 
   const [candidate] = await readJsonl(join(projectRoot, '.aw', 'memory', 'inbox.jsonl'));
   await runCli([
@@ -359,7 +376,7 @@ async function importDocs(projectRoot, files) {
   for (const [name, contents] of Object.entries(files)) {
     await writeFile(join(projectRoot, 'docs', name), contents, 'utf8');
   }
-  await runCli(['import', 'docs', 'docs', '--root', projectRoot]);
+  await runCli(['import', 'docs', 'docs', '--placeholder', '--root', projectRoot]);
   return readJsonl(join(projectRoot, '.aw', 'memory', 'inbox.jsonl'));
 }
 

@@ -40,12 +40,23 @@
 // reviewer run, ai-cli.mjs) every event is a no-op that exits 0, so a Claude
 // Code or Codex review started by a hook can never fire the project's hooks.
 //
+// Linked git worktrees (pilot bug B9): `.git/hooks` and project harness
+// settings are shared by every worktree of a repository, so a hook can fire
+// in a worktree whose own checkout has no `.aw/memory/`. Root resolution stops
+// at the checkout boundary (the nearest directory with `.git`) and never
+// walks into the enclosing checkout. In a linked worktree without its own
+// memory, the read-only events (session-start, pre-tool-use, pre-commit) use
+// the main checkout's memory, with paths taken relative to the worktree; the
+// events that write memory (stop, session-end, post-commit) are skipped with
+// a note in the main checkout's hook.log, because their evidence would cite
+// the worktree's files.
+//
 // Fail-open: an internal error, bad input, or an unscaffolded project never
 // breaks the harness. Errors are logged to `.aw/memory/cache/hook.log` (when
 // the project has memory) and the hook exits 0. Only a guard block exits 2.
 import { execFile as execFileCallback } from 'node:child_process';
 import { appendFile, mkdir, readFile, rename, stat } from 'node:fs/promises';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { memoryPaths } from './store.mjs';
 import { appendImportCandidates, bootMemory, closeSession, GUARD_LIMITS, guardAction } from './operations.mjs';
@@ -60,11 +71,14 @@ import { normalizeFreshnessConfig } from './freshness-config.mjs';
 import { triggerUpkeepCatchUp, upkeepReviewNote } from './upkeep.mjs';
 import { planInSessionReview } from './in-session-review.mjs';
 import { HOOKS_DISABLED_ENV } from './ai-cli.mjs';
+import { memoryCommand } from './hook-install.mjs';
 
 const execFile = promisify(execFileCallback);
 
 export const HOOK_EVENTS = Object.freeze(['session-start', 'pre-tool-use', 'stop', 'session-end', 'pre-commit', 'post-commit']);
 const GIT_EVENTS = new Set(['pre-commit', 'post-commit']);
+// Events that only read memory; the rest add candidates.
+const READ_ONLY_EVENTS = new Set(['session-start', 'pre-tool-use', 'pre-commit']);
 
 // Exit code that blocks a tool call (Claude Code, Codex) or a commit (git).
 export const HOOK_BLOCK_EXIT_CODE = 2;
@@ -105,28 +119,73 @@ async function isDirectory(path) {
   }
 }
 
-// The project root is `--root`, else `CLAUDE_PROJECT_DIR`, else the nearest
-// ancestor of the hook's `cwd` (or the process cwd) that has `.aw/memory/`.
-// Returns null when no memory exists, so the hook becomes a no-op.
-export async function resolveHookRoot({ root, input, env = process.env, cwd = process.cwd() } = {}) {
-  const starts = [];
-  if (root) starts.push(resolve(root));
-  else {
-    if (env.CLAUDE_PROJECT_DIR) starts.push(resolve(env.CLAUDE_PROJECT_DIR));
-    if (typeof input?.cwd === 'string' && isAbsolute(input.cwd)) starts.push(input.cwd);
-    starts.push(resolve(cwd));
+async function gitEntryKind(dir) {
+  try {
+    const info = await stat(join(dir, '.git'));
+    return info.isDirectory() ? 'dir' : 'file';
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
+    throw error;
   }
+}
+
+// The main checkout of a linked worktree whose top is `top` (its `.git` is a
+// file `gitdir: <path>` and that git dir has a `commondir`), or null (a
+// submodule, a bare repository, or anything unreadable).
+export async function mainCheckoutOf(top) {
+  try {
+    const pointer = (await readFile(join(top, '.git'), 'utf8')).match(/^gitdir:\s*(.+?)\s*$/m);
+    if (!pointer) return null;
+    const gitDir = resolve(top, pointer[1]);
+    const common = resolve(gitDir, (await readFile(join(gitDir, 'commondir'), 'utf8')).trim());
+    return basename(common) === '.git' ? dirname(common) : null;
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
+    throw error;
+  }
+}
+
+// Where a hook's memory is. Returns { root, pathRoot, note }: `root` is the
+// memory project (null when none applies), `pathRoot` the checkout that tool
+// paths are relative to, and `note` { root, message } when the hook is
+// skipped on purpose in a linked worktree. `--root` is taken as given;
+// otherwise `CLAUDE_PROJECT_DIR`, the hook's `cwd`, and the process cwd are
+// tried in order, each walking up to its checkout boundary.
+export async function resolveHookTarget({ root, input, env = process.env, cwd = process.cwd(), event = 'session-start' } = {}) {
+  if (root) {
+    const given = resolve(root);
+    return { root: await isDirectory(join(given, '.aw', 'memory')) ? given : null, pathRoot: given, note: null };
+  }
+  const starts = [];
+  if (env.CLAUDE_PROJECT_DIR) starts.push(resolve(env.CLAUDE_PROJECT_DIR));
+  if (typeof input?.cwd === 'string' && isAbsolute(input.cwd)) starts.push(input.cwd);
+  starts.push(resolve(cwd));
+  let note = null;
   for (const start of starts) {
     let current = start;
     for (;;) {
-      if (await isDirectory(join(current, '.aw', 'memory'))) return current;
-      if (root) break;
+      if (await isDirectory(join(current, '.aw', 'memory'))) return { root: current, pathRoot: current, note: null };
+      const kind = await gitEntryKind(current);
+      if (kind === 'file') {
+        // A linked worktree without memory of its own.
+        const main = await mainCheckoutOf(current);
+        if (main && await isDirectory(join(main, '.aw', 'memory'))) {
+          if (READ_ONLY_EVENTS.has(event)) return { root: main, pathRoot: current, note: null, shared: true };
+          note ??= { root: main, message: `skipped in linked worktree ${current}: it has no project memory of its own, and this event would write the main checkout's memory with the worktree's evidence` };
+        }
+      }
+      if (kind !== null) break;
       const parent = dirname(current);
       if (parent === current) break;
       current = parent;
     }
   }
-  return null;
+  return { root: null, pathRoot: null, note };
+}
+
+// The memory project root for a hook, or null (see resolveHookTarget).
+export async function resolveHookRoot(options = {}) {
+  return (await resolveHookTarget(options)).root;
 }
 
 // Appends one line to hook.log, rotating it to hook.log.1 past the size cap.
@@ -188,16 +247,19 @@ export async function sessionStartHook(root, input) {
 
   const source = typeof input?.source === 'string' ? input.source : 'startup';
   const pending = await countLines(memoryPaths(root).inbox);
+  // The command that works here: `aw-memory` is usually not on PATH.
+  const cli = await memoryCommand(root);
   const lines = [
     SESSION_START_HEADERS[source] ?? 'Project memory for this session.',
     '',
     boot.text.trimEnd(),
     '',
     'Hooks: the aw-memory guard checks Bash commands and file edits before they run, and session close',
-    'captures review candidates when the session stops. Before writing a new script, run',
-    '`aw-memory tool find "<intent>"`; for task-specific memory, run `aw-memory boot --task "<task>"`.',
+    `captures review candidates when the session stops. Run memory commands as \`${cli} <command>\`.`,
+    `Before writing a new script, run \`${cli} tool find "<intent>"\`; for task-specific memory, run`,
+    `\`${cli} boot --task "<task>"\`.`,
   ];
-  if (pending > 0) lines.push(`${pending} candidate(s) wait for review: \`aw-memory review list\`.`);
+  if (pending > 0) lines.push(`${pending} candidate(s) wait for review: \`${cli} review list\`.`);
   const stale = await freshnessNoteEnabled(root) ? staleNote(boot.possibly_stale) : null;
   if (stale) lines.push(stale);
   const review = await upkeepReviewNote(root);
@@ -234,9 +296,24 @@ function guardReason(result, lead) {
   return clip(`${lead}\n\n${result.text}`, HOOK_LIMITS.reasonChars);
 }
 
-export async function preToolUseHook(root, input) {
-  const action = guardInputForTool(input);
-  if (!action) return respond();
+// Tool paths inside `pathRoot` (a linked worktree using the main checkout's
+// memory) are made relative to it, so policy globs like `config/**` match.
+function relativeToCheckout(action, pathRoot, root) {
+  if (!action.paths || !pathRoot || pathRoot === root) return action;
+  return {
+    ...action,
+    paths: action.paths.map((path) => {
+      if (!isAbsolute(path)) return path;
+      const inside = relative(pathRoot, path);
+      return inside !== '' && !inside.startsWith('..') && !isAbsolute(inside) ? inside : path;
+    }),
+  };
+}
+
+export async function preToolUseHook(root, input, { pathRoot = root } = {}) {
+  const guarded = guardInputForTool(input);
+  if (!guarded) return respond();
+  const action = relativeToCheckout(guarded, pathRoot, root);
 
   // The semantic step only reads cached record vectors and stays inside
   // semantic.guard_budget_ms, or it is skipped (semantic.mjs).
@@ -360,8 +437,10 @@ async function git(root, args) {
   return stdout;
 }
 
-export async function preCommitHook(root) {
-  const staged = (await git(root, ['diff', '--cached', '--name-only', '-z'])).split('\0').filter(Boolean);
+// `gitRoot` is the checkout being committed (a linked worktree may borrow
+// the main checkout's memory as `root`).
+export async function preCommitHook(root, { gitRoot = root } = {}) {
+  const staged = (await git(gitRoot, ['diff', '--cached', '--name-only', '-z'])).split('\0').filter(Boolean);
   if (staged.length === 0) return respond();
 
   let worst = null;
@@ -455,22 +534,28 @@ export async function runHook(event, rawInput, { root: rootOption, env = process
       parseError = error;
     }
     // Resolve the root first so even a bad event or input can be logged.
-    root = await resolveHookRoot({ root: rootOption, input, env, cwd });
-    if (!root) return respond();
+    const target = await resolveHookTarget({ root: rootOption, input, env, cwd, event });
+    if (!target.root) {
+      if (target.note) await writeHookLog(target.note.root, event, 'info', target.note.message, { now });
+      return respond();
+    }
+    root = target.root;
     if (!HOOK_EVENTS.includes(event)) throw new Error(`unknown hook event: ${event}; expected one of ${HOOK_EVENTS.join(', ')}`);
     if (parseError) throw new Error(`invalid hook input: ${parseError.message}`);
 
     let response;
     if (event === 'session-start') response = await sessionStartHook(root, input);
-    else if (event === 'pre-tool-use') response = await preToolUseHook(root, input);
+    else if (event === 'pre-tool-use') response = await preToolUseHook(root, input, { pathRoot: target.pathRoot });
     else if (event === 'stop' || event === 'session-end') response = await sessionCaptureHook(root, input, event, { now });
-    else if (event === 'pre-commit') response = await preCommitHook(root);
+    else if (event === 'pre-commit') response = await preCommitHook(root, { gitRoot: target.pathRoot });
     else response = await postCommitHook(root, { now });
 
     if (response.log) await writeHookLog(root, event, response.level, response.log, { now });
     if (response.trigger) await startAutoReview(root, event, { env, now, spawnImpl });
     if (response.trigger && event === 'post-commit') await startFreshness(root, event, { env, now, spawnImpl });
-    if (event === 'session-start') await startUpkeepCatchUp(root, event, { env, now, spawnImpl });
+    // A linked worktree borrowing the main checkout's memory never starts
+    // background work on it.
+    if (event === 'session-start' && !target.shared) await startUpkeepCatchUp(root, event, { env, now, spawnImpl });
     return { exitCode: response.exitCode, stdout: response.stdout, stderr: response.stderr };
   } catch (error) {
     const message = `${error.message}${error.stack ? ` | ${error.stack.split('\n').slice(1, 3).map((line) => line.trim()).join(' | ')}` : ''}`;

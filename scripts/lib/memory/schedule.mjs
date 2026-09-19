@@ -23,9 +23,18 @@
 // The script calls node on `${AW_MEMORY_BIN:-<absolute path of this
 // workspace's scripts/aw-memory.mjs>}`, the same resolution the Phase 12 hooks
 // use, and exits 0 when that file or the project's `.aw/memory/` is gone, so a
-// moved workspace or a deleted project never produces scheduler errors. node
-// is the absolute path of the node that installed it, falling back to `node`
-// on PATH.
+// moved workspace or a deleted project never produces scheduler errors.
+//
+// node (pilot bug B8): a versioned Homebrew Cellar path such as
+// /opt/homebrew/Cellar/node/23.7.0/bin/node disappears on `brew upgrade`, so
+// the script uses the stable symlink instead (<prefix>/bin/node, or
+// <prefix>/opt/node@N/bin/node), and otherwise the installing node's path.
+// When that path is gone at run time it falls back to `command -v node` on a
+// PATH the script sets itself (launchd and cron start jobs with only
+// /usr/bin:/bin:/usr/sbin:/sbin), and the launchd agent sets the same PATH.
+// Each run appends a start line, its output, and its exit status to
+// `<project>/.aw/memory/cache/schedule.log` (rotated past 256 KB), so a
+// broken job is visible instead of going to /dev/null.
 //
 // Everything that touches the user's environment goes through the `context`
 // argument (home, env, uid, platform, and the launchctl, crontab, and
@@ -36,6 +45,7 @@
 // the project, only when that file is absent (see renderGithubWorkflow).
 import { execFile as execFileCallback } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { chmod, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -52,6 +62,10 @@ export const LABEL_PREFIX = 'com.aw-memory.upkeep.';
 export const UNIT_PREFIX = 'aw-memory-upkeep-';
 
 const COMMAND_TIMEOUT_MS = 10000;
+export const SCHEDULE_LOG_FILENAME = 'schedule.log';
+// Directories where node usually lives, ahead of the scheduler's own PATH.
+const NODE_DIRS = Object.freeze(['/opt/homebrew/bin', '/usr/local/bin']);
+const BASE_PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
 
 function diagnostic(code, path, message) {
   return { code, path, message };
@@ -100,12 +114,36 @@ function paths(root, context) {
     id,
     label: `${LABEL_PREFIX}${id}`,
     script: join(context.home, '.aw-memory', 'schedule', `${id}.sh`),
+    launchdLog: join(context.home, '.aw-memory', 'schedule', `${id}.log`),
     plist: join(context.home, 'Library', 'LaunchAgents', `${LABEL_PREFIX}${id}.plist`),
     service: join(config, 'systemd', 'user', `${UNIT_PREFIX}${id}.service`),
     timer: join(config, 'systemd', 'user', `${UNIT_PREFIX}${id}.timer`),
     unit: `${UNIT_PREFIX}${id}.timer`,
     marker: `${CRON_MARKER_PREFIX}${id}`,
   };
+}
+
+// ---------------------------------------------------------------------------
+// node for the job
+
+// A stable path for `execPath`: a versioned Homebrew Cellar node maps to the
+// Homebrew symlink that survives upgrades, when it exists. Anything else is
+// returned as is. `exists` is injectable for tests.
+export function stableNodePath(execPath, { exists = existsSync } = {}) {
+  const cellar = String(execPath).match(/^(.*)\/Cellar\/(node(?:@[\w.]+)?)\/[^/]+\/bin\/node$/);
+  if (!cellar) return execPath;
+  const [, prefix, formula] = cellar;
+  const candidates = formula === 'node'
+    ? [`${prefix}/bin/node`, `${prefix}/opt/node/bin/node`]
+    : [`${prefix}/opt/${formula}/bin/node`];
+  return candidates.find((candidate) => exists(candidate)) ?? execPath;
+}
+
+// PATH for the job: the usual node locations, the directory of the node that
+// installed the job, then the scheduler's minimal PATH.
+export function jobPath(context) {
+  const dirs = [...NODE_DIRS, dirname(stableNodePath(context.node)), dirname(context.node)];
+  return [...new Set([...dirs, ...BASE_PATH.split(':')])].filter((dir) => dir.startsWith('/') && !/[:\s'"$`\\]/.test(dir)).join(':');
 }
 
 // ---------------------------------------------------------------------------
@@ -132,19 +170,36 @@ export function renderUpkeepScript(root, context) {
     '#!/bin/sh',
     `# aw-memory nightly upkeep for ${root}`,
     '# Installed by `aw-memory schedule install`; remove with `aw-memory schedule uninstall --root <project>`.',
-    '# Exits quietly when the project memory or the aw-memory CLI is gone.',
+    '# Exits quietly when the project memory or the aw-memory CLI is gone. Each run is logged to',
+    `# .aw/memory/cache/${SCHEDULE_LOG_FILENAME} in the project.`,
     `root=${singleQuote(root)}`,
     '[ -d "$root/.aw/memory" ] || exit 0',
     `f=${binShellWord(context.bin)}`,
     '[ -f "$f" ] || exit 0',
-    `n=${singleQuote(context.node)}`,
-    '[ -x "$n" ] || n=node',
-    'exec "$n" "$f" upkeep --root "$root" --background >/dev/null 2>&1',
+    '# Schedulers start jobs with a minimal PATH; add the usual node locations.',
+    `PATH=${singleQuote(jobPath(context))}:"$PATH"`,
+    'export PATH',
+    `log="$root/.aw/memory/cache/${SCHEDULE_LOG_FILENAME}"`,
+    'mkdir -p "$root/.aw/memory/cache"',
+    'if [ -f "$log" ] && [ "$(wc -c < "$log")" -gt 262144 ]; then mv -f "$log" "$log.1"; fi',
+    `n=${singleQuote(stableNodePath(context.node))}`,
+    '[ -x "$n" ] || n=$(command -v node 2>/dev/null)',
+    'if [ -z "$n" ]; then',
+    '  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) upkeep skipped: node not found on PATH $PATH" >> "$log"',
+    '  exit 0',
+    'fi',
+    'echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) upkeep start ($n)" >> "$log"',
+    '"$n" "$f" upkeep --root "$root" --background >> "$log" 2>&1',
+    'status=$?',
+    'echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) upkeep exit $status" >> "$log"',
+    'exit 0',
     '',
   ].join('\n');
 }
 
-export function renderLaunchdPlist(label, script, time) {
+// `path` sets the agent's PATH; `log` receives launchd-level output (the
+// script logs its own runs in the project cache).
+export function renderLaunchdPlist(label, script, time, { path = BASE_PATH, log = '/dev/null' } = {}) {
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
@@ -172,10 +227,15 @@ export function renderLaunchdPlist(label, script, time) {
     '  <true/>',
     '  <key>Nice</key>',
     '  <integer>10</integer>',
+    '  <key>EnvironmentVariables</key>',
+    '  <dict>',
+    '    <key>PATH</key>',
+    `    <string>${xmlEscape(path)}</string>`,
+    '  </dict>',
     '  <key>StandardOutPath</key>',
-    '  <string>/dev/null</string>',
+    `  <string>${xmlEscape(log)}</string>`,
     '  <key>StandardErrorPath</key>',
-    '  <string>/dev/null</string>',
+    `  <string>${xmlEscape(log)}</string>`,
     '</dict>',
     '</plist>',
     '',
@@ -303,13 +363,17 @@ export async function selectScheduler(context, requested = 'auto') {
 // ---------------------------------------------------------------------------
 // launchd
 
+function launchdPlistFor(p, time, context) {
+  return renderLaunchdPlist(p.label, p.script, time, { path: jobPath(context), log: p.launchdLog });
+}
+
 async function launchdLoaded(context, label) {
   return (await run(context, 'launchctl', ['print', `gui/${context.uid}/${label}`])).ok;
 }
 
 async function installLaunchd(root, context, p, time, { dryRun }) {
   const changes = [];
-  const plist = await writeIfChanged(p.plist, renderLaunchdPlist(p.label, p.script, time), { dryRun });
+  const plist = await writeIfChanged(p.plist, launchdPlistFor(p, time, context), { dryRun });
   changes.push({ path: p.plist, result: plist, reason: `launchd agent ${p.label}, nightly at ${clock(time)} local time` });
   const loaded = await launchdLoaded(context, p.label);
   if (plist === 'unchanged' && loaded) return { changes, load: 'already loaded' };
@@ -482,6 +546,7 @@ export async function uninstallSchedule(root, { dryRun = false, context: overrid
     if (cron.error && !/was not found/.test(cron.error)) errors.push(cron.error);
   }
   if (await removeIfPresent(p.script, { dryRun })) changes.push({ path: p.script, result: 'removed', reason: 'upkeep job script' });
+  await removeIfPresent(p.launchdLog, { dryRun });
   return { ok: true, action: 'uninstall', dry_run: dryRun, id: p.id, changes, ...(errors.length > 0 ? { error: errors.join('; ') } : {}) };
 }
 
@@ -511,7 +576,7 @@ export async function scheduleStatus(root, { context: overrides, lastRun = null 
       scheduler: 'launchd',
       path: p.plist,
       installed: plist !== null,
-      current: time !== null && plist === renderLaunchdPlist(p.label, p.script, time),
+      current: time !== null && plist === launchdPlistFor(p, time, context),
       loaded: plist !== null && await launchdLoaded(context, p.label),
     });
   }

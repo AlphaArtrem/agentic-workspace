@@ -32,7 +32,7 @@ aw-memory review digest                  # what needs a human; writes projection
 aw-memory review digest --since 24h --json
 ```
 
-For each unreviewed candidate it:
+It takes candidates most valuable first (`auto_review.priority`): operator actions, traps, invariants, decisions, and failures; then open questions and results; then scripts, workflows, and artifacts. Within a tier, facts recorded by an agent or person come first, then doc facts, session captures, commits, and script inventory, oldest first. A large imported inventory therefore never keeps the traps behind it waiting. For each candidate it:
 
 1. Validates the schema and scans for secrets.
 2. Verifies every evidence entry against the project: cited files and line ranges exist inside the root and the quote is really there, cited commits exist and touch the claimed paths, cited commands appear in the captured session transcript, and cited test output parses to the quoted counts. URLs and conversation notes cannot be checked. Any contradicted entry (a fabricated quote, a line past the end of the file, a commit that does not exist) rejects the candidate; no verified entry escalates it.
@@ -40,7 +40,9 @@ For each unreviewed candidate it:
 4. Tiers the risk. Scripts, workflows, results, experiments, and failures are low risk by default, and so are commit artifacts from the git importer (the post-commit hook) whose commit evidence is machine-verified: they only state that a commit exists, an `artifact` never drives a guard rule, and without this every commit would land on the digest (`auto_review.low_risk_commit_artifacts: false` turns it off). Decisions, invariants, operator actions, supersessions, anything that would block or need a human in the guard once accepted, and anything superseding accepted memory are high risk.
 5. Optionally asks an AI reviewer whether the evidence supports the statement and whether it contradicts current memory.
 
-Low-risk verified candidates are accepted (when an AI reviewer is configured, only if it agrees). High-risk candidates are accepted only when the AI reviewer's escalation model supports them with at least `auto_review.min_confidence`; without an AI reviewer they always escalate. Every decision is recorded as a normal review with reviewer `auto`, each stage's result, the model id, and fingerprints of the cited content, so it can be audited and undone with `review supersede`, `review reject`, or a new record. A record accepted this way only ever warns in the guard unless the policy sets `auto_review.allow_auto_block`.
+Low-risk verified candidates are accepted (when an AI reviewer is configured, only if it agrees). Imported script inventory and commit artifacts whose evidence all verifies are accepted without a reviewer call (`auto_review.inventory_without_ai`, on by default), which saves most of the calls a fresh import would cost. High-risk candidates are accepted only when the AI reviewer's escalation model supports them with at least `auto_review.min_confidence`; without an AI reviewer they always escalate. Every decision is recorded as a normal review with reviewer `auto`, each stage's result, the model id, and fingerprints of the cited content, so it can be audited and undone with `review supersede`, `review reject`, or a new record. A record accepted this way only ever warns in the guard unless the policy sets `auto_review.allow_auto_block`.
+
+Each run prints its time and reviewer calls (`Time: 72 ms; 0 reviewer call(s)`), and each decision records its own time (`reviewed_at`) and how long it and its reviewer call took (`auto_review.elapsed_ms`, `ai_ms`). A reviewer call the run's time box would cut short is not started, and one it did cut short leaves the candidate for the next run instead of sending it to a human.
 
 The digest is the one page to read. It lists each escalated candidate with the reason, automatic rejections, and counts for the window (default 7 days). Decide an escalation with `review accept`, `review reject`, or `review edit` followed by `review auto`. A re-run skips escalations whose content and reviewer settings did not change.
 
@@ -233,7 +235,8 @@ Steps, in order (each listed with its status, duration, and counts):
 Behaviour:
 
 - Routine findings never fail the run: drift, escalations, possibly stale records, a provider that is down, or a step that throws. A failed step is recorded with its error, the later steps still run, and the run status is `degraded`.
-- The time budget bounds freshness, auto-review, and embeddings; once it is spent they are skipped (`time budget used up`) and the local steps after them still run, so projections, the digest, and the report always describe the current ledger.
+- The time budget bounds freshness, doc import, and auto-review. They stop at the budget minus a reserve (10%, 5 to 60 s) and are skipped once it is spent (`time budget used up`); the reserve is for embeddings, so records accepted in a run are embedded in that run. The local steps after them always run, so projections, the digest, and the report always describe the current ledger.
+- The doc-import step continues docs already imported with `aw-memory import docs`: changed docs and AI extraction that an earlier run's cap stopped. It never starts on a doc nobody imported.
 - A run holds `.aw/memory/cache/upkeep.lock`. An overlapping run skips with exit 0; a lock older than the budget plus 10 minutes is treated as left by a dead run.
 - Every real run writes `.aw/memory/cache/upkeep-last.json` (`aw-memory.upkeep-run.v1`): start and finish times, duration, per-step status, duration, and counts, headline counts, errors, and `needs_review`.
 - `upkeep --background` (what the scheduler and the catch-up run) prints nothing, writes one summary line to `.aw/memory/cache/hook.log`, and always exits 0.
@@ -251,7 +254,7 @@ aw-memory schedule uninstall    # removes only this project's entry and script
 
 This writes user-level configuration outside the project and uses no external service:
 
-- The job script `~/.aw-memory/schedule/<id>.sh`, where `<id>` is the first 12 hex characters of sha256 of the project path. It runs `node "${AW_MEMORY_BIN:-<absolute path of scripts/aw-memory.mjs>}" upkeep --root <project> --background`, the same CLI resolution as the harness hooks, and exits quietly when the CLI or the project's `.aw/memory/` is gone.
+- The job script `~/.aw-memory/schedule/<id>.sh`, where `<id>` is the first 12 hex characters of sha256 of the project path. It runs `node "${AW_MEMORY_BIN:-<absolute path of scripts/aw-memory.mjs>}" upkeep --root <project> --background`, the same CLI resolution as the harness hooks, and exits quietly when the CLI or the project's `.aw/memory/` is gone. It uses a node path that survives upgrades (the Homebrew `bin/node` link rather than a versioned `Cellar` path), falls back to `node` on a PATH it sets itself (schedulers start jobs with a minimal PATH), and logs each run's start, output, and exit status to `<project>/.aw/memory/cache/schedule.log`.
 - macOS: a per-user launchd agent `~/Library/LaunchAgents/com.aw-memory.upkeep.<id>.plist`, loaded with `launchctl bootstrap gui/<uid>`. launchd runs a calendar job it missed during sleep when the machine wakes.
 - Linux: a systemd user timer (`~/.config/systemd/user/aw-memory-upkeep-<id>.{service,timer}`, `Persistent=true`) when `systemctl --user` works; otherwise one line in the user crontab ending with `# aw-memory-upkeep:<id>`.
 - The time is `upkeep.time` (local, `HH:MM`) or a fixed time between 02:00 and 04:59 derived from the project path, so projects on one machine do not all start at once.
