@@ -7,8 +7,8 @@ node scripts/sync-rules.mjs --check
 node scripts/sync-skills.mjs --check
 node --test scripts/generic-workspace.test.mjs
 
-# Docs site: the full Docusaurus build runs in CI only. The docs generator's
-# fast drift check (node scripts/sync-docs.mjs --check) is added here once
-# scripts/sync-docs.mjs exists (docs migration phase 3).
+# Docs site: only the generator's fast drift check runs here; the full
+# Docusaurus build runs in CI.
+node scripts/sync-docs.mjs --check
 
 git diff --check

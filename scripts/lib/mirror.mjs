@@ -32,9 +32,12 @@ export function buildSkillMirrorMap(registeredSkills) {
   return new Map(registeredSkills.map((skill) => [skill.canonicalPath, skill]));
 }
 
-// Walks the relative markdown links in a skill body and lets the caller remap the
-// ones that resolve to a file the mirror renames.
-function rewriteRelativeLinks(contents, canonicalSkillPath, resolveMirrorHref) {
+// Walks the relative markdown links in a registry file and lets the caller remap
+// the ones that resolve to a file the output renames. The resolver receives the
+// absolute canonical path of the target and returns the new href, or a falsy
+// value to keep the link unchanged. Shared by the skill mirror and the docs
+// catalog (scripts/lib/docs-catalog.mjs).
+export function rewriteRelativeLinks(contents, canonicalSkillPath, resolveMirrorHref) {
   return contents.replace(/(!?\[[^\]]+\]\()([^)]+)(\))/g, (fullMatch, prefix, target, suffix) => {
     const [href, hash = ''] = target.trim().split('#');
 

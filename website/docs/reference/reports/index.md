@@ -1,6 +1,7 @@
 ---
 title: Reports
 description: Optional registry reports generated during validation and how to produce them.
+sidebar_label: Overview
 sidebar_position: 1
 ---
 

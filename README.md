@@ -104,11 +104,14 @@ node scripts/run-skill-evals.mjs
 node scripts/installability-smoke-test.mjs
 node scripts/generate-coverage-matrix.mjs
 node scripts/generate-fidelity-report.mjs
+node scripts/sync-docs.mjs
+node scripts/sync-docs.mjs --check
+node --test scripts/sync-docs.test.mjs
 npm --prefix website ci && npm --prefix website run build
 git diff --check
 ```
 
-The pre-commit hook intentionally stays lighter and runs only the sync check plus generic workspace tests.
+The pre-commit hook intentionally stays lighter and runs only the sync checks (including `node scripts/sync-docs.mjs --check`) plus generic workspace tests.
 
 ## Skill Catalog
 
@@ -142,6 +145,8 @@ node scripts/sync-skills.mjs --check
 ```
 
 Canonical skill names stay namespaced by domain. The generated mirror is flat, and every folder in it is named `aw-<category>-<slug>` so one prefix selects the whole workspace in a tool's skill picker and a category prefix narrows it to one area. Categories are derived from the entry's `domain`; `mirrorSlug` overrides only the segment after the category prefix, which is how stuttering names are shortened and same-domain collisions are broken. `.agents/skills/README.md` is a generated catalog of every skill, grouped by category and by task phase.
+
+The docs site has a browsable version of the same catalog: one page per skill and reference, category and phase pages, and reference pages for the engineering rules, the memory CLI, and the memory MCP tools. `node scripts/sync-docs.mjs` generates them into `website/docs/catalog/` and `website/docs/reference/generated/` (gitignored); `npm --prefix website run start` and `run build` run it first, and `node scripts/sync-docs.mjs --check` reports drift.
 
 Canonical cross-tool instructions live under:
 

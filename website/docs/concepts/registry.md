@@ -23,6 +23,7 @@ It is intentionally generic. Project-specific agents, commands, and skills shoul
 - Mobile quality skills: `.aw_registry/mobile/core/quality/skills/`
 - Mobile product-selective skills: `.aw_registry/mobile/core/product/skills/`
 - Generated mirror: `.agents/skills/`
+- Generated docs catalog: `website/docs/catalog/` and `website/docs/reference/generated/`, built by `node scripts/sync-docs.mjs`
 
 `.aw_registry/registry.json` is the source of truth for registered skills and references. Edit the canonical files referenced there, then regenerate the mirror with `node scripts/sync-skills.mjs`.
 
@@ -55,90 +56,20 @@ These files are generated during validation or CI runs when requested. They are 
 
 Portable restoration candidates from the local backup are tracked in [portable-restoration-backlog](../contributing/portable-restoration-backlog.md). The goal is to recover reusable capability, not to reproduce every private or product-coupled original skill.
 
-## Core References
+## Browse the Catalog
 
-- Plan templates
-- Task sizing
-- Incident template
-- Rule writing guidelines
+The docs site catalog is generated from `registry.json` by `node scripts/sync-docs.mjs`, so it never drifts from the registry and there is no hand-maintained list to update:
 
-## Service References
+- [Skills](../catalog/skills/index.md), by category, with the mirror slug to type in your harness.
+- [Skills by phase](../catalog/skills/phases/index.md): plan, build, review, ship, and operate.
+- [References](../catalog/references/index.md), by category, with the skills that use each one.
+- [Engineering rules](../reference/generated/rules.md), compiled from `.aw_rules/rule-manifest.json`.
 
-- Service module structure
-- Tenant context
-- Internal client pattern
-- Logging and observability
-- Reliability basics
+Each skill and reference page shows the canonical path under `.aw_registry/`, and its edit link points at that canonical file.
 
-## Design References
+## Scope Notes
 
-- Design tokens
-- Component inventory
-- Accessibility baseline
-- Responsive patterns
-- Design review rubric
-
-## Review References
-
-- Findings severity
-- Review evidence
-- Reliability checklist
-- Merge readiness checklist
-
-## SDET References
-
-- Test scenario template
-- Quality gate baseline
-- E2E scope
-- Test data guidelines
-
-## Frontend References
-
-- Accessibility checklist
-- I18n baseline
-- Frontend review checklist
-- Testing hooks
-
-## Data References
-
-- Modeling checklist
-- Query review checklist
-- Migration safety
-- Data performance baseline
-
-## Data Scope Note
-
-The `platform/data` catalog includes generic and portable data guidance. Vendor-managed or datastore-specific packs remain out of scope here.
-
-## Mobile Flutter References
-
-- State management basics
-- Model serialization basics
-- Network client pattern
-- Mobile design system
-- Mobile testing baseline
-
-## Mobile Flutter Scope Note
-
-The `mobile/core/flutter` catalog includes reusable Flutter engineering patterns. Product-specific app workflows and private package conventions remain out of scope here.
-
-## Mobile Quality References
-
-- Mobile test scenario template
-- Test data guidelines
-- Mobile quality checklist
-
-## Mobile Quality Scope Note
-
-The `mobile/core/quality` catalog includes portable mobile QA guidance. It complements the broader SDET layer rather than replacing it.
-
-## Mobile Product References
-
-- PRD template
-- User story template
-- Assumption mapping
-- Pre-mortem template
-
-## Mobile Product Scope Note
-
-The `mobile/core/product` catalog includes engineering-adjacent planning content. Broader market-strategy and business-analysis material remains intentionally excluded.
+- `platform/data` includes generic and portable data guidance. Vendor-managed or datastore-specific packs remain out of scope here.
+- `mobile/core/flutter` includes reusable Flutter engineering patterns. Product-specific app workflows and private package conventions remain out of scope here.
+- `mobile/core/quality` includes portable mobile QA guidance. It complements the broader SDET layer rather than replacing it.
+- `mobile/core/product` includes engineering-adjacent planning content. Broader market-strategy and business-analysis material remains intentionally excluded.

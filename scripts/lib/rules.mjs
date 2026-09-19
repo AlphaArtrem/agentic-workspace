@@ -4,7 +4,7 @@ import { fromRepoRoot } from './paths.mjs';
 export const ruleManifestPath = fromRepoRoot('.aw_rules', 'rule-manifest.json');
 
 const KNOWN_SEVERITIES = ['MUST', 'SHOULD', 'MAY'];
-const KNOWN_DOMAINS = [
+export const KNOWN_DOMAINS = [
   'universal',
   'security',
   'backend',
@@ -15,7 +15,7 @@ const KNOWN_DOMAINS = [
   'infra',
   'qa',
 ];
-const DOMAIN_TITLES = {
+export const DOMAIN_TITLES = {
   security: 'Security',
   backend: 'Backend',
   'api-design': 'API Design',

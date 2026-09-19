@@ -22,6 +22,7 @@ import {
 import { buildMirrorContents, buildReferenceMirrorMap, buildSkillMirrorMap } from './lib/mirror.mjs';
 import { compileRulesDigest, loadRuleManifest } from './lib/rules.mjs';
 import { loadNeutralityPatterns } from './lib/neutrality.mjs';
+import { buildDocsCatalog, websiteDir } from './lib/docs-catalog.mjs';
 
 const execFile = promisify(execFileCallback);
 
@@ -493,6 +494,7 @@ test('markdown links resolve for registry and workspace docs', async () => {
     join(root, '.aw_registry', 'workspace', 'instructions', 'agent-workspace.md'),
   ];
   const brokenLinks = [];
+  const syncDocsOutput = await buildDocsCatalog();
   const markdownLinkPattern = /!?\[[^\]]+\]\(([^)]+)\)/g;
 
   for (const file of markdownFiles) {
@@ -519,6 +521,15 @@ test('markdown links resolve for registry and workspace docs', async () => {
       }
 
       const resolvedTarget = resolve(dirname(file), href);
+      // Generated docs pages are gitignored, so compare against what
+      // scripts/sync-docs.mjs would write rather than the working tree.
+      const websiteRelative = relative(websiteDir, resolvedTarget).split(sep).join('/');
+      if (generatedDocsPrefixes.some((prefix) => `website/${websiteRelative}`.startsWith(prefix))) {
+        if (!syncDocsOutput.has(websiteRelative)) {
+          brokenLinks.push(`${relative(root, file)} -> ${target} (not produced by scripts/sync-docs.mjs)`);
+        }
+        continue;
+      }
       if (!(await pathExists(resolvedTarget))) {
         brokenLinks.push(`${relative(root, file)} -> ${target}`);
       }

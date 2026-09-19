@@ -59,6 +59,15 @@ jobs:
       - name: Generate fidelity report when available
         run: node scripts/generate-fidelity-report.mjs
 
+      - name: Generate docs catalog
+        run: node scripts/sync-docs.mjs
+
+      - name: Check generated docs catalog
+        run: node scripts/sync-docs.mjs --check
+
+      - name: Run docs catalog tests
+        run: node --test scripts/sync-docs.test.mjs
+
       - name: Install docs site dependencies
         run: npm ci
         working-directory: website
