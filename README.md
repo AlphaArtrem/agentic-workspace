@@ -116,7 +116,16 @@ npm --prefix website run serve    # serve the build; search works only here, not
 
 The build fails on broken links and anchors. Every page must be listed in `website/sidebars.js`; `node --test scripts/sync-docs.test.mjs` checks that.
 
-Publishing: the build output in `website/build/` is a static site that any static host can serve. Set `DOCS_SITE_URL` (the origin), `DOCS_BASE_URL` (the path it is served under, such as `/agentic-workspace/`), and optionally `DOCS_REPO_URL` (enables "Edit this page" and repository links) when building for that host. Nothing about the host is hardcoded in the repository. See `website/docs/contributing/docs-site.md`.
+### Publishing
+
+`.github/workflows/deploy-docs.yml` builds the site and deploys it to GitHub Pages on every push to `main` (and on demand). It is off until you opt in, so it never fails while Pages is not set up:
+
+1. Settings → Pages → Source: **GitHub Actions**.
+2. Add the repository variable `DOCS_DEPLOY_ENABLED` = `true` (Settings → Secrets and variables → Actions → Variables, or `gh variable set DOCS_DEPLOY_ENABLED --body true`).
+
+The workflow derives `DOCS_SITE_URL`, `DOCS_BASE_URL`, and `DOCS_REPO_URL` from the Pages settings and the repository, so nothing about the host is hardcoded. For a private repository, Pages needs a paid GitHub plan, and the published site is public on the internet unless you use GitHub Enterprise Cloud access control.
+
+`website/build/` is a plain static site, so any other static host works too: set `DOCS_SITE_URL` (the origin), `DOCS_BASE_URL` (the path it is served under, such as `/agentic-workspace/`), and optionally `DOCS_REPO_URL` (enables "Edit this page" and repository links) when building. See `website/docs/contributing/docs-site.md` ("Deployment").
 
 ## Skill Catalog
 

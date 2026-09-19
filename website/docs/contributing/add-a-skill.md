@@ -130,7 +130,13 @@ A deterministic eval checks that the skill's text keeps the concepts it must tea
 
 A skill with an eval must be `stable`. With the sample still `experimental`, the workspace tests failed with `skills with deterministic eval fixtures are marked stable` naming `workspace:changelog-entry`. Mark the skill `stable` when you add the eval, or add the eval later.
 
-If you add the fixture without the expected file, `run-skill-evals.mjs` currently stops with an `ENOENT` error naming the missing `expected/` file rather than its own "missing expected files" message.
+Fixtures and expected files must come in pairs with the same file name. If you add the fixture without the expected file, `run-skill-evals.mjs` exits 1 and names the file to add, while still checking every other fixture:
+
+```text
+.aw_registry/evals/fixtures/changelog-entry.json: missing expected file .aw_registry/evals/expected/changelog-entry.json; add it with "requiredConcepts" and "forbiddenConcepts" arrays, or remove the fixture
+```
+
+An expected file without a fixture is reported the same way as an orphan.
 
 ## 5. Regenerate
 

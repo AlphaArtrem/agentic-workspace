@@ -75,6 +75,45 @@ The build fails on broken links, broken Markdown links, broken images, and broke
 
 No owner, organization, or hosting URL is hardcoded in the repository; deployments pass these values in.
 
+## Deployment
+
+`.github/workflows/deploy-docs.yml` publishes the site to GitHub Pages. It is **off by default**: both of its jobs are skipped unless the repository variable `DOCS_DEPLOY_ENABLED` is `true`, so pushes to `main` show a skipped run instead of a failure while Pages is not set up.
+
+When enabled, it runs on every push to `main` and on demand (**Actions → Deploy Docs Site → Run workflow**):
+
+1. **build** (permissions `contents: read`, `pages: read`): checks out the repository, runs `sync-docs`, the coverage matrix, and the fidelity report generator, reads the Pages settings with `actions/configure-pages@v6`, then runs `npm ci` and `npm run build` in `website/` with:
+   - `DOCS_SITE_URL` = the Pages origin, such as `https://<owner>.github.io`
+   - `DOCS_BASE_URL` = the Pages base path plus `/`, such as `/<repository>/`, or `/` on a custom domain
+   - `DOCS_REPO_URL` = `${{ github.server_url }}/${{ github.repository }}`, so edit links point at this repository's `main` branch
+
+   and uploads `website/build` with `actions/upload-pages-artifact@v5`.
+2. **deploy** (permissions `pages: write`, `id-token: write`, environment `github-pages`): publishes the artifact with `actions/deploy-pages@v5`.
+
+The workflow's default permissions are empty; each job gets only what it needs. Deployments share the `pages` concurrency group and a running deployment is never cancelled.
+
+### Enable it
+
+1. **Settings → Pages → Build and deployment → Source: GitHub Actions.** This also creates the `github-pages` environment.
+2. **Settings → Secrets and variables → Actions → Variables → New repository variable**: name `DOCS_DEPLOY_ENABLED`, value `true`. Or, with the GitHub CLI: `gh variable set DOCS_DEPLOY_ENABLED --body true`.
+3. Push to `main` or run the workflow by hand, then open the URL shown on the deploy job.
+
+Before enabling Pages on a **private** repository, check two things:
+
+- GitHub Pages for private repositories needs a paid plan (GitHub Pro, Team, or Enterprise). On the Free plan Pages is only available for public repositories.
+- A Pages site is **public on the internet** even when the repository is private. Only GitHub Enterprise Cloud can restrict a Pages site to people with repository access. Everything under `website/docs/`, the generated catalog, and the reports would be readable by anyone with the URL.
+
+To stop publishing, set `DOCS_DEPLOY_ENABLED` to anything other than `true` (or delete it) and, to take the site down, unpublish it under **Settings → Pages**.
+
+To check a build under a sub-path before enabling it:
+
+```bash
+DOCS_BASE_URL=/agentic-workspace/ DOCS_SITE_URL=https://example.invalid \
+  DOCS_REPO_URL=https://example.invalid/owner/repo npm --prefix website run build
+npm --prefix website run serve   # prints the local URL, including the base path
+```
+
+Other hosts: `website/build/` is a plain static site, so any static host works. Build it with the `DOCS_*` variables set for that host.
+
 ## Markdown or MDX
 
 The site uses `markdown.format: 'detect'`:

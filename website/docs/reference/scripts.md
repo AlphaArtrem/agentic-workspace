@@ -125,14 +125,14 @@ Each generator is deterministic: running it twice produces the same bytes. See [
 
 `node scripts/run-skill-evals.mjs`
 
-- **Checks**: for each fixture in `.aw_registry/evals/fixtures/*.json`, the named skill must exist and contain every `requiredConcepts` string and none of the `forbiddenConcepts` strings from the file of the same name in `.aw_registry/evals/expected/` (case-insensitive substring match).
+- **Checks**: for each fixture in `.aw_registry/evals/fixtures/*.json`, the named skill must exist and contain every `requiredConcepts` string and none of the `forbiddenConcepts` strings from the file of the same name in `.aw_registry/evals/expected/` (case-insensitive substring match). A fixture without an expected file, or an expected file without a fixture, is reported by path with the file to add; the other fixtures are still checked.
 - **When**: after editing a skill that has a fixture, or adding a fixture.
 
 ### `installability-smoke-test.mjs`
 
 `node scripts/installability-smoke-test.mjs`
 
-- **Checks**: copies `.agents/` into a temporary target repository and looks for leaked absolute workspace paths, banned terms, broken relative links, and duplicate skill folders. Run `sync-skills` first.
+- **Checks**: copies `.agents/` into a temporary target repository and looks for leaked absolute paths (the current user's home directory and this clone's absolute path), banned terms, broken relative links, and duplicate skill folders. Run `sync-skills` first.
 - **When**: before release, and in CI.
 
 ### `sync-docs.test.mjs`

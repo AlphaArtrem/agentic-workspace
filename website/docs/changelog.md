@@ -17,7 +17,8 @@ The documentation moved from a Hugo site to the Docusaurus 3 site in `website/`,
 - Generated catalog: one page per skill and reference, category and phase pages, the engineering rules, the memory CLI, and the memory MCP tools, from `node scripts/sync-docs.mjs` with a `--check` mode in CI and the pre-commit hook (`c2079c8`).
 - Getting Started, Concepts, and per-agent Guides (`302e3ff`).
 - The Project Memory section: overview, quickstart, hooks and the guard, MCP server, maintenance, AI providers, federation, and troubleshooting (`a15f261`).
-- Reference and Contributing sections, this changelog, and a test that every page is in a sidebar and that the memory configuration defaults match the code.
+- Reference and Contributing sections, this changelog, and a test that every page is in a sidebar and that the memory configuration defaults match the code (`295d04d`).
+- GitHub Pages deployment workflow, off until the repository variable `DOCS_DEPLOY_ENABLED` is `true` ([Deployment](./contributing/docs-site.md#deployment)). The skill eval runner now names a missing expected file instead of crashing, and the installability smoke test checks for the current home directory and clone path instead of one hardcoded user path.
 
 ## 2026-09-19: Project memory
 

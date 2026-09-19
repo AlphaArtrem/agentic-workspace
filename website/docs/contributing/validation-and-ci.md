@@ -34,7 +34,7 @@ Three layers run the same checks with different weight: the pre-commit hook (fas
 | Build docs site | `npm run build` in `website/` | Fails on any broken link, anchor, or image, and on MDX errors. |
 | Check whitespace | `git diff --check` | No trailing whitespace or conflict markers in the checked-out tree. |
 
-Publishing the site is a separate concern from validation; see [Docs site](./docs-site.md).
+Publishing the site is a separate workflow, `.github/workflows/deploy-docs.yml` (**Deploy Docs Site**). It builds the site the same way and deploys it to GitHub Pages, but only when the repository variable `DOCS_DEPLOY_ENABLED` is `true`; otherwise its jobs are skipped. It does not rerun the validation steps above. See [Docs site: Deployment](./docs-site.md#deployment).
 
 ## Pre-commit hook
 

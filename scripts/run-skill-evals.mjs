@@ -1,5 +1,5 @@
 import { readdir, readFile } from 'node:fs/promises';
-import { basename, join, relative } from 'node:path';
+import { join, relative } from 'node:path';
 import { loadRegistry } from './lib/registry.mjs';
 import { fromRepoRoot, repoRoot } from './lib/paths.mjs';
 
@@ -27,15 +27,26 @@ async function main() {
   const orphanExpected = expectedFiles.filter((file) => !fixtureFiles.includes(file));
   const failures = [];
 
-  if (missingExpected.length > 0) {
-    failures.push(`missing expected files: ${missingExpected.join(', ')}`);
+  const expectedRel = relative(repoRoot, expectedDir);
+  const fixturesRel = relative(repoRoot, fixturesDir);
+
+  for (const file of missingExpected) {
+    failures.push(
+      `${fixturesRel}/${file}: missing expected file ${expectedRel}/${file}; `
+        + 'add it with "requiredConcepts" and "forbiddenConcepts" arrays, or remove the fixture',
+    );
   }
 
-  if (orphanExpected.length > 0) {
-    failures.push(`orphan expected files: ${orphanExpected.join(', ')}`);
+  for (const file of orphanExpected) {
+    failures.push(
+      `${expectedRel}/${file}: orphan expected file with no fixture ${fixturesRel}/${file}; `
+        + 'add the fixture or remove the expected file',
+    );
   }
 
-  for (const file of fixtureFiles) {
+  // Fixtures without an expected file are already reported above; skip them
+  // here so the run lists every problem instead of stopping on a read error.
+  for (const file of fixtureFiles.filter((name) => !missingExpected.includes(name))) {
     const fixture = await loadJson(join(fixturesDir, file));
     const expected = await loadJson(join(expectedDir, file));
     const entry = registryByName.get(fixture.skill);

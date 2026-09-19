@@ -1,4 +1,5 @@
-import { readdir, readFile, stat } from 'node:fs/promises';
+import { cp, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { execFile as execFileCallback } from 'node:child_process';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
@@ -642,6 +643,36 @@ test('portable restoration backlog is documented and restored wave skills are re
 test('canonical skill quality validation passes for the registered skill set', async () => {
   await assert.doesNotReject(
     execFile('node', ['scripts/validate-skill-quality.mjs'], { cwd: root }),
+  );
+});
+
+// Runs the real eval runner against a scratch copy so the working tree's
+// fixtures are never touched.
+test('skill evals report a fixture without an expected file instead of crashing', async (t) => {
+  const scratch = await mkdtemp(join(tmpdir(), 'aw-skill-evals-'));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+
+  for (const dir of ['scripts', '.aw_registry']) {
+    await cp(join(root, dir), join(scratch, dir), { recursive: true });
+  }
+
+  const fixtureName = 'unpaired-fixture.json';
+  await writeFile(
+    join(scratch, '.aw_registry', 'evals', 'fixtures', fixtureName),
+    `${JSON.stringify({ skill: 'workspace:code-review', prompt: 'Review this change.' })}\n`,
+  );
+
+  await assert.rejects(
+    execFile(process.execPath, [join(scratch, 'scripts', 'run-skill-evals.mjs')], { cwd: scratch }),
+    (error) => {
+      assert.equal(error.code, 1);
+      assert.match(
+        error.stderr,
+        /\.aw_registry\/evals\/fixtures\/unpaired-fixture\.json: missing expected file \.aw_registry\/evals\/expected\/unpaired-fixture\.json/,
+      );
+      assert.doesNotMatch(error.stderr, /ENOENT/);
+      return true;
+    },
   );
 });
 

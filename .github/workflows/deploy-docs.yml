@@ -1,0 +1,90 @@
+name: Deploy Docs Site
+
+# Builds the Docusaurus site in website/ and publishes it to GitHub Pages.
+#
+# Off by default: both jobs are skipped unless the repository variable
+# DOCS_DEPLOY_ENABLED is set to "true", so pushes do not fail while Pages is
+# not enabled. To turn it on, enable Pages with Source "GitHub Actions" and set
+# the variable (see website/docs/contributing/docs-site.md, "Deployment").
+#
+# The site URL, base path, and repository URL are derived from the Pages
+# configuration and the repository at run time; nothing is hardcoded.
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+# Jobs raise these per job; the workflow default grants nothing.
+permissions: {}
+
+# One deployment at a time; never cancel a deployment that is in progress.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: vars.DOCS_DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+
+      - name: Generate docs catalog
+        run: node scripts/sync-docs.mjs
+
+      - name: Generate coverage matrix
+        run: node scripts/generate-coverage-matrix.mjs
+
+      - name: Generate fidelity report when available
+        run: node scripts/generate-fidelity-report.mjs
+
+      - name: Configure Pages
+        id: pages
+        uses: actions/configure-pages@v6
+
+      - name: Install docs site dependencies
+        run: npm ci
+        working-directory: website
+
+      - name: Build docs site
+        run: npm run build
+        working-directory: website
+        env:
+          DOCS_SITE_URL: ${{ steps.pages.outputs.origin }}
+          DOCS_BASE_URL: ${{ steps.pages.outputs.base_path }}/
+          DOCS_REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: website/build
+
+  deploy:
+    if: vars.DOCS_DEPLOY_ENABLED == 'true'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5

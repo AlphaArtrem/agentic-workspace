@@ -1,6 +1,6 @@
 import { cp, mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { dirname, join, relative, resolve } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { generatedSkillsDir, repoRoot } from './lib/paths.mjs';
 
 async function pathExists(file) {
@@ -76,12 +76,19 @@ async function main() {
     const skillDirNames = new Set();
     const bannedMatches = [];
     const absolutePathMatches = [];
+    // Machine-specific absolute paths must never reach the portable mirror:
+    // check for this machine's home directory and this clone's location
+    // instead of hardcoding any one user's path.
+    const leakedPathMarkers = [homedir(), repoRoot]
+      .map((path) => path.replace(/[\\/]+$/, ''))
+      .filter((path) => path.length > 1)
+      .map((path) => `${path}${sep}`);
 
     for (const file of copiedFiles) {
       const contents = await readFile(file, 'utf8');
       const relPath = relative(targetRoot, file);
 
-      if (contents.includes('/Users/alphaartrem/')) {
+      if (leakedPathMarkers.some((marker) => contents.includes(marker))) {
         absolutePathMatches.push(relPath);
       }
 
