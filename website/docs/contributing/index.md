@@ -23,7 +23,7 @@ node scripts/sync-docs.mjs
 npm --prefix website ci
 ```
 
-In order: the installer (or its Windows version) generates the instruction files and mirror and links them into your home; the optional hook runs the fast checks before every commit; `sync-docs` generates the docs catalog once, which the hook checks; and `npm ci` installs the docs site's dependencies.
+In order: the installer (or its Windows version) generates the instruction files and mirror and links them into your home; the optional Git hooks run the fast checks before every commit and check that the commit updates its docs; `sync-docs` generates the docs catalog once, which the hook checks; and `npm ci` installs the docs site's dependencies.
 
 Running the installer on your development clone means your own agents use your working copy, which is the quickest way to try a change. If you would rather not replace your user-level links, run the three sync scripts instead of the installer: `node scripts/sync-rules.mjs`, `node scripts/sync-instructions.mjs`, `node scripts/sync-skills.mjs`. See [Install](../getting-started/install.mdx) for what the installer replaces.
 
@@ -31,8 +31,9 @@ Running the installer on your development clone means your own agents use your w
 
 1. Change a canonical source: a file in `.aw_registry/`, `.aw_registry/registry.json`, `.aw_rules/rule-manifest.json`, the instruction source, a script, or a hand-written page in `website/docs/`.
 2. Regenerate what depends on it. [Generated outputs](../reference/generated-outputs.md#when-to-regenerate) lists which command follows which change.
-3. Validate with the stack in [Validation and CI](./validation-and-ci.md).
-4. Open a pull request with the template filled in. Keep it small and about one thing.
+3. Update the human docs the change affects and add a changelog entry, in the same commit. `node scripts/docs-impact.mjs` lists the pages; see [Writing docs](./writing-docs.md).
+4. Validate with the stack in [Validation and CI](./validation-and-ci.md).
+5. Open a pull request with the template filled in. Keep it small and about one thing.
 
 Never edit a generated file (`AGENTS.md`, `CLAUDE.md`, `.agents/`, `website/docs/catalog/`, `website/docs/reference/generated/`); the next sync overwrites it.
 
@@ -46,6 +47,7 @@ Never edit a generated file (`AGENTS.md`, `CLAUDE.md`, `.agents/`, `website/docs
 | Change what every agent is told at session start | [Edit the agent instructions](./edit-instructions.md) |
 | Understand the checks and CI | [Validation and CI](./validation-and-ci.md) |
 | Write or restructure docs pages | [Docs site](./docs-site.md) |
+| Write clear docs, and know which pages a change must update | [Writing docs](./writing-docs.md) |
 | Pick up a skill still to be restored | [Portable Restoration Backlog](./portable-restoration-backlog.md) |
 | Record a notable change | [Changelog](../changelog.md#adding-an-entry) |
 

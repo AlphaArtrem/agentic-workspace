@@ -16,6 +16,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # Full history, so the docs impact check can diff the pull request
+          # or the pushed commits.
+          fetch-depth: 0
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -23,6 +27,27 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: website/package-lock.json
+
+      # A change to scripts, hooks, CI, or canonical sources must update its
+      # human docs and the changelog (or carry a Docs-Impact: none trailer).
+      # The script handles a zero or missing "before" SHA (new branch,
+      # force-push) by checking from the merge base or the last commit.
+      - name: Check docs impact
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            node scripts/docs-impact.mjs --range "$PR_BASE...$PR_HEAD"
+          else
+            node scripts/docs-impact.mjs --range "$PUSH_BEFORE..$PUSH_AFTER"
+          fi
+
+      - name: Check docs references
+        run: node scripts/docs-impact.mjs --references
 
       - name: Check generated rules digest
         run: node scripts/sync-rules.mjs --check
@@ -67,6 +92,9 @@ jobs:
 
       - name: Run docs catalog tests
         run: node --test scripts/sync-docs.test.mjs
+
+      - name: Run docs impact tests
+        run: node --test scripts/docs-impact.test.mjs
 
       - name: Install docs site dependencies
         run: npm ci

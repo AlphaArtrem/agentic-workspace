@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+# A staged change to a mapped area (scripts, hooks, CI, canonical sources)
+# must also stage one of that area's docs pages and a changelog entry, unless
+# the message carries `Docs-Impact: none — <reason>`. See
+# website/docs/contributing/writing-docs.md.
+node scripts/docs-impact.mjs --staged --message-file "$1"

@@ -11,4 +11,9 @@ node --test scripts/generic-workspace.test.mjs
 # Docusaurus build runs in CI.
 node scripts/sync-docs.mjs --check
 
+# Hand-written docs must not name scripts, options, commands, or paths that no
+# longer exist. Whether the change updates its docs is checked by the
+# commit-msg hook, which can see a `Docs-Impact: none — <reason>` trailer.
+node scripts/docs-impact.mjs --references
+
 git diff --check

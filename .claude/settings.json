@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "root=\"$(git rev-parse --show-toplevel 2>/dev/null)\" || exit 0; f=\"$root/scripts/docs-impact.mjs\"; [ -f \"$f\" ] || exit 0; node \"$f\" --hook stop || exit 0",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

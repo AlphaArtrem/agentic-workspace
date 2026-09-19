@@ -21,3 +21,7 @@ website/docs/catalog/
 website/docs/reference/generated/
 website/docs/reference/reports/coverage-matrix.md
 website/docs/reference/reports/fidelity-report.md
+# Claude Code: settings.json (the docs-impact Stop hook) is shared;
+# worktrees and personal settings are not.
+.claude/worktrees/
+.claude/settings.local.json

@@ -1,0 +1,232 @@
+{
+  "version": 1,
+  "description": "Maps code and canonical sources to the hand-written docs pages that describe them. Read by scripts/docs-impact.mjs; first matching area wins, so specific areas come before broad ones. An area with an empty docs list is covered by generated pages and needs only a changelog entry. See website/docs/contributing/writing-docs.md.",
+  "changelog": "website/docs/changelog.md",
+  "exempt": [
+    "scripts/*.test.mjs",
+    "scripts/**/*.test.mjs",
+    "scripts/fixtures/**"
+  ],
+  "areas": [
+    {
+      "id": "docs-impact",
+      "title": "Docs impact check and agent Stop hooks",
+      "paths": [
+        "scripts/docs-impact.mjs",
+        "scripts/lib/docs-impact.mjs",
+        ".aw_registry/quality/docs-impact-map.json",
+        ".claude/settings.json",
+        ".codex/hooks.json"
+      ],
+      "docs": [
+        "website/docs/contributing/writing-docs.md",
+        "website/docs/contributing/validation-and-ci.md",
+        "website/docs/reference/scripts.md"
+      ]
+    },
+    {
+      "id": "project-memory",
+      "title": "Project memory",
+      "paths": [
+        "scripts/aw-memory.mjs",
+        "scripts/aw-memory-mcp.mjs",
+        "scripts/memory-doc-extract-eval.mjs",
+        "scripts/lib/memory/**"
+      ],
+      "docs": [
+        "website/docs/project-memory/**",
+        "website/docs/reference/memory-config.md",
+        "website/docs/guides/onboard-a-project.md"
+      ]
+    },
+    {
+      "id": "installers",
+      "title": "Installers and uninstallers",
+      "paths": [
+        "scripts/install-aw-*",
+        "scripts/uninstall-aw-*"
+      ],
+      "docs": [
+        "website/docs/getting-started/install.mdx",
+        "website/docs/getting-started/update.md",
+        "website/docs/getting-started/uninstall.mdx",
+        "website/docs/reference/scripts.md",
+        "README.md"
+      ]
+    },
+    {
+      "id": "docs-generator",
+      "title": "Docs site generator",
+      "paths": [
+        "scripts/sync-docs.mjs",
+        "scripts/lib/docs-catalog.mjs"
+      ],
+      "docs": [
+        "website/docs/contributing/docs-site.md",
+        "website/docs/reference/generated-outputs.md",
+        "website/docs/reference/scripts.md"
+      ]
+    },
+    {
+      "id": "rules-tooling",
+      "title": "Rules compiler",
+      "paths": [
+        "scripts/sync-rules.mjs",
+        "scripts/lib/rules.mjs"
+      ],
+      "docs": [
+        "website/docs/concepts/rules-system.md",
+        "website/docs/contributing/add-a-rule.md",
+        "website/docs/reference/scripts.md"
+      ]
+    },
+    {
+      "id": "rule-content",
+      "title": "Engineering rules (the generated rules page covers the content)",
+      "paths": [
+        ".aw_rules/rule-manifest.json"
+      ],
+      "docs": []
+    },
+    {
+      "id": "instructions",
+      "title": "Agent instructions",
+      "paths": [
+        ".aw_registry/workspace/instructions/**",
+        "scripts/sync-instructions.mjs"
+      ],
+      "docs": [
+        "website/docs/contributing/edit-instructions.md",
+        "website/docs/project-memory/memory-and-docs.md",
+        "website/docs/concepts/architecture.md"
+      ]
+    },
+    {
+      "id": "skill-quality",
+      "title": "Skill quality gates",
+      "paths": [
+        ".aw_registry/quality/**",
+        ".aw_registry/registry.schema.json",
+        "scripts/validate-skill-quality.mjs",
+        "scripts/run-skill-evals.mjs",
+        "scripts/installability-smoke-test.mjs",
+        "scripts/lib/quality.mjs",
+        "scripts/lib/neutrality.mjs"
+      ],
+      "docs": [
+        "website/docs/concepts/quality-gates.md",
+        "website/docs/contributing/add-a-skill.md",
+        "website/docs/contributing/validation-and-ci.md",
+        "website/docs/reference/scripts.md"
+      ]
+    },
+    {
+      "id": "reports",
+      "title": "Registry reports",
+      "paths": [
+        "scripts/generate-coverage-matrix.mjs",
+        "scripts/generate-fidelity-report.mjs",
+        "scripts/lib/reporting.mjs",
+        ".aw_registry/fidelity-map.json"
+      ],
+      "docs": [
+        "website/docs/reference/reports/index.md",
+        "website/docs/reference/scripts.md"
+      ]
+    },
+    {
+      "id": "generators",
+      "title": "Sync scripts and shared modules",
+      "paths": [
+        "scripts/sync-*.mjs",
+        "scripts/lib/*.mjs"
+      ],
+      "docs": [
+        "website/docs/concepts/architecture.md",
+        "website/docs/reference/scripts.md",
+        "website/docs/reference/generated-outputs.md"
+      ]
+    },
+    {
+      "id": "ci",
+      "title": "CI workflows",
+      "paths": [
+        ".github/workflows/**"
+      ],
+      "docs": [
+        "website/docs/contributing/validation-and-ci.md",
+        "website/docs/contributing/docs-site.md"
+      ]
+    },
+    {
+      "id": "git-hooks",
+      "title": "Git hooks",
+      "paths": [
+        ".githooks/*"
+      ],
+      "docs": [
+        "website/docs/contributing/validation-and-ci.md",
+        "website/docs/contributing/index.md",
+        "website/docs/reference/scripts.md",
+        ".githooks/README.md"
+      ]
+    },
+    {
+      "id": "docs-site-config",
+      "title": "Docs site configuration",
+      "paths": [
+        "website/docusaurus.config.js",
+        "website/package.json",
+        "website/src/**"
+      ],
+      "docs": [
+        "website/docs/contributing/docs-site.md"
+      ]
+    },
+    {
+      "id": "other-scripts",
+      "title": "Other scripts",
+      "paths": [
+        "scripts/*.mjs",
+        "scripts/*.sh",
+        "scripts/*.ps1",
+        "scripts/lib/**",
+        "scripts/codemods/**"
+      ],
+      "docs": [
+        "website/docs/reference/scripts.md",
+        "website/docs/concepts/architecture.md"
+      ]
+    }
+  ],
+  "references": {
+    "pages": [
+      "website/docs/**/*.md",
+      "website/docs/**/*.mdx",
+      "README.md",
+      ".githooks/README.md"
+    ],
+    "skipPages": [
+      "website/docs/changelog.md",
+      "website/docs/project-memory/design/**"
+    ],
+    "skipPathChecks": [
+      "website/docs/project-memory/**"
+    ],
+    "pathPrefixes": [
+      "scripts/",
+      ".githooks/",
+      ".github/",
+      ".aw_rules/",
+      ".aw_registry/",
+      "website/"
+    ],
+    "ignorePaths": [
+      ".aw_registry/evals/fixtures/changelog-entry.json",
+      ".aw_registry/evals/expected/changelog-entry.json",
+      "website/docs/projects"
+    ],
+    "scriptsPage": "website/docs/reference/scripts.md",
+    "memoryCli": "scripts/aw-memory.mjs"
+  }
+}

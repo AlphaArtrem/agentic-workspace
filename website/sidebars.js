@@ -68,6 +68,7 @@ const sidebars = {
         'contributing/edit-instructions',
         'contributing/validation-and-ci',
         'contributing/docs-site',
+        'contributing/writing-docs',
         'contributing/portable-restoration-backlog',
       ],
     },

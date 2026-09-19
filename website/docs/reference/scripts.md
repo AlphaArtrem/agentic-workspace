@@ -1,7 +1,7 @@
 ---
 title: Scripts
 description: Every script in scripts/ and .githooks/, with what it does, when to run it, and what it reads and writes.
-keywords: [scripts, sync-skills, sync-rules, sync-instructions, sync-docs, validate-skill-quality, run-skill-evals, installability smoke test, installer, pre-commit, aw-memory]
+keywords: [scripts, sync-skills, sync-rules, sync-instructions, sync-docs, docs-impact, validate-skill-quality, run-skill-evals, installability smoke test, installer, pre-commit, aw-memory]
 ---
 
 # Scripts
@@ -142,12 +142,28 @@ Each generator is deterministic: running it twice produces the same bytes. See [
 - **Checks**: the docs generator (one page per registry entry, JSON front matter, every generated link resolves, deterministic output, blurbs and phase pages, rule anchors, edit sources, and the `--check` failure modes on a scratch copy of the repository); that every docs page is in a sidebar; and that the defaults on the [Memory configuration](./memory-config.md) page match the code.
 - **When**: after changing the generator, the sidebars, or the memory configuration page.
 
+### `docs-impact.mjs`
+
+`node scripts/docs-impact.mjs [--staged [--message-file <file>] | --range <from>..<to> | --range <base>...<head> | --references | --hook stop] [--root <dir>] [--map <file>]`
+
+- **Checks**: without options, that your uncommitted changes (including new files) update the docs: every changed file in an area of `.aw_registry/quality/docs-impact-map.json` needs one of that area's pages and the changelog changed too, unless it is a test, a fixture, a whitespace-only edit, or covered by a `Docs-Impact: none — <reason>` commit trailer. `--staged` checks the staged change (the `commit-msg` hook passes the message with `--message-file`); `--range` checks commits, as CI does. `--references` instead checks that hand-written docs name no missing script, option, `aw-memory` command, or repository path, that every script in `scripts/` is on this page, and that every glob in the map matches a file. `--hook stop` is the Claude Code and Codex Stop hook: it reads the hook JSON on stdin, asks the agent once per session to update the listed docs, and exits 0 on any error.
+- **Exit codes**: 0 ok, 1 docs missing or stale references, 2 a usage, map, or Git error.
+- **When**: before committing; the Git hooks and CI run it. See [Writing docs](../contributing/writing-docs.md).
+- **Reads**: the map, Git (the diff, commit messages, `.gitignore`), the hand-written docs, and the `aw-memory` usage. **Writes**: nothing, except the Stop hook's per-session record in the Git directory (`docs-impact-stop.json`).
+
+### `docs-impact.test.mjs`
+
+`node --test scripts/docs-impact.test.mjs`
+
+- **Checks**: the docs impact check on temporary Git repositories: missing docs named with their pages, docs plus changelog passing, the trailer, the exemptions, pull request and push ranges including the zero SHA and a force-push, the reference checks, map validation, and the Stop hook asking once per session and failing open.
+- **When**: after changing `docs-impact.mjs`, its library, or the map.
+
 ### Project memory tests
 
 `node --test scripts/project-memory-contract.test.mjs scripts/memory-*.test.mjs`
 
-- **Checks**: 205 tests across the record contract and fixtures, ledger, projections, index, retrieval, guard, importers, MCP server, session close, docs drift, reports, archive and compaction, scaffold, hooks, auto-review, freshness, semantic judgement, upkeep, concurrency and self-repair, and AI providers. They are hermetic: temporary directories, `AW_MEMORY_DISCOVERY=off`, fake CLIs and schedulers, and a mocked network.
-- **Files**, one per area: `memory-ledger`, `memory-projections`, `memory-index`, `memory-retrieval`, `memory-guard`, `memory-importers`, `memory-mcp`, `memory-session-close`, `memory-docs-drift`, `memory-report`, `memory-archive`, `memory-scaffold`, `memory-hooks`, `memory-auto-review`, `memory-freshness`, `memory-semantic`, `memory-upkeep`, `memory-concurrency`, `memory-ai-providers`, and `project-memory-contract`.
+- **Checks**: the record contract and fixtures, ledger, projections, index, retrieval, guard, importers, MCP server, session close, docs drift, reports, archive and compaction, scaffold, hooks, auto-review, freshness, semantic judgement, upkeep, concurrency and self-repair, AI providers, federation, doc fact extraction, the memory-first protocol, and the pilot fixes. They are hermetic: temporary directories, `AW_MEMORY_DISCOVERY=off`, fake CLIs and schedulers, and a mocked network.
+- **Files**, one per area: `memory-ledger`, `memory-projections`, `memory-index`, `memory-retrieval`, `memory-guard`, `memory-importers`, `memory-mcp`, `memory-session-close`, `memory-docs-drift`, `memory-report`, `memory-archive`, `memory-scaffold`, `memory-hooks`, `memory-auto-review`, `memory-freshness`, `memory-semantic`, `memory-upkeep`, `memory-concurrency`, `memory-ai-providers`, `memory-federation`, `memory-doc-extract`, `memory-first-protocol`, `memory-pilot-fixes`, and `project-memory-contract`.
 - **When**: after changing `scripts/aw-memory.mjs` or anything under `scripts/lib/memory/`.
 
 ## Project memory
@@ -164,11 +180,17 @@ The project memory CLI: init and scaffold, record and review, boot and search, t
 
 A local stdio MCP server (newline-delimited JSON-RPC 2.0) that serves the [memory tools](./generated/memory-mcp-tools.md) for one project root, fixed at startup: `--root`, else `AW_MEMORY_ROOT`, else the working directory. Diagnostics go to stderr. Registration is in [MCP Server](../project-memory/project-memory-mcp.md).
 
+### `memory-doc-extract-eval.mjs`
+
+`node scripts/memory-doc-extract-eval.mjs [--ai auto|off] [--review] [--max-reviews <n>] [--json]`
+
+Measures `aw-memory import docs` on the fixture in `scripts/fixtures/memory-doc-extract/`: facts per doc, quotes dropped by verification, AI calls, and time, scored against hand-labelled expected facts. It works on a temporary copy. `--ai auto` uses the same AI as auto-review and can spend model calls; `--ai off` measures the rules alone. With `--review` it also runs auto-review on the extracted candidates. The hermetic regression test for the same fixture is `memory-doc-extract.test.mjs`.
+
 ## Supporting files
 
 | Path | What it is |
 | --- | --- |
-| `scripts/lib/` | Shared modules: `paths.mjs` (repository paths), `registry.mjs` (registry loading, `MIRROR_CATEGORIES`, mirror slugs), `mirror.mjs` (mirror contents, `SKILL_PHASES`, link rewriting), `rules.mjs` (manifest validation and the digest), `quality.mjs` (the skill rubric checks), `markdown.mjs` (frontmatter, headings, links), `neutrality.mjs` (neutrality patterns), `reporting.mjs` (report tables and paths), `docs-catalog.mjs` (the docs generator), and `memory/` (the project memory system). |
+| `scripts/lib/` | Shared modules: `paths.mjs` (repository paths), `registry.mjs` (registry loading, `MIRROR_CATEGORIES`, mirror slugs), `mirror.mjs` (mirror contents, `SKILL_PHASES`, link rewriting), `rules.mjs` (manifest validation and the digest), `quality.mjs` (the skill rubric checks), `markdown.mjs` (frontmatter, headings, links), `neutrality.mjs` (neutrality patterns), `reporting.mjs` (report tables and paths), `docs-catalog.mjs` (the docs generator), `docs-impact.mjs` (the docs impact map, trailer, and reference checks), and `memory/` (the project memory system). |
 | `scripts/codemods/remove-ponytail-lens-bullets.mjs` | A one-off codemod kept for history: it removed a restated bullet from every canonical skill when that guidance became a compiled rule. Running it again changes nothing. |
 | `scripts/fixtures/empty-target-repo/` | Documents the shape of the empty target repository the installability smoke test copies into. |
 
@@ -176,8 +198,9 @@ A local stdio MCP server (newline-delimited JSON-RPC 2.0) that serves the [memor
 
 | File | What it does |
 | --- | --- |
-| `.githooks/install.sh` | Run from the repository root (`./.githooks/install.sh`). Sets `git config core.hooksPath .githooks` and makes the pre-commit hook executable. Git does not use these hooks until you run it. |
-| `.githooks/pre-commit` | Runs `sync-rules --check`, `sync-skills --check`, the workspace tests, `sync-docs --check`, and `git diff --check`. Any failure stops the commit. It does not build the docs site or run the memory tests; CI does. Because the generated docs are gitignored, run `node scripts/sync-docs.mjs` once before the first commit. |
+| `.githooks/install.sh` | Run from the repository root (`./.githooks/install.sh`), in a clone or a linked worktree. Sets `git config core.hooksPath .githooks` and makes the hooks executable. Git does not use these hooks until you run it. |
+| `.githooks/pre-commit` | Runs `sync-rules --check`, `sync-skills --check`, the workspace tests, `sync-docs --check`, `docs-impact --references`, and `git diff --check`. Any failure stops the commit. It does not build the docs site or run the memory tests; CI does. Because the generated docs are gitignored, run `node scripts/sync-docs.mjs` once before the first commit. |
+| `.githooks/commit-msg` | Runs `node scripts/docs-impact.mjs --staged --message-file <file>`, which stops a commit that changes a mapped area without its docs and a changelog entry, unless the message has a `Docs-Impact: none — <reason>` trailer. |
 | `.githooks/README.md` | The same instructions in the repository. |
 
 These are this repository's own hooks. Project memory installs separate hooks into the projects that use it; see [Hooks And The Guard](../project-memory/hooks-and-guard.md).

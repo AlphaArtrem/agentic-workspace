@@ -59,10 +59,10 @@
       "statement": "Do not hide type errors behind broad suppressions or unbounded dynamic types."
     },
     {
-      "id": "universal/docs-with-contract-change",
+      "id": "universal/docs-in-same-change",
       "severity": "MUST",
       "domains": ["universal"],
-      "statement": "Update documentation or examples when public APIs, workflows, configuration, or user-visible behavior change."
+      "statement": "Any change to code, scripts, hooks, CI, configuration, or canonical sources updates the matching human docs pages and adds a changelog entry in the same change; keep docs clear, concise, and written for humans."
     },
     {
       "id": "universal/validate-untrusted-input",

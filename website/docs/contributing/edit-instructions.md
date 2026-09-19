@@ -20,7 +20,7 @@ All four are gitignored. Each starts with a header saying it is generated and mu
 
 ## Change the instructions
 
-1. Edit `.aw_registry/workspace/instructions/agent-workspace.md`. Keep its sections (Workspace Contract, Rules And Sources, Skill Usage, Working Style, Answer Shape, Validation) short: agents load the whole file at the start of every session, together with the rules digest. Put long guidance in a reference or a skill and point to it.
+1. Edit `.aw_registry/workspace/instructions/agent-workspace.md`. Keep its sections (Workspace Contract, Rules And Sources, Skill Usage, Working Style, Project Context, Answer Shape, Validation) short: agents load the whole file at the start of every session, together with the rules digest. Put long guidance in a reference or a skill and point to it.
 2. Regenerate the instruction files, the mirror (the file is also a registered reference, copied to `.agents/references/`), and its catalog page:
 
    ```bash

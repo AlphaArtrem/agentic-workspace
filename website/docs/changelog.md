@@ -8,6 +8,15 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-09-19: Docs change with the code (Phase 22)
+
+- New check, `node scripts/docs-impact.mjs`: a change to scripts, hooks, CI, or canonical sources must also update one of the docs pages that describe it and this changelog, unless it only touches tests, fixtures, or whitespace, or the commit says `Docs-Impact: none — <reason>`. It lists the pages to update. A new `commit-msg` Git hook runs it on every commit, and CI runs it on every pull request and push to `main`. The map from code to pages is `.aw_registry/quality/docs-impact-map.json`. See [Writing docs](./contributing/writing-docs.md).
+- `node scripts/docs-impact.mjs --references`, in the pre-commit hook and CI, fails when a hand-written page names a script, option, `aw-memory` command, or repository path that no longer exists, or when a script is missing from the [Scripts](./reference/scripts.md) page.
+- Claude Code and Codex sessions in this repository get a Stop hook (`.claude/settings.json`, `.codex/hooks.json`) that asks the agent once per session to update the listed docs before it finishes.
+- The engineering rule on documentation now reads: any change to code, scripts, hooks, CI, configuration, or canonical sources updates the matching human docs and the changelog in the same change, with docs written for humans.
+- New page: [Writing docs](./contributing/writing-docs.md), the style guide for these docs. The pull request template asks for docs and a changelog entry.
+- `./.githooks/install.sh` now also works in a linked Git worktree.
+
 ## 2026-09-19: Agents take project context from memory (Phase 21)
 
 - New global rule, Project Context, in every generated instruction file: in a project with memory, facts, state, traps, decisions, and handoff come from memory; `AGENTS.md` and `CLAUDE.md` govern how to work; docs are for humans and read only when the user asks, or to update them; a behaviour change updates the related docs and memory. See [How Agents Use Memory And Docs](./project-memory/memory-and-docs.md).
