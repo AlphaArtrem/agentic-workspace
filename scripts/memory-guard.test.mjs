@@ -236,6 +236,33 @@ test('superseded, expired, and needs-human records cannot block', async () => {
   assert.equal(purge.body.findings[0].adjusted, 'review.needs_human');
 });
 
+test('a trap that supersedes a stale trap through review still warns', async () => {
+  const staleTrap = memoryRecord('mem_guard_stale_trap', {
+    type: 'trap',
+    subject: 'build output',
+    statement: 'scripts/build.mjs writes dist/ in place; do not run it during a release.',
+  });
+  const replacementTrap = memoryRecord('mem_guard_new_trap', {
+    type: 'trap',
+    status: 'candidate',
+    subject: 'build output',
+    statement: 'scripts/build.mjs now only prints; running it during a release still skips dist/.',
+  });
+  const root = await project({ events: [staleTrap], inbox: [replacementTrap] });
+
+  const superseded = await runCli(['review', 'supersede', 'mem_guard_new_trap', '--supersedes', 'mem_guard_stale_trap', '--root', root, '--reviewer', 'human']);
+  assert.equal(superseded.code, 0, superseded.stderr);
+
+  const events = (await readFile(join(root, '.aw', 'memory', 'events.jsonl'), 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
+  const promoted = events.find((record) => record.id === 'mem_guard_new_trap');
+  assert.equal(promoted.type, 'trap', 'the replacement keeps its own type');
+  assert.deepEqual(promoted.supersedes, ['mem_guard_stale_trap']);
+
+  const result = await guard(root, ['--cmd', 'node scripts/build.mjs']);
+  assert.equal(result.body.outcome, 'warn');
+  assert.deepEqual(result.body.findings.map((finding) => [finding.rule, finding.record_ids]), [['record.trap', ['mem_guard_new_trap']]]);
+});
+
 test('guard output cites the exact records and evidence behind each decision', async () => {
   const root = await project({ events: [retiredScript, failedApproach] });
   const result = await runCli(['guard', '--root', root, '--cmd', 'sh scripts/legacy-export.sh; node scripts/regen-fixtures.mjs']);

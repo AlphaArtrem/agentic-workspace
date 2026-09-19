@@ -68,10 +68,10 @@ It is a shared candidate: federated search and registry export ignore it until `
 
 The evidence ref becomes `<label>:<source id>#<hash>`, so file paths and quotes stay in the source project. If the text names a URL, host, IP address, email, machine path, project path, private term, or a company or product name, nothing is written and each finding is reported with its field. Pass neutral wording with `--subject`, `--statement`, and `--tags`; it is checked the same way.
 
-Proposing a record whose type is not allowed fails with exit 1. Here the record came from `aw-memory review supersede`, which stores the replacing record as type `supersession`:
+Proposing a record whose type is not allowed fails with exit 1. Here the record is a `supersession` record created with `aw-memory record supersession`:
 
 ```text
-share.type_not_allowed mem_record_79c9c4a46994: supersession records describe one project and are never shared; shareable types: decision, trap, failure, invariant, script, workflow, result
+share.type_not_allowed mem_record_f6504c4d8634: supersession records describe one project and are never shared; shareable types: decision, trap, failure, invariant, script, workflow, result
 ```
 
 Review the shared queue. Accepting runs the checks again with the reviewer's own `private_terms`:

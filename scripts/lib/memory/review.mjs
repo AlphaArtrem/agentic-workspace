@@ -249,13 +249,15 @@ async function performLockedReview(queue, id, { action, reviewer, supersedes, no
   const { replacements, diagnostics } = supersedeReplacements(state.ledger, targetIds, id, now);
   if (diagnostics.length > 0) return failure(...diagnostics);
 
+  // The replacement keeps the candidate's own type: a trap that supersedes a
+  // stale trap must stay a trap so the guard keeps warning. The `supersedes`
+  // link, not the type, is what records the replacement.
   const accepted = reviewedRecord(candidate, {
     status: 'accepted',
     reviewer,
     now,
     details,
     overrides: {
-      type: 'supersession',
       supersedes: [...new Set([...(candidate.supersedes ?? []), ...targetIds])],
     },
   });

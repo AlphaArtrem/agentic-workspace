@@ -70,8 +70,8 @@ stays trustworthy.
    answer, with `semantic:<score>` reasons when found by meaning; the digest lists questions
    auto-review closed after AI confirmation. Check each pair against the evidence. When the answer holds, accept it, then close the question with a
    candidate that states the answer and names the question id:
-   `supersede <candidate> --supersedes <question-id>`. That candidate is stored as a `supersession`
-   record. Leave unconfirmed pairs open.
+   `supersede <candidate> --supersedes <question-id>`. That candidate keeps its own type (for
+   example `result` or `decision`). Leave unconfirmed pairs open.
 9. Regenerate projections and generated doc blocks.
    Run `aw-memory project docs` so `.aw/memory/projections/` (including `session-checklist.md`)
    matches the ledger, then `aw-memory project docs --sync-blocks <docs>` for docs with

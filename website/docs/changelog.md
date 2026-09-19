@@ -8,6 +8,10 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-09-19: Superseding keeps the record type
+
+- `aw-memory review supersede` now keeps the candidate's own type instead of storing it as `supersession`. Re-recording a stale trap and superseding the old one, as the review digest advises, leaves a trap the guard still warns on. The [quickstart](./project-memory/quickstart.mdx) no longer needs a separate `supersession` record for this.
+
 ## 2026-09-19: Installers keep your files
 
 - The installers no longer delete what is already at the eight user-level paths. A link that already points into the clone is left unchanged, so re-runs are idempotent; anything else (your own `~/.claude/CLAUDE.md`, a skills folder, a link elsewhere) is renamed to `<path>.aw-backup-<UTC timestamp>` and reported. The uninstallers list those backups with the command to restore each ([Restore your previous files](./getting-started/uninstall.mdx#restore-your-previous-files)).

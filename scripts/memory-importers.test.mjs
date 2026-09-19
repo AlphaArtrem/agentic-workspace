@@ -324,7 +324,7 @@ test('review reject keeps rejected imports auditable but out of default search',
   assert.match(listed.stdout, new RegExp(`${candidate.id}\\trejected`));
 });
 
-test('review supersede promotes a candidate and updates the replaced record backlink', async () => {
+test('review supersede promotes a candidate with its own type and updates the replaced record backlink', async () => {
   const projectRoot = await tempProject();
   await writeLedger(projectRoot, [memoryRecord()]);
   await mkdir(join(projectRoot, 'docs'), { recursive: true });
@@ -348,7 +348,7 @@ test('review supersede promotes a candidate and updates the replaced record back
 
   assert.equal(target.status, 'superseded');
   assert.deepEqual(target.superseded_by, [candidate.id]);
-  assert.equal(promoted.type, 'supersession');
+  assert.equal(promoted.type, candidate.type, 'supersede keeps the candidate type so the replacement guards like the original');
   assert.deepEqual(promoted.supersedes, ['mem_review_0001']);
 
   await runCli(['validate', '--root', projectRoot]);

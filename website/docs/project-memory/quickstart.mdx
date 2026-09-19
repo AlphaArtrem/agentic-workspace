@@ -281,17 +281,12 @@ The trap's quoted line no longer exists, so the trap is now labeled everywhere i
 - `mem_record_f744ddf9de96` [trap/project/accepted] POSSIBLY STALE (cited evidence changed on 2026-09-19T05:04:12Z; recheck pending): build output: ...
 ```
 
-Auto-review had accepted the imported script record, so the recheck retired it. You accepted the trap yourself, so it was escalated to you instead. To fix it, record the trap again with current evidence and accept it, then record a `supersession` that retires the old one. Each `record` prints the new id (here `mem_record_79c9c4a46994` for the trap and `mem_record_f6504c4d8634` for the supersession):
+Auto-review had accepted the imported script record, so the recheck retired it. You accepted the trap yourself, so it was escalated to you instead. To fix it, record the trap again with current evidence and accept it with `review supersede`, which retires the old one. `record` prints the new id (here `mem_record_79c9c4a46994`):
 
 ```bash
 aw-memory record trap --subject "build output" --statement "scripts/build.mjs still only prints; it does not write dist/" \
   --evidence "file:scripts/build.mjs:1" --quote 'console.log("build v2");'
-aw-memory review accept mem_record_79c9c4a46994 --reviewer human
-
-aw-memory record supersession --subject "build output" \
-  --statement "mem_record_79c9c4a46994 replaces mem_record_f744ddf9de96: the build script changed" \
-  --evidence "file:scripts/build.mjs:1" --quote 'console.log("build v2");'
-aw-memory review supersede mem_record_f6504c4d8634 --supersedes mem_record_f744ddf9de96 --reviewer human
+aw-memory review supersede mem_record_79c9c4a46994 --supersedes mem_record_f744ddf9de96 --reviewer human
 aw-memory doctor
 ```
 
@@ -303,8 +298,8 @@ possibly stale records (evidence changed after review): 0
 candidate records: 0
 ```
 
-:::note[Why two records]
-`review supersede` always stores the record it accepts as type `supersession`. The guard matches traps, failures, invariants, open questions, operator actions, and retired scripts, not supersessions, so superseding the old trap directly with the new trap statement would lose the guard warning. Accepting the new trap first and superseding with a separate `supersession` record keeps it. Between the two steps, `doctor` reports a conflict (two current traps with the same subject); that is expected.
+:::note[The new trap still guards]
+`review supersede` keeps the candidate's own type and records the replacement in its `supersedes` list, so the new record is still a trap and the guard warns on it. The old trap is marked `superseded` and leaves current memory.
 :::
 
 ## 8. Let Upkeep Run

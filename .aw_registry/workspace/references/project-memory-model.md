@@ -160,7 +160,7 @@ and the reviewed candidate then leaves the inbox.
 | `reject <id>` | Appends the candidate as `rejected` / `rejected`. It stays visible to `show` and `list --all`, and out of boot, search, tool lookup, and guards. |
 | `edit <id>` | Changes only `type`, `scope`, `subject`, `statement`, `confidence`, or `tags` on the inbox candidate. Evidence cannot be edited. |
 | `merge <id> --from <ids>` | Appends the kept candidate as `accepted` with the evidence and tags of all merged candidates, and appends each merged-away candidate as `superseded` with `superseded_by` pointing to the kept id. |
-| `supersede <id> --supersedes <ids>` | Appends the candidate as an `accepted` `supersession` record and sets the backlink on each target (see Supersession). |
+| `supersede <id> --supersedes <ids>` | Appends the candidate as `accepted` with its own type, adds the targets to its `supersedes`, and sets the backlink on each target (see Supersession). A trap that replaces a stale trap stays a trap, so the guard keeps warning. |
 
 Citation lock: `accept`, `merge`, and `supersede` refuse to promote a record with
 no evidence (`review.citation_lock`). Review never removes or rewrites evidence
