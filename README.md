@@ -65,7 +65,7 @@ The installers:
 
 The uninstallers:
 
-- remove the same user-level links under `~/.agents`, `~/.cursor`, `~/.claude`, and `~/.codex`
+- remove the same user-level links under `~/.agents`, `~/.cursor`, `~/.claude`, and `~/.codex`, but only while they still point into the clone; anything else at those paths is left in place and reported
 - list any installer backups with the command to restore each (backups are never deleted)
 - delete repo-local generated outputs: `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/agentic-workspace.mdc`, `.agents/skills/`, and `.agents/references/`
 

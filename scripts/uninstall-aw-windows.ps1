@@ -22,21 +22,65 @@ function Remove-PathIfPresent {
   }
 }
 
-$userTargets = @(
-  (Join-Path $awHome '.agents/skills'),
-  (Join-Path $awHome '.agents/references'),
-  (Join-Path $awHome '.cursor/skills'),
-  (Join-Path $awHome '.cursor/references'),
-  (Join-Path $awHome '.claude/skills'),
-  (Join-Path $awHome '.claude/references'),
-  (Join-Path $awHome '.codex/AGENTS.md'),
-  (Join-Path $awHome '.claude/CLAUDE.md')
-)
+# Removes TargetPath only when it is the link the installer made: a link whose
+# full target path matches SourcePath, the same check the installer uses.
+# Anything else (the user's own file or folder, or a link elsewhere) is left in
+# place. The link is deleted without -Recurse because Remove-Item -Recurse on a
+# directory link in Windows PowerShell 5.1 can delete the linked folder's contents.
+function Remove-WorkspaceLink {
+  param(
+    [Parameter(Mandatory = $true)]
+    [string]$SourcePath,
+    [Parameter(Mandatory = $true)]
+    [string]$TargetPath
+  )
 
-foreach ($targetPath in $userTargets) {
-  Remove-PathIfPresent $targetPath
+  # Get-Item -Force also finds dangling links, which Test-Path reports as missing.
+  $existing = Get-Item -LiteralPath $TargetPath -Force -ErrorAction SilentlyContinue
+  if (-not $existing) {
+    return
+  }
+
+  $currentTarget = $null
+  if ($existing.LinkType) {
+    # Windows PowerShell returns Target as an array; PowerShell 7 as a string.
+    $currentTarget = @($existing.Target)[0]
+  }
+
+  if ($currentTarget -and [System.IO.Path]::GetFullPath($currentTarget) -eq [System.IO.Path]::GetFullPath($SourcePath)) {
+    if ($existing.PSIsContainer) {
+      # Non-recursive delete removes the link itself, never the folder it points to.
+      [System.IO.Directory]::Delete($TargetPath)
+    } else {
+      [System.IO.File]::Delete($TargetPath)
+    }
+    Write-Host "Removed $TargetPath"
+  } else {
+    Write-Host "Skipped ${TargetPath}: not a link to this workspace"
+  }
 }
 
+$agentsSkillsSource = Join-Path $repoRoot '.agents/skills'
+$agentsReferencesSource = Join-Path $repoRoot '.agents/references'
+
+# Each user-level target and the workspace source the installer links it to.
+$userLinks = @(
+  @{ Target = (Join-Path $awHome '.agents/skills'); Source = $agentsSkillsSource },
+  @{ Target = (Join-Path $awHome '.agents/references'); Source = $agentsReferencesSource },
+  @{ Target = (Join-Path $awHome '.cursor/skills'); Source = $agentsSkillsSource },
+  @{ Target = (Join-Path $awHome '.cursor/references'); Source = $agentsReferencesSource },
+  @{ Target = (Join-Path $awHome '.claude/skills'); Source = $agentsSkillsSource },
+  @{ Target = (Join-Path $awHome '.claude/references'); Source = $agentsReferencesSource },
+  @{ Target = (Join-Path $awHome '.codex/AGENTS.md'); Source = (Join-Path $repoRoot 'AGENTS.md') },
+  @{ Target = (Join-Path $awHome '.claude/CLAUDE.md'); Source = (Join-Path $repoRoot 'CLAUDE.md') }
+)
+$userTargets = $userLinks | ForEach-Object { $_.Target }
+
+foreach ($link in $userLinks) {
+  Remove-WorkspaceLink -SourcePath $link.Source -TargetPath $link.Target
+}
+
+# Repo-local generated outputs live inside the clone, so they are always removed.
 Remove-PathIfPresent (Join-Path $repoRoot 'AGENTS.md')
 Remove-PathIfPresent (Join-Path $repoRoot 'CLAUDE.md')
 Remove-PathIfPresent (Join-Path $repoRoot 'AGENT.md')

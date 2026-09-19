@@ -35,7 +35,7 @@ bash scripts/uninstall-aw-unix.sh
 powershell -ExecutionPolicy Bypass -File .\scripts\uninstall-aw-windows.ps1
 ```
 
-- **Does**: removes the eight user-level links and the repo-local generated files `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/agentic-workspace.mdc`, `.agents/skills/`, and `.agents/references/`, then lists any installer backups (`<path>.aw-backup-*`) with the command to restore each. It never deletes backups.
+- **Does**: removes each of the eight user-level paths only when it is still a symlink into the clone (the same check the installer uses; anything else is left in place and reported as `Skipped <path>: not a link to this workspace`), and removes the repo-local generated files `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/agentic-workspace.mdc`, `.agents/skills/`, and `.agents/references/`, then lists any installer backups (`<path>.aw-backup-*`) with the command to restore each. It never deletes backups.
 - **When**: to remove the workspace from a machine. See [Uninstall](../getting-started/uninstall.mdx).
 - **Reads**: `AW_HOME`.
 - **Writes**: deletes only. It leaves `.aw_rules/AGENTS.md` (committed) and the now-empty `~/.agents`, `~/.claude`, `~/.codex`, and `~/.cursor` folders.

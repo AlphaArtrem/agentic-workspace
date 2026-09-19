@@ -253,6 +253,55 @@ test('unix uninstaller removes the links, keeps backups, and explains how to res
   assert.ok(output.includes(`mv "${backup}" "${join(home, '.claude', 'CLAUDE.md')}"`), output);
 });
 
+test('unix uninstaller leaves user files and foreign links in place and reports them', unixOnly, async (t) => {
+  const { repo, home, run } = await createInstallSandbox(t);
+  run('install-aw-unix.sh');
+
+  // After install, the user swaps three links for their own content.
+  const claudeFile = join(home, '.claude', 'CLAUDE.md');
+  const claudeSkills = join(home, '.claude', 'skills');
+  const cursorSkills = join(home, '.cursor', 'skills');
+  const foreignDir = join(home, 'my-skills');
+  await rm(claudeFile);
+  await writeFile(claudeFile, 'my own instructions\n');
+  await rm(claudeSkills);
+  await mkdir(join(claudeSkills, 'mine'), { recursive: true });
+  await writeFile(join(claudeSkills, 'mine', 'SKILL.md'), 'my own skill\n');
+  await mkdir(join(foreignDir, 'kept'), { recursive: true });
+  await writeFile(join(foreignDir, 'kept', 'SKILL.md'), 'linked skill\n');
+  await rm(cursorSkills);
+  await symlink(foreignDir, cursorSkills);
+
+  const output = run('uninstall-aw-unix.sh');
+
+  for (const kept of [claudeFile, claudeSkills, cursorSkills]) {
+    assert.ok(output.includes(`Skipped ${kept}: not a link to this workspace`), output);
+    assert.ok(!output.includes(`Removed ${kept}\n`), `${kept} must not be reported as removed`);
+  }
+  assert.equal(await readFile(claudeFile, 'utf8'), 'my own instructions\n');
+  assert.equal(await readFile(join(claudeSkills, 'mine', 'SKILL.md'), 'utf8'), 'my own skill\n');
+  assert.equal(await readlink(cursorSkills), foreignDir);
+  assert.equal(await readFile(join(foreignDir, 'kept', 'SKILL.md'), 'utf8'), 'linked skill\n');
+
+  // The untouched workspace links are still removed.
+  for (const target of ['.agents/skills', '.claude/references', '.codex/AGENTS.md']) {
+    await assert.rejects(lstat(join(home, target)), { code: 'ENOENT' }, `${target} is removed`);
+    assert.ok(output.includes(`Removed ${join(home, target)}`), output);
+  }
+  await assert.rejects(lstat(join(repo, '.agents', 'skills')), { code: 'ENOENT' });
+});
+
+test('both uninstallers remove only links to the workspace, never recursively', async () => {
+  for (const uninstaller of ['uninstall-aw-unix.sh', 'uninstall-aw-windows.ps1']) {
+    const contents = await readFile(join(repoRoot, 'scripts', uninstaller), 'utf8');
+    assert.match(contents, /not a link to this workspace/, `${uninstaller} reports skipped paths`);
+  }
+  const windows = await readFile(join(repoRoot, 'scripts', 'uninstall-aw-windows.ps1'), 'utf8');
+  const removeLink = windows.slice(windows.indexOf('function Remove-WorkspaceLink'), windows.indexOf('$agentsSkillsSource'));
+  assert.match(removeLink, /\[System\.IO\.Directory\]::Delete\(\$TargetPath\)/, 'folder links are deleted non-recursively');
+  assert.doesNotMatch(removeLink, /-Recurse|Remove-Item/, 'user-level links never go through Remove-Item -Recurse');
+});
+
 test('both installers back up instead of deleting, and both uninstallers mention restoring', async () => {
   for (const installer of ['install-aw-unix.sh', 'install-aw-windows.ps1']) {
     const contents = await readFile(join(repoRoot, 'scripts', installer), 'utf8');

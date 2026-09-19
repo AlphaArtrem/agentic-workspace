@@ -14,6 +14,27 @@ remove_path_if_present() {
   fi
 }
 
+# Removes target_path only when it is the link the installer made: a symlink whose
+# readlink matches source_path exactly, the same check the installer uses. Anything
+# else (the user's own file or folder, or a link elsewhere) is left in place.
+# rm -f on the link itself never follows it into the clone.
+remove_workspace_link() {
+  local source_path="$1"
+  local target_path="$2"
+
+  if [ ! -e "${target_path}" ] && [ ! -L "${target_path}" ]; then
+    return
+  fi
+
+  if [ -L "${target_path}" ] && [ "$(readlink "${target_path}")" = "${source_path}" ]; then
+    rm -f "${target_path}"
+    echo "Removed ${target_path}"
+  else
+    echo "Skipped ${target_path}: not a link to this workspace"
+  fi
+}
+
+# USER_SOURCES[i] is what the installer links USER_TARGETS[i] to.
 USER_TARGETS=(
   "${AW_HOME}/.agents/skills"
   "${AW_HOME}/.agents/references"
@@ -24,11 +45,22 @@ USER_TARGETS=(
   "${AW_HOME}/.codex/AGENTS.md"
   "${AW_HOME}/.claude/CLAUDE.md"
 )
+USER_SOURCES=(
+  "${REPO_ROOT}/.agents/skills"
+  "${REPO_ROOT}/.agents/references"
+  "${REPO_ROOT}/.agents/skills"
+  "${REPO_ROOT}/.agents/references"
+  "${REPO_ROOT}/.agents/skills"
+  "${REPO_ROOT}/.agents/references"
+  "${REPO_ROOT}/AGENTS.md"
+  "${REPO_ROOT}/CLAUDE.md"
+)
 
-for target_path in "${USER_TARGETS[@]}"; do
-  remove_path_if_present "${target_path}"
+for index in "${!USER_TARGETS[@]}"; do
+  remove_workspace_link "${USER_SOURCES[${index}]}" "${USER_TARGETS[${index}]}"
 done
 
+# Repo-local generated outputs live inside the clone, so they are always removed.
 remove_path_if_present "${REPO_ROOT}/AGENTS.md"
 remove_path_if_present "${REPO_ROOT}/CLAUDE.md"
 remove_path_if_present "${REPO_ROOT}/AGENT.md"

@@ -32,18 +32,18 @@ powershell -ExecutionPolicy Bypass -File .\scripts\uninstall-aw-windows.ps1
 </TabItem>
 </Tabs>
 
-It prints `Removed <path>` for each path it deletes and silently skips paths that are already gone, so running it twice is harmless. It then lists any `<path>.aw-backup-<timestamp>` backups the installer made, with the command to restore each one; it never deletes backups. Like the installer, it honors `AW_HOME`.
+It prints `Removed <path>` for each path it deletes, prints `Skipped <path>: not a link to this workspace` for a home-directory path that holds something else, and silently skips paths that are already gone, so running it twice is harmless. It then lists any `<path>.aw-backup-<timestamp>` backups the installer made, with the command to restore each one; it never deletes backups. Like the installer, it honors `AW_HOME`.
 
 ## What it removes
 
 | Where | Paths |
 | --- | --- |
-| Your home directory | `~/.agents/skills`, `~/.agents/references`, `~/.cursor/skills`, `~/.cursor/references`, `~/.claude/skills`, `~/.claude/references`, `~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md` |
+| Your home directory (only while they are links to this clone) | `~/.agents/skills`, `~/.agents/references`, `~/.cursor/skills`, `~/.cursor/references`, `~/.claude/skills`, `~/.claude/references`, `~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md` |
 | The clone | `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/agentic-workspace.mdc`, `.agents/skills/`, `.agents/references/` |
 
-:::warning It removes those paths whatever they are
+:::note It removes only its own links
 
-The uninstaller deletes each home-directory path with `rm -rf` (`Remove-Item -Recurse -Force` on Windows) without checking that it is still a link to this workspace. If you replaced a link with your own folder or file, for example your own `~/.claude/CLAUDE.md`, the uninstaller deletes it. Move such files out of the way first. Installer backups (`<path>.aw-backup-*`) are separate paths and are never touched.
+A home-directory path is removed only when it is still a link to this workspace, checked the same way the installer checks it. Anything else at one of the eight paths, such as your own `~/.claude/CLAUDE.md` or a `~/.claude/skills` folder you put there after installing, or a link to some other folder, is left in place and reported as `Skipped <path>: not a link to this workspace`. Links are removed without following them, so the folders they point to are never touched. Installer backups (`<path>.aw-backup-*`) are separate paths and are never touched either.
 
 :::
 
