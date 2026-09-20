@@ -416,6 +416,45 @@ async function escalateLocked(queue, id, { now, details }) {
   return { ok: true, record: escalated, remaining: state.inbox.length, diagnostics: [] };
 }
 
+// Moves an inbox candidate's evidence refs to where its quotes are now
+// (reanchor.mjs). This is the one change to a candidate's evidence the queue
+// allows, and it is deliberately narrow: only `ref` may differ, and only for
+// entries the caller re-located. Quotes, kinds, order, and count are compared
+// entry by entry and any other difference is refused, so nothing can rewrite a
+// citation under the name of re-anchoring. The review state is not touched.
+export async function reanchorCandidateEvidence(queue, id, { evidence }) {
+  return withQueueLock(queue, () => reanchorLocked(queue, id, evidence), { purpose: 'reanchor' });
+}
+
+function onlyRefsDiffer(before, after) {
+  if (!Array.isArray(after) || before.length !== after.length) return false;
+  return before.every((entry, index) => {
+    const next = after[index];
+    if (typeof next?.ref !== 'string') return false;
+    const { ref: _before, ...rest } = entry;
+    const { ref: _after, ...nextRest } = next;
+    return JSON.stringify(rest) === JSON.stringify(nextRest);
+  });
+}
+
+async function reanchorLocked(queue, id, evidence) {
+  const state = await loadReviewState(queue);
+  if (state.diagnostics.length > 0) return failure(...state.diagnostics);
+
+  const candidate = findCandidate(state.inbox, id);
+  if (!candidate) return failure(missingCandidate(id));
+  if (!onlyRefsDiffer(candidate.evidence ?? [], evidence)) {
+    return failure(diagnostic('review.reanchor', id, 'a re-anchor may only change evidence refs'));
+  }
+
+  const moved = { ...candidate, evidence };
+  const validation = validateMemoryRecord(moved, { path: id });
+  if (validation.length > 0) return failure(...validation);
+
+  await writeJsonlRecords(queue.inbox, state.inbox.map((record) => (record.id === id ? moved : record)));
+  return { ok: true, record: moved, diagnostics: [] };
+}
+
 // Amends a candidate in the inbox before promotion. Only the editable fields may
 // change; evidence is preserved exactly. The candidate stays unreviewed.
 export async function editCandidate(root, id, changes = {}) {

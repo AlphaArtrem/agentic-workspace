@@ -11,7 +11,7 @@
 // untrusted data: Markdown output keeps it on one line, and HTML output
 // escapes every value.
 import { MEMORY_STATUSES, MEMORY_TYPES } from './schema.mjs';
-import { MEMORY_DATA_NOTICE, findMemoryConflicts, findStaleMemory } from './projections.mjs';
+import { MEMORY_DATA_NOTICE, findMemoryConflicts, findStaleMemory, pendingCorrections } from './projections.mjs';
 import { currentAcceptedRecords, sortMemoryRecords } from './search.mjs';
 import { analyzeDocsDrift } from './docs-drift.mjs';
 import { policyRuleOutcome, recordGuardOutcome } from './guard.mjs';
@@ -81,7 +81,14 @@ function growthSection(ledger, inbox) {
   };
 }
 
-function staleSection(ledger) {
+// Staleness is judged on the ledger plus the inbox: an accepted record an
+// unreviewed candidate retires or contradicts is stale, and counting only
+// fingerprint drift and supersession links is how the pilot's report said
+// "No conflicts or stale accepted records" while four records were wrong
+// (defect D6).
+function staleSection(ledger, inbox) {
+  const corpus = [...ledger, ...inbox];
+  const corrections = pendingCorrections(corpus);
   return {
     conflicts: findMemoryConflicts(ledger).map((conflict) => ({
       type: conflict.type,
@@ -89,9 +96,12 @@ function staleSection(ledger) {
       subject: conflict.subject,
       record_ids: conflict.records.map((record) => record.id),
     })),
-    records: findStaleMemory(ledger).map((record) => ({
+    records: findStaleMemory(ledger, corrections).map((record) => ({
       ...brief(record),
-      reason: record.superseded_by?.length > 0 ? 'superseded_link' : 'expired',
+      reason: record.superseded_by?.length > 0
+        ? 'superseded_link'
+        : (record.pending_correction ? 'pending_correction' : 'expired'),
+      ...(record.pending_correction ? { corrected_by: record.pending_correction.candidates } : {}),
     })),
   };
 }
@@ -223,7 +233,7 @@ function actionItems(report) {
     if (count > 0) items.push({ severity, code, count, message });
   };
   add('problem', 'conflicts', report.stale.conflicts.length, 'accepted current records disagree about the same subject; supersede one of each pair');
-  add('problem', 'stale_records', report.stale.records.length, 'accepted records are expired or have superseded_by links; supersede or retire them through review');
+  add('problem', 'stale_records', report.stale.records.length, 'accepted records are expired, superseded, or contradicted by an unreviewed candidate; review or retire them');
   add('problem', 'docs_drift', report.docs_drift.drift_findings, 'hand-written docs drift from memory; run aw-memory docs drift for details');
   add('info', 'aging_candidates', report.candidates.filter((item) => item.aging).length, `candidates are ${report.thresholds.candidate_age_days}+ days old; review, merge, or reject them`);
   add('info', 'aging_open_questions', report.open_questions.filter((item) => item.aging).length, `open questions are ${report.thresholds.open_question_age_days}+ days old; answer them or record why they stay open`);
@@ -264,7 +274,7 @@ export function buildMemoryReport({
       compact_after_days: config.compact_after_days,
     },
     growth: growthSection(ledger, inbox),
-    stale: staleSection(ledger),
+    stale: staleSection(ledger, inbox),
     candidates: candidatesSection(ledger, inbox, now, config),
     guards: guardsSection(ledger, policy, policySource),
     docs_drift: {

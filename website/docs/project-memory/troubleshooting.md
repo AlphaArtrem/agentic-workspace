@@ -68,7 +68,19 @@ echo '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command"
 - Point tier 1 at an endpoint, including a local LM Studio chat model. See [Which AI It Uses](./ai-providers.mdx).
 - Check that `AW_MEMORY_DISCOVERY=off` is not set in your shell; it disables CLI discovery, LM Studio, the user config, and the Keychain.
 
-A re-run skips escalations whose content and reviewer settings did not change, so fixing the reviewer does not re-review old escalations until something changes. Decide them from the digest.
+A re-run skips escalations whose content and reviewer settings did not change, so fixing the reviewer does not re-review old escalations until something changes. `aw-memory review auto --retry-escalated` re-runs the ones that stopped at the evidence or reviewer stage. Decide the rest from the digest.
+
+### The digest is full and the reason looks the same every time
+
+Read the "By cause" line in `aw-memory review digest`. A digest that is mostly `ai_insufficient` usually means the reviewer was reading the wrong lines: docs were edited after they were imported, so the candidates cite offsets that have moved. Run `aw-memory review auto --retry-escalated`, which re-anchors each citation to where its quote is now and decides again. A digest that is mostly `ai_below_threshold` means the reviewer agreed but not confidently enough; lower `auto_review.verified_evidence_min_confidence` or `auto_review.high_risk_min_confidence` in `policy.yaml` after reading a few of the escalated items.
+
+### `tool find` returns a test file, or a record that says "Review imported script command"
+
+Both are fixed by re-importing: `aw-memory import scripts`. Tests and fixtures now rank below real entry points, and a re-import replaces a placeholder record with one that says what the script does. The replacement is a candidate, so run `aw-memory review auto` after it. Until it is reviewed, the placeholder is labelled `PENDING CORRECTION` and counted by `doctor` as stale.
+
+### `doctor` says "stale accepted records" for a record that looks fine
+
+An unreviewed candidate retires it or says something else about the same subject. The line names the candidate. Review that candidate (`aw-memory review auto`, or `review accept`/`review reject` on it) and the label goes away. Until then the record is treated as disputed everywhere it appears and is kept out of session-start context.
 
 ### The digest fills up with commits
 

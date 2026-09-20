@@ -5,6 +5,8 @@
 // the first one that decides:
 //
 //   schema      schema and redaction checks            fail -> escalate
+//   reanchor    move cited line numbers to where the   never decides
+//               quote is now (reanchor.mjs)
 //   evidence    machine verification of every entry    any contradicted -> reject;
 //                                                      none verified -> escalate
 //   duplicates  against current accepted memory        exact duplicate -> merge;
@@ -24,8 +26,10 @@
 //   inventory, commit artifacts) with all evidence verified is accepted
 //   without a reviewer call when auto_review.inventory_without_ai is on.
 // - high risk: accept only when the AI reviewer (escalation model) answers
-//   "supports" with confidence >= auto_review.min_confidence; with no AI
-//   reviewer, or any other answer or failure, escalate.
+//   "supports" with confidence >= the acceptance threshold; with no AI
+//   reviewer, or any other answer or failure, escalate. The threshold is
+//   auto_review.verified_evidence_min_confidence when every evidence entry was
+//   machine-verified and auto_review.high_risk_min_confidence otherwise.
 //
 // Every decision is written through review.mjs as a normal review outcome with
 // reviewer `auto`, the stage results, the model id, and the evidence
@@ -65,8 +69,9 @@ import {
   verifyRecordEvidence,
 } from './evidence-verify.mjs';
 import { buildReviewRequest, createAiReviewer } from './ai-reviewer.mjs';
+import { createReanchorContext, describeMoves, reanchorEvidence } from './reanchor.mjs';
 import { recordGuardOutcome } from './guard.mjs';
-import { findMemoryConflicts, MEMORY_DATA_NOTICE } from './projections.mjs';
+import { correctingCandidateIds, findMemoryConflicts, MEMORY_DATA_NOTICE } from './projections.mjs';
 import { currentAcceptedRecords, searchMemoryRecords, sortMemoryRecords } from './search.mjs';
 import { readHookState } from './hook-state.mjs';
 import { foldFreshness, loadFreshnessEvents } from './freshness-state.mjs';
@@ -75,6 +80,7 @@ import {
   escalateCandidate,
   mergeCandidateIntoRecord,
   projectReviewQueue,
+  reanchorCandidateEvidence,
   retireAcceptedRecord,
 } from './review.mjs';
 import { buildQuestionClosure, findClosableQuestions, openSemantic, semanticDuplicateCheck, warmSemanticCache } from './semantic.mjs';
@@ -146,6 +152,8 @@ export function reviewInputHash(candidate, config, provider, semantic = null) {
     low_risk_types: config.low_risk_types,
     low_risk_commit_artifacts: config.low_risk_commit_artifacts,
     min_confidence: config.min_confidence,
+    high_risk_min_confidence: config.high_risk_min_confidence,
+    verified_evidence_min_confidence: config.verified_evidence_min_confidence,
     ...(semantic ? { semantic } : {}),
   };
   return `sha256:${createHash('sha256').update(JSON.stringify({ content, context }), 'utf8').digest('hex')}`;
@@ -161,6 +169,52 @@ function needsReview(candidate, hash) {
 function isUnchangedEscalation(candidate, hash) {
   const review = candidate.review ?? {};
   return candidate.status === 'candidate' && review.reviewed_by === 'auto' && review.state === 'needs-human' && review.auto_review?.input_hash === hash;
+}
+
+// Escalations `review auto --retry-escalated` re-runs. Only the two stages a
+// re-anchor or a threshold change can turn around: the evidence stage (the
+// quote was not found where the record pointed) and the AI stage (the reviewer
+// read the wrong excerpt, or agreed just below the old floor). A duplicate,
+// conflict, or schema escalation is a genuine question for a human and is
+// never retried, so the retry can never quietly clear the real queue.
+export const RETRYABLE_ESCALATION_STAGES = Object.freeze(['evidence', 'ai']);
+
+export function isRetryableEscalation(candidate) {
+  const autoReview = candidate.review?.auto_review;
+  if (candidate.status !== 'candidate' || candidate.review?.state !== 'needs-human') return false;
+  if (autoReview?.decision !== 'escalate') return false;
+  const last = autoReview.stages?.at(-1);
+  return Boolean(last && RETRYABLE_ESCALATION_STAGES.includes(last.stage) && last.status === 'escalate');
+}
+
+// Why a candidate was escalated, for the run summary and the digest (bug B19:
+// the cause of a 233-item queue was invisible without reading each record).
+export function escalationCauseFromStages(stages) {
+  const last = stages?.at(-1);
+  if (!last) return 'unknown';
+  if (last.stage !== 'ai') return last.stage;
+  const detail = String(last.detail ?? '');
+  if (/below [\d.]+ for high risk/.test(detail)) return 'ai_below_threshold';
+  if (/says insufficient/.test(detail)) return 'ai_insufficient';
+  if (/says contradicts/.test(detail)) return 'ai_contradicts';
+  if (/reviewer failed/.test(detail)) return 'ai_failed';
+  if (/no AI reviewer is configured/.test(detail)) return 'ai_unavailable';
+  return 'ai_other';
+}
+
+export function escalationCause(candidate) {
+  return escalationCauseFromStages(candidate.review?.auto_review?.stages);
+}
+
+// `items` are anything carrying a `stages` array: run items, or records passed
+// through escalationCause.
+export function countEscalationCauses(items) {
+  const counts = {};
+  for (const item of items) {
+    const cause = escalationCauseFromStages(item.stages);
+    counts[cause] = (counts[cause] ?? 0) + 1;
+  }
+  return Object.fromEntries(Object.entries(counts).sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0])));
 }
 
 // ---------------------------------------------------------------------------
@@ -273,7 +327,14 @@ function acceptsWithoutAi(candidate, tier, verification, config) {
     && (isImportedScriptInventory(candidate) || isImportedCommitArtifact(candidate));
 }
 
-async function aiStage(reviewer, request, { tier, config, deadline, budget }) {
+// The confidence a supporting verdict needs before a high-risk candidate is
+// accepted. Evidence a machine already verified word for word is the strongest
+// corroboration short of a human, so it earns the lower floor.
+export function acceptanceThreshold(config, verification) {
+  return allEvidenceVerified(verification) ? config.verified_evidence_min_confidence : config.high_risk_min_confidence;
+}
+
+async function aiStage(reviewer, request, { tier, config, deadline, budget, threshold }) {
   const highRisk = tier === 'high';
   if (reviewer.provider === 'none') {
     return highRisk
@@ -300,8 +361,8 @@ async function aiStage(reviewer, request, { tier, config, deadline, budget }) {
   const { verdict, confidence } = answer.verdict;
   const label = `AI reviewer (${answer.model}) says ${verdict} with confidence ${confidence}`;
   if (verdict !== 'supports') return { accept: false, result: stage('ai', 'escalate', label), model: answer.model, ai: answer.verdict, aiMs };
-  if (highRisk && confidence < config.min_confidence) {
-    return { accept: false, result: stage('ai', 'escalate', `${label}, below ${config.min_confidence} for high risk`), model: answer.model, ai: answer.verdict, aiMs };
+  if (highRisk && confidence < threshold) {
+    return { accept: false, result: stage('ai', 'escalate', `${label}, below ${threshold} for high risk`), model: answer.model, ai: answer.verdict, aiMs };
   }
   return { accept: true, result: stage('ai', 'pass', label), model: answer.model, ai: answer.verdict, aiMs };
 }
@@ -317,13 +378,19 @@ async function semanticStage(semantic, candidate, ledger, { config, deadline }) 
 }
 
 // Runs the stages for one candidate and returns the decision. Never writes.
-async function decideCandidate(root, candidate, context) {
+// `record` on the result is the candidate the decision was made about: the
+// same object, or a copy with re-anchored evidence refs.
+async function decideCandidate(root, original, context) {
   const { ledger, policy, config, reviewer, git, hookState, now, deadline, hash } = context;
+  let candidate = original;
   const stages = [];
+  let moves = [];
   const decision = (value, reason, extra = {}) => ({
     decision: value,
     reason: oneLine(reason),
     stages,
+    record: candidate,
+    moves,
     tier: extra.tier ?? null,
     model: extra.model ?? null,
     ai: extra.ai ?? null,
@@ -336,6 +403,16 @@ async function decideCandidate(root, candidate, context) {
   const schema = schemaStage(candidate);
   stages.push(schema);
   if (schema.status === 'fail') return decision('escalate', `schema check: ${schema.detail}`);
+
+  // Before anything reads the cited lines: put them back on the quote. A doc
+  // edited after import leaves every candidate citing offsets that have since
+  // shifted, and the reviewer is then handed unrelated text (pilot defect D2).
+  const reanchored = await reanchorEvidence(candidate, context.reanchor);
+  if (reanchored.moves.length > 0) {
+    moves = reanchored.moves;
+    candidate = { ...candidate, evidence: reanchored.evidence };
+    stages.push(stage('reanchor', 'pass', `${moves.length} evidence ref(s) re-anchored to the current text: ${describeMoves(moves)}`));
+  }
 
   const verification = await verifyRecordEvidence(root, candidate, { now, git, hookState });
   const evidence = evidenceStage(verification);
@@ -380,7 +457,7 @@ async function decideCandidate(root, candidate, context) {
     return decision('accept', `low risk, machine-verified evidence; ${skip.detail}`, { verification, tier: risk.tier });
   }
   const request = buildReviewRequest(candidate, verification, duplicates.related, { maxEvidenceChars: config.ai.max_evidence_chars });
-  const ai = await aiStage(reviewer, request, { tier: risk.tier, config, deadline, budget: context.aiBudget });
+  const ai = await aiStage(reviewer, request, { tier: risk.tier, config, deadline, budget: context.aiBudget, threshold: acceptanceThreshold(config, verification) });
   stages.push(ai.result);
   if (ai.defer) return decision('defer', ai.result.detail, { verification, tier: risk.tier, aiMs: ai.aiMs });
   const extra = { verification, tier: risk.tier, model: ai.model, ai: ai.ai, aiMs: ai.aiMs };
@@ -483,6 +560,12 @@ function renderAutoReview(result) {
     const { ai_calls: calls, ai_ms: ms, elapsed_ms: elapsed } = result.timing;
     lines.push(`Time: ${elapsed} ms; ${calls} reviewer call(s)${calls > 0 ? `, ${ms} ms in total, ${Math.round(ms / calls)} ms on average` : ''}.`);
   }
+  if (result.reanchored > 0) lines.push(`Re-anchored ${result.reanchored} evidence ref(s) to the current text before verification.`);
+  if (result.retried > 0) lines.push(`Re-ran ${result.retried} previously escalated candidate(s) (--retry-escalated).`);
+  const causes = Object.entries(result.escalation_causes ?? {});
+  if (causes.length > 0) {
+    lines.push(`Escalated by cause: ${causes.map(([cause, count]) => `${cause} ${count}`).join(', ')}.`);
+  }
   lines.push('');
   for (const item of result.items) {
     const note = item.error ? ` (not written: ${item.error})` : '';
@@ -498,7 +581,9 @@ function renderAutoReview(result) {
 }
 
 // Runs auto-review over the inbox. Options: dryRun (write nothing), limit,
-// noAi (skip the AI stage; high-risk items escalate), deadline (epoch ms after
+// noAi (skip the AI stage; high-risk items escalate), retryEscalated (also
+// re-review escalations the evidence or AI stage caused, which a re-anchor or
+// a threshold change can now decide), deadline (epoch ms after
 // which no new candidate starts and AI calls are cut short), aiBudget (a
 // createAiBudget object shared across runs; default one per run), now, env,
 // fetchImpl and sleep (AI provider injection for tests), and context (a
@@ -507,6 +592,7 @@ export async function runAutoReview(root, {
   dryRun = false,
   limit,
   noAi = false,
+  retryEscalated = false,
   deadline = null,
   now = new Date(),
   env = process.env,
@@ -541,14 +627,19 @@ export async function runAutoReview(root, {
     const counts = emptyCounts();
     const items = [];
     const pending = [];
+    let retried = 0;
     for (const candidate of sortMemoryRecords(inputs.inbox)) {
       const hash = reviewInputHash(candidate, config, provider, semanticHashContext);
       if (needsReview(candidate, hash)) pending.push({ candidate, hash });
-      else if (isUnchangedEscalation(candidate, hash)) counts.unchanged += 1;
+      else if (retryEscalated && isUnchangedEscalation(candidate, hash) && isRetryableEscalation(candidate)) {
+        pending.push({ candidate, hash });
+        retried += 1;
+      } else if (isUnchangedEscalation(candidate, hash)) counts.unchanged += 1;
     }
     // Most valuable first (auto_review.priority), so a capped run never
-    // spends itself on inventory while traps and invariants wait.
-    const byPriority = compareReviewPriority(config.priority);
+    // spends itself on inventory while traps and invariants wait. A candidate
+    // that corrects an accepted record comes before all of them.
+    const byPriority = compareReviewPriority(config.priority, correctingCandidateIds([...inputs.ledger, ...inputs.inbox]));
     pending.sort((left, right) => byPriority(left.candidate, right.candidate));
     const runStarted = Date.now();
     const timing = { ai_calls: 0, ai_ms: 0 };
@@ -556,11 +647,15 @@ export async function runAutoReview(root, {
     counts.deferred = Math.max(0, pending.length - max);
 
     let ledger = inputs.ledger;
+    const git = createGitRunner(root);
     const context = {
       policy: inputs.policy,
       config,
       reviewer,
-      git: createGitRunner(root),
+      git,
+      // One reader and one rename map for the whole run, so a doc cited by
+      // hundreds of candidates is read once.
+      reanchor: createReanchorContext(root, { git }),
       hookState: await readHookState(root),
       now,
       deadline,
@@ -595,16 +690,24 @@ export async function runAutoReview(root, {
         model: result.model,
         elapsed_ms: result.elapsedMs,
         ai_ms: result.aiMs,
+        reanchored: result.moves.length,
         written: false,
       };
       if (result.decision === 'merge') item.merged_into = result.mergedInto;
 
       // A candidate that fails the schema stage cannot be written in any form.
-      const writable = result.stages[0].status === 'pass';
+      const writable = result.stages.find((entry) => entry.stage === 'schema')?.status === 'pass';
+      // The corrected refs are saved before the decision, so an accepted
+      // record carries them and an escalated one is not re-diagnosed from the
+      // stale offsets on the next run.
+      if (!dryRun && writable && result.moves.length > 0) {
+        const moved = await reanchorCandidateEvidence(projectReviewQueue(root), candidate.id, { evidence: result.record.evidence });
+        if (!moved.ok) item.reanchor_error = oneLine(moved.diagnostics.map((entry) => entry.code).join(', '), 200);
+      }
       if (!dryRun && writable) {
         // The decision's own time, so per-call latency is visible in the ledger.
         const decidedAt = new Date(now.getTime() + (Date.now() - runStarted));
-        const written = await commitDecision(root, candidate, result, decidedAt);
+        const written = await commitDecision(root, result.record, result, decidedAt);
         if (written.ok) {
           item.written = true;
           const reloaded = await readMemoryLedger(root);
@@ -614,10 +717,10 @@ export async function runAutoReview(root, {
         }
       } else if (dryRun && result.decision === 'accept') {
         // Later candidates in a dry run see this one as accepted.
-        ledger = [...ledger, asAccepted(candidate)];
+        ledger = [...ledger, asAccepted(result.record)];
       }
       if (semantic && result.decision === 'accept' && (item.written || dryRun)) {
-        const closure = await closeAnsweredQuestions(root, semantic, candidate, ledger, { dryRun, now, deadline });
+        const closure = await closeAnsweredQuestions(root, semantic, result.record, ledger, { dryRun, now, deadline });
         closed.push(...closure.closed);
         if (closure.ledger) ledger = closure.ledger;
       }
@@ -626,7 +729,17 @@ export async function runAutoReview(root, {
       items.push(item);
     }
 
-    const result = { ...base, items, counts, closed, timing: { ...timing, elapsed_ms: Date.now() - runStarted } };
+    const reanchored = items.reduce((sum, entry) => sum + (entry.reanchored ?? 0), 0);
+    const result = {
+      ...base,
+      items,
+      counts,
+      closed,
+      reanchored,
+      retried,
+      escalation_causes: countEscalationCauses(items.filter((entry) => entry.decision === 'escalate')),
+      timing: { ...timing, elapsed_ms: Date.now() - runStarted },
+    };
     return { ...result, text: renderAutoReview(result) };
   } finally {
     if (!dryRun) await releaseLock(root);
@@ -737,6 +850,11 @@ export function buildReviewDigest(ledger, inbox, { since, freshness = new Map() 
       escalated: escalated.filter(inWindow).length,
     },
     escalated: escalated.map(digestEntry).sort(byReviewedAtDesc),
+    // What is actually producing the queue (bug B19). A digest dominated by
+    // ai_below_threshold or ai_insufficient is a tuning problem, not 200
+    // separate judgement calls.
+    escalation_causes: countEscalationCauses(escalated.map((record) => ({ stages: record.review.auto_review.stages }))),
+    retryable: escalated.filter(isRetryableEscalation).length,
     rejected: decisions('reject').map(digestEntry).sort(byReviewedAtDesc),
     stale: staleEscalations(ledger, freshness),
     retired: decisions('retire').map(digestEntry).sort(byReviewedAtDesc),
@@ -767,6 +885,11 @@ export function renderReviewDigest(digest) {
     lines.push(`- \`${item.id}\` ${item.type}: ${digestText(item.subject, 120)}. Why: ${digestText(item.reason, 300)}`);
   }
   if (digest.escalated.length > 0) {
+    const causes = Object.entries(digest.escalation_causes ?? {});
+    if (causes.length > 0) lines.push('', `By cause: ${causes.map(([cause, count]) => `${cause} ${count}`).join(', ')}.`);
+    if (digest.retryable > 0) {
+      lines.push(`${digest.retryable} of these escalated on the evidence or reviewer stage; \`aw-memory review auto --retry-escalated\` re-runs those with the citations re-anchored to the current text.`);
+    }
     lines.push('', 'Decide each with `aw-memory review accept <id>`, `review reject <id>`, or `review edit <id>` followed by `review auto`.');
   }
   lines.push('', `## Rejected Automatically (${digest.rejected.length})`, '');

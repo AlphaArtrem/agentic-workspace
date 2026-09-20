@@ -256,7 +256,9 @@ The automatic reviewer (`aw-memory review auto`) and the hooks that start it. Wi
 | `trigger` | string[] | `[]` | Hook events that start a background run: `session-end` (Stop and SessionEnd) and `post-commit`. No duplicates. |
 | `low_risk_types` | string[] | `["script", "workflow", "result", "experiment", "failure"]` | Types that may be accepted on machine verification alone. Any record type except `decision`, `invariant`, `operator_action`, and `supersession`, which are always high risk. |
 | `low_risk_commit_artifacts` | boolean | `true` | Treat commit artifacts from the git importer as low risk once their commit evidence is machine-verified. |
-| `min_confidence` | number | `0.8` | AI confidence a high-risk item needs to be accepted, 0.5 to 1. |
+| `min_confidence` | number | `0.8` | Confidence the semantic near-duplicate check needs to merge a candidate, and the fallback floor elsewhere, 0.5 to 1. |
+| `high_risk_min_confidence` | number | `0.7` | Confidence a supporting verdict needs to accept a high-risk item when some of its evidence could not be machine-verified, 0.5 to 1. |
+| `verified_evidence_min_confidence` | number | `0.6` | The same floor when every evidence entry was machine-verified, 0.5 to 1. `contradicts` and `insufficient` still escalate at any confidence. |
 | `allow_auto_block` | boolean | `false` | When false, the guard caps every record accepted by reviewer `auto` at `warn`. |
 | `limit` | integer | `25` | Candidates per run, 1 to 500. |
 | `timeout_ms` | integer | `120000` | Time box of a background run, 1000 to 600000. |
@@ -266,7 +268,7 @@ The automatic reviewer (`aw-memory review auto`) and the hooks that start it. Wi
 
 ### `auto_review.priority`
 
-The order candidates are reviewed in, so a large imported inventory never starves the facts that matter.
+The order candidates are reviewed in, so a large imported inventory never starves the facts that matter. A candidate that retires or contradicts an accepted record comes before every tier below, because until it is reviewed the record it corrects is still served as current.
 
 | Key | Type | Default | Validation and meaning |
 | --- | --- | --- | --- |

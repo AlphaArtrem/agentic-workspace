@@ -5,6 +5,7 @@
 // adapter ranks a record; with only the default lexical adapter, fusion
 // returns exactly the in-memory ranking.
 import { rankLexical, sortMemoryRecords } from './lexical.mjs';
+import { isLegacyScriptPlaceholder } from './auto-review-config.mjs';
 import { createRetrievalSession } from './retrieval-adapters/index.mjs';
 
 export { sortMemoryRecords };
@@ -54,6 +55,52 @@ export function toolFilter(statuses) {
     && isStillValid(record);
 }
 
+// Tool lookup preference. Relevance alone put a test harness first for
+// "qualify a source wallet" and a placeholder inventory record first for
+// "retire a wallet" (pilot defect D4), because a test file names the feature
+// as often as the tool does and a placeholder statement carries no purpose to
+// rank against. Preference is applied after ranking, so relevance still
+// decides the order inside each class:
+//
+//   0  a real entry point that says what it does
+//   1  a record whose statement is still the importer's placeholder
+//   2  a test, spec, or fixture file
+//
+// A test never outranks a tool, and a placeholder never outranks a described
+// one, whatever the lexical score.
+const TEST_PATH = /(?:^|\/)(?:tests?|__tests__|__mocks__|spec|specs|fixtures?|testdata)\//i;
+const TEST_FILE = /\.(?:test|spec)\.[^./]+$|(?:^|[/_-])(?:test|spec)_[^/]*$|_(?:test|spec)\.[^./]+$/i;
+
+export function isTestScriptRecord(record) {
+  const refs = (record.evidence ?? []).map((entry) => String(entry.ref ?? '').replace(/(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)$/, ''));
+  const subject = String(record.subject ?? '');
+  return [...refs, subject].some((value) => TEST_PATH.test(value) || TEST_FILE.test(value));
+}
+
+export function toolPreferenceClass(record) {
+  if (isTestScriptRecord(record)) return 2;
+  if (isLegacyScriptPlaceholder(record)) return 1;
+  return 0;
+}
+
+// Stable re-order by preference class. `ranked` is already in relevance order.
+export function preferRealTools(ranked) {
+  return ranked
+    .map((record, index) => ({ record, index, rank: toolPreferenceClass(record) }))
+    .sort((left, right) => left.rank - right.rank || left.index - right.index)
+    .map((item) => item.record);
+}
+
+// Tool lookup ranks this many times the requested limit before applying the
+// preference order, so a described entry point below the cut can still reach
+// the result.
+export const TOOL_RANK_FACTOR = 4;
+export const TOOL_RANK_MAX = 50;
+
+export function toolRankLimit(limit) {
+  return Math.min(TOOL_RANK_MAX, Math.max(limit, limit * TOOL_RANK_FACTOR));
+}
+
 export const TOOL_GROUPS = Object.freeze({
   current: new Set(['accepted']),
   candidates: new Set(['candidate']),
@@ -72,14 +119,18 @@ export function searchMemoryRecords(records, query, {
   return lexicalTop(records, query, searchFilter({ includeCandidates, includeHistorical }), limit);
 }
 
+function toolTop(records, query, statuses, limit) {
+  return preferRealTools(lexicalTop(records, query, toolFilter(statuses), toolRankLimit(limit))).slice(0, limit);
+}
+
 export function findToolRecords(records, query, {
   includeCandidates = false,
   limit = 5,
 } = {}) {
   return {
-    current: lexicalTop(records, query, toolFilter(TOOL_GROUPS.current), limit),
-    candidates: includeCandidates ? lexicalTop(records, query, toolFilter(TOOL_GROUPS.candidates), limit) : [],
-    retiredWarnings: lexicalTop(records, query, toolFilter(TOOL_GROUPS.retiredWarnings), limit),
+    current: toolTop(records, query, TOOL_GROUPS.current, limit),
+    candidates: includeCandidates ? toolTop(records, query, TOOL_GROUPS.candidates, limit) : [],
+    retiredWarnings: toolTop(records, query, TOOL_GROUPS.retiredWarnings, limit),
   };
 }
 
@@ -102,8 +153,8 @@ export async function findToolRecordsFused(session, records, query, {
   const explain = {};
   for (const [group, statuses] of Object.entries(TOOL_GROUPS)) {
     if (group === 'candidates' && !includeCandidates) continue;
-    const ranked = await session.rank(query, records, { filter: toolFilter(statuses), limit });
-    matches[group] = ranked.records;
+    const ranked = await session.rank(query, records, { filter: toolFilter(statuses), limit: toolRankLimit(limit) });
+    matches[group] = preferRealTools(ranked.records).slice(0, limit);
     explain[group] = ranked.explain;
   }
   return { matches, explain };

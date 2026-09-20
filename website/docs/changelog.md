@@ -8,6 +8,19 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-09-21: Memory answers more of what it already knows (Phase 24)
+
+An independent check of the pilot found memory accurate but hard to reach: it answered 29% of questions at agent defaults and 74% when unreviewed candidates were included, with nothing hallucinated. Most of the gap was one bug. These changes fix it and the defects around it.
+
+- **Citations follow the text.** When a doc is edited, the line numbers a candidate cites go stale while its quote does not. Auto-review now moves each citation to where its quote is before checking it, following file renames, so the reviewer reads the right lines instead of whatever moved into them. A quote that is nowhere in the file is still reported as contradicted. `aw-memory review auto --retry-escalated` re-runs the escalations the old behaviour caused; escalations waiting on a real judgement call are left alone.
+- **Fewer false escalations.** A high-risk fact the reviewer supports is accepted at 0.6 confidence when every citation was machine-verified, and at 0.7 otherwise, instead of a flat 0.8 (`auto_review.verified_evidence_min_confidence`, `auto_review.high_risk_min_confidence`). A quote that runs past its last cited line is no longer shown to the reviewer cut in half.
+- **A pending retirement is visible.** An accepted record that an unreviewed candidate retires or contradicts is labelled "PENDING CORRECTION ... treat as disputed" everywhere it appears, counted by `doctor` and `report` as stale, and the candidate correcting it is reviewed before everything else.
+- **Session start reads like a briefing.** It leads with the handoff, the operator boundary, and the newest trap, fills the rest evenly across sections so a long trap list cannot crowd out the invariants, orders by recency rather than record id, and leaves out facts about documents and records with a pending correction.
+- **`tool find` returns tools.** Real entry points rank above tests, fixtures, and records still carrying the importer's placeholder text, and re-importing scripts now replaces those placeholders instead of skipping them.
+- **`aw-memory import docs --dry-run` costs nothing.** It plans: the rules run, the model is never called, and the report says how many AI calls a real run would spend. Runs also report the share of AI facts dropped by the quote check, and `review auto` and the digest report escalations by cause.
+
+See [Maintain project memory](./project-memory/project-memory-maintenance.md) and [Memory configuration](./reference/memory-config.md).
+
 ## 2026-09-19: Docs change with the code (Phase 22)
 
 - New check, `node scripts/docs-impact.mjs`: a change to scripts, hooks, CI, or canonical sources must also update one of the docs pages that describe it and this changelog, unless it only touches tests, fixtures, or whitespace, or the commit says `Docs-Impact: none — <reason>`. It lists the pages to update. A new `commit-msg` Git hook runs it on every commit, and CI runs it on every pull request and push to `main`. The map from code to pages is `.aw_registry/quality/docs-impact-map.json`. See [Writing docs](./contributing/writing-docs.md).

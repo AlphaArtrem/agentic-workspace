@@ -123,7 +123,7 @@ function usage() {
     '  aw-memory review merge <id> --from <id[,id]> [--root <dir>] [--reviewer agent|human]',
     '  aw-memory review edit <id> [--statement <text>] [--subject <text>] [--type <type>] [--scope <scope>]',
     '                         [--confidence <level>] [--tags <tag[,tag]>] [--root <dir>]',
-    '  aw-memory review auto [--dry-run] [--limit <n>] [--no-ai] [--root <dir>] [--json]',
+    '  aw-memory review auto [--dry-run] [--limit <n>] [--no-ai] [--retry-escalated] [--root <dir>] [--json]',
     '                 verifies evidence, merges duplicates, tiers risk, optionally asks the AI reviewer, and',
     '                 accepts, rejects, merges, or escalates each unreviewed candidate as reviewer auto',
     '  aw-memory review digest [--since <iso|24h|7d>] [--root <dir>] [--json]',
@@ -391,6 +391,11 @@ function parseArgs(argv) {
 
     if (arg === '--no-ai') {
       options.noAi = true;
+      continue;
+    }
+
+    if (arg === '--retry-escalated') {
+      options.retryEscalated = true;
       continue;
     }
 
@@ -837,7 +842,11 @@ async function commandImport(options) {
   }
 
   if (subcommand === 'scripts') {
-    return appendNewImportCandidates(options, await importScriptCandidates(options.root, paths.length > 0 ? paths : ['scripts']));
+    // The corpus lets the importer replace pre-Phase-20 placeholder records
+    // (which say nothing about what a script does) instead of skipping them
+    // as duplicates.
+    const existing = await readValidatedCorpusRecords(options.root);
+    return appendNewImportCandidates(options, await importScriptCandidates(options.root, paths.length > 0 ? paths : ['scripts'], { existing }));
   }
 
   if (subcommand === 'git') {
@@ -881,6 +890,7 @@ async function commandReviewAuto(options) {
     dryRun: Boolean(options.dryRun),
     limit: options.limit,
     noAi: Boolean(options.noAi),
+    retryEscalated: Boolean(options.retryEscalated),
   }));
   if (options.json) process.stdout.write(`${JSON.stringify(autoReviewPayload(result), null, 2)}\n`);
   else process.stdout.write(result.text);
@@ -975,7 +985,10 @@ function renderDoctorText(report) {
   }
 
   for (const record of report.stale) {
-    lines.push(`stale ${record.id}: ${record.type}/${record.scope}/${record.subject}`);
+    const why = record.pending_correction
+      ? ` (pending correction: candidate ${record.pending_correction.candidates.slice(0, 3).join(', ')} ${record.pending_correction.reason}; review it)`
+      : '';
+    lines.push(`stale ${record.id}: ${record.type}/${record.scope}/${record.subject}${why}`);
   }
 
   for (const record of report.possibly_stale) {
@@ -997,9 +1010,12 @@ async function commandDoctor(options) {
   // Candidates live in the inbox, not the ledger (pilot bug B5: doctor
   // reported 0 while the inbox held 141).
   const corpus = await readValidatedCorpusRecords(options.root);
+  // Staleness is judged on the corpus, not the ledger: an accepted record an
+  // unreviewed candidate retires is stale even though the ledger alone looks
+  // clean (pilot defect D6).
   const report = {
-    ...memoryDoctorReport(records),
-    candidates: memoryDoctorReport(corpus).candidates,
+    ...memoryDoctorReport(corpus),
+    conflicts: memoryDoctorReport(records).conflicts,
     possibly_stale: records.filter((record) => record.freshness?.state === 'needs_recheck'),
     self_repair: { repairs: repair.repairs, quarantine: repair.quarantine },
   };

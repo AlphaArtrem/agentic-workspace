@@ -1,5 +1,6 @@
 import { stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { isLegacyScriptPlaceholder } from '../auto-review-config.mjs';
 import {
   candidateRecord,
   isoNow,
@@ -86,8 +87,29 @@ async function owningDocEvidence(root, file, contents, observedAt) {
   return evidence;
 }
 
-export async function importScriptCandidates(root, paths = ['scripts'], { now = new Date() } = {}) {
+// Accepted script records still carrying the pre-Phase-20 placeholder
+// statement, by the path they cite. The statement changed in Phase 20 but the
+// id is derived from the file, command, and first line, so a re-import
+// produced the same id, was skipped as a duplicate, and the placeholder stayed
+// accepted and rankable by `tool find` (pilot defect D4). Those records are
+// given a distinct id and a `supersedes` link so the re-import replaces them
+// through normal review instead of sitting beside them.
+function placeholdersByPath(existing) {
+  const byPath = new Map();
+  for (const record of existing) {
+    if (record.status !== 'accepted' || (record.superseded_by ?? []).length > 0) continue;
+    if (!isLegacyScriptPlaceholder(record)) continue;
+    const ref = (record.evidence ?? []).find((entry) => entry.kind === 'file')?.ref;
+    if (typeof ref === 'string') byPath.set(ref.replace(/(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)$/, ''), record.id);
+  }
+  return byPath;
+}
+
+// Options: `now`, and `existing` (the current corpus) to upgrade pre-Phase-20
+// placeholder records in place of duplicating them.
+export async function importScriptCandidates(root, paths = ['scripts'], { now = new Date(), existing = [] } = {}) {
   const files = await collectFiles(root, paths, SCRIPT_EXTENSIONS);
+  const placeholders = placeholdersByPath(existing);
   const records = [];
 
   for (const file of files) {
@@ -100,8 +122,12 @@ export async function importScriptCandidates(root, paths = ['scripts'], { now = 
     if (retired) tags.push('retired-tool');
 
     const description = scriptDescription(contents);
+    const supersedes = placeholders.has(file) ? [placeholders.get(file)] : [];
     records.push(candidateRecord({
-      id: stableMemoryId('import_script', [file, command, quote]),
+      // A replacement for a placeholder needs an id of its own: the plain one
+      // is already taken by the record it replaces.
+      id: stableMemoryId('import_script', supersedes.length > 0 ? [file, command, quote, 'described'] : [file, command, quote]),
+      supersedes,
       type: 'script',
       scope: 'command',
       // Path-qualified, so scripts/a/run.sh and scripts/b/run.sh never collide.

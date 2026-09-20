@@ -203,23 +203,36 @@ check detect that cited content changed after review.
 
 ## Automatic Review
 
-`aw-memory review auto [--dry-run] [--limit N] [--no-ai] [--json]` reviews
-every inbox candidate whose review state is `unreviewed`, plus candidates it
-escalated earlier whose inputs changed (an edit, or a new AI provider, model,
-or tier table). Candidates are taken in `auto_review.priority` order: type
-tier (operator actions, traps, invariants, decisions, and failures first;
-scripts, workflows, and artifacts last), then source (recorded by an agent or
-person, doc facts, session captures, commits, test output, script inventory),
-then oldest first, so a large import never starves the facts that matter.
-Stages run in order and the first that decides wins:
+`aw-memory review auto [--dry-run] [--limit N] [--no-ai] [--retry-escalated]
+[--json]` reviews every inbox candidate whose review state is `unreviewed`,
+plus candidates it escalated earlier whose inputs changed (an edit, or a new AI
+provider, model, tier table, or confidence floor). `--retry-escalated` also
+re-runs escalations the `evidence` or `ai` stage caused, which a re-anchor or a
+changed reviewer can now decide; escalations from the `schema` or `duplicates`
+stage are questions for a human and are never retried.
+
+Candidates are taken in `auto_review.priority` order: first anything that
+retires or contradicts an accepted record, then type tier (operator actions,
+traps, invariants, decisions, and failures first; scripts, workflows, and
+artifacts last), then source (recorded by an agent or person, doc facts,
+session captures, commits, test output, script inventory), then oldest first,
+so a large import never starves the facts that matter and a correction never
+waits behind the record it corrects. Stages run in order and the first that
+decides wins:
 
 | Stage | Check | Outcome |
 | --- | --- | --- |
 | `schema` | schema and redaction validation | failure: escalate (not written) |
+| `reanchor` | move each cited line range to where its quote is now (see Evidence Re-Anchoring) | never decides; recorded when something moved |
 | `evidence` | Evidence Verification above | any `contradicted`: reject; none `verified`: escalate |
 | `duplicates` | current accepted records: same type, scope, and statement; and the `doctor` conflict rule (same type, scope, and subject, different statement); then, with Semantic Judgement on, near-duplicates and semantic conflicts | duplicate: merge; conflict or missing supersession target: escalate; confirmed near-duplicate (also of a same-subject "conflict"): merge; unconfirmed near-duplicate or similar subject with a different claim: escalate |
 | `risk` | tier from policy `auto_review` | `low` or `high` |
 | `ai` | optional reviewer: does the evidence support the statement, and does it contradict the related accepted records? | verdict, confidence, and reason |
+
+A high-risk candidate the reviewer supports is accepted at
+`auto_review.verified_evidence_min_confidence` (0.6) when every evidence entry
+was machine-verified, and at `auto_review.high_risk_min_confidence` (0.7)
+otherwise. `contradicts` and `insufficient` escalate at any confidence.
 
 High risk is anything whose type is `decision`, `invariant`,
 `operator_action`, or `supersession`, not in `auto_review.low_risk_types`,
@@ -332,6 +345,39 @@ turns every `aw-memory hook` event into a no-op, so a reviewer session can
 never fire the project's hooks. `AW_MEMORY_DISCOVERY=off` turns off CLI
 discovery, the LM Studio probe, the user config, and Keychain reads.
 
+## Evidence Re-Anchoring
+
+A citation is a path, a line range, and a quote. Line ranges go stale as soon
+as the file is edited above them; the quote does not. Before a candidate's
+evidence is verified - during `review auto`, and again when importer output is
+appended to the inbox - each `file` and `test` entry that carries both a quote
+and a line range is re-located in the file as it stands now:
+
+| How | What matched |
+| --- | --- |
+| `exact` | the quote appears verbatim in a window of lines |
+| `normalized` | it appears once whitespace is collapsed |
+| `fuzzy` | no literal match, but one window carries at least 75% of the quote's distinctive words (at least four of them) |
+
+A missing file is looked up through git renames exactly as the freshness check
+does, and the suffix `-renamed` is added to the reason. The tightest matching
+window wins, then the one nearest the line the record cited, so a phrase
+repeated in a file keeps its original context. An entry with no line range
+cites the whole file on purpose and is left alone.
+
+Re-anchoring only ever changes a ref. It never edits a quote and never decides
+that evidence is supported: a quote that is nowhere in the file stays where it
+is and Evidence Verification still reports it `contradicted`, and a `fuzzy`
+move only improves the excerpt the reviewer reads, because verification still
+requires normalized containment. Each move is recorded on the candidate's
+`review.auto_review.stages` as a `reanchor` stage, and the corrected refs are
+written back to the inbox before the decision, so an accepted record carries
+them and a re-run is not re-diagnosed from the old offsets.
+
+The excerpt handed to the AI reviewer is widened, up to 25 lines either side,
+until it contains the whole quote, so a quote that runs past its last cited
+line is never presented as half-verified.
+
 ## Evidence Freshness
 
 Accepted records cite sources that keep changing. `aw-memory freshness check`
@@ -440,8 +486,9 @@ tag pattern, so environment variables become `env-<name>`, for example
 path without its extension (`docs/readme`, `scripts/deploy`), so files with
 the same name never collide.
 
-Docs (`aw-memory import docs [paths] [--ai auto|off] [--placeholder]`) become
-typed facts, not one pointer per file (policy `doc_import`):
+Docs (`aw-memory import docs [paths] [--ai auto|off] [--placeholder]
+[--time-budget S] [--dry-run]`) become typed facts, not one pointer per file
+(policy `doc_import`):
 
 - Rules (always): headings are the context; list items, table rows, and
   prose sentences become facts when their wording marks a type ("Never",
@@ -469,6 +516,11 @@ typed facts, not one pointer per file (policy `doc_import`):
   finished or is off. Per-run caps (`max_docs_per_run`,
   `max_ai_calls_per_run`, `max_chunks_per_doc`) bound a run; the next
   `import docs` or upkeep `doc-import` step continues it.
+- `--dry-run` plans and costs nothing: the deterministic rules run, the model
+  is never called, nothing is written, and the report says how many AI calls a
+  real run would spend and over how many sections. The report also gives a
+  run-level drop rate - the share of AI facts the quote check discarded - so a
+  provider regression is visible without reading the per-doc lines.
 - `--placeholder` (or `doc_import.mode: placeholder`) keeps the old import:
   one `artifact` per file that only points at it.
 - Placeholder records (from that mode or from imports before typed facts)
@@ -693,17 +745,65 @@ read-only. With no paths it checks `README.md`, `AGENTS.md`, `CLAUDE.md`, and
 ## Boot Context
 
 Agents take project context from memory only (see Memory First), so `boot`
-without a task, which session start injects, orders the essentials first:
-handoff and next steps (open questions, and records tagged or titled
-handoff or next steps), traps and failed approaches, invariants, operator
-actions, recent decisions, then everything else, newest first within each
-group, until the budget is spent. Doc placeholders never appear. The text ends
-with one "Memory coverage" line: how many human docs (see Memory First) are
-imported and current, and which are not imported, changed since import, or
-still being extracted, plus how many doc facts wait for review, so an agent
-knows when memory may be incomplete. JSON and MCP results carry the same
-numbers as `coverage`. `boot --task` ranks task matches as below, without
-placeholders.
+without a task, which session start injects, has to read like a briefing. Its
+sections, in order, are handoff and next steps (open questions, and records
+tagged or titled handoff, next steps, or current state), operator actions,
+traps and failed approaches, invariants, recent decisions, then everything
+else.
+
+Three records are reserved before the budget is spent on anything else: one
+operator action, the newest current-state or handoff record, and the newest
+trap. The rest of the budget is then filled breadth-first, one record from each
+section in turn, so a project with hundreds of traps still shows its operator
+boundary and its invariants. Within a section records are ordered by recency,
+then by evidence strength (a quoted line range counts for more than a bare
+file), then by id - never by id alone.
+
+Three kinds of record are kept out: doc placeholders, facts *about* documents
+rather than about the project ("this document describes...", "the handoff
+document is transient"), and any record an unreviewed candidate retires or
+contradicts (see Pending Corrections). Selection is deterministic: the same
+ledger always produces the same boot context.
+
+The text ends with one "Memory coverage" line: how many human docs (see Memory
+First) are imported and current, and which are not imported, changed since
+import, or still being extracted, plus how many doc facts wait for review, so
+an agent knows when memory may be incomplete. JSON and MCP results carry the
+same numbers as `coverage`. `boot --task` ranks task matches as below; it drops
+placeholders and doc meta-facts but keeps a disputed record, labelled, because
+the agent asked about that topic.
+
+## Pending Corrections
+
+An accepted record is only as current as the queue behind it. When an
+unreviewed candidate
+
+- lists the record in `supersedes`, or
+- has the same scope and subject and the same type with a different statement,
+  or
+- has the same scope and subject and states a retirement or replacement,
+
+the record carries a read-time `pending_correction` label wherever it is shown
+- `boot`, `search`, `tool find`, the guard, projections, and `doctor` - reading
+`PENDING CORRECTION (unreviewed candidate <id> ...; treat as disputed)`. It is
+also counted by `doctor` and `report` as a stale accepted record, and the
+candidate that corrects it is reviewed before everything else in the queue.
+The label is never stored on a record.
+
+Importers do not fill `supersedes`, so the subject-based rules are what catch
+imported doc facts. A correction worded about a differently named subject is
+still only findable by a human, or by `search --include-candidates`.
+
+## Tool Lookup Preference
+
+`tool find` ranks by relevance and then re-orders by what the record is: a real
+entry point that says what it does, then a record still carrying the importer's
+placeholder statement, then a test, spec, or fixture file (a path under
+`tests/`, `spec/`, `fixtures/`, or a `*.test.*` / `*.spec.*` name). A test never
+outranks a tool and a placeholder never outranks a described one, whatever the
+lexical score. Re-importing scripts replaces a pre-Phase-20 placeholder record
+with a described one that supersedes it, rather than skipping it as a
+duplicate.
 
 ## Retrieval
 

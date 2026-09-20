@@ -121,7 +121,7 @@ function factRecord(file, draft, now) {
 // Runs AI extraction over the sections of one doc not yet done, within the
 // shared call budget and deadline. Returns the AI part of the coverage entry
 // and the verified drafts.
-async function extractWithAi(file, parsed, previous, { reviewer, budget, deadline, config }) {
+async function extractWithAi(file, parsed, previous, { reviewer, budget, deadline, config, plan = false }) {
   const allHashes = parsed.sections.map((section) => sectionHash(file, section, parsed.lines));
   const done = new Set((previous?.ai?.sections_done ?? []).filter((hash) => allHashes.includes(hash)));
   const { chunks, empty } = buildChunks(file, parsed.sections, parsed.lines, { done, maxChars: config.max_chunk_chars });
@@ -129,6 +129,27 @@ async function extractWithAi(file, parsed, previous, { reviewer, budget, deadlin
   const ai = { calls: 0, facts: 0, dropped: 0, malformed: 0, failed: 0, error: null, drop_reasons: {} };
   const drafts = [];
   let stopped = null;
+  // A plan run (`import docs --dry-run`) costs nothing: it reports how many
+  // calls a real run would make and returns the rule facts only. Before
+  // Phase 24 a dry run built the extractor and called the model for every
+  // chunk, then threw the answers away - seven minutes of a paid model for
+  // nothing (bug B14).
+  if (plan) {
+    return {
+      drafts,
+      ai: {
+        state: 'planned',
+        sections_total: allHashes.length,
+        sections_done: [...done],
+        facts: 0,
+        dropped: 0,
+        malformed: 0,
+        calls: 0,
+        planned_calls: Math.min(chunks.length, config.max_chunks_per_doc),
+        provider: reviewer.provider,
+      },
+    };
+  }
   for (const [index, chunk] of chunks.entries()) {
     if (index >= config.max_chunks_per_doc) {
       stopped = `doc_import.max_chunks_per_doc (${config.max_chunks_per_doc}) reached`;
@@ -185,11 +206,12 @@ async function extractWithAi(file, parsed, previous, { reviewer, budget, deadlin
 // Extracts fact drafts from `files` without writing anything. Options:
 // config (normalized doc_import), reviewer (from createAiReviewer, or null
 // for rules only), aiOff (AI turned off on purpose: state `off`), coverage
-// (from readDocCoverage), budget ({ remaining } AI calls), deadline, now.
+// (from readDocCoverage), budget ({ remaining } AI calls), deadline, plan
+// (count the AI calls a real run would make without making any), now.
 // Returns { records, docs, coverage, totals }: `records` deduplicated across
 // docs, `docs` one report per file, `coverage` the updated entries (fact_ids
 // filled), `totals` the counts for the run.
-export async function extractDocFacts(root, files, { config, reviewer = null, aiOff = false, coverage = { docs: {} }, budget = { remaining: 0 }, deadline = null, now = new Date() }) {
+export async function extractDocFacts(root, files, { config, reviewer = null, aiOff = false, coverage = { docs: {} }, budget = { remaining: 0 }, deadline = null, plan = false, now = new Date() }) {
   const started = Date.now();
   const byKey = new Map();
   const docs = [];
@@ -218,7 +240,7 @@ export async function extractDocFacts(root, files, { config, reviewer = null, ai
 
     const rules = extractRuleFacts(text, { hints: config.heading_hints, maxFacts: config.max_facts_per_doc });
     let aiResult;
-    if (aiWanted) aiResult = await extractWithAi(file, rules, previous, { reviewer, budget, deadline, config });
+    if (aiWanted) aiResult = await extractWithAi(file, rules, previous, { reviewer, budget, deadline, config, plan });
     else aiResult = { drafts: [], ai: { state: aiOff ? 'off' : 'unavailable', sections_total: rules.sections.length, sections_done: previous?.ai?.sections_done ?? [], facts: 0, dropped: 0, malformed: 0, calls: 0 } };
 
     const merged = mergeDrafts(aiResult.drafts, rules.drafts.map((draft) => ({ ...draft, method: 'rules' })));
@@ -243,6 +265,7 @@ export async function extractDocFacts(root, files, { config, reviewer = null, ai
       ai: aiResult.ai,
       fact_ids: [],
       complete: aiResult.ai.state === 'complete' || aiResult.ai.state === 'off',
+      ...(aiResult.ai.state === 'planned' ? { planned: true } : {}),
       updated_at: isoNow(now),
     };
     docs.push({
@@ -272,6 +295,7 @@ export async function extractDocFacts(root, files, { config, reviewer = null, ai
     ai_failed_calls: extracted.reduce((sum, doc) => sum + (doc.ai.failed ?? 0), 0),
     ai_dropped: extracted.reduce((sum, doc) => sum + doc.ai.dropped, 0),
     ai_malformed: extracted.reduce((sum, doc) => sum + doc.ai.malformed, 0),
+    ai_planned_calls: extracted.reduce((sum, doc) => sum + (doc.ai.planned_calls ?? 0), 0),
     elapsed_ms: Date.now() - started,
   };
   return { records, docs, coverage: { docs: { ...coverage.docs, ...entries } }, entries, totals };

@@ -69,7 +69,10 @@ Imports only add candidates to `.aw/memory/inbox.jsonl`. Nothing is accepted aut
 aw-memory import docs README.md docs          # rules + AI when available
 aw-memory import docs docs --ai off           # rules only
 aw-memory import docs docs --placeholder      # the old import: one pointer per file
+aw-memory import docs docs --dry-run          # plan only: no model call, no write
 ```
+
+A dry run costs nothing: the rules still run, the model is never called, and the report says how many AI calls a real run would spend and over how many sections. Use it to size a large import before you start one. A real run also reports the share of AI facts the quote check dropped, which is the number to watch if a model starts drifting.
 
 The scaffold imports docs with the rules only, so it stays fast; run `import docs` (or let upkeep run) to add the AI pass. Memory imported before this change may hold one `artifact` per doc ("Review imported documentation from ..."); `import docs` lists them. They carry no facts: reject the candidates, and replace accepted ones with one of the doc's facts (`aw-memory review supersede <fact id> --supersedes <old id>`).
 

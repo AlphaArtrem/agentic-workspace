@@ -536,7 +536,7 @@ test('the scaffold proposes the context patch and writes context.docs_access war
   assert.equal(findContextBlocks(await readFile(join(root, 'AGENTS.md'), 'utf8')).length, 0);
 });
 
-test('boot context ranks handoff, traps, invariants, operator actions, and decisions first within budget', async () => {
+test('boot context ranks handoff, operator actions, traps, invariants, and decisions first within budget', async () => {
   const at = (day) => `2026-09-${String(day).padStart(2, '0')}T10:00:00Z`;
   const records = [
     record('mem_boot_result', { type: 'result', statement: 'Import takes 4 minutes.', created_at: at(10), valid_from: at(10) }),
@@ -551,16 +551,23 @@ test('boot context ranks handoff, traps, invariants, operator actions, and decis
   ];
   const boot = buildBootContext(records, { budget: 10000 });
   const order = boot.records.map((item) => item.id);
-  assert.deepEqual(order, ['mem_boot_handoff', 'mem_boot_next', 'mem_boot_trap', 'mem_boot_invariant', 'mem_boot_operator', 'mem_boot_decision_new', 'mem_boot_decision_old', 'mem_boot_result']);
+  // Phase 24: the operator boundary comes before the traps, because it is the
+  // one thing an agent must not get wrong.
+  assert.deepEqual(order, ['mem_boot_handoff', 'mem_boot_next', 'mem_boot_operator', 'mem_boot_trap', 'mem_boot_invariant', 'mem_boot_decision_new', 'mem_boot_decision_old', 'mem_boot_result']);
   const headings = [...boot.text.matchAll(/^## (.+)$/gm)].map((match) => match[1]);
-  assert.deepEqual(headings, ['Handoff And Next Steps', 'Traps', 'Invariants', 'Operator Actions', 'Recent Decisions', 'Other Memory']);
+  assert.deepEqual(headings, ['Handoff And Next Steps', 'Operator Actions', 'Traps', 'Invariants', 'Recent Decisions', 'Other Memory']);
   assert.doesNotMatch(boot.text, /Review imported documentation/);
 
-  // A tight budget keeps the essentials and drops the tail.
+  // A tight budget keeps one record from each section rather than filling up
+  // on the first one, so the boundary and the invariant survive the cut.
   const tight = buildBootContext(records, { budget: 900 });
   assert.ok(tight.text.length <= 900);
-  assert.deepEqual(tight.records.map((item) => item.id), order.slice(0, tight.records.length));
-  assert.ok(tight.records.length >= 2 && tight.records.length < order.length);
+  const kept = tight.records.map((item) => item.id);
+  assert.ok(kept.length >= 2 && kept.length < order.length);
+  assert.ok(kept.includes('mem_boot_operator'));
+  assert.ok(kept.every((id) => order.includes(id)));
+  // Whatever fits stays in section order.
+  assert.deepEqual(kept, order.filter((id) => kept.includes(id)));
 });
 
 test('boot carries a one-line memory coverage note', async () => {

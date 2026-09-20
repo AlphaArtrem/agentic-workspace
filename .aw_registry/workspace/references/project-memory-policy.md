@@ -271,6 +271,8 @@ so the reviewer is whatever the owner's machine offers (see Which AI It Uses).
     "low_risk_types": ["script", "workflow", "result", "experiment", "failure"],
     "low_risk_commit_artifacts": true,
     "min_confidence": 0.8,
+    "high_risk_min_confidence": 0.7,
+    "verified_evidence_min_confidence": 0.6,
     "allow_auto_block": false,
     "limit": 25,
     "timeout_ms": 120000,
@@ -304,12 +306,14 @@ so the reviewer is whatever the owner's machine offers (see Which AI It Uses).
 | `trigger` | `[]` | Hook events that start a background run: `session-end` (the Stop and SessionEnd hooks) and `post-commit`. |
 | `low_risk_types` | `script`, `workflow`, `result`, `experiment`, `failure` | Types that may be accepted on machine verification alone. `decision`, `invariant`, `operator_action`, and `supersession` are always high risk and cannot be listed. A listed type is still high risk when, once accepted, the guard would answer `block` or `needs_human` for it, or when it supersedes accepted memory. |
 | `low_risk_commit_artifacts` | `true` | Treat commit artifacts created by the git importer (type `artifact`, `created_by: importer`, tag `git`, a `mem_import_git_` id, and only commit evidence) as low risk when every commit entry is machine-verified. They only state that a commit exists, an `artifact` never drives a guard rule, and an automatically accepted record cannot block anyway; without this every commit lands on the human digest. Artifacts recorded by an agent or a person do not qualify. Set `false` to escalate them like other high-risk items. |
-| `min_confidence` | `0.8` | AI confidence (0.5 to 1) a high-risk item needs to be accepted. |
+| `min_confidence` | `0.8` | Confidence (0.5 to 1) the semantic near-duplicate check needs to merge a candidate, and the fallback floor for anything else. |
+| `high_risk_min_confidence` | `0.7` | Confidence (0.5 to 1) a supporting verdict needs before a high-risk item is accepted when some of its evidence could not be machine-verified. |
+| `verified_evidence_min_confidence` | `0.6` | The same floor when every evidence entry was machine-verified: the quote was found in the cited file, so a supporting verdict is corroboration rather than the only signal. `contradicts` and `insufficient` still escalate at any confidence. |
 | `allow_auto_block` | `false` | When false, the guard caps every record accepted by reviewer `auto` at `warn`. Set true only when the project owner accepts that an automatically reviewed record can stop an action. |
 | `limit` | `25` | Candidates per run (1 to 500), taken in `priority` order; the rest wait for the next run. |
 | `timeout_ms` | `120000` | Time box of a background run (1000 to 600000). No new candidate starts after it, and no reviewer call starts with less than 15 s (CLI) or 3 s (HTTP, command) left. A call the time box cuts short defers its candidate to the next run instead of escalating it. |
 | `inventory_without_ai` | `true` | Accept low-risk imported inventory without a reviewer call when every evidence entry is machine-verified: script inventory from the scripts importer (not tagged `retired-tool`) and commit artifacts from the git importer. Doc facts and anything recorded by an agent or person still go to the reviewer. |
-| `priority.types` | three tiers (below) | Review order by type, most valuable first: `operator_action`, `trap`, `invariant`, `decision`, `failure`; then `open_question`, `result`, `experiment`; then `script`, `workflow`, `artifact`, `supersession`. A type in no tier comes last; each type at most once. |
+| `priority.types` | three tiers (below) | Review order by type, most valuable first: `operator_action`, `trap`, `invariant`, `decision`, `failure`; then `open_question`, `result`, `experiment`; then `script`, `workflow`, `artifact`, `supersession`. A type in no tier comes last; each type at most once. A candidate that retires or contradicts an accepted record comes before every tier, because until it is reviewed the record it corrects is still served as current. |
 | `priority.sources` | `recorded`, `docs`, `sessions`, `commits`, `tests`, `scripts`, `other` | Order within a tier by source: recorded by an agent or person, doc facts, session captures, commits, test output, script inventory. Then oldest first. |
 | `in_session_review` | `true` | At Stop, ask the working agent (once per session) to review low-risk candidates that escalated only because the AI reviewer failed or was unavailable. High-risk items are never offered, and an agent cannot accept a candidate auto-review tiered high. |
 | `in_session_limit` | `5` | Most candidates offered in one in-session review (1 to 20). |

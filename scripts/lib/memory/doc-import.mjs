@@ -64,7 +64,8 @@ async function docFiles(root, paths, coverage, { resumeOnly, skip }) {
 }
 
 // Options: paths, ai ('auto' | 'off'; default doc_import.ai), placeholder
-// (the old per-file mode), dryRun, resumeOnly, skip (paths never imported,
+// (the old per-file mode), dryRun (plan only: no model call, no write),
+// resumeOnly, skip (paths never imported,
 // e.g. scaffold placeholders), deadline (epoch ms), now, env, fetchImpl,
 // context (a machineContext, tests). Returns { ok, mode, provider, docs,
 // totals, appended, duplicates, invalid, legacy_placeholders, text }.
@@ -104,6 +105,10 @@ export async function runDocImport(root, {
     coverage,
     budget: { remaining: config.max_ai_calls_per_run },
     deadline,
+    // A dry run plans: the deterministic rules run (they are free and their
+    // output is what a real run would add from rules), the model is never
+    // called, and the report says how many calls a real run would spend.
+    plan: dryRun,
     now,
   });
   const added = await appendImportCandidates(projectRoot, extracted.records, { dryRun });
@@ -143,6 +148,9 @@ function describeDoc(doc) {
   if (doc.state === 'unchanged') return `- \`${doc.path}\`: unchanged since the last import (${doc.facts} fact(s), AI ${doc.ai})`;
   if (doc.state === 'pending' || doc.state === 'skipped') return `- \`${doc.path}\`: ${doc.state}, ${doc.reason}`;
   const ai = doc.ai;
+  if (ai.state === 'planned') {
+    return `- \`${doc.path}\`: ${doc.facts} fact(s) from rules; a real run would make ${ai.planned_calls} AI call(s) over ${ai.sections_total} section(s) through ${ai.provider}`;
+  }
   let aiText = `AI ${ai.state}`;
   if (ai.calls > 0) aiText += `: ${ai.calls} call(s), ${ai.facts} verified, ${ai.dropped} dropped (quote not at the cited lines)${ai.malformed > 0 ? `, ${ai.malformed} malformed` : ''}${ai.failed > 0 ? `, ${ai.failed} failed call(s)` : ''}`;
   if (ai.stopped) aiText += `; stopped: ${ai.stopped}`;
@@ -155,10 +163,18 @@ export function renderDocImport(result) {
     lines.push(`Placeholder mode: ${result.totals.docs} doc(s), one artifact each.`);
   } else {
     const totals = result.totals;
+    const offered = totals.ai_facts + totals.ai_dropped;
+    // The drop rate is the anti-hallucination gate's own measurement. A run
+    // -level figure makes a provider regression visible without reading the
+    // per-doc lines or the JSON (bug B18).
+    const dropRate = offered > 0 ? ` ${(100 * totals.ai_dropped / offered).toFixed(1)}% of AI facts dropped by quote verification.` : '';
     lines.push(
       `${result.ai}.`,
-      `${totals.docs} doc(s): ${totals.extracted} extracted, ${totals.unchanged} unchanged, ${totals.pending} pending. ${totals.facts} fact(s): ${totals.rule_facts} from rules, ${totals.ai_facts} from AI (${totals.ai_calls} call(s), ${totals.ai_dropped} dropped by quote verification, ${totals.ai_malformed} malformed). ${totals.elapsed_ms} ms.`,
+      `${totals.docs} doc(s): ${totals.extracted} extracted, ${totals.unchanged} unchanged, ${totals.pending} pending. ${totals.facts} fact(s): ${totals.rule_facts} from rules, ${totals.ai_facts} from AI (${totals.ai_calls} call(s), ${totals.ai_dropped} dropped by quote verification, ${totals.ai_malformed} malformed).${dropRate} ${totals.elapsed_ms} ms.`,
     );
+    if (result.dry_run) {
+      lines.push(`Plan only: no model call was made. A real run would spend about ${totals.ai_planned_calls} AI call(s).`);
+    }
   }
   lines.push('', ...result.docs.map(describeDoc), '');
   const verb = result.dry_run ? 'Would add' : 'Added';

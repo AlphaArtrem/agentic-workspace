@@ -57,7 +57,10 @@ export const VERIFICATION_STATUSES = Object.freeze(['verified', 'unverifiable', 
 // supports it. `close` is written only by auto-review (semantic.mjs) on the
 // tombstone that closes an open question the AI reviewer confirmed answered.
 export const AUTO_REVIEW_DECISIONS = Object.freeze(['accept', 'reject', 'merge', 'escalate', 'retire', 'close']);
-export const AUTO_REVIEW_STAGES = Object.freeze(['schema', 'evidence', 'duplicates', 'risk', 'ai']);
+// `reanchor` runs between schema and evidence: it moves a candidate's cited
+// line numbers to where its quote actually is now (reanchor.mjs) and is
+// recorded only when something moved.
+export const AUTO_REVIEW_STAGES = Object.freeze(['schema', 'reanchor', 'evidence', 'duplicates', 'risk', 'ai']);
 export const AUTO_REVIEW_STAGE_STATUSES = Object.freeze(['pass', 'fail', 'skip', 'escalate']);
 export const RISK_TIERS = Object.freeze(['low', 'high']);
 export const AI_VERDICTS = Object.freeze(['supports', 'contradicts', 'insufficient']);
@@ -72,7 +75,7 @@ export const FRESHNESS_EVENTS = Object.freeze(['baseline', 'verify', 'reanchor',
 export const FRESHNESS_CLASSES = Object.freeze(['fresh', 'moved', 'changed', 'gone', 'unchecked']);
 export const RECHECK_DECISIONS = Object.freeze(['reconfirm', 'escalate']);
 // Fields computed at read time that a stored record must never carry.
-export const RESERVED_RECORD_FIELDS = Object.freeze(['freshness']);
+export const RESERVED_RECORD_FIELDS = Object.freeze(['freshness', 'pending_correction']);
 
 export const MEMORY_CREATORS = Object.freeze(['agent', 'human', 'importer']);
 

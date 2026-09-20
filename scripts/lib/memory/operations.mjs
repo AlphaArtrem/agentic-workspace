@@ -13,11 +13,15 @@ import {
   readMemoryLedger,
 } from './store.mjs';
 import { validateMemoryRecord, validateMemoryRecords } from './validate.mjs';
+import { createGitRunner } from './evidence-verify.mjs';
+import { createReanchorContext, reanchorEvidence } from './reanchor.mjs';
 import {
   BOOT_TASK_LIMIT,
   MEMORY_DATA_NOTICE,
+  annotatePendingCorrections,
   buildBootContext,
   findStaleProjections,
+  pendingCorrections,
   recordLine,
   writeMemoryProjections,
   renderReviewList,
@@ -137,7 +141,15 @@ export async function loadValidatedLedger(root) {
   const diagnostics = validateMemoryRecords(ledger.records);
   if (diagnostics.length > 0) return failure(diagnostics);
 
-  return annotateWithFreshness(root, ledger.records);
+  const fresh = await annotateWithFreshness(root, ledger.records);
+  if (!fresh.ok) return fresh;
+  // The inbox is read for one thing only: an accepted record an unreviewed
+  // candidate retires or contradicts carries a read-time `pending_correction`
+  // label wherever it is shown (projections.mjs).
+  const inbox = await readMemoryInbox(root);
+  if (inbox.diagnostics.length > 0) return fresh;
+  const corrections = pendingCorrections([...fresh.records, ...inbox.records]);
+  return { ok: true, records: annotatePendingCorrections(fresh.records, corrections) };
 }
 
 // The corpus is ledger plus inbox. Inbox candidates may reference ledger records
@@ -152,7 +164,9 @@ export async function loadValidatedCorpus(root) {
   });
   if (diagnostics.length > 0) return failure(diagnostics);
 
-  return annotateWithFreshness(root, corpus.records);
+  const fresh = await annotateWithFreshness(root, corpus.records);
+  if (!fresh.ok) return fresh;
+  return { ok: true, records: annotatePendingCorrections(fresh.records) };
 }
 
 // Current accepted records labeled possibly stale.
@@ -471,19 +485,36 @@ export function partitionValidCandidates(records) {
   return { valid, invalid };
 }
 
+async function reanchorImported(root, records) {
+  if (records.length === 0) return records;
+  const context = createReanchorContext(root, { git: createGitRunner(root) });
+  const moved = [];
+  for (const record of records) {
+    const result = await reanchorEvidence(record, context);
+    moved.push(result.moves.length > 0 ? { ...record, evidence: result.evidence } : record);
+  }
+  return moved;
+}
+
 // Appends importer candidates to inbox.jsonl, skipping ids already in the
 // ledger or inbox (re-imports are no-ops) and invalid candidates. With
 // `dryRun` nothing is written and `appended` is what would be added.
 // Used by `aw-memory import` and `aw-memory scaffold`.
 // `onBusy: 'spool'` (the git hook) spools the candidates when the memory lock
 // is busy instead of waiting (write-layer.mjs); `spooled` counts them.
-export async function appendImportCandidates(root, records, { dryRun = false, onBusy = 'wait' } = {}) {
+// `reanchor: false` skips the re-anchor pass (tests, and callers whose
+// records cite nothing in this project).
+export async function appendImportCandidates(root, records, { dryRun = false, onBusy = 'wait', reanchor = true } = {}) {
   const corpus = await readMemoryCorpus(root);
   if (corpus.diagnostics.length > 0) return failure(corpus.diagnostics);
 
   const existingIds = new Set(corpus.records.map((record) => record.id));
   const unique = records.filter((record) => !existingIds.has(record.id));
-  const { valid, invalid } = partitionValidCandidates(unique);
+  // Candidates enter the inbox pointing at the text they quote. A bundle or a
+  // spooled capture can be days old by the time it is appended, and a stale
+  // ref is what sent the pilot's reviewer to unrelated lines (defect D2).
+  const anchored = reanchor ? await reanchorImported(root, unique) : unique;
+  const { valid, invalid } = partitionValidCandidates(anchored);
   const duplicates = records.length - unique.length;
   if (dryRun) return { ok: true, appended: valid.length, duplicates, invalid, records: valid };
 

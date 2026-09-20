@@ -76,6 +76,7 @@ export function candidateRecord({
   tags,
   confidence = 'low',
   createdBy = 'importer',
+  supersedes = [],
   now = new Date(),
 }) {
   const timestamp = isoNow(now);
@@ -89,7 +90,7 @@ export function candidateRecord({
     status: 'candidate',
     valid_from: timestamp,
     valid_until: null,
-    supersedes: [],
+    supersedes: [...supersedes],
     superseded_by: [],
     evidence,
     confidence,

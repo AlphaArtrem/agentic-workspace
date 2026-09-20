@@ -30,6 +30,9 @@ const execFile = promisify(execFileCallback);
 export const VERIFY_LIMITS = Object.freeze({
   fileBytes: 2 * 1024 * 1024,
   quoteWindowLines: 5,
+  // How far past the cited lines the reviewer's excerpt may reach to show a
+  // whole quote (see quoteExcerpt).
+  excerptWindowLines: 25,
   excerptChars: 2000,
   gitTimeoutMs: 10000,
   claimedPaths: 20,
@@ -130,6 +133,26 @@ function citedExcerpt(lines, start, end) {
   return lines.slice(Math.max(0, start - 1), Math.min(lines.length, end)).join('\n');
 }
 
+// The excerpt the AI reviewer reads. The cited range alone cuts a quote that
+// runs past its last cited line in half, and the reviewer then reports the
+// tail "unverified" (pilot: two of ten sampled escalations). The window is
+// widened, up to VERIFY_LIMITS.excerptWindowLines either side, until it holds
+// the whole quote.
+export function quoteExcerpt(lines, quote, start, end) {
+  if (start === null) return citedExcerpt(lines, start, end);
+  const needle = normalizeText(quote ?? '');
+  if (needle === '') return citedExcerpt(lines, start, end);
+  let from = Math.max(0, start - 1);
+  let to = Math.min(lines.length, end);
+  const floor = Math.max(0, start - 1 - VERIFY_LIMITS.excerptWindowLines);
+  const ceiling = Math.min(lines.length, end + VERIFY_LIMITS.excerptWindowLines);
+  while (!normalizeText(lines.slice(from, to).join('\n')).includes(needle) && (from > floor || to < ceiling)) {
+    if (to < ceiling) to += 1;
+    else from -= 1;
+  }
+  return lines.slice(from, to).join('\n');
+}
+
 // ---------------------------------------------------------------------------
 // File and test evidence
 
@@ -165,7 +188,7 @@ export async function verifyFileEvidence(root, evidence) {
   if (cited.result) return cited.result;
   const { parsed, text, lines } = cited;
   const fingerprint = sha256Fingerprint(parsed.start === null ? text : lines.slice(parsed.start - 1, parsed.end).join('\n'));
-  const excerpt = citedExcerpt(lines, parsed.start, parsed.end);
+  const excerpt = quoteExcerpt(lines, evidence.quote, parsed.start, parsed.end);
 
   if (evidence.quote === undefined || evidence.quote === null) {
     return outcome('verified', parsed.start === null ? 'cited file exists' : 'cited lines exist', { fingerprint, excerpt });
@@ -186,7 +209,7 @@ export async function verifyTestEvidence(root, evidence) {
   if (cited.result) return cited.result;
   const { parsed, text, lines } = cited;
   const fingerprint = sha256Fingerprint(text);
-  const excerpt = citedExcerpt(lines, parsed.start, parsed.end);
+  const excerpt = quoteExcerpt(lines, evidence.quote, parsed.start, parsed.end);
 
   if (evidence.quote === undefined || evidence.quote === null) {
     return outcome('verified', 'test output file exists', { fingerprint, excerpt });

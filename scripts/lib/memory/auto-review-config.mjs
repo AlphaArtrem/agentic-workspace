@@ -8,6 +8,8 @@
 //     "low_risk_types": ["script", "workflow", "result", "experiment", "failure"],
 //     "low_risk_commit_artifacts": true,
 //     "min_confidence": 0.8,
+//     "high_risk_min_confidence": 0.7,
+//     "verified_evidence_min_confidence": 0.6,
 //     "allow_auto_block": false,
 //     "limit": 25,
 //     "timeout_ms": 120000,
@@ -56,7 +58,7 @@ export const DEFAULT_LOW_RISK_TYPES = Object.freeze(['script', 'workflow', 'resu
 export const DEFAULT_AI_MODEL = 'claude-haiku-4-5-20251001';
 export const DEFAULT_AI_ESCALATION_MODEL = 'claude-opus-5';
 
-const AUTO_REVIEW_FIELDS = Object.freeze(['trigger', 'low_risk_types', 'low_risk_commit_artifacts', 'min_confidence', 'allow_auto_block', 'limit', 'timeout_ms', 'in_session_review', 'in_session_limit', 'inventory_without_ai', 'priority', 'ai']);
+const AUTO_REVIEW_FIELDS = Object.freeze(['trigger', 'low_risk_types', 'low_risk_commit_artifacts', 'min_confidence', 'high_risk_min_confidence', 'verified_evidence_min_confidence', 'allow_auto_block', 'limit', 'timeout_ms', 'in_session_review', 'in_session_limit', 'inventory_without_ai', 'priority', 'ai']);
 const PRIORITY_FIELDS = Object.freeze(['types', 'sources']);
 
 // Where a candidate came from, for review order (see candidateSource).
@@ -80,7 +82,19 @@ export function defaultAutoReviewConfig() {
     // record accepted by `auto` cannot block anyway. Without this every
     // commit would land on the human digest. See isImportedCommitArtifact.
     low_risk_commit_artifacts: true,
+    // The general confidence floor: semantic near-duplicate merges and the
+    // fallback for the high-risk gate.
     min_confidence: 0.8,
+    // Acceptance thresholds for a high-risk candidate the reviewer supports.
+    // The pilot sampled ten escalations and found three where the reviewer
+    // agreed (0.68, 0.72, 0.76 on machine-verified evidence) and only the 0.8
+    // floor blocked acceptance. A supporting verdict on evidence a machine
+    // already verified word for word is the strongest signal available short
+    // of a human, so it gets the lower floor; a supporting verdict on evidence
+    // that could not be verified keeps the higher one. `contradicts` and
+    // `insufficient` still escalate at any confidence.
+    high_risk_min_confidence: 0.7,
+    verified_evidence_min_confidence: 0.6,
     allow_auto_block: false,
     limit: 25,
     timeout_ms: 120000,
@@ -243,9 +257,10 @@ export function validateAutoReviewConfig(raw, path) {
   checkList(diagnostics, raw.trigger, AUTO_REVIEW_TRIGGERS, `${path}.trigger`);
   const lowRiskAllowed = MEMORY_TYPES.filter((type) => !ALWAYS_HIGH_RISK_TYPES.includes(type));
   checkList(diagnostics, raw.low_risk_types, lowRiskAllowed, `${path}.low_risk_types`);
-  if (raw.min_confidence !== undefined
-    && (typeof raw.min_confidence !== 'number' || !(raw.min_confidence >= 0.5 && raw.min_confidence <= 1))) {
-    diagnostics.push(diagnostic('policy.range', `${path}.min_confidence`, 'must be a number from 0.5 to 1'));
+  for (const field of ['min_confidence', 'high_risk_min_confidence', 'verified_evidence_min_confidence']) {
+    if (raw[field] !== undefined && (typeof raw[field] !== 'number' || !(raw[field] >= 0.5 && raw[field] <= 1))) {
+      diagnostics.push(diagnostic('policy.range', `${path}.${field}`, 'must be a number from 0.5 to 1'));
+    }
   }
   validatePriority(diagnostics, raw.priority, `${path}.priority`);
   for (const field of ['allow_auto_block', 'low_risk_commit_artifacts', 'in_session_review', 'inventory_without_ai']) {
@@ -264,7 +279,7 @@ export function validateAutoReviewConfig(raw, path) {
 export function normalizeAutoReviewConfig(raw) {
   const config = defaultAutoReviewConfig();
   if (raw === undefined) return config;
-  for (const field of ['min_confidence', 'allow_auto_block', 'low_risk_commit_artifacts', 'limit', 'timeout_ms', 'in_session_review', 'in_session_limit', 'inventory_without_ai']) {
+  for (const field of ['min_confidence', 'high_risk_min_confidence', 'verified_evidence_min_confidence', 'allow_auto_block', 'low_risk_commit_artifacts', 'limit', 'timeout_ms', 'in_session_review', 'in_session_limit', 'inventory_without_ai']) {
     if (raw[field] !== undefined) config[field] = raw[field];
   }
   if (raw.priority !== undefined) {
@@ -325,12 +340,21 @@ export function candidateSource(candidate) {
   return 'other';
 }
 
-// Sort key for review order under `priority` (normalized): [type tier,
-// source rank, created_at, id]. Lower sorts first.
-export function reviewPriorityKey(candidate, priority) {
+// Sort key for review order under `priority` (normalized): [correction rank,
+// type tier, source rank, created_at, id]. Lower sorts first.
+//
+// The correction rank comes first and is the only thing above the type tiers:
+// a candidate that retires or corrects an accepted record is the one item the
+// queue must never sit on, because until it is reviewed the record it
+// contradicts is still served to agents as current (pilot defect D3). A
+// caller passes those ids in `correcting`; without them every candidate ranks
+// the same and the order is exactly the type tiers as before.
+export function reviewPriorityKey(candidate, priority, correcting = null) {
   const tier = priority.types.findIndex((types) => types.includes(candidate.type));
   const source = priority.sources.indexOf(candidateSource(candidate));
+  const corrects = (candidate.supersedes ?? []).length > 0 || Boolean(correcting?.has(candidate.id));
   return [
+    corrects ? 0 : 1,
     tier === -1 ? priority.types.length : tier,
     source === -1 ? priority.sources.length : source,
     String(candidate.created_at ?? ''),
@@ -338,14 +362,31 @@ export function reviewPriorityKey(candidate, priority) {
   ];
 }
 
-export function compareReviewPriority(priority) {
+// `correcting` is an optional Set of candidate ids that correct an accepted
+// record but do not say so through `supersedes` (pendingCorrections in
+// projections.mjs finds them by subject).
+export function compareReviewPriority(priority, correcting = null) {
   return (left, right) => {
-    const a = reviewPriorityKey(left, priority);
-    const b = reviewPriorityKey(right, priority);
+    const a = reviewPriorityKey(left, priority, correcting);
+    const b = reviewPriorityKey(right, priority, correcting);
     for (let index = 0; index < a.length; index += 1) {
       if (a[index] < b[index]) return -1;
       if (a[index] > b[index]) return 1;
     }
     return 0;
   };
+}
+
+// A pre-Phase-20 script inventory record: the importer used to state only
+// "Review imported script command <cmd> ...", which says nothing about what
+// the script does. Phase 20 replaced the wording but the id is derived from
+// the file, command, and first line, so a re-import produced the same id and
+// the old statement survived in accepted memory (pilot defect D4). The
+// scripts importer now emits an upgrade candidate that supersedes these.
+const LEGACY_SCRIPT_STATEMENT = /^(?:Review imported script command\b|Review whether .+ is retired before use; imported script text mentions\b)/;
+
+export function isLegacyScriptPlaceholder(record) {
+  return record?.type === 'script'
+    && typeof record.id === 'string' && record.id.startsWith('mem_import_script_')
+    && LEGACY_SCRIPT_STATEMENT.test(String(record.statement ?? ''));
 }

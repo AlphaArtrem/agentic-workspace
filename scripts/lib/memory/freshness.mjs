@@ -26,10 +26,8 @@
 // escalated to the digest as possibly stale instead, so automation never
 // undoes a human decision.
 import { createHash } from 'node:crypto';
-import { execFile as execFileCallback } from 'node:child_process';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 import { readMemoryLedger } from './store.mjs';
 import { validateMemoryRecords } from './validate.mjs';
 import { loadPolicy } from './policy.mjs';
@@ -50,6 +48,7 @@ import {
   verifyTestEvidence,
 } from './evidence-verify.mjs';
 import { buildReviewRequest, createAiReviewer } from './ai-reviewer.mjs';
+import { buildRef, createRenameFinder, headChangedPaths, parseNameStatus, refStyle } from './reanchor.mjs';
 import { acquireLock, oneLine, releaseLock, reviewDigest, riskTier, stage } from './auto-review.mjs';
 import { readHookState } from './hook-state.mjs';
 import { projectReviewQueue, retireAcceptedRecord } from './review.mjs';
@@ -68,16 +67,11 @@ import {
   wasStale,
 } from './freshness-state.mjs';
 
-const execFile = promisify(execFileCallback);
 const CLI_PATH = fileURLToPath(new URL('../../aw-memory.mjs', import.meta.url));
 
 export const FRESHNESS_LIMITS = Object.freeze({
   // Upper bound on line comparisons when searching a file for moved lines.
   blockSearchCost: 2_000_000,
-  renameLogCommits: 200,
-  renameChain: 10,
-  gitTimeoutMs: 10000,
-  changedPaths: 2000,
 });
 
 const CLASS_ORDER = Object.freeze(['unchecked', 'fresh', 'moved', 'changed', 'gone']);
@@ -122,104 +116,12 @@ async function loadInputs(root) {
   };
 }
 
-// ---------------------------------------------------------------------------
-// Git: renames and changed paths (no shell, validated arguments)
-
-async function gitOutput(root, args) {
-  const { stdout } = await execFile('git', ['-c', 'core.quotePath=false', ...args], {
-    cwd: root,
-    timeout: FRESHNESS_LIMITS.gitTimeoutMs,
-    maxBuffer: 16 * 1024 * 1024,
-  });
-  return stdout;
-}
-
-// Parses `--name-status -z` output into [{ status, path, from }].
-export function parseNameStatus(output) {
-  const tokens = output.split('\0').map((token) => token.replace(/^\n+/, '')).filter((token) => token !== '');
-  const changes = [];
-  for (let index = 0; index < tokens.length; index += 1) {
-    const status = tokens[index];
-    if (/^[RC]\d*$/.test(status)) {
-      const from = tokens[index + 1];
-      const path = tokens[index + 2];
-      if (from !== undefined && path !== undefined) changes.push({ status: status[0], from, path });
-      index += 2;
-    } else if (/^[AMDTUXB]$/.test(status)) {
-      if (tokens[index + 1] !== undefined) changes.push({ status, path: tokens[index + 1] });
-      index += 1;
-    }
-  }
-  return changes;
-}
-
-// Rename lookups for one run, cached. From a known commit (the head recorded
-// at the last verification) renames come from `git diff -M <head>` against the
-// working tree, which also sees staged renames; without one, from the last
-// FRESHNESS_LIMITS.renameLogCommits commits of `git log -M`. Chains are
-// followed. Any git failure means "no rename found".
-export function createRenameFinder(root, git) {
-  const maps = new Map();
-  async function renameMap(base) {
-    const key = base ?? 'log';
-    if (!maps.has(key)) {
-      maps.set(key, (async () => {
-        const map = new Map();
-        try {
-          if (!await git.available()) return map;
-          let output;
-          if (base && /^[0-9a-f]{40,64}$/.test(base) && await git.exists(base)) {
-            output = await gitOutput(root, ['diff', '-M', '--name-status', '-z', base, '--']);
-          } else {
-            output = await gitOutput(root, ['log', '-M', '--diff-filter=R', '--name-status', '-z', '--format=', `-n${FRESHNESS_LIMITS.renameLogCommits}`, '--reverse', 'HEAD']);
-          }
-          for (const change of parseNameStatus(output)) {
-            if (change.status === 'R') map.set(change.from, change.path);
-          }
-        } catch (error) {
-          // No repository, no HEAD, or git failed: no renames are known, and
-          // a missing file is then classified as gone.
-          if (typeof error.code !== 'number' && error.code !== 'ENOENT' && !error.killed) throw error;
-          return new Map();
-        }
-        return map;
-      })());
-    }
-    return maps.get(key);
-  }
-  return async (path, base) => {
-    const map = await renameMap(base);
-    let current = path;
-    for (let hop = 0; hop < FRESHNESS_LIMITS.renameChain && map.has(current); hop += 1) current = map.get(current);
-    return current === path ? null : current;
-  };
-}
-
-// Paths the HEAD commit changed, both sides of a rename included.
-export async function headChangedPaths(root) {
-  const output = await gitOutput(root, ['diff-tree', '--no-commit-id', '--root', '-r', '-M', '--name-status', '-z', 'HEAD']);
-  const paths = new Set();
-  for (const change of parseNameStatus(output)) {
-    paths.add(change.path);
-    if (change.from) paths.add(change.from);
-  }
-  return [...paths].slice(0, FRESHNESS_LIMITS.changedPaths);
-}
+// Rename lookups and the changed-path list come from reanchor.mjs, which the
+// candidate re-anchor path shares with this check.
+export { createRenameFinder, headChangedPaths, parseNameStatus };
 
 // ---------------------------------------------------------------------------
 // Entry classification
-
-function refStyle(ref) {
-  if (/#L\d+(?:-L?\d+)?$/.test(ref)) return 'anchor';
-  if (/:\d+(?:-\d+)?$/.test(ref)) return 'colon';
-  return 'none';
-}
-
-function buildRef(style, path, start, end) {
-  if (start === null) return path;
-  if (style === 'anchor') return start === end ? `${path}#L${start}` : `${path}#L${start}-L${end}`;
-  return start === end ? `${path}:${start}` : `${path}:${start}-${end}`;
-}
 
 function nearest(positions, target) {
   let best = null;
