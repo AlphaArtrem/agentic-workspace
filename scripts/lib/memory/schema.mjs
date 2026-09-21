@@ -77,6 +77,17 @@ export const RECHECK_DECISIONS = Object.freeze(['reconfirm', 'escalate']);
 // Fields computed at read time that a stored record must never carry.
 export const RESERVED_RECORD_FIELDS = Object.freeze(['freshness', 'pending_correction']);
 
+// A read-time copy back to its stored shape, so code that validates or hashes
+// a loaded record is not tripped by labels the loader attached. Strip every
+// reserved field, not one of them: `report` broke when `pending_correction`
+// joined the list and only `freshness` was being removed.
+export function withoutReadTimeLabels(record) {
+  if (!RESERVED_RECORD_FIELDS.some((field) => Object.hasOwn(record, field))) return record;
+  const stored = { ...record };
+  for (const field of RESERVED_RECORD_FIELDS) delete stored[field];
+  return stored;
+}
+
 export const MEMORY_CREATORS = Object.freeze(['agent', 'human', 'importer']);
 
 export const MEMORY_LAYOUT = Object.freeze({

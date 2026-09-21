@@ -377,6 +377,24 @@ test('the reviewer excerpt covers the whole quote, not the cited lines cut short
   assert.ok(request.evidence[0].excerpt.replace(/\s+/g, ' ').includes(quote));
 });
 
+test('the reviewer excerpt keeps the lines around a one-line citation', () => {
+  const lines = fileLines([
+    '# Landing',
+    '',
+    'The submissionChannel literal still reads "jito-bundle".',
+    'It is structurally required by the config schema,',
+    'so do not delete it, and never read it as the live route.',
+    '',
+    'Arm shares are one third each.',
+  ].join('\n'));
+  // The citation is the single line 5, whose stored quote names nothing: the
+  // antecedent that makes it judgeable ("submissionChannel", "jito-bundle")
+  // sits two lines above, and the reviewer used to be shown only line 5.
+  const excerpt = quoteExcerpt(lines, 'so do not delete it, and never read it as the live route', 5, 5);
+  assert.ok(excerpt.includes('submissionChannel'), excerpt);
+  assert.ok(excerpt.includes('Arm shares are one third each.'), excerpt);
+});
+
 // ---------------------------------------------------------------------------
 // D3 - a retirement stuck in the inbox
 

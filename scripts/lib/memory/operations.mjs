@@ -13,6 +13,7 @@ import {
   readMemoryLedger,
 } from './store.mjs';
 import { validateMemoryRecord, validateMemoryRecords } from './validate.mjs';
+import { withoutReadTimeLabels } from './schema.mjs';
 import { createGitRunner } from './evidence-verify.mjs';
 import { createReanchorContext, reanchorEvidence } from './reanchor.mjs';
 import {
@@ -80,7 +81,7 @@ import {
 import { importMemoryBundle, writeMemoryBundle } from './bundle.mjs';
 import { rebuildMemoryIndex } from './indexer.mjs';
 import { searchFederatedSources } from './federation.mjs';
-import { annotateWithFreshness, foldFreshness, loadFreshnessEvents, summarizeFreshness, withoutFreshness } from './freshness-state.mjs';
+import { annotateWithFreshness, foldFreshness, loadFreshnessEvents, summarizeFreshness } from './freshness-state.mjs';
 import { normalizeFreshnessConfig } from './freshness-config.mjs';
 import { checkFreshness } from './freshness.mjs';
 import { normalizeContextConfig } from './context-config.mjs';
@@ -881,7 +882,7 @@ export async function loadValidatedMemory(root) {
   const inbox = await readMemoryInbox(root);
   if (inbox.diagnostics.length > 0) return failure(inbox.diagnostics);
   // The ledger carries read-time freshness labels; validate the stored shape.
-  const corpusIssues = validateMemoryRecords([...ledger.records.map(withoutFreshness), ...inbox.records], {
+  const corpusIssues = validateMemoryRecords([...ledger.records.map(withoutReadTimeLabels), ...inbox.records], {
     requireSupersessionBacklinks: false,
     requireSupersededStatus: false,
   });
@@ -1148,7 +1149,7 @@ export async function warmEmbeddings(root, { env = process.env, fetchImpl, deadl
   if (!ledger.ok) return ledger;
   const policy = await loadPolicy(root);
   if (!policy.ok) return policy;
-  const warm = await warmSemanticCache(root, policy.policy, { env, fetchImpl, ledger: ledger.records.map(withoutFreshness), deadline });
+  const warm = await warmSemanticCache(root, policy.policy, { env, fetchImpl, ledger: ledger.records.map(withoutReadTimeLabels), deadline });
   const { ok: _ok, ...result } = warm;
   const text = {
     off: `Embeddings not warmed: semantic judgement is off (${warm.detail}).\n`,

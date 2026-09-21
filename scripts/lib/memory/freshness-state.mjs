@@ -220,12 +220,6 @@ export function annotateFreshness(records, states) {
   });
 }
 
-export function withoutFreshness(record) {
-  if (!Object.hasOwn(record, 'freshness')) return record;
-  const { freshness: _freshness, ...stored } = record;
-  return stored;
-}
-
 // Validates the log against the ledger records in `records` and annotates
 // them. Returns { ok, records } or a failure with the log's diagnostics.
 export async function annotateWithFreshness(root, records) {
