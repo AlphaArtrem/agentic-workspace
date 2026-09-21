@@ -42,7 +42,10 @@ export function scriptDescription(contents) {
   return null;
 }
 
-function commandFor(file) {
+// How the file is run, from its extension. Shared with script-purpose.mjs, so
+// a placeholder described from the file names the same command the importer
+// would have recorded.
+export function commandFor(file) {
   if (file.endsWith('.sh')) return `bash ${file}`;
   if (file.endsWith('.py')) return `python ${file}`;
   if (file.endsWith('.rb')) return `ruby ${file}`;

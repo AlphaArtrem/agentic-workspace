@@ -8,6 +8,17 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-09-21: Session start says what is live, and tool lookup says what a script does (Phase 26)
+
+Draining the pilot's review backlog left two things standing: the session-start briefing had the right shape and picked the wrong facts, and the one review path that costs nothing could not be reached.
+
+- **The briefing answers in order.** Session start now leads with what is live or configured now, then the operator boundary and the worst active traps, then what changed recently, then the invariants most likely to be broken, under headings that say what each section is for. An operator boundary is always shown when memory holds one, and a standing rule ("every `--send` is the operator's") comes before a one-off task.
+- **Newer evidence wins, specifics win.** Records rank by the newest date they carry — on the record, on its evidence, or inside the text they quote — rather than by when they were written down, then by how specific the statement is. Near-identical statements collapse to one, so a topic repeated by four documents no longer fills the briefing.
+- **`aw-memory review auto` sweeps the free work first.** Imported script inventory and commit artifacts are decided on machine-verified evidence with no reviewer call, so they now run before anything that costs one and get their own allowance of `--limit`. A re-imported script record that replaces nothing but an old placeholder is no longer treated as a risky supersession. On the pilot these candidates sat behind about 1,400 measurements and were never reached.
+- **`tool find` says what the script is for.** Where a match still carries the importer's "Review imported script command ..." text, the purpose is read from the script's own header comment and shown in its place, labelled as read from the file. Nothing is written; the record still needs review.
+
+See [How Agents Use Memory And Docs](./project-memory/memory-and-docs.md) and [Maintain project memory](./project-memory/project-memory-maintenance.md).
+
 ## 2026-09-21: Memory answers more of what it already knows (Phase 24)
 
 An independent check of the pilot found memory accurate but hard to reach: it answered 29% of questions at agent defaults and 74% when unreviewed candidates were included, with nothing hallucinated. Most of the gap was one bug. These changes fix it and the defects around it.

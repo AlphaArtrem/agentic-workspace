@@ -536,10 +536,11 @@ test('the scaffold proposes the context patch and writes context.docs_access war
   assert.equal(findContextBlocks(await readFile(join(root, 'AGENTS.md'), 'utf8')).length, 0);
 });
 
-test('boot context ranks handoff, operator actions, traps, invariants, and decisions first within budget', async () => {
+test('boot context leads with current state, the operator boundary, traps, handoff, and invariants', async () => {
   const at = (day) => `2026-09-${String(day).padStart(2, '0')}T10:00:00Z`;
   const records = [
     record('mem_boot_result', { type: 'result', statement: 'Import takes 4 minutes.', created_at: at(10), valid_from: at(10) }),
+    record('mem_boot_state', { type: 'result', subject: 'live services', statement: 'Two importers are running against the staging queue; the per-host cap is 2.', created_at: at(8), valid_from: at(8) }),
     record('mem_boot_decision_old', { type: 'decision', statement: 'Use batches of 500.', created_at: at(2), valid_from: at(2) }),
     record('mem_boot_decision_new', { type: 'decision', statement: 'Use batches of 1000.', created_at: at(9), valid_from: at(9) }),
     record('mem_boot_operator', { type: 'operator_action', statement: 'Only the operator runs --apply.', created_at: at(3), valid_from: at(3) }),
@@ -551,11 +552,19 @@ test('boot context ranks handoff, operator actions, traps, invariants, and decis
   ];
   const boot = buildBootContext(records, { budget: 10000 });
   const order = boot.records.map((item) => item.id);
-  // Phase 24: the operator boundary comes before the traps, because it is the
-  // one thing an agent must not get wrong.
-  assert.deepEqual(order, ['mem_boot_handoff', 'mem_boot_next', 'mem_boot_operator', 'mem_boot_trap', 'mem_boot_invariant', 'mem_boot_decision_new', 'mem_boot_decision_old', 'mem_boot_result']);
+  // Phase 26: what is live now, then what the agent must not do itself, then
+  // what changed recently, then the rules it is most likely to break.
+  assert.deepEqual(order, ['mem_boot_state', 'mem_boot_operator', 'mem_boot_trap', 'mem_boot_handoff', 'mem_boot_next', 'mem_boot_invariant', 'mem_boot_decision_new', 'mem_boot_decision_old', 'mem_boot_result']);
   const headings = [...boot.text.matchAll(/^## (.+)$/gm)].map((match) => match[1]);
-  assert.deepEqual(headings, ['Handoff And Next Steps', 'Operator Actions', 'Traps', 'Invariants', 'Recent Decisions', 'Other Memory']);
+  assert.deepEqual(headings, [
+    'Current State (what is live or configured now)',
+    'Operator Boundary (the operator does this, not you)',
+    'Traps (known ways this project bites)',
+    'Handoff And Next Steps (what changed recently)',
+    'Invariants (rules that must keep holding)',
+    'Recent Decisions',
+    'Other Memory',
+  ]);
   assert.doesNotMatch(boot.text, /Review imported documentation/);
 
   // A tight budget keeps one record from each section rather than filling up

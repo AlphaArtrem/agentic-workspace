@@ -39,11 +39,14 @@
 // digest lists. A re-run skips escalated candidates whose inputs have not
 // changed, so repeated runs are idempotent.
 //
-// Order: candidates are reviewed by value (auto_review.priority: type tier,
-// then source, then age), so imported inventory never starves the traps and
-// invariants behind it. A reviewer call that the run's time box would cut
-// short is not made, and one the time box did cut short defers the
-// candidate to the next run instead of escalating it. Each decision records
+// Order: candidates that need no reviewer call at all (imported script
+// inventory and commit artifacts, see mayAcceptWithoutAi) are swept first and
+// counted apart, because they are free and cannot starve anything; the rest
+// are reviewed by value (auto_review.priority: type tier, then source, then
+// age), so imported inventory never starves the traps and invariants behind
+// it. A reviewer call that the run's time box would cut short is not made, and
+// one the time box did cut short defers the candidate to the next run instead
+// of escalating it. Each decision records
 // its own time (`reviewed_at` is the run start plus the elapsed time) and its
 // duration (`elapsed_ms`, and `ai_ms` for the reviewer call).
 //
@@ -60,7 +63,7 @@ import { fileURLToPath } from 'node:url';
 import { memoryPaths, readMemoryInbox, readMemoryLedger } from './store.mjs';
 import { validateMemoryRecord, validateMemoryRecords } from './validate.mjs';
 import { loadPolicy } from './policy.mjs';
-import { ALWAYS_HIGH_RISK_TYPES, compareReviewPriority, isImportedCommitArtifact, isImportedScriptInventory, normalizeAutoReviewConfig } from './auto-review-config.mjs';
+import { ALWAYS_HIGH_RISK_TYPES, compareReviewPriority, isImportedCommitArtifact, isImportedScriptInventory, isLegacyScriptPlaceholder, normalizeAutoReviewConfig } from './auto-review-config.mjs';
 import {
   createGitRunner,
   normalizeText,
@@ -270,16 +273,23 @@ function duplicateStage(candidate, ledger) {
   if (missing.length > 0) {
     return { result: stage('duplicates', 'escalate', `supersedes ${missing.length} record(s) not in the ledger`), related };
   }
-  const supersedesAccepted = targets.some((id) => byId.get(id).status === 'accepted');
+  const acceptedTargets = targets.map((id) => byId.get(id)).filter((record) => record.status === 'accepted');
+  const supersedesAccepted = acceptedTargets.length > 0;
+  // Replacing a pre-Phase-20 script placeholder is not a risky supersession:
+  // the record being replaced states nothing about the project ("Review
+  // imported script command ..."), and the replacement is the described entry
+  // point read from the same file. Counting it as one is what put the fix for
+  // `tool find` behind a reviewer call it could never reach (pilot bug B25-6).
+  const supersedesOnlyPlaceholders = supersedesAccepted && acceptedTargets.every(isLegacyScriptPlaceholder);
 
   const conflicting = findMemoryConflicts([...current, asAccepted(candidate)])
     .filter((conflict) => conflict.records.some((record) => record.id === candidate.id))
     .flatMap((conflict) => conflict.records.map((record) => record.id))
     .filter((id) => id !== candidate.id && !targets.includes(id));
   if (conflicting.length > 0) {
-    return { result: stage('duplicates', 'escalate', `conflicts with accepted ${[...new Set(conflicting)].sort().join(', ')} (same type, scope, and subject)`), related, supersedesAccepted, conflicting: [...new Set(conflicting)] };
+    return { result: stage('duplicates', 'escalate', `conflicts with accepted ${[...new Set(conflicting)].sort().join(', ')} (same type, scope, and subject)`), related, supersedesAccepted, supersedesOnlyPlaceholders, conflicting: [...new Set(conflicting)] };
   }
-  return { result: stage('duplicates', 'pass', 'no duplicate or conflicting accepted record'), related, supersedesAccepted };
+  return { result: stage('duplicates', 'pass', 'no duplicate or conflicting accepted record'), related, supersedesAccepted, supersedesOnlyPlaceholders };
 }
 
 // True when every evidence entry was machine-verified.
@@ -291,7 +301,7 @@ function allEvidenceVerified(verification) {
 // or gate an action once accepted and do not supersede accepted memory. The
 // one narrow addition: a git-importer commit artifact whose commit evidence is
 // all machine-verified, when auto_review.low_risk_commit_artifacts is on.
-export function riskTier(candidate, policy, config, { supersedesAccepted = false, verification = null } = {}) {
+export function riskTier(candidate, policy, config, { supersedesAccepted = false, supersedesOnlyPlaceholders = false, verification = null } = {}) {
   const reasons = [];
   const commitArtifact = config.low_risk_commit_artifacts
     && isImportedCommitArtifact(candidate)
@@ -300,7 +310,7 @@ export function riskTier(candidate, policy, config, { supersedesAccepted = false
   else if (!config.low_risk_types.includes(candidate.type) && !commitArtifact) reasons.push(`type ${candidate.type} is not in auto_review.low_risk_types`);
   const guard = recordGuardOutcome(asAccepted(candidate), { ...policy, mode: 'block-capable', auto_review: undefined });
   if (guard && ['block', 'needs_human'].includes(guard.configured)) reasons.push(`as accepted memory it would guard with ${guard.configured}`);
-  if (supersedesAccepted) reasons.push('it supersedes accepted memory');
+  if (supersedesAccepted && !supersedesOnlyPlaceholders) reasons.push('it supersedes accepted memory');
   return reasons.length > 0
     ? { tier: 'high', result: stage('risk', 'pass', `high risk: ${reasons.join('; ')}`) }
     : { tier: 'low', result: stage('risk', 'pass', commitArtifact && !config.low_risk_types.includes(candidate.type)
@@ -325,6 +335,23 @@ function acceptsWithoutAi(candidate, tier, verification, config) {
     && tier === 'low'
     && allEvidenceVerified(verification)
     && (isImportedScriptInventory(candidate) || isImportedCommitArtifact(candidate));
+}
+
+// Whether a candidate could take that free path at all, judged from the record
+// alone: everything acceptsWithoutAi checks before it has seen the evidence
+// verification or the guard. Used to schedule a run, never to decide one - a
+// candidate that gets this far and then fails verification or turns out to be
+// guard-capable still goes through the reviewer like any other.
+//
+// This is what fixes pilot bug B25-6: the free candidates sat in priority tier
+// 3, behind about 1,400 `result` candidates that each cost a reviewer call, so
+// a capped run never reached them and `tool find` kept returning the importer's
+// placeholders for weeks. They cost nothing, so they go first.
+export function mayAcceptWithoutAi(candidate, config) {
+  if (!config.inventory_without_ai) return false;
+  if (isImportedScriptInventory(candidate)) return config.low_risk_types.includes('script');
+  if (!isImportedCommitArtifact(candidate)) return false;
+  return config.low_risk_commit_artifacts || config.low_risk_types.includes('artifact');
 }
 
 // The confidence a supporting verdict needs before a high-risk candidate is
@@ -448,7 +475,11 @@ async function decideCandidate(root, original, context) {
     if (semantic.decision === 'escalate') return decision('escalate', semantic.detail, extra);
   }
 
-  const risk = riskTier(candidate, policy, config, { supersedesAccepted: duplicates.supersedesAccepted, verification });
+  const risk = riskTier(candidate, policy, config, {
+    supersedesAccepted: duplicates.supersedesAccepted,
+    supersedesOnlyPlaceholders: duplicates.supersedesOnlyPlaceholders,
+    verification,
+  });
   stages.push(risk.result);
 
   if (reviewer.provider !== 'none' && acceptsWithoutAi(candidate, risk.tier, verification, config)) {
@@ -562,6 +593,9 @@ function renderAutoReview(result) {
   }
   if (result.reanchored > 0) lines.push(`Re-anchored ${result.reanchored} evidence ref(s) to the current text before verification.`);
   if (result.retried > 0) lines.push(`Re-ran ${result.retried} previously escalated candidate(s) (--retry-escalated).`);
+  if (result.free_path && result.free_path.queued > 0) {
+    lines.push(`Swept ${result.free_path.queued} imported inventory candidate(s) first, before any reviewer call; ${result.free_path.pending} still waiting.`);
+  }
   const causes = Object.entries(result.escalation_causes ?? {});
   if (causes.length > 0) {
     lines.push(`Escalated by cause: ${causes.map(([cause, count]) => `${cause} ${count}`).join(', ')}.`);
@@ -644,7 +678,17 @@ export async function runAutoReview(root, {
     const runStarted = Date.now();
     const timing = { ai_calls: 0, ai_ms: 0 };
     const max = limit ?? config.limit;
-    counts.deferred = Math.max(0, pending.length - max);
+    // The free path first, then the reviewed one, each with its own allowance
+    // of `max`. A candidate that costs no reviewer call must never queue behind
+    // one that does (mayAcceptWithoutAi), and it must not be able to spend the
+    // reviewed path's allowance either, so the two are counted apart. With no
+    // reviewer at all (`--no-ai`, or provider "none") nothing costs a call,
+    // there is nothing to be starved by, and `--limit` means exactly itself.
+    const splitPaths = provider !== 'none';
+    const free = splitPaths ? pending.filter((entry) => mayAcceptWithoutAi(entry.candidate, config)) : [];
+    const reviewed = splitPaths ? pending.filter((entry) => !mayAcceptWithoutAi(entry.candidate, config)) : pending;
+    const queued = [...free.slice(0, max), ...reviewed.slice(0, max)];
+    counts.deferred = pending.length - queued.length;
 
     let ledger = inputs.ledger;
     const git = createGitRunner(root);
@@ -663,9 +707,9 @@ export async function runAutoReview(root, {
       aiBudget: budget,
     };
     const closed = [];
-    for (const [position, { candidate, hash }] of pending.slice(0, max).entries()) {
+    for (const [position, { candidate, hash }] of queued.entries()) {
       if (deadline !== null && Date.now() >= deadline) {
-        counts.deferred += Math.min(max, pending.length) - position;
+        counts.deferred += queued.length - position;
         break;
       }
       const decisionStarted = Date.now();
@@ -737,6 +781,7 @@ export async function runAutoReview(root, {
       closed,
       reanchored,
       retried,
+      free_path: { queued: Math.min(free.length, max), pending: Math.max(0, free.length - max) },
       escalation_causes: countEscalationCauses(items.filter((entry) => entry.decision === 'escalate')),
       timing: { ...timing, elapsed_ms: Date.now() - runStarted },
     };

@@ -181,6 +181,9 @@ test('B4: a trap recorded after a large script inventory is reviewed first', asy
   const result = await runAutoReview(root, { now: NOW, env: cleanEnv(), limit: 3 });
   assert.equal(result.items[0].id, 'mem_recorded_trap');
   assert.equal(result.counts.deferred, 28);
+  // With no reviewer configured nothing costs a call, so `--limit` means
+  // exactly itself and the Phase 26 free sweep does not split the run.
+  assert.deepEqual(result.free_path, { queued: 0, pending: 0 });
 
   // Ordering is tier, then source, then age.
   const config = defaultAutoReviewConfig();

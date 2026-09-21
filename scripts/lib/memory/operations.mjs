@@ -39,6 +39,7 @@ import {
   normalizeRetrievalConfig,
   parseAdapterSelection,
 } from './retrieval-adapters/config.mjs';
+import { describeToolMatches } from './script-purpose.mjs';
 import { createRetrievalSession, renderRetrievalExplain } from './retrieval-adapters/index.mjs';
 import {
   editCandidate,
@@ -317,7 +318,12 @@ export async function findMemoryTools(root, query, {
     limit: positiveInteger(limit, DEFAULT_TOOL_LIMIT),
   };
   const session = createRetrievalSession({ root, corpus: corpus.records, config: retrievalConfig.config, useIndex });
-  const { matches, explain: groups } = await findToolRecordsFused(session, corpus.records, query, options);
+  const ranked = await findToolRecordsFused(session, corpus.records, query, options);
+  const groups = ranked.explain;
+  // A record still carrying the importer's placeholder text is shown with the
+  // purpose read from the script itself, so a lookup answers what the tool is
+  // for even where the inventory has not been reviewed (script-purpose.mjs).
+  const matches = await describeToolMatches(root, ranked.matches);
   const sections = Object.fromEntries(Object.entries(groups).map(([group, value]) => [TOOL_GROUP_HEADINGS[group], value]));
 
   return {

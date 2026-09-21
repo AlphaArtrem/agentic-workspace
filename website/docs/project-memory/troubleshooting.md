@@ -76,7 +76,9 @@ Read the "By cause" line in `aw-memory review digest`. A digest that is mostly `
 
 ### `tool find` returns a test file, or a record that says "Review imported script command"
 
-Both are fixed by re-importing: `aw-memory import scripts`. Tests and fixtures now rank below real entry points, and a re-import replaces a placeholder record with one that says what the script does. The replacement is a candidate, so run `aw-memory review auto` after it. Until it is reviewed, the placeholder is labelled `PENDING CORRECTION` and counted by `doctor` as stale.
+Both are fixed by re-importing: `aw-memory import scripts`. Tests and fixtures now rank below real entry points, and a re-import replaces a placeholder record with one that says what the script does. The replacement is a candidate, so run `aw-memory review auto` after it — it is decided without a reviewer call and is swept before anything that needs one, so one run is enough. Until it is reviewed, the placeholder is labelled `PENDING CORRECTION` and counted by `doctor` as stale.
+
+Meanwhile the lookup no longer answers with the placeholder text: when a matched record still carries it, the purpose is read from the script's own header comment and shown in its place, labelled as read from the file. Nothing is written — the record still needs review.
 
 ### `doctor` says "stale accepted records" for a record that looks fine
 

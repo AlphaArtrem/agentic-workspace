@@ -21,7 +21,16 @@ The rule is in the workspace's global instructions, so every agent that loads th
 
 ## What Agents See At Session Start
 
-Boot context puts the essentials first: handoff and next steps, traps and failed approaches, invariants, operator actions, and recent decisions, then everything else. It ends with a coverage line, so an agent knows where memory may be incomplete:
+Boot context answers, in this order, the four things an agent cannot start without:
+
+1. **Current State (what is live or configured now)** — the newest records that describe the present configuration, roster, or limits.
+2. **Operator Boundary (the operator does this, not you)** — always shown when memory holds any operator action, and a standing boundary ("every `--send` is the operator's") comes before a one-off task.
+3. **Traps (known ways this project bites)** — the most severe active trap first, not merely the newest.
+4. **Handoff And Next Steps (what changed recently)**, then **Invariants (rules that must keep holding)**, recent decisions, and everything else.
+
+Records are ranked by the newest date they carry — on the record, on its evidence, or inside the text they quote — then by how specific the statement is (numbers, names, paths), so a vague restatement never outranks the fact with the figures in it. Near-identical statements collapse to one inside a section, so a single topic repeated by four documents cannot fill the budget, and each section keeps its turn, so a long trap list cannot crowd out the rest. Facts *about* documents, placeholder records, and anything an unreviewed candidate disputes are left out. The result is deterministic and fits the budget.
+
+It ends with a coverage line, so an agent knows where memory may be incomplete:
 
 ```text
 Memory coverage: 9 of 12 human doc(s) imported and current; not imported: `docs/vps-runbook.md`; changed since import: `docs/traps.md`; 14 doc fact(s) await review. Memory may be incomplete there: say so rather than guessing, and read a doc only if the user asks.

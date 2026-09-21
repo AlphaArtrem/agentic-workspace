@@ -228,49 +228,116 @@ export const BOOT_TASK_LIMIT = 25;
 
 // Boot context without a task is what an agent starts every session with, and
 // agents take project context from memory only, so it has to read like a
-// briefing: what the project is in the middle of, what will bite, what the
-// agent is not allowed to do, and what was decided lately.
+// briefing. Phase 24 fixed its shape; Phase 26 fixed what it picks, after the
+// pilot's briefing came out structurally right and still said nothing about
+// the project's present state and nothing about the standing operator
+// boundary (defect D5, second half). The briefing now answers, in this order:
 //
-// Phase 24 rewrote the selection after the pilot's boot context turned out to
-// be eight records ordered by record id, led by a trap the docs mark moot,
-// under a "Handoff And Next Steps" heading holding two facts *about* the
-// handoff file, with no current state and no operator boundary (defect D5,
-// bugs B15/B16). Four rules fix that:
+//   1. what is live or current right now       Current State
+//   2. what this agent must not do itself      Operator Boundary, Traps
+//   3. what changed recently                   Handoff And Next Steps
+//   4. the rules most likely to be broken      Invariants
+//
+// Selection rules, all deterministic and budget-bounded:
 //
 //   - meta-facts about documents and pre-Phase-20 placeholders are dropped
 //     (isDocMetaFact, isDocPlaceholder): they state nothing about the project;
 //   - a record an unreviewed candidate retires or contradicts is dropped, so
 //     boot never leads with something memory already knows is disputed;
-//   - records are ranked by type tier, then recency, then evidence strength,
-//     never by id;
-//   - the budget is filled breadth-first across the sections, so the operator
-//     boundary and the invariants cannot be crowded out by a large trap
-//     section, and at least one operator-boundary record and the newest
-//     handoff and current-state records are reserved before anything else.
-//
-// Ordering and selection are deterministic: the same ledger always produces
-// the same boot context.
-const HANDOFF_TAGS = new Set(['handoff', 'next', 'next-step', 'next-steps', 'current-state', 'state']);
-const HANDOFF_SUBJECT = /\b(?:handoff|next[- ]steps?|next action|current state|as of)\b/i;
-const CURRENT_STATE_TAGS = new Set(['current-state', 'state', 'handoff']);
-export const BOOT_GROUPS = Object.freeze([
-  ['Handoff And Next Steps', (record) => record.type === 'open_question' || (record.tags ?? []).some((tag) => HANDOFF_TAGS.has(tag)) || HANDOFF_SUBJECT.test(record.subject ?? '')],
-  ['Operator Actions', (record) => record.type === 'operator_action'],
-  ['Traps', (record) => record.type === 'trap' || record.type === 'failure'],
-  ['Invariants', (record) => record.type === 'invariant'],
-  ['Recent Decisions', (record) => record.type === 'decision' || record.type === 'supersession'],
-  ['Other Memory', () => true],
+//   - near-identical statements collapse to the best-ranked one inside each
+//     section, so a single topic restated by four documents cannot eat the
+//     budget (never across sections: see dedupeNearIdentical);
+//   - records rank by the recency of what they cite (bootRecencyDay: the
+//     newest date on the record, on its evidence, or inside the text it
+//     quotes), then by how specific the statement is (numbers, names, paths),
+//     then by evidence strength, never by id;
+//   - operator boundaries, traps, and invariants rank by severity first, so
+//     the worst active trap comes before a newer harmless one, and a standing
+//     boundary comes before a one-off operator task;
+//   - one operator_action is reserved before the budget is spent on anything
+//     else - the pilot's briefing lost it to a newer one-off task - then the
+//     newest current-state record, the worst trap, the newest handoff note,
+//     and the most severe invariant;
+//   - the rest of the budget is filled breadth-first across the sections, so
+//     no section can crowd out another.
+const HANDOFF_TAGS = new Set(['handoff', 'next', 'next-step', 'next-steps']);
+const HANDOFF_SUBJECT = /\b(?:handoff|next[- ]steps?|next action|in flight|as of)\b/i;
+
+// Current state: what is deployed, running, configured, or in force now. Type
+// alone cannot tell a present-tense configuration fact from a rule or an old
+// measurement, so a cue in the statement, or an explicit tag, has to say so.
+// The cues are project-neutral on purpose: no domain nouns.
+const CURRENT_STATE_TAGS = new Set(['current-state', 'state', 'live', 'config', 'configuration', 'roster', 'status']);
+const CURRENT_STATE_TYPES = new Set(['result', 'decision', 'invariant', 'artifact', 'experiment']);
+const CURRENT_STATE_CUES = Object.freeze([
+  /\b(?:is|are|runs?|stays?)\s+(?:now\s+|still\s+|only\s+)?(?:running|live|deployed|enabled|disabled|active|paused|armed|in production|the default|the only)\b/i,
+  /\b(?:currently|at present|right now|as of\b|since \d{4}-\d{2}-\d{2})/i,
+  /\b(?:roster|kill switch|in flight|in production)\b/i,
+  /\b(?:is|are) (?:set to|configured|capped at|limited to|pinned to|fixed at)\b/i,
 ]);
 
-// Records reserved before the budget is spent on anything else, so the three
-// things an agent cannot start without are always present when memory has
-// them: the boundary it must not cross, the newest state or handoff note, and
-// the newest trap.
-const RESERVED_PICKS = Object.freeze([
-  (record) => record.type === 'operator_action',
-  (record) => (record.tags ?? []).some((tag) => CURRENT_STATE_TAGS.has(tag)) || HANDOFF_SUBJECT.test(record.subject ?? ''),
-  (record) => record.type === 'trap',
+export function isCurrentStateFact(record) {
+  if (!CURRENT_STATE_TYPES.has(record?.type)) return false;
+  if ((record.tags ?? []).some((tag) => CURRENT_STATE_TAGS.has(tag))) return true;
+  const statement = String(record.statement ?? '');
+  return CURRENT_STATE_CUES.some((cue) => cue.test(statement));
+}
+
+// How badly it reads if this is broken. Severity beats recency inside the
+// boundary, trap, and invariant sections: a two-week-old "never do X on the
+// live system" outranks a harmless trap recorded yesterday.
+const SEVERE_STATEMENT = /\b(?:never|must not|do not|don't|cannot be undone|irreversible|unrecoverable|data loss|corrupt(?:s|ed|ion)?|destroy(?:s|ed)?|delete(?:s|d)?|overwrit(?:e|es|ten)|wipes?|silently|double-?count(?:s|ed|ing)?|real (?:money|funds)|production|live)\b/i;
+
+export function severityRank(record) {
+  return SEVERE_STATEMENT.test(String(record?.statement ?? '')) ? 0 : 1;
+}
+
+// A standing boundary ("every --send is the operator's") before a one-off
+// operator task ("verify the janitor script this week"). The pilot's briefing
+// showed the newest operator action and never the standing rule.
+const STANDING_BOUNDARY = /\b(?:never|always|every|any|all|only the (?:operator|owner|human|release manager)|must not|not the agent|requires? (?:operator|owner|human)|is the operator's|are the operator's)\b/i;
+
+// How much a statement commits to: numbers, identifiers, flags, and paths are
+// what an agent can act on, and a statement with none of them is a generality.
+// The score is the number of kinds present, so one long record cannot win on
+// length alone.
+const SPECIFIC_TOKENS = Object.freeze([
+  /\d/,
+  /`[^`]+`/,
+  /(?:^|[\s(])[\w.-]+\/[\w./-]+/,
+  /\b[A-Z][A-Z0-9]*_[A-Z0-9_]*\b/,
+  /\b[a-z]+[A-Z][A-Za-z]*\b/,
+  /(?:^|\s)--[a-z][\w-]*/,
+  /\d{4}-\d{2}-\d{2}/,
 ]);
+
+export function specificityScore(record) {
+  const statement = String(record?.statement ?? '');
+  return SPECIFIC_TOKENS.filter((pattern) => pattern.test(statement)).length;
+}
+
+// The day the record is about: the newest date it carries anywhere - its own
+// validity, when its evidence was observed, and any date inside the statement
+// or the text it quotes (a commit date, "deployed 2026-09-19"). Ranking on
+// this rather than on created_at alone is what keeps a roster line imported
+// last week from being outranked by an older fact imported this morning.
+const ISO_DATE = /\d{4}-\d{2}-\d{2}/g;
+const RECENCY_TEXT_LIMIT = 400;
+
+export function bootRecencyDay(record) {
+  let newest = String(effectiveFrom(record)).slice(0, 10);
+  const consider = (value) => {
+    for (const match of String(value ?? '').slice(0, RECENCY_TEXT_LIMIT).matchAll(ISO_DATE)) {
+      if (match[0] > newest) newest = match[0];
+    }
+  };
+  consider(record.statement);
+  for (const entry of record.evidence ?? []) {
+    consider(entry.observed_at);
+    consider(entry.quote);
+  }
+  return newest;
+}
 
 // How much a record's citations are worth: a quoted line range beats a bare
 // file, and more evidence beats less. Used only to break recency ties.
@@ -284,10 +351,96 @@ export function evidenceStrength(record) {
   return score;
 }
 
-function byValue(left, right) {
-  return effectiveFrom(right).localeCompare(effectiveFrom(left))
+function byRecency(left, right) {
+  return bootRecencyDay(right).localeCompare(bootRecencyDay(left))
+    || specificityScore(right) - specificityScore(left)
     || evidenceStrength(right) - evidenceStrength(left)
+    || effectiveFrom(right).localeCompare(effectiveFrom(left))
     || left.id.localeCompare(right.id);
+}
+
+function bySeverity(left, right) {
+  return severityRank(left) - severityRank(right) || byRecency(left, right);
+}
+
+function byBoundary(left, right) {
+  const standing = (record) => (STANDING_BOUNDARY.test(String(record.statement ?? '')) ? 0 : 1);
+  return standing(left) - standing(right) || bySeverity(left, right);
+}
+
+function isHandoffFact(record) {
+  return record.type === 'open_question'
+    || (record.tags ?? []).some((tag) => HANDOFF_TAGS.has(tag))
+    || HANDOFF_SUBJECT.test(record.subject ?? '');
+}
+
+// Section titles say what the section is for, because the agent reading them
+// has no other context: "Traps" alone does not tell it these are hazards that
+// already happened here.
+export const BOOT_GROUPS = Object.freeze([
+  { title: 'Current State (what is live or configured now)', belongs: isCurrentStateFact, rank: byRecency },
+  { title: 'Operator Boundary (the operator does this, not you)', belongs: (record) => record.type === 'operator_action', rank: byBoundary },
+  { title: 'Traps (known ways this project bites)', belongs: (record) => record.type === 'trap' || record.type === 'failure', rank: bySeverity },
+  { title: 'Handoff And Next Steps (what changed recently)', belongs: isHandoffFact, rank: byRecency },
+  { title: 'Invariants (rules that must keep holding)', belongs: (record) => record.type === 'invariant', rank: bySeverity },
+  { title: 'Recent Decisions', belongs: (record) => record.type === 'decision' || record.type === 'supersession', rank: byRecency },
+  { title: 'Other Memory', belongs: () => true, rank: byRecency },
+]);
+
+// Records reserved before the budget is spent on anything else, in the order
+// the briefing has to answer. The operator boundary is first and is the one
+// slot that is always filled when memory holds any operator_action at all.
+const RESERVED_PICKS = Object.freeze([
+  (record) => record.type === 'operator_action',
+  isCurrentStateFact,
+  (record) => record.type === 'trap' || record.type === 'failure',
+  isHandoffFact,
+  (record) => record.type === 'invariant',
+]);
+
+// Near-identical statements: the same fact restated by two documents, or a
+// record and its own reworded re-import. Jaccard overlap of content words is
+// enough to catch those without catching two different facts about one
+// subject, and it needs no model.
+const DEDUPE_MIN_OVERLAP = 0.7;
+const DEDUPE_CHECKED = 120;
+const DEDUPE_STOPWORDS = new Set(['the', 'a', 'an', 'and', 'or', 'of', 'to', 'in', 'is', 'are', 'was', 'were', 'it', 'its', 'that', 'this', 'for', 'on', 'with', 'as', 'by', 'at', 'be', 'from', 'than', 'then', 'has', 'have', 'had']);
+
+function contentTokens(record) {
+  const words = normalizeText(`${record.subject} ${record.statement}`).toLowerCase().match(/[a-z0-9][a-z0-9._/-]*/g) ?? [];
+  return new Set(words.filter((word) => !DEDUPE_STOPWORDS.has(word)));
+}
+
+function tokenOverlap(left, right) {
+  if (left.size === 0 || right.size === 0) return 0;
+  let shared = 0;
+  for (const token of left) if (right.has(token)) shared += 1;
+  return shared / (left.size + right.size - shared);
+}
+
+// Collapses near-identical statements, keeping the best-ranked one. `ranked`
+// is already in order, so the first of a pair is the one worth showing. Only
+// the first DEDUPE_CHECKED kept records are compared against: nothing past
+// them can reach any realistic budget, and the pass stays linear in the size
+// of the ledger.
+//
+// It runs inside a section, never across them. A fact worded the same way as
+// an operator boundary must not be able to remove that boundary from the
+// briefing, and a trap and the invariant behind it answer different questions.
+export function dedupeNearIdentical(ranked) {
+  const kept = [];
+  const keptTokens = [];
+  for (const record of ranked) {
+    if (keptTokens.length >= DEDUPE_CHECKED) {
+      kept.push(record);
+      continue;
+    }
+    const tokens = contentTokens(record);
+    if (keptTokens.some((other) => tokenOverlap(tokens, other) >= DEDUPE_MIN_OVERLAP)) continue;
+    kept.push(record);
+    keptTokens.push(tokens);
+  }
+  return kept;
 }
 
 // Records boot may show at all: no placeholders, no doc meta-facts, nothing an
@@ -298,14 +451,17 @@ export function bootEligibleRecords(records, { dropDisputed = true } = {}) {
     && !(dropDisputed && record.pending_correction));
 }
 
-// Records in boot order, grouped: [{ title, records }] (empty groups dropped).
+// Records in boot order, grouped: [{ title, records, rank }] (empty groups
+// dropped). A record belongs to the first section that claims it, so the
+// current-state reading of a fact wins over its handoff reading.
 export function rankBootRecords(records) {
-  const remaining = bootEligibleRecords(records);
+  const remaining = new Set(bootEligibleRecords(records));
   const groups = [];
-  for (const [title, belongs] of BOOT_GROUPS) {
-    const members = remaining.filter((record) => belongs(record));
-    for (const record of members) remaining.splice(remaining.indexOf(record), 1);
-    if (members.length > 0) groups.push({ title, records: members.sort(byValue) });
+  for (const { title, belongs, rank } of BOOT_GROUPS) {
+    const members = [...remaining].filter((record) => belongs(record));
+    for (const record of members) remaining.delete(record);
+    if (members.length === 0) continue;
+    groups.push({ title, rank, records: dedupeNearIdentical(members.sort(rank)) });
   }
   return groups;
 }
@@ -328,7 +484,7 @@ export function selectBootRecords(groups, budget, baseLines) {
       const picked = chosen.get(group.title);
       if (picked.length === 0) continue;
       lines.push('', `## ${group.title}`, '');
-      for (const record of picked.slice().sort(byValue)) lines.push(recordLine(record));
+      for (const record of picked.slice().sort(group.rank)) lines.push(recordLine(record));
     }
     return `${lines.join('\n')}\n`.length;
   };
@@ -380,7 +536,7 @@ export function selectBootRecords(groups, budget, baseLines) {
   for (const group of groups) {
     const picked = chosen.get(group.title);
     if (picked.length === 0) continue;
-    picked.sort(byValue);
+    picked.sort(group.rank);
     lines.push('', `## ${group.title}`, '');
     for (const record of picked) {
       lines.push(recordLine(record));
