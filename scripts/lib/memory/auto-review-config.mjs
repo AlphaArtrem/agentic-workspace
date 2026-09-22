@@ -44,7 +44,7 @@
 // from the environment or the macOS Keychain at run time (ai-config.mjs), and
 // `ai.endpoint` holds only a base URL and model ids.
 
-import { MEMORY_TYPES } from './schema.mjs';
+import { MEMORY_TYPES, isRetiredTool } from './schema.mjs';
 import { validateEndpoint } from './ai-config.mjs';
 
 export const AUTO_REVIEW_TRIGGERS = Object.freeze(['session-end', 'post-commit']);
@@ -322,7 +322,7 @@ export function isImportedScriptInventory(candidate) {
     && candidate.created_by === 'importer'
     && typeof candidate.id === 'string'
     && candidate.id.startsWith('mem_import_script_')
-    && Array.isArray(candidate.tags) && candidate.tags.includes('script') && !candidate.tags.includes('retired-tool')
+    && Array.isArray(candidate.tags) && candidate.tags.includes('script') && !isRetiredTool(candidate)
     && Array.isArray(candidate.evidence) && candidate.evidence.length > 0
     && candidate.evidence.every((entry) => entry.kind === 'file');
 }

@@ -75,7 +75,23 @@ export const FRESHNESS_EVENTS = Object.freeze(['baseline', 'verify', 'reanchor',
 export const FRESHNESS_CLASSES = Object.freeze(['fresh', 'moved', 'changed', 'gone', 'unchecked']);
 export const RECHECK_DECISIONS = Object.freeze(['reconfirm', 'escalate']);
 // Fields computed at read time that a stored record must never carry.
-export const RESERVED_RECORD_FIELDS = Object.freeze(['freshness', 'pending_correction']);
+export const RESERVED_RECORD_FIELDS = Object.freeze(['freshness', 'pending_correction', 'disputed']);
+
+// Optional typed field, only on `script` records: the tool this record names
+// is retired. Before Phase 28 the only signal was the `retired-tool` tag, and
+// the scripts importer set that tag whenever the words "retired", "legacy" or
+// "deprecated" appeared anywhere in the file. On the pilot that caught
+// thirteen current, load-bearing scripts by their own vocabulary — the script
+// that retires a wallet, the script that qualifies a wallet — and kept every
+// one of them out of the free review path and off `tool find` (defect D2).
+// The importer now sets `retired: true` only when the file's header comment
+// declares it, and cites the declaring line. A person or agent recording a
+// retired tool by hand still uses the `retired-tool` tag; `isRetiredTool`
+// reads both, so no caller keyword-matches tags itself.
+export function isRetiredTool(record) {
+  if (record?.retired === true) return true;
+  return Array.isArray(record?.tags) && record.tags.includes('retired-tool');
+}
 
 // A read-time copy back to its stored shape, so code that validates or hashes
 // a loaded record is not tripped by labels the loader attached. Strip every

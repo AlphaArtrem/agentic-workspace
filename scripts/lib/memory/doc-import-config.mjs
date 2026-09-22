@@ -11,6 +11,7 @@
 //     "max_ai_calls_per_run": 20,
 //     "max_chunk_chars": 6000,
 //     "max_chunks_per_doc": 40,
+//     "max_new_docs": 50,
 //     "ai_timeout_ms": 300000
 //   }
 // }
@@ -22,7 +23,10 @@
 // map a case-insensitive substring of a heading to the type of the facts
 // under it; they are checked before the built-in hints. The `max_*` caps keep
 // one run bounded; `aw-memory import docs` and upkeep continue where a run
-// stopped (doc-coverage.mjs).
+// stopped (doc-coverage.mjs). `max_new_docs` is the safety cap on how many
+// docs memory has never seen one run may take on: a run over it stops with an
+// error naming the docs, rather than filling the review queue from a tree the
+// project did not mean to import (doc-scan.mjs).
 
 export const DOC_IMPORT_MODES = Object.freeze(['facts', 'placeholder']);
 export const DOC_IMPORT_AI = Object.freeze(['auto', 'off']);
@@ -30,7 +34,7 @@ export const DOC_IMPORT_AI = Object.freeze(['auto', 'off']);
 // are not extracted from prose.
 export const DOC_FACT_TYPES = Object.freeze(['decision', 'trap', 'invariant', 'operator_action', 'script', 'workflow', 'open_question', 'result', 'failure']);
 
-const FIELDS = Object.freeze(['mode', 'ai', 'heading_hints', 'max_facts_per_doc', 'max_docs_per_run', 'max_ai_calls_per_run', 'max_chunk_chars', 'max_chunks_per_doc', 'ai_timeout_ms']);
+const FIELDS = Object.freeze(['mode', 'ai', 'heading_hints', 'max_facts_per_doc', 'max_docs_per_run', 'max_ai_calls_per_run', 'max_chunk_chars', 'max_chunks_per_doc', 'max_new_docs', 'ai_timeout_ms']);
 const LIMITS = Object.freeze({
   ai_timeout_ms: [10000, 900000],
   max_facts_per_doc: [1, 500],
@@ -38,6 +42,7 @@ const LIMITS = Object.freeze({
   max_ai_calls_per_run: [1, 500],
   max_chunk_chars: [1000, 30000],
   max_chunks_per_doc: [1, 500],
+  max_new_docs: [1, 2000],
 });
 const MAX_HINTS = 50;
 
@@ -51,6 +56,10 @@ export function defaultDocImportConfig() {
     max_ai_calls_per_run: 20,
     max_chunk_chars: 6000,
     max_chunks_per_doc: 40,
+    // Docs memory has never seen, per run. A project's whole doc set is
+    // usually tens of files; a run that suddenly finds hundreds has found
+    // something other than the project's docs (doc-scan.mjs).
+    max_new_docs: 50,
     // One extraction answer lists many facts; a headless CLI call took about
     // two minutes in the first live run, past the reviewer's 120 s default.
     ai_timeout_ms: 300000,

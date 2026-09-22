@@ -68,7 +68,7 @@ echo '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command"
 - Point tier 1 at an endpoint, including a local LM Studio chat model. See [Which AI It Uses](./ai-providers.mdx).
 - Check that `AW_MEMORY_DISCOVERY=off` is not set in your shell; it disables CLI discovery, LM Studio, the user config, and the Keychain.
 
-A re-run skips escalations whose content and reviewer settings did not change, so fixing the reviewer does not re-review old escalations until something changes. `aw-memory review auto --retry-escalated` re-runs the ones that stopped at the evidence or reviewer stage. Decide the rest from the digest.
+A re-run skips escalations whose content and reviewer settings did not change, so fixing the reviewer does not re-review old escalations until something changes. `aw-memory review auto --retry-escalated` re-runs the ones that stopped at the evidence or reviewer stage. Each one is retried once per unchanged input, so repeated runs work through the queue instead of returning the same items; the summary says how many were re-run and how many are still waiting. Decide the rest from the digest.
 
 ### The digest is full and the reason looks the same every time
 
@@ -79,6 +79,16 @@ Read the "By cause" line in `aw-memory review digest`. A digest that is mostly `
 Both are fixed by re-importing: `aw-memory import scripts`. Tests and fixtures now rank below real entry points, and a re-import replaces a placeholder record with one that says what the script does. The replacement is a candidate, so run `aw-memory review auto` after it — it is decided without a reviewer call and is swept before anything that needs one, so one run is enough. Until it is reviewed, the placeholder is labelled `PENDING CORRECTION` and counted by `doctor` as stale.
 
 Meanwhile the lookup no longer answers with the placeholder text: when a matched record still carries it, the purpose is read from the script's own header comment and shown in its place, labelled as read from the file. Nothing is written — the record still needs review.
+
+### `tool find` never returns a script, and it is stuck as a candidate
+
+The script was probably marked retired. A retired script is kept off the free review path and out of the current-tools group on purpose, and the importer used to mark one whenever the words "retired", "deprecated" or "legacy" appeared anywhere in the file — so a script that talks about retiring things was caught by its own vocabulary. A script is now retired only when its own header comment declares it (`@retired`, `Retired:`, `Deprecated:`, `Legacy:`, `Superseded by`, `Do not use`), and the record quotes the line it acted on. Re-import (`aw-memory import scripts`) to clear an old wrong mark, then `aw-memory review auto`.
+
+To retire a tool by hand instead, record it with the `retired-tool` tag; the guard and `tool find` read both signals.
+
+### Search returns two accepted records with different numbers
+
+They are both labelled `DISPUTED` and the newer one is listed first. `aw-memory doctor` and `aw-memory report` name each pair with the quantity and the two values. Decide which is current and supersede the other (`aw-memory review supersede <id> --supersedes <old id>`, or re-record the current value and supersede). Until then nothing hides either side: an agent that reads only one of them would act on a number the project has moved off.
 
 ### `doctor` says "stale accepted records" for a record that looks fine
 

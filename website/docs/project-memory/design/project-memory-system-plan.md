@@ -1747,6 +1747,108 @@ Implementation checkpoint:
   The reviewer cost per fact is unchanged.
 
 
+## Appended Phase: Phase 28: Retrieval, Contradictions, Briefing, Import Safety
+
+The second independent verification of the pilot found coverage was no longer the constraint. Recall at
+agent defaults had gone from 29% to 55% while the ledger grew from 419 accepted records to 1,893, and
+**eight of the twelve remaining misses were facts memory already held as accepted records** and simply did
+not rank for the way a person asks. Three of them had been answered correctly at 419 records and were
+missed at 1,893: ranking was getting worse as memory got better.
+
+Implementation status: done, with the deferred items named at the end.
+
+- **Ranking (`lexical.mjs`, defect D1).** The scorer was a weighted substring count: a fixed bonus for
+  every query token found anywhere in the record, with no inverse document frequency and no length
+  normalisation. "what", "is", "the", "live" and "value" each scored as much as `dailyTipCeilingSol`, and
+  a long record that happened to contain many ordinary words outranked the short precise fact that
+  answered the question - an effect that grows with the corpus, which is exactly what the two
+  verifications measured. It is now BM25F: a term is worth its rarity among the records being ranked, each
+  field's term frequency is divided by that field's length against the average, fields are weighted
+  (subject 4, tags 3, statement 2, evidence quote 1, id/type/scope 1), and query terms that appear
+  adjacent in the subject or statement add a proximity bonus. Tokenization splits `camelCase`,
+  `snake_case`, hyphens, dots, and slashes while keeping the whole word, folds word forms with the
+  stemmer the semantic module already used (now shared from this module), removes apostrophes, and drops
+  single letters. Stopwords are dropped from a query when anything else remains. A retired record scores
+  half, so it is returned as the warning it is and never above the current tool.
+- **Measurement.** A retrieval eval was built from the 72 graded questions of both verification reports and
+  run against a read-only copy of the pilot's real 1,957-record store, before and after every change, with
+  two fixed gold sets: the record ids the verifier cited, and every accepted record whose text carries the
+  expected answer's distinctive literals. Recall@5 went from 0.68 to 0.97 and MRR from 0.58 to 0.83 on the
+  answer set (0.53 to 0.84 and 0.46 to 0.69 on the cited set), and all eight named misses came back.
+  Raising the semantic adapter's weight was measured and rejected: with the offline `local` provider it
+  made the pilot numbers worse (MRR 0.83 to 0.78), so the default weight is unchanged.
+- **Hermetic guards.** A new eval corpus, `retrieval-eval-large.events.jsonl`, holds 324 records: 24 short
+  precise facts and 300 long distractors that repeat the queries' ordinary words and answer nothing, with
+  queries phrased the way a person asks. The old scorer measured 0.875 / 0.875 on it and returned nothing
+  relevant at all for three queries; BM25F measures 1.0 / 1.0. The existing 13-record fixture is now
+  answered perfectly by lexical ranking alone, so its minimums were raised and the "optional adapters must
+  beat the baseline" assertion became "must not regress it"; what the adapters add is measured by the
+  paraphrase eval, where lexical correctly scores 0 (its old 0.5556 came from counting stopwords and
+  substrings as matches) and the semantic stub rose to 0.9444.
+- **Accepted records that disagree (`projections.mjs`, defect D3).** `pendingCorrections` compares an
+  accepted record against an unreviewed candidate; accepting the correction closed that case and opened
+  another. Two accepted records gave one wallet's live ticket as 0.30 and 0.02 in the same search result,
+  unlabelled, and `doctor` was blind to it. `findDisputedFacts` now finds accepted-vs-accepted numeric
+  disagreements: the subjects must share at least two content terms, one distinctive in the project; the
+  values must differ in the same unit for the same labelled quantity; and neither record may mention the
+  other's value anywhere, so a record describing a change disputes neither side. Rows of one document
+  table (a shared leading heading) and facts about documents are excluded, and the two statements must
+  overlap in content words. On the pilot's ledger this reports three pairs in 90 ms, two of them the money
+  case the report named. Both records carry a read-time `DISPUTED` label in boot, search, tool lookup, and
+  the guard; `doctor` and `report` list each pair; and search puts the newer, better-evidenced one first
+  without dropping the other. A disagreement with no numbers in it still needs review.
+- **The briefing (`projections.mjs`, defect D4).** Four separate causes, all now fixed and all visible.
+  `bootRecencyDay` took the furthest date anywhere on a record as its freshness, so "retention ... expiring
+  2026-11-19" led Current State and a SQL filter reading `BETWEEN '2026-01-01' AND '2027-01-01'` led Traps;
+  dates after today are now ignored, because a future date is an expiry or a range bound, never when
+  something happened. `STANDING_BOUNDARY` accepted a bare "never", "always", "every", "any" or "all"
+  anywhere in the statement, so a one-off deploy checklist item beat the project's actual boundary on the
+  words "it arms nothing and never stops the probe"; the test now has to name the actor. `isHandoffFact`
+  read only the subject, so a project whose handoff lives in `docs/handoff-next-session.md` had 111
+  accepted facts from it and a two-record Handoff section; a fact cited from a handoff, status, or
+  changelog document now counts. On the pilot the briefing went from no live state, no standing boundary
+  and one SQL-filter trap to the live roster change, the standing `--send` boundary, a real trap and a real
+  handoff item.
+- **`aw-memory boot --explain`.** Without a task the briefing is chosen by section rules rather than
+  retrieval, and there was no way to see them. `explainBootSelection` reports how many records each section
+  had to choose from, the ranking signals behind every record shown, the runner-up each section nearly
+  chose instead, why a section is empty, and how many records were never eligible (placeholders, facts
+  about documents, records an unreviewed candidate disputes).
+- **The retired-tool signal (`schema.mjs`, `importers/scripts.mjs`, defect D2).** The scripts importer
+  tested `\b(retired|deprecated|superseded|do not use|legacy)\b` against the whole file, so thirteen
+  current, load-bearing pilot scripts were marked retired by their own vocabulary - the script that
+  retires wallets, the script that qualifies them - which kept every one of them off the free review path
+  and out of `tool find`. A script is retired now only when its own header comment block declares it, and
+  the record quotes the declaring line: a retirement the importer cannot quote is one it must not claim.
+  The signal is a typed `retired` field on `script` records (`isRetiredTool` reads it and the hand-written
+  `retired-tool` tag), so no consumer keyword-matches tags any more.
+- **Import path safety (`doc-scan.mjs`, defect D6).** `import docs` with no paths walked every Markdown
+  file under the root, including three other agent sessions' live worktrees and frozen box archives: one
+  run imported 341 "docs" where the project has 16, appended 1,877 candidates, and grew per-doc coverage
+  from 16 entries to 116, and had to be unwound by hand. The walk now never enters a nested checkout (any
+  directory with its own `.git`), a worktree, tool, dependency, build, archive or output directory, and
+  drops paths git reports as ignored; with no paths it reads only the project's tracked doc set
+  (`context.human_docs`, docs already in coverage, the root project docs). `--include` and `--exclude`
+  globs narrow or shift it, a dry run lists exactly which files it would read and which directories it did
+  not enter, and `doc_import.max_new_docs` (50) stops a run that would take on an unusual number of unseen
+  docs with an error naming them. Against the pilot's real tree the default selection is now its 16 docs.
+- **The escalation retry loop (`auto-review.mjs`, defect D5).** `review auto --retry-escalated` returned
+  byte-identical results for the same 25 ids across five consecutive runs. A retry re-runs the same stages
+  over the same record with the same configuration, writes the same escalation with the same input hash,
+  and so is retryable again - and, being first in priority order, fills the whole run allowance again,
+  while the 194 escalations behind it were counted as "retried" and never reached. An escalation is now
+  retried once per input hash (`auto_review.retry` on the stored decision), the summary counts what the run
+  actually re-ran and says how many wait, and anything that really changes - a re-anchored quote, an edited
+  record, a new floor, a different reviewer - changes the hash and comes back through the ordinary path.
+- **Not done.** A two-stage retrieve-then-rerank through the AI reviewer was considered and not built: the
+  lexical fix recovered all eight named misses without a model call, so a reranker would add cost and
+  non-determinism for no measured gain. Raising the semantic adapter's weight was measured and rejected
+  (above). Accepted-vs-accepted disagreements that carry no numbers, and AI adjudication of a dispute as a
+  recorded review event, are not implemented. Defects D7 to D12 of the second verification (guard warn
+  volume, the silent `user-prompt-submit` hook, `show` on a candidate, extraction overreach,
+  session-capture noise, shell-indirection evasions) are untouched.
+
+
 ## Pilot Readiness
 
 Phase 19 is a real pilot. Everything below was deferred by an earlier phase because tests could only use fakes, stubs, or fixtures; the pilot has to verify each one on real projects and machines.

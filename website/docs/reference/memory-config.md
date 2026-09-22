@@ -170,6 +170,8 @@ A domain must list at least one entry in `commands`, `paths`, or `tags`. The mat
 
 Optional ranking adapters for `boot`, `search`, and `tool find`. The lexical SQLite adapter always runs with weight 1; filters on status, type, and validity run before any adapter, so an adapter can reorder eligible records but never add ineligible ones. `--adapters <names|none>` overrides the enabled flags for one call.
 
+The lexical adapter scores with BM25F and has no settings. A term is worth its rarity in the records being ranked, so an identifier decides the answer and ordinary words do not; each field's term counts are divided by that field's length, so a short exact fact beats a long loosely related one; the subject and tags weigh more than the statement, and the statement more than an evidence quote; query words next to each other in the record add a bonus. Identifiers are split at `camelCase`, `snake_case`, hyphens, dots, and slashes and are searchable whole or by part, and word forms fold together (`migrating`, `migrations`, `migrate`). A retired record scores half, so it is returned as the warning it is and never above the current tool.
+
 | Key | Type | Default | Validation and meaning |
 | --- | --- | --- | --- |
 | `rrf_k` | integer | `60` | Reciprocal rank fusion constant, 1 to 1000. |
@@ -332,6 +334,7 @@ How `aw-memory import docs`, the scaffold, and upkeep turn docs into facts.
 | `max_ai_calls_per_run` | integer | `20` | AI extraction calls per run, 1 to 500. |
 | `max_chunk_chars` | integer | `6000` | Characters of doc text per AI call, 1000 to 30000. Sections are packed up to this size. |
 | `max_chunks_per_doc` | integer | `40` | AI calls per doc per run, 1 to 500. |
+| `max_new_docs` | integer | `50` | Docs memory has never seen that one run may take on, 1 to 2000. Over it the run stops with an error naming the count and the first few paths, instead of filling the review queue from a tree the project did not mean to import. |
 | `ai_timeout_ms` | integer | `300000` | Timeout of one AI extraction call, 10000 to 900000. An extraction answer lists many facts, so it gets longer than a review. |
 
 ## `context`
@@ -341,7 +344,7 @@ What the hooks do when an agent reads a human doc the user did not ask for in th
 | Key | Type | Default | Validation and meaning |
 | --- | --- | --- | --- |
 | `docs_access` | string | `off` | `off`, `warn`, or `block`. `warn` adds a short note once per doc per session; `block` denies the read. A read is always allowed when the user asked for docs in the session or the session is updating that doc. The scaffold writes `warn`. |
-| `human_docs` | string[] | `["docs/**"]` | Up to 100 project-relative path globs (`**` any depth, `*` one segment; no leading `/` or `..`) for the docs that count, on top of every doc memory has imported. Instruction files, READMEs outside `docs/`, and tool directories never count. |
+| `human_docs` | string[] | `["docs/**"]` | Up to 100 project-relative path globs (`**` any depth, `*` one segment; no leading `/` or `..`) for the docs that count, on top of every doc memory has imported. Instruction files, READMEs outside `docs/`, and tool directories never count. `aw-memory import docs` with no path argument reads exactly this set plus the root project docs. |
 
 ## User config: `~/.aw-memory/config.json`
 

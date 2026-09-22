@@ -90,7 +90,8 @@ function usage() {
     '  aw-memory validate [--root <dir>] [--file <json-or-jsonl>]',
     '  aw-memory list [--root <dir>] [--status <status[,status]>] [--all] [--json]',
     '  aw-memory show <id> [--root <dir>]',
-    '  aw-memory boot [--root <dir>] [--task <text>] [--include-candidates] [--budget <chars>] [--json]',
+    '  aw-memory boot [--root <dir>] [--task <text>] [--include-candidates] [--budget <chars>] [--explain] [--json]',
+    '                 --explain without a task reports why each briefing section chose what it did',
     '  aw-memory search <query> [--root <dir>] [--include-candidates] [--historical] [--limit <n>] [--federated [--store <dir>]] [--json]',
     '                 --federated also searches the shared store and sharing.federated_projects (off by default)',
     '  aw-memory tool find <query> [--root <dir>] [--include-candidates] [--limit <n>] [--json]',
@@ -100,10 +101,14 @@ function usage() {
     '                 [--precondition <text>]... [--root <dir>] [--json]',
     '                 exit 0 allow/warn, 2 block/needs_human, 3 needs_review, 1 error',
     '  aw-memory index rebuild [--root <dir>]',
-    '  aw-memory import docs [paths...] [--ai auto|off] [--placeholder] [--time-budget <s>] [--dry-run] [--root <dir>] [--json]',
+    '  aw-memory import docs [paths...] [--include <glob>]... [--exclude <glob>]... [--ai auto|off] [--placeholder]',
+    '                 [--time-budget <s>] [--dry-run] [--root <dir>] [--json]',
     '                 typed facts (decision, trap, invariant, operator_action, script, workflow, open_question,',
     '                 result, failure) citing file:lines with a verbatim quote; rules always, AI extraction through',
     '                 the reviewer provider when available (every AI quote is verified at its lines or dropped);',
+    '                 with no paths it reads the project\'s tracked doc set (context.human_docs, docs already',
+    '                 imported, root project docs) and never enters a nested checkout, tool, build or archive',
+    '                 directory; --dry-run lists exactly which files would be imported;',
     '                 resumable: a re-run continues where a capped run stopped (.aw/memory/doc-coverage.json)',
     '  aw-memory import scripts [paths...] [--root <dir>]',
     '  aw-memory import git [--root <dir>] [--limit <n>]',
@@ -267,6 +272,16 @@ function parseArgs(argv) {
 
     if (arg === '--explain') {
       options.explain = true;
+      continue;
+    }
+
+    // Repeatable path globs for `import docs`, also accepting one
+    // comma-separated value.
+    if (arg === '--include' || arg === '--exclude') {
+      const value = rest[++index];
+      if (value === undefined) throw new Error(`${arg} requires a path glob, like "docs/**"`);
+      const key = arg.slice(2);
+      options[key] = [...(options[key] ?? []), ...value.split(',').map((item) => item.trim()).filter(Boolean)];
       continue;
     }
 
@@ -831,6 +846,8 @@ async function commandImport(options) {
     const result = unwrap(await runDocImport(options.root, {
       // Paths are relative to the project root, like the other importers.
       paths,
+      include: options.include ?? [],
+      exclude: options.exclude ?? [],
       ai: options.ai,
       placeholder: Boolean(options.placeholder),
       dryRun: Boolean(options.dryRun),
@@ -971,6 +988,7 @@ function renderDoctorText(report) {
   const lines = [
     'Project memory doctor',
     `conflicts: ${report.conflicts.length}`,
+    `disputed accepted records (two current records give different values): ${report.disputed.length}`,
     `stale accepted records: ${report.stale.length}`,
     `possibly stale records (evidence changed after review): ${report.possibly_stale.length}`,
     `candidate records: ${report.candidates.length}`,
@@ -982,6 +1000,10 @@ function renderDoctorText(report) {
         conflict.records.map((record) => record.id).join(', ')
       }`,
     );
+  }
+
+  for (const dispute of report.disputed) {
+    lines.push(`disputed ${dispute.detail} (both accepted and current; review and supersede one)`);
   }
 
   for (const record of report.stale) {
@@ -1016,6 +1038,13 @@ async function commandDoctor(options) {
   const report = {
     ...memoryDoctorReport(corpus),
     conflicts: memoryDoctorReport(records).conflicts,
+    // Disputes are between accepted records, so the ledger alone answers it.
+    disputed: memoryDoctorReport(records).disputed.map((dispute) => ({
+      label: dispute.label,
+      term: dispute.term,
+      detail: dispute.detail,
+      records: dispute.records.map((record) => ({ id: record.id, type: record.type, subject: record.subject, statement: record.statement, valid_from: record.valid_from })),
+    })),
     possibly_stale: records.filter((record) => record.freshness?.state === 'needs_recheck'),
     self_repair: { repairs: repair.repairs, quarantine: repair.quarantine },
   };

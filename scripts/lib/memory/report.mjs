@@ -11,7 +11,7 @@
 // untrusted data: Markdown output keeps it on one line, and HTML output
 // escapes every value.
 import { MEMORY_STATUSES, MEMORY_TYPES } from './schema.mjs';
-import { MEMORY_DATA_NOTICE, findMemoryConflicts, findStaleMemory, pendingCorrections } from './projections.mjs';
+import { MEMORY_DATA_NOTICE, findDisputedFacts, findMemoryConflicts, findStaleMemory, pendingCorrections } from './projections.mjs';
 import { currentAcceptedRecords, sortMemoryRecords } from './search.mjs';
 import { analyzeDocsDrift } from './docs-drift.mjs';
 import { policyRuleOutcome, recordGuardOutcome } from './guard.mjs';
@@ -95,6 +95,13 @@ function staleSection(ledger, inbox) {
       scope: conflict.scope,
       subject: conflict.subject,
       record_ids: conflict.records.map((record) => record.id),
+    })),
+    // Two accepted records giving the same quantity different values, which
+    // `conflicts` misses because their types and subjects differ (defect D3).
+    disputed: findDisputedFacts(ledger).map((dispute) => ({
+      label: dispute.label,
+      detail: dispute.detail,
+      record_ids: dispute.records.map((record) => record.id),
     })),
     records: findStaleMemory(ledger, corrections).map((record) => ({
       ...brief(record),
@@ -233,6 +240,7 @@ function actionItems(report) {
     if (count > 0) items.push({ severity, code, count, message });
   };
   add('problem', 'conflicts', report.stale.conflicts.length, 'accepted current records disagree about the same subject; supersede one of each pair');
+  add('problem', 'disputed_records', report.stale.disputed.length, 'two accepted current records give the same quantity different values; both are served to agents until one is superseded');
   add('problem', 'stale_records', report.stale.records.length, 'accepted records are expired, superseded, or contradicted by an unreviewed candidate; review or retire them');
   add('problem', 'docs_drift', report.docs_drift.drift_findings, 'hand-written docs drift from memory; run aw-memory docs drift for details');
   add('info', 'aging_candidates', report.candidates.filter((item) => item.aging).length, `candidates are ${report.thresholds.candidate_age_days}+ days old; review, merge, or reject them`);
@@ -365,10 +373,11 @@ export function renderReportMarkdown(report) {
   }
 
   lines.push('## Stale Facts', '');
-  if (report.stale.conflicts.length === 0 && report.stale.records.length === 0) lines.push('No conflicts or stale accepted records.');
+  if (report.stale.conflicts.length === 0 && report.stale.disputed.length === 0 && report.stale.records.length === 0) lines.push('No conflicts or stale accepted records.');
   for (const conflict of report.stale.conflicts) {
     lines.push(`- conflict ${oneLine(`${conflict.type}/${conflict.scope}/${conflict.subject}`)}: ${idList(conflict.record_ids)}`);
   }
+  for (const dispute of report.stale.disputed) lines.push(`- disputed: ${oneLine(dispute.detail)}`);
   for (const item of report.stale.records) lines.push(`- stale (${item.reason}): ${mdItem(item)}`);
   lines.push('');
 
@@ -492,6 +501,7 @@ export function renderReportHtml(report) {
     ].join('\n')),
     htmlSection('stale', 'Stale facts', [
       htmlTable(['Conflict', 'Records'], report.stale.conflicts.map((item) => [`${item.type}/${item.scope}/${item.subject}`, item.record_ids.join(', ')]), 'No conflicting accepted records.'),
+      htmlTable(['Disputed quantity', 'Records'], report.stale.disputed.map((item) => [item.detail, item.record_ids.join(', ')]), 'No disputed accepted records.'),
       htmlTable(['Record', 'Kind', 'Subject', 'Reason'], report.stale.records.map((item) => [item.id, statusText(item), item.subject, item.reason]), 'No stale accepted records.'),
     ].join('\n')),
     htmlSection('candidates', 'Unresolved candidates', htmlTable(

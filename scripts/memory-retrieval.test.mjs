@@ -357,7 +357,12 @@ test('optional adapters meet eval minimums and never regress the lexical baselin
     assert.ok(value.recall_at_k >= metrics.baseline.recall_at_k, `${name} recall regressed below baseline`);
     assert.ok(value.mrr >= metrics.baseline.mrr, `${name} MRR regressed below baseline`);
   }
-  assert.ok(metrics.all.mrr > metrics.baseline.mrr, 'optional adapters should improve on the fixture queries');
+  // The optional adapters used to have to beat the lexical baseline here. The
+  // BM25F scorer now answers every query in this 13-record fixture at rank 1,
+  // so there is nothing left to improve on it: what the adapters add is
+  // measured by the paraphrase eval (memory-semantic.test.mjs) and the large
+  // corpus eval below, and here they must only not make it worse.
+  assert.ok(metrics.all.mrr >= metrics.baseline.mrr, 'optional adapters must not regress the fixture queries');
 });
 
 test('embedding command provider follows the contract and caches record vectors', async () => {
@@ -412,11 +417,18 @@ test('code-graph relates records to git-tracked files and configured command see
 
   const recordsOnly = await searchMemory(root, 'loader', { adapters: 'code-graph', explain: true });
   assert.equal(recordsOnly.retrieval.adapters[1].hits, 0);
+  // Without the git file list nothing relates the cache record to loader.ts.
+  assert.equal(ids(recordsOnly.records).includes(CURRENT_CACHE), false);
 
   await writePolicy(root, { version: 1, retrieval: { adapters: { 'code-graph': { enabled: true, files: 'git' } } } });
   const withGit = await searchMemory(root, 'loader', { explain: true });
-  assert.deepEqual(ids(withGit.records), [CURRENT_CACHE]);
-  assert.match(withGit.retrieval.results[0].contributions[0].reason, /sibling src\/cache\/invalidate\.ts ~ src\/cache\/loader\.ts/);
+  // The sibling relation is what puts the cache record in the answer at all.
+  // The tenant record is also there: since Phase 28 the lexical scorer splits
+  // `loadTenantContext` into its parts and stems them, so "loader" is a real
+  // if weak lexical match for it, where substring matching saw nothing.
+  assert.ok(ids(withGit.records).includes(CURRENT_CACHE));
+  const cacheResult = withGit.retrieval.results.find((result) => result.id === CURRENT_CACHE);
+  assert.match(cacheResult.contributions[0].reason, /sibling src\/cache\/invalidate\.ts ~ src\/cache\/loader\.ts/);
 
   const seeds = join(root, 'seeds.mjs');
   await writeFile(seeds, "process.stdout.write(JSON.stringify({ files: ['src/data/repository.ts'], symbols: [] }));\n", 'utf8');

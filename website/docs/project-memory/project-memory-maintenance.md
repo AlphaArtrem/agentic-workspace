@@ -50,7 +50,7 @@ Each run prints its time and reviewer calls (`Time: 72 ms; 0 reviewer call(s)`),
 
 Each run also reports how many citations it re-anchored and what caused its escalations (`Escalated by cause: ai_insufficient 4, duplicates 1`), so a queue that is really one tuning problem does not look like a hundred judgement calls.
 
-The digest is the one page to read. It lists each escalated candidate with the reason, the same breakdown by cause, automatic rejections, and counts for the window (default 7 days). Decide an escalation with `review accept`, `review reject`, or `review edit` followed by `review auto`. A re-run skips escalations whose content and reviewer settings did not change; `review auto --retry-escalated` re-runs the ones that stopped at the evidence or reviewer stage, which is what to use after docs moved under an existing queue. Escalations waiting on a conflict or a schema problem are never retried automatically.
+The digest is the one page to read. It lists each escalated candidate with the reason, the same breakdown by cause, automatic rejections, and counts for the window (default 7 days). Decide an escalation with `review accept`, `review reject`, or `review edit` followed by `review auto`. A re-run skips escalations whose content and reviewer settings did not change; `review auto --retry-escalated` re-runs the ones that stopped at the evidence or reviewer stage, which is what to use after docs moved under an existing queue. Escalations waiting on a conflict or a schema problem are never retried automatically. Each escalation is retried once per unchanged input: a retry that reaches the same verdict is marked, and the next run moves on to the escalations behind it instead of re-queueing the same head of the list. Anything that really changes — a re-anchored quote, an edited record, a new confidence floor, a different reviewer — changes the input and brings the candidate back through the ordinary path.
 
 ### A Pending Correction
 
@@ -61,6 +61,18 @@ An accepted record is only as current as the queue behind it. When an unreviewed
 ```
 
 It is also counted by `doctor` and `report` as a stale accepted record, kept out of session-start context, and the candidate correcting it goes to the front of the review queue. Reviewing that candidate clears the label. Detection is by subject, so a correction worded about a differently named subject is still only found by a person, or by `search --include-candidates`.
+
+### Two Accepted Records That Disagree
+
+Accepting a correction does not always retire what it corrects, and two accepted records can end up giving the same live quantity two different values. Both are labelled wherever they appear:
+
+```text
+- `mem_...` [invariant/project/accepted] DISPUTED (two current records disagree: mem_... on batch; check which is current before acting): ...
+```
+
+Search reads the newer, better-evidenced one first and still returns the other, so the disagreement is never hidden. `doctor` and `report` list each pair with the quantity and the two values, which is what to supersede.
+
+The check is deliberately narrow, because a false dispute on every session start is worse than none: the two records must share more than one content word in their subjects, one of which is distinctive in this project; they must give different values, in the same unit, for the same labelled quantity; and neither may mention the other's value anywhere, so a record describing a change ("promoted from 0.02 to 0.30") disputes neither side of it. Two rows of the same document table, and two facts *about* documents, are never a dispute. A disagreement with no numbers in it ("counts every account" against "counts only the buying one") needs meaning rather than arithmetic and stays a job for review.
 
 ### Which AI Reviews
 
@@ -143,7 +155,7 @@ aw-memory report --as-of 2026-12-01T00:00:00Z
 | --- | --- |
 | Action items | Counted problems and informational items, most important first. |
 | Memory growth | Ledger and inbox counts by status and type, and records added per month with a running total. |
-| Stale facts | Conflicting accepted records (same type, scope, and subject) and accepted records that are expired or carry `superseded_by` links (the same checks as `doctor`). |
+| Stale facts | Conflicting accepted records (same type, scope, and subject), disputed pairs (two accepted records giving one quantity two values), and accepted records that are expired or carry `superseded_by` links (the same checks as `doctor`). |
 | Unresolved candidates | Inbox candidates and any candidate lines in the ledger, oldest first, with age in days. |
 | High-risk guards | Policy mode, blocked and human-only command patterns, domains with their effective outcome, and accepted records that guard with `block` or `needs_human` (including warn-only downgrades). |
 | Retired or inactive records still referenced | Doc lines that name a retired script path or a superseded, expired, retired, or rejected record id (the `docs drift` rules), and current accepted records whose statement does the same. |

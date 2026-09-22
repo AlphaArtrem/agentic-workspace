@@ -43,6 +43,12 @@ import {
   resolveAutoProvider,
 } from './embedding-providers.mjs';
 import { loadUserConfig, machineContext, parseBaseUrl, resolveEndpoint } from '../ai-config.mjs';
+// One stopword list and one stemmer for the whole memory system, so the
+// lexical scorer, the local embedder, and semantic agreement all fold the same
+// word forms together.
+import { STOPWORDS, stemWord } from '../lexical.mjs';
+
+export { stemWord };
 
 export const LOCAL_DIMENSIONS = 512;
 const LOCAL_PROVIDER_VERSION = 'local-v1';
@@ -50,30 +56,6 @@ const CACHE_SCHEMA = 'project-memory.embeddings.v2';
 const AUTO_SCHEMA = 'project-memory.embeddings-auto.v1';
 export const AUTO_RESOLUTION_FILENAME = 'auto-provider.json';
 const MAX_CACHE_ENTRIES = 10000;
-
-const STOPWORDS = new Set([
-  'a', 'about', 'after', 'all', 'an', 'and', 'any', 'are', 'as', 'at', 'be', 'because', 'been', 'before', 'but', 'by',
-  'can', 'do', 'does', 'for', 'from', 'has', 'have', 'how', 'if', 'in', 'into', 'is', 'it', 'its', 'not', 'of', 'on',
-  'only', 'or', 'our', 'should', 'so', 'than', 'that', 'the', 'their', 'then', 'there', 'these', 'this', 'to', 'up',
-  'use', 'uses', 'used', 'was', 'we', 'were', 'what', 'when', 'which', 'while', 'who', 'why', 'will', 'with', 'without',
-]);
-
-// Longest suffix first, with what replaces it. Kept small and predictable so
-// related forms meet: migration, migrations, migrating, migrate -> migrat.
-// This is not a full stemmer.
-const SUFFIXES = [
-  ['ations', 'at'], ['ation', 'at'], ['ings', ''], ['ing', ''], ['ions', ''], ['ion', ''], ['ers', ''], ['er', ''],
-  ['ies', 'y'], ['ied', 'y'], ['ed', ''], ['es', ''], ['ly', ''], ['s', ''],
-];
-
-export function stemWord(word) {
-  for (const [suffix, replacement] of SUFFIXES) {
-    if (word.endsWith(suffix) && word.length - suffix.length >= 3) {
-      return `${word.slice(0, -suffix.length)}${replacement}`;
-    }
-  }
-  return word.length > 4 && word.endsWith('e') ? word.slice(0, -1) : word;
-}
 
 function localTerms(text) {
   return String(text ?? '')

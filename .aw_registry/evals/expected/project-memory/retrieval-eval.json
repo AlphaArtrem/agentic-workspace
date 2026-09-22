@@ -1,5 +1,5 @@
 {
-  "description": "Phase 8 retrieval evaluation. Each query runs through aw-memory search with default filters against the retrieval-eval corpus, once per adapter configuration. Metrics are recall@k (share of relevant ids in the top k, averaged over queries) and MRR (reciprocal rank of the first relevant id, averaged). No optional configuration may score below the baseline, and must_not_include ids (superseded, rejected, or candidate records) may never appear.",
+  "description": "Phase 8 retrieval evaluation. Each query runs through aw-memory search with default filters against the retrieval-eval corpus, once per adapter configuration. Metrics are recall@k (share of relevant ids in the top k, averaged over queries) and MRR (reciprocal rank of the first relevant id, averaged). No optional configuration may score below the baseline, and must_not_include ids (superseded, rejected, or candidate records) may never appear. Since Phase 28 the BM25F scorer answers all fourteen queries at rank 1 on its own, so this corpus no longer separates the configurations; retrieval-eval-paraphrase.json (queries that share no word with their target) and retrieval-eval-large.json (a few hundred records with distractors) are what still do.",
   "corpus": "retrieval-eval.events.jsonl",
   "k": 3,
   "limit": 10,
@@ -10,9 +10,9 @@
     "all": "embeddings,code-graph"
   },
   "minimums": {
-    "baseline": { "recall_at_k": 0.78, "mrr": 0.76 },
+    "baseline": { "recall_at_k": 1, "mrr": 0.95 },
     "embeddings": { "recall_at_k": 1, "mrr": 0.96 },
-    "code-graph": { "recall_at_k": 1, "mrr": 0.92 },
+    "code-graph": { "recall_at_k": 1, "mrr": 0.95 },
     "all": { "recall_at_k": 1, "mrr": 1 }
   },
   "queries": [

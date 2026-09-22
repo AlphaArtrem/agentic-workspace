@@ -1,5 +1,5 @@
 {
-  "description": "Phase 15 paraphrase retrieval evaluation. Each query shares no content word (after stemming) with its target record, so lexical matching cannot find it. Queries run through aw-memory search with default filters against the retrieval-eval corpus, once per configuration. `semantic-stub` is a deterministic command provider standing in for a real embedding model: it counts concept groups (below) per text, so it knows synonyms and nothing else. Metrics are recall@k and MRR as in retrieval-eval.json. `measured` records the numbers this suite produces; the test fails when they drift, and `minimums` guard regressions. The original retrieval-eval queries are also run with semantic-stub and must not fall below that file's baseline.",
+  "description": "Phase 15 paraphrase retrieval evaluation, re-measured in Phase 28. The BM25F lexical scorer matches whole stemmed terms, so a query that shares no content word with its target now scores exactly 0 for the lexical and local configurations; the previous 0.5556 came from the old scorer counting stopwords and substrings as matches, which is the same defect that sank ranking on a real corpus. Each query shares no content word (after stemming) with its target record, so lexical matching cannot find it. Queries run through aw-memory search with default filters against the retrieval-eval corpus, once per configuration. `semantic-stub` is a deterministic command provider standing in for a real embedding model: it counts concept groups (below) per text, so it knows synonyms and nothing else. Metrics are recall@k and MRR as in retrieval-eval.json. `measured` records the numbers this suite produces; the test fails when they drift, and `minimums` guard regressions. The original retrieval-eval queries are also run with semantic-stub and must not fall below that file's baseline.",
   "corpus": "retrieval-eval.events.jsonl",
   "k": 3,
   "limit": 10,
@@ -9,9 +9,9 @@
     "semantic-stub": { "adapters": "embeddings", "embeddings": { "enabled": true, "provider": "command", "model": "concept-stub", "weight": 1, "min_score": 0.3 } }
   },
   "measured": {
-    "lexical": { "recall_at_k": 0.5556, "mrr": 0.3287 },
-    "local": { "recall_at_k": 0.5556, "mrr": 0.3287 },
-    "semantic-stub": { "recall_at_k": 1, "mrr": 0.8333 }
+    "lexical": { "recall_at_k": 0, "mrr": 0 },
+    "local": { "recall_at_k": 0, "mrr": 0 },
+    "semantic-stub": { "recall_at_k": 1, "mrr": 0.9444 }
   },
   "minimums": {
     "semantic-stub": { "recall_at_k": 0.85, "mrr": 0.8 }

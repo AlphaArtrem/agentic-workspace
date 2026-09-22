@@ -66,13 +66,20 @@ Imports only add candidates to `.aw/memory/inbox.jsonl`. Nothing is accepted aut
 - **Bounded and resumable:** each run is capped (`doc_import.max_ai_calls_per_run`, `max_docs_per_run`). `.aw/memory/doc-coverage.json` records each doc's content hash, its facts, and how far AI extraction got, so the next `import docs` (or the nightly upkeep) continues where one stopped and skips unchanged docs. Re-runs never duplicate a fact.
 
 ```bash
+aw-memory import docs                         # the project's tracked doc set
 aw-memory import docs README.md docs          # rules + AI when available
 aw-memory import docs docs --ai off           # rules only
+aw-memory import docs --include 'docs/ops/**' # narrow the default set
+aw-memory import docs --exclude 'docs/rfc/**' # or leave part of it out
 aw-memory import docs docs --placeholder      # the old import: one pointer per file
 aw-memory import docs docs --dry-run          # plan only: no model call, no write
 ```
 
-A dry run costs nothing: the rules still run, the model is never called, and the report says how many AI calls a real run would spend and over how many sections. Use it to size a large import before you start one. A real run also reports the share of AI facts the quote check dropped, which is the number to watch if a model starts drifting.
+**What a run with no paths reads.** The project's tracked doc set: every `context.human_docs` glob (`docs/**` by default), every doc already in `doc-coverage.json`, and the root project docs (`README.md`, `AGENTS.md`, `CLAUDE.md`). The walk never enters a nested checkout — any directory with its own `.git` directory, which is what another agent session's worktree and a vendored clone look like — nor a tool, dependency, build, archive, or output directory, and it drops anything the version control system reports as ignored. `--include` and `--exclude` take path globs and can be repeated. Naming a path on the command line starts the walk there instead, with the same rules below it; naming a single file always reads that file.
+
+A run that would take on more than `doc_import.max_new_docs` (50) docs memory has never seen stops with an error naming the count and the first few paths, rather than filling the review queue from a tree you did not mean to import.
+
+A dry run costs nothing: the rules still run, the model is never called, and it lists exactly which files it would import, which directories it did not enter, and how many AI calls a real run would spend. Use it to size a large import before you start one. A real run also reports the share of AI facts the quote check dropped, which is the number to watch if a model starts drifting.
 
 The scaffold imports docs with the rules only, so it stays fast; run `import docs` (or let upkeep run) to add the AI pass. Memory imported before this change may hold one `artifact` per doc ("Review imported documentation from ..."); `import docs` lists them. They carry no facts: reject the candidates, and replace accepted ones with one of the doc's facts (`aw-memory review supersede <fact id> --supersedes <old id>`).
 

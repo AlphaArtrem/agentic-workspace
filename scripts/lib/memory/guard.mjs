@@ -21,6 +21,7 @@
 import { basename, isAbsolute, relative } from 'node:path';
 import { GUARD_OUTCOMES } from './policy.mjs';
 import { findRedactionIssues } from './redaction.mjs';
+import { isRetiredTool } from './schema.mjs';
 import { hasNoSupersession, isStillValid, sortMemoryRecords } from './search.mjs';
 import { MEMORY_DATA_NOTICE, recordLine } from './projections.mjs';
 
@@ -419,7 +420,7 @@ function trustedRecordRule(record) {
 // The rule an unreviewed candidate would trigger once accepted.
 function candidateRecordRule(record) {
   if (record.status !== 'candidate') return null;
-  if (RETIRABLE_TYPES.has(record.type) && record.tags.includes('retired-tool')) return 'retired_script';
+  if (RETIRABLE_TYPES.has(record.type) && isRetiredTool(record)) return 'retired_script';
   return RECORD_RULE_BY_TYPE[record.type] ?? null;
 }
 

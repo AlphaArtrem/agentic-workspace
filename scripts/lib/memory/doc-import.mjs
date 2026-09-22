@@ -12,7 +12,9 @@ import { loadPolicy } from './policy.mjs';
 import { normalizeAutoReviewConfig } from './auto-review-config.mjs';
 import { createAiReviewer } from './ai-reviewer.mjs';
 import { normalizeDocImportConfig } from './doc-import-config.mjs';
+import { normalizeContextConfig } from './context-config.mjs';
 import { readDocCoverage, writeDocCoverage } from './doc-coverage.mjs';
+import { selectDocFiles } from './doc-scan.mjs';
 import { appendImportCandidates } from './operations.mjs';
 import { readMemoryCorpus } from './store.mjs';
 import { collectFiles } from './importers/common.mjs';
@@ -48,19 +50,42 @@ async function extractorFor(root, policy, { ai, env, fetchImpl, context }) {
   return { reviewer, aiOff: false, reason: `AI extraction through ${reviewer.provider}` };
 }
 
-// Docs to process: the given paths (default: the whole project), or with
-// `resumeOnly` the docs coverage already knows (upkeep never starts on new
-// docs by itself).
-async function docFiles(root, paths, coverage, { resumeOnly, skip }) {
-  let files;
+// Docs to process. With `resumeOnly` it is exactly the docs coverage already
+// knows (upkeep never starts on new docs by itself). Otherwise doc-scan.mjs
+// decides: the named paths, or the project's tracked doc set, never a nested
+// checkout or an archive directory. Returns { ok, files, selection } or
+// { ok: false, diagnostics }.
+async function docFiles(root, paths, coverage, { resumeOnly, skip, include, exclude, globs, maxNewDocs }) {
+  const skipped = new Set(skip.map((path) => path.replace(/\\/g, '/')));
+  const clean = (files) => files.map((file) => file.replace(/\\/g, '/')).filter((file) => !skipped.has(file));
+
   if (resumeOnly) {
     const known = Object.keys(coverage.docs);
-    files = (await collectFiles(root, known, DOC_EXTENSIONS)).filter((file) => known.includes(file));
-  } else {
-    files = await collectFiles(root, paths.length > 0 ? paths : ['.'], DOC_EXTENSIONS);
+    const files = (await collectFiles(root, known, DOC_EXTENSIONS)).filter((file) => known.includes(file));
+    return { ok: true, files: clean(files), selection: { source: 'coverage', excluded: {}, skipped_dirs: [], new_docs: 0 } };
   }
-  const skipped = new Set(skip.map((path) => path.replace(/\\/g, '/')));
-  return files.map((file) => file.replace(/\\/g, '/')).filter((file) => !skipped.has(file));
+
+  const covered = new Set(Object.keys(coverage.docs));
+  const selection = await selectDocFiles(root, {
+    paths,
+    extensions: DOC_EXTENSIONS,
+    include,
+    exclude,
+    globs,
+    covered,
+    maxNewDocs,
+  });
+  if (!selection.ok) return selection;
+  return {
+    ok: true,
+    files: clean(selection.files),
+    selection: {
+      source: paths.length > 0 ? 'paths' : 'tracked-docs',
+      excluded: selection.excluded,
+      skipped_dirs: selection.skipped_dirs,
+      new_docs: selection.new_docs,
+    },
+  };
 }
 
 // Options: paths, ai ('auto' | 'off'; default doc_import.ai), placeholder
@@ -71,6 +96,8 @@ async function docFiles(root, paths, coverage, { resumeOnly, skip }) {
 // totals, appended, duplicates, invalid, legacy_placeholders, text }.
 export async function runDocImport(root, {
   paths = [],
+  include = [],
+  exclude = [],
   ai,
   placeholder = false,
   dryRun = false,
@@ -87,13 +114,22 @@ export async function runDocImport(root, {
   if (!policy.ok) return policy;
   const config = normalizeDocImportConfig(policy.policy.doc_import);
   const coverage = await readDocCoverage(projectRoot);
-  const files = await docFiles(projectRoot, paths, coverage, { resumeOnly, skip });
+  const chosen = await docFiles(projectRoot, paths, coverage, {
+    resumeOnly,
+    skip,
+    include,
+    exclude,
+    globs: normalizeContextConfig(policy.policy.context).human_docs,
+    maxNewDocs: config.max_new_docs,
+  });
+  if (!chosen.ok) return chosen;
+  const { files, selection } = chosen;
 
   if (placeholder || config.mode === 'placeholder') {
     const records = await importDocPlaceholders(projectRoot, files, { now });
     const added = await appendImportCandidates(projectRoot, records, { dryRun });
     if (!added.ok) return added;
-    const result = { ok: true, mode: 'placeholder', dry_run: dryRun, provider: 'none', docs: files.map((path) => ({ path, state: 'placeholder' })), totals: { docs: files.length, facts: records.length }, appended: added.appended, duplicates: added.duplicates, invalid: added.invalid, legacy_placeholders: { accepted: [], candidates: [] } };
+    const result = { ok: true, mode: 'placeholder', dry_run: dryRun, provider: 'none', selection, docs: files.map((path) => ({ path, state: 'placeholder' })), totals: { docs: files.length, facts: records.length }, appended: added.appended, duplicates: added.duplicates, invalid: added.invalid, legacy_placeholders: { accepted: [], candidates: [] } };
     return { ...result, text: renderDocImport(result) };
   }
 
@@ -132,6 +168,7 @@ export async function runDocImport(root, {
     dry_run: dryRun,
     provider: extractor.reviewer ? extractor.reviewer.provider : 'none',
     ai: extractor.reason,
+    selection,
     docs: extracted.docs,
     totals: extracted.totals,
     appended: added.appended,
@@ -157,6 +194,28 @@ function describeDoc(doc) {
   return `- \`${doc.path}\`: ${doc.facts} fact(s) (${doc.rule_facts} from rules); ${aiText}`;
 }
 
+// Which files the run chose and what it left out. A dry run lists every file
+// by name, because "show me exactly what this would import" is the question a
+// dry run exists to answer (defect D6).
+function describeSelection(result) {
+  const selection = result.selection;
+  if (!selection) return [];
+  const source = {
+    coverage: 'docs already in coverage (resume)',
+    paths: 'the paths named on the command line',
+    'tracked-docs': 'the project\'s tracked doc set (context.human_docs, docs already imported, and the root project docs)',
+  }[selection.source] ?? selection.source;
+  const dropped = Object.entries(selection.excluded ?? {}).filter(([, count]) => count > 0);
+  const lines = ['', `Docs chosen from ${source}: ${result.totals.docs}, of which ${selection.new_docs} memory has not seen before.`];
+  if (dropped.length > 0) lines.push(`Left out: ${dropped.map(([reason, count]) => `${count} ${reason.replace(/_/g, ' ')}`).join(', ')}.`);
+  if ((selection.skipped_dirs ?? []).length > 0) {
+    const shown = selection.skipped_dirs.slice(0, 10);
+    lines.push(`Directories not entered (nested checkout, tool, build, or archive): ${shown.map((path) => `\`${path}\``).join(', ')}${selection.skipped_dirs.length > shown.length ? `, and ${selection.skipped_dirs.length - shown.length} more` : ''}.`);
+  }
+  if (result.dry_run) lines.push('', 'Would import:', ...result.docs.map((doc) => `- \`${doc.path}\``));
+  return lines;
+}
+
 export function renderDocImport(result) {
   const lines = [`# Doc Import${result.dry_run ? ' (dry run)' : ''}`, ''];
   if (result.mode === 'placeholder') {
@@ -176,6 +235,7 @@ export function renderDocImport(result) {
       lines.push(`Plan only: no model call was made. A real run would spend about ${totals.ai_planned_calls} AI call(s).`);
     }
   }
+  lines.push(...describeSelection(result));
   lines.push('', ...result.docs.map(describeDoc), '');
   const verb = result.dry_run ? 'Would add' : 'Added';
   lines.push(`${verb} ${result.appended} candidate(s); ${result.duplicates} already in memory.`);

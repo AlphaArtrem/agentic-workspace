@@ -13,7 +13,26 @@ import {
 } from './common.mjs';
 
 const SCRIPT_EXTENSIONS = new Set(['.js', '.mjs', '.cjs', '.ts', '.sh', '.py', '.rb', '.go']);
-const RETIRED_PATTERN = /\b(retired|deprecated|superseded|do not use|legacy)\b/i;
+
+// A script is retired only when it says so about itself, in its own header
+// comment block. Until Phase 28 the test was `\b(retired|deprecated|legacy)\b`
+// against the whole file, so any script that *talks about* retirement was
+// marked retired: on the pilot that was `retire-wallet.sh` (the script for
+// retiring wallets), `qualify-wallet.mjs` (qualification discusses retiring a
+// wallet) and eleven more — thirteen current, load-bearing tools, all kept off
+// the free review path and out of `tool find` (defect D2).
+//
+// The declaration must be a marker, not a mention: a header comment line that
+// opens with an annotation (`@retired`), with a word that can only describe
+// the file itself (`Retired`, `Deprecated`, `Obsolete`), with a labelled form
+// (`Legacy:`, `Superseded by`), or with `do not use`. `header comment block`
+// means the comment lines before the first line of code, so a comment deep in
+// the file explaining how retirement works cannot retire the file, and
+// `retire-wallet.sh` ("Retire a wallet from the probe") is not retired: it
+// retires wallets.
+const RETIREMENT_DECLARATION = /^(?:@(?:retired|deprecated)\b|(?:retired|deprecated|obsolete)\b|(?:legacy|superseded)\s*(?::|\s+by\b)|(?:do not use|no longer used)\b)/i;
+const COMMENT_LINE = /^(?:\/\/+|#+(?!!)|\/\*+|\*+(?!\/)|--|;+)\s?(.*?)\s*(?:\*\/)?$/;
+const HEADER_LINES = 40;
 // Environment variables are recognized by explicit runtime lookups or by the
 // UPPER_SNAKE_CASE convention (at least one underscore) to avoid tagging words
 // such as TODO or JSON.
@@ -38,6 +57,22 @@ export function scriptDescription(contents) {
     if (!comment) return null;
     const text = comment[1].replace(/("{3}|'{3})$/, '').replace(/^[-=*]+$/, '').trim().replace(/[.:;]+$/, '');
     if (text.length >= 3) return shortQuote(text);
+  }
+  return null;
+}
+
+// The line in the file's header comment block that declares the script
+// retired, or null. The line is returned so the record can cite it: a
+// retirement the importer cannot quote is a retirement it must not claim.
+export function retirementDeclaration(contents) {
+  for (const raw of contents.split(/\r?\n/).slice(0, HEADER_LINES)) {
+    const line = raw.trim();
+    if (line === '' || line.startsWith('#!')) continue;
+    const comment = line.match(COMMENT_LINE);
+    // The header block ends at the first line that is not a comment.
+    if (!comment) return null;
+    const text = comment[1].replace(/("{3}|'{3})$/, '').trim();
+    if (RETIREMENT_DECLARATION.test(text)) return shortQuote(text);
   }
   return null;
 }
@@ -118,7 +153,8 @@ export async function importScriptCandidates(root, paths = ['scripts'], { now = 
   for (const file of files) {
     const contents = await readProjectFile(root, file);
     const quote = firstUsefulLine(contents);
-    const retired = RETIRED_PATTERN.test(contents);
+    const declaration = retirementDeclaration(contents);
+    const retired = declaration !== null;
     const command = commandFor(file);
     const observedAt = isoNow(now);
     const tags = ['imported', 'script', ...envVarNames(contents).map(envVarTag)];
@@ -136,13 +172,14 @@ export async function importScriptCandidates(root, paths = ['scripts'], { now = 
       // Path-qualified, so scripts/a/run.sh and scripts/b/run.sh never collide.
       subject: subjectFromQualifiedPath(file),
       statement: retired
-        ? `Script \`${command}\` may be retired: its text mentions a retired, deprecated, or legacy status; check before use.`
+        ? `Script \`${command}\` is retired: the file declares it — "${declaration}".`
         : `Script \`${command}\`: ${description ?? 'no description in the file'}.`,
       evidence: [
-        { kind: 'file', ref: file, quote: shortQuote(quote), observed_at: observedAt },
+        { kind: 'file', ref: file, quote: shortQuote(retired ? declaration : quote), observed_at: observedAt },
         ...await owningDocEvidence(root, file, contents, observedAt),
       ],
       tags,
+      retired: retired ? true : null,
       confidence: retired ? 'medium' : 'low',
       now,
     }));

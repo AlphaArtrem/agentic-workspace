@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { memoryPaths } from './store.mjs';
 import { isDocPlaceholder } from './doc-placeholder.mjs';
 import { normalizeText } from './evidence-verify.mjs';
+import { STOPWORDS, tokenize } from './lexical.mjs';
 import {
   currentAcceptedRecords,
   findToolRecords,
@@ -49,7 +50,10 @@ export function recordLine(record) {
   const correction = record.pending_correction
     ? ` PENDING CORRECTION (unreviewed candidate ${record.pending_correction.candidates.slice(0, 3).join(', ')} ${record.pending_correction.reason}; treat as disputed):`
     : '';
-  return `- \`${record.id}\` [${record.type}/${record.scope}/${record.status}]${stale}${correction} ${record.subject}: ${record.statement}${suffix}`;
+  const disputed = record.disputed
+    ? ` DISPUTED (two current records disagree: ${record.disputed.with.slice(0, 3).join(', ')} ${record.disputed.reason}; check which is current before acting):`
+    : '';
+  return `- \`${record.id}\` [${record.type}/${record.scope}/${record.status}]${stale}${correction}${disputed} ${record.subject}: ${record.statement}${suffix}`;
 }
 
 function renderRecordSection(title, records, emptyText) {
@@ -148,6 +152,280 @@ export function correctingCandidateIds(records) {
 }
 
 // ---------------------------------------------------------------------------
+// Disputed records: two CURRENT ACCEPTED records that disagree
+//
+// `pendingCorrections` above compares an accepted record against an unreviewed
+// candidate. Accepting the correction closed that case and opened another: two
+// records both accepted, both current, both unlabelled, giving the same live
+// quantity as two different numbers. On the pilot one wallet's live ticket was
+// served as 0.30 by one accepted record and 0.02 by another in the same search
+// result, with nothing saying which was current — real money, and `doctor` was
+// blind to it because it only compared type, scope, and subject verbatim
+// (defect D3).
+//
+// The test is deliberately narrow, because a false dispute is noise on every
+// boot and an agent that learns to ignore the label has lost the one case it
+// was built for. Two records are disputed only when all of this holds:
+//
+//   1. their subjects share at least DISPUTE_MIN_SHARED_TERMS content terms,
+//      one of which is distinctive in this project (it names at most
+//      DISPUTE_TERM_MAX_SHARE of accepted memory). One shared word is not a
+//      shared subject: "order execution median latency" and "PumpSwap budget
+//      from median cost" share "median" and are about different things.
+//   2. they give different numbers for the same labelled quantity, in the same
+//      unit, where the label is a content word within DISPUTE_LABEL_WINDOW
+//      words of the number.
+//   3. neither record mentions the other's number anywhere, so a record that
+//      describes the change ("promoted from 0.02 to 0.30") disputes neither
+//      side of it.
+//
+// What this does not catch is a disagreement with no numbers in it ("counts
+// all wallets" against "counts only the buying wallet"). That needs meaning,
+// not arithmetic, and stays a job for review.
+const DISPUTE_TERM_MAX_SHARE = 0.01;
+const DISPUTE_TERM_MIN_RECORDS = 2;
+const DISPUTE_GROUP_MAX_RECORDS = 25;
+const DISPUTE_MIN_SHARED_TERMS = 2;
+const DISPUTE_MIN_OVERLAP = 0.4;
+const DISPUTE_LABEL_WINDOW = 2;
+const DISPUTE_MIN_LABEL_LENGTH = 4;
+const DISPUTE_LABELS_SHOWN = 2;
+const NUMBER_WORD = /^\d+(?:\.\d+)?%?$/;
+const LABEL_WORD = /^[a-z][a-z-]+$/;
+const DATE_OR_TIMESTAMP = /\d{4}-\d{2}-\d{2}(?:[t ][\d:.]+z?)?|\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?z?/gi;
+// Words that sit next to a number without naming what it measures. The
+// lexical stopword list covers the articles and prepositions; these are the
+// adverbs, quantifiers, and bare verbs that a window of two words picks up.
+const NOT_A_QUANTITY_LABEL = new Set([
+  'about', 'above', 'across', 'again', 'against', 'almost', 'already', 'also', 'always', 'another', 'approximately',
+  'around', 'because', 'been', 'being', 'below', 'between', 'both', 'each', 'either', 'else', 'estimated', 'even',
+  'ever', 'every', 'exactly', 'first', 'gives', 'give', 'here', 'however', 'instead', 'just', 'last', 'least', 'less',
+  'like', 'made', 'make', 'many', 'means', 'measured', 'more', 'most', 'much', 'must', 'near', 'nearly', 'needs',
+  'never', 'next', 'often', 'once', 'other', 'over', 'past', 'reached', 'roughly', 'same', 'says', 'second', 'set',
+  'sets', 'since', 'some', 'still', 'such', 'take', 'takes', 'than', 'them', 'they', 'those', 'three', 'through',
+  'today', 'under', 'until', 'upon', 'very', 'were', 'when', 'where', 'whether', 'while', 'within', 'yet',
+]);
+
+function isQuantityLabel(word) {
+  return LABEL_WORD.test(word) && word.length >= DISPUTE_MIN_LABEL_LENGTH
+    && !STOPWORDS.has(word) && !NOT_A_QUANTITY_LABEL.has(word);
+}
+
+function subjectTerms(record) {
+  return new Set(String(record.subject ?? '').toLowerCase().split(/[^a-z0-9]+/)
+    .filter((word) => word.length >= 3 && !STOPWORDS.has(word)));
+}
+
+// A number's unit: the trailing `%` or nothing. Only values in the same unit
+// can disagree.
+function unitOf(value) {
+  return value.endsWith('%') ? '%' : '';
+}
+
+// Numbers in a statement, each with the content words near it. Dates, clock
+// times, and thousands separators are normalised away first: "since
+// 2026-09-20" is not a quantity and "52,002" is one number, not two.
+export function quantityClaims(text) {
+  const words = String(text ?? '').toLowerCase()
+    .replace(DATE_OR_TIMESTAMP, ' ')
+    .replace(/(\d),(\d{3})\b/g, '$1$2')
+    .split(/[^a-z0-9.%-]+/)
+    .filter(Boolean);
+  const labels = new Map();
+  const values = new Set();
+  words.forEach((word, index) => {
+    if (!NUMBER_WORD.test(word)) return;
+    values.add(word);
+    for (let step = 1; step <= DISPUTE_LABEL_WINDOW; step += 1) {
+      for (const at of [index - step, index + step]) {
+        if (at < 0 || at >= words.length || !isQuantityLabel(words[at])) continue;
+        const bucket = labels.get(words[at]) ?? new Set();
+        bucket.add(word);
+        labels.set(words[at], bucket);
+      }
+    }
+  });
+  return { labels, values };
+}
+
+// Every labelled quantity the two records give different values for, most
+// specific label first (fewest values on either side). A record that also
+// mentions the other's value is describing a change, not contradicting it.
+function numericDisagreements(left, right) {
+  const found = [];
+  for (const label of [...left.claims.labels.keys()].sort()) {
+    const leftValues = left.claims.labels.get(label);
+    const rightValues = right.claims.labels.get(label);
+    if (!rightValues) continue;
+    for (const unit of ['', '%']) {
+      const leftOnly = [...leftValues].filter((value) => unitOf(value) === unit && !right.claims.values.has(value)).sort();
+      const rightOnly = [...rightValues].filter((value) => unitOf(value) === unit && !left.claims.values.has(value)).sort();
+      if (leftOnly.length > 0 && rightOnly.length > 0) found.push({ label, left: leftOnly, right: rightOnly });
+    }
+  }
+  return found.sort((a, b) => (a.left.length + a.right.length) - (b.left.length + b.right.length) || a.label.localeCompare(b.label));
+}
+
+// Share of distinct content words the two statements have in common, as a
+// fraction of the smaller one. Two records about the same live setting say
+// most of the same things about it; two records that merely share a word in
+// their subjects do not.
+function statementOverlap(left, right) {
+  if (left.size === 0 || right.size === 0) return 0;
+  let shared = 0;
+  for (const word of left) if (right.has(word)) shared += 1;
+  return shared / Math.min(left.size, right.size);
+}
+
+function contentWords(text) {
+  return new Set(tokenize(text).filter((word) => word.length >= 3 && !STOPWORDS.has(word)));
+}
+
+// Two subjects that open with the same several words are rows of one table,
+// not two claims about one thing: "3. era boundaries - newest first: <one
+// timestamp>" beside the same heading with another timestamp, or two lines of
+// a doc's operator checklist. Their numbers differ because they are different
+// rows.
+const SIBLING_HEADING_WORDS = 3;
+
+function sharedHeadingLength(left, right) {
+  let length = 0;
+  while (length < left.length && length < right.length && left[length] === right[length]) length += 1;
+  return length;
+}
+
+function subjectWords(record) {
+  return String(record.subject ?? '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+}
+
+// Disputes between current accepted records: [{ term, label, records, detail }],
+// sorted for stable output.
+export function findDisputedFacts(records) {
+  const current = currentAcceptedRecords(records);
+  if (current.length < 2) return [];
+
+  // How many accepted records each subject term names, over all of them: that
+  // is what makes a term distinctive in this project, and it cannot be read
+  // off the smaller set below.
+  const frequency = new Map();
+  for (const record of current) {
+    for (const term of subjectTerms(record)) frequency.set(term, (frequency.get(term) ?? 0) + 1);
+  }
+
+  const byTerm = new Map();
+  // A dispute is a numeric disagreement, so a record with no digit in it
+  // cannot be on either side. Checking that first keeps the expensive part of
+  // this pass, which runs on every boot, search, tool lookup, and guard call,
+  // off most of the ledger. A fact about a document ("Book chapters 13-14 were
+  // sourced from ...") is not a fact about the project either, and two of them
+  // differing in a chapter number is not a dispute.
+  const prepared = current
+    .filter((record) => /\d/.test(String(record.statement ?? '')) && !isDocMetaFact(record))
+    .map((record) => ({ record, terms: subjectTerms(record), heading: subjectWords(record), claims: null, words: null }));
+  for (const entry of prepared) {
+    for (const term of entry.terms) {
+      const bucket = byTerm.get(term) ?? [];
+      bucket.push(entry);
+      byTerm.set(term, bucket);
+    }
+  }
+
+  const maxShare = Math.max(DISPUTE_TERM_MIN_RECORDS, Math.floor(current.length * DISPUTE_TERM_MAX_SHARE));
+  const seen = new Set();
+  const disputes = [];
+  for (const [term, bucket] of [...byTerm.entries()].sort()) {
+    if (bucket.length < DISPUTE_TERM_MIN_RECORDS || bucket.length > DISPUTE_GROUP_MAX_RECORDS) continue;
+    if ((frequency.get(term) ?? 0) > maxShare) continue;
+    for (const entry of bucket) {
+      entry.claims ??= quantityClaims(entry.record.statement);
+      entry.words ??= contentWords(entry.record.statement);
+    }
+    for (let index = 0; index < bucket.length; index += 1) {
+      for (let other = index + 1; other < bucket.length; other += 1) {
+        const [left, right] = [bucket[index], bucket[other]];
+        const pairKey = `${left.record.id} ${right.record.id}`;
+        if (seen.has(pairKey)) continue;
+        // One word in common is a coincidence, not a shared subject.
+        const shared = [...left.terms].filter((word) => right.terms.has(word));
+        if (shared.length < DISPUTE_MIN_SHARED_TERMS) continue;
+        if (sharedHeadingLength(left.heading, right.heading) >= SIBLING_HEADING_WORDS) continue;
+        if (statementOverlap(left.words, right.words) < DISPUTE_MIN_OVERLAP) continue;
+        const clashes = numericDisagreements(left, right);
+        if (clashes.length === 0) continue;
+        seen.add(pairKey);
+        disputes.push({
+          term,
+          label: clashes.map((clash) => clash.label).slice(0, DISPUTE_LABELS_SHOWN).join(', '),
+          detail: clashes.slice(0, DISPUTE_LABELS_SHOWN)
+            .map((clash) => `${clash.label} is ${clash.left.join('/')} in \`${left.record.id}\` and ${clash.right.join('/')} in \`${right.record.id}\``)
+            .join('; '),
+          records: [left.record, right.record],
+        });
+      }
+    }
+  }
+  return disputes.sort((left, right) => left.detail.localeCompare(right.detail));
+}
+
+// Map of record id -> { with: [ids], reason }, for the read-time DISPUTED label.
+export function disputedRecords(records, disputes = findDisputedFacts(records)) {
+  const found = new Map();
+  for (const dispute of disputes) {
+    for (const record of dispute.records) {
+      const other = dispute.records.find((item) => item.id !== record.id);
+      const entry = found.get(record.id) ?? { with: [], reason: '' };
+      if (!entry.with.includes(other.id)) entry.with.push(other.id);
+      entry.reason = `on ${dispute.label}`;
+      found.set(record.id, entry);
+    }
+  }
+  return found;
+}
+
+// Read-time `disputed` labels on shallow copies. Stored records never carry it.
+export function annotateDisputes(records, disputes = disputedRecords(records)) {
+  if (disputes.size === 0) return records;
+  return records.map((record) => (disputes.has(record.id) ? { ...record, disputed: disputes.get(record.id) } : record));
+}
+
+// Of two disputed records, the one a reader should see first: the newer, and
+// at equal age the better-evidenced. The conflict is still labelled on both —
+// preferring one never hides the other.
+export function disputePrecedence(left, right) {
+  const age = String(effectiveFrom(right)).localeCompare(String(effectiveFrom(left)));
+  if (age !== 0) return age;
+  const evidence = (right.evidence ?? []).length - (left.evidence ?? []).length;
+  if (evidence !== 0) return evidence;
+  return compareRecordIds(left, right);
+}
+
+function compareRecordIds(left, right) {
+  return String(left.id ?? '').localeCompare(String(right.id ?? ''));
+}
+
+// Re-order a ranked list so a disputed record never appears above the record
+// it disagrees with when that one is the current, better-evidenced side. Only
+// the two positions swap, so every other rank is untouched and nothing is
+// dropped.
+export function preferCurrentOfDisputed(records) {
+  const ordered = [...records];
+  const at = new Map(ordered.map((record, index) => [record.id, index]));
+  for (const record of records) {
+    if (!record.disputed) continue;
+    for (const otherId of record.disputed.with) {
+      const here = at.get(record.id);
+      const there = at.get(otherId);
+      if (here === undefined || there === undefined || there < here) continue;
+      if (disputePrecedence(record, ordered[there]) <= 0) continue;
+      [ordered[here], ordered[there]] = [ordered[there], ordered[here]];
+      at.set(ordered[here].id, here);
+      at.set(ordered[there].id, there);
+    }
+  }
+  return ordered;
+}
+
+// ---------------------------------------------------------------------------
 // Meta-facts
 //
 // Facts *about* a document rather than about the project. The pilot's boot
@@ -215,6 +493,10 @@ export function memoryDoctorReport(records) {
   const corrections = pendingCorrections(records);
   return {
     conflicts: findMemoryConflicts(records),
+    // Two accepted records giving the same quantity different values: the
+    // case conflicts (same type, scope, and subject) and corrections
+    // (accepted against candidate) both miss. See findDisputedFacts.
+    disputed: findDisputedFacts(records),
     stale: findStaleMemory(records, corrections),
     candidates: sortMemoryRecords(records).filter((record) => record.status === 'candidate'),
   };
@@ -295,7 +577,14 @@ export function severityRank(record) {
 // A standing boundary ("every --send is the operator's") before a one-off
 // operator task ("verify the janitor script this week"). The pilot's briefing
 // showed the newest operator action and never the standing rule.
-const STANDING_BOUNDARY = /\b(?:never|always|every|any|all|only the (?:operator|owner|human|release manager)|must not|not the agent|requires? (?:operator|owner|human)|is the operator's|are the operator's)\b/i;
+//
+// The test has to name the actor. Phase 26 also accepted a bare "never",
+// "always", "every", "any" or "all" anywhere in the statement, and on the
+// pilot that promoted a one-off deploy checklist item over the project's
+// actual boundary, on the strength of the words "it arms nothing and never
+// stops the probe" (defect D4). A standing boundary says who may act, or
+// forbids the reader from acting; a task says what to run.
+const STANDING_BOUNDARY = /\b(?:only (?:the )?(?:operator|owner|human|release manager)|(?:is|are|stays?|remains?) the (?:operator|owner|human)'s|must (?:be|only be) (?:run|done|applied|executed) by|never (?:run|start|stop|apply|send|deploy|execute|touch|edit)|do not (?:run|start|stop|apply|send|deploy|execute|touch|edit)|(?:requires?|needs) (?:the )?(?:operator|owner|human)|not the agent'?s?|the (?:operator|owner|human) (?:runs|must|always|never|alone))\b/i;
 
 // How much a statement commits to: numbers, identifiers, flags, and paths are
 // what an agent can act on, and a statement with none of them is a generality.
@@ -321,16 +610,29 @@ export function specificityScore(record) {
 // or the text it quotes (a commit date, "deployed 2026-09-19"). Ranking on
 // this rather than on created_at alone is what keeps a roster line imported
 // last week from being outranked by an older fact imported this morning.
+//
+// Dates after today are ignored. A date in the future is never when something
+// happened: it is an expiry, a deadline, or a SQL range bound. On the pilot
+// this one omission chose two of the briefing's six records - "retention is
+// set to 90 days (expiring 2026-11-19)" led Current State, and a query filter
+// reading "BETWEEN '2026-01-01' AND '2027-01-01'" led Traps, both because the
+// scan took their furthest date as their freshness (defect D4).
 const ISO_DATE = /\d{4}-\d{2}-\d{2}/g;
 const RECENCY_TEXT_LIMIT = 400;
 
-export function bootRecencyDay(record) {
-  let newest = String(effectiveFrom(record)).slice(0, 10);
+function today(now) {
+  return (now instanceof Date ? now : new Date()).toISOString().slice(0, 10);
+}
+
+export function bootRecencyDay(record, now = new Date()) {
+  const limit = today(now);
+  let newest = '';
   const consider = (value) => {
     for (const match of String(value ?? '').slice(0, RECENCY_TEXT_LIMIT).matchAll(ISO_DATE)) {
-      if (match[0] > newest) newest = match[0];
+      if (match[0] > newest && match[0] <= limit) newest = match[0];
     }
   };
+  consider(effectiveFrom(record));
   consider(record.statement);
   for (const entry of record.evidence ?? []) {
     consider(entry.observed_at);
@@ -368,10 +670,19 @@ function byBoundary(left, right) {
   return standing(left) - standing(right) || bySeverity(left, right);
 }
 
+// A handoff fact also comes from a handoff document. On the pilot this
+// section had two members out of 1,893 records, because the test only read
+// the subject: a project whose handoff lives in `docs/handoff-next-session.md`
+// had 111 accepted facts from it and not one of them said "handoff" in its own
+// subject line (defect D4). The filenames are the conventional ones and carry
+// no project vocabulary.
+const HANDOFF_EVIDENCE = /(?:^|\/)[^/]*(?:handoff|next-session|next-steps|status|changelog)[^/]*\.(?:md|mdx|markdown|txt)(?::|$)/i;
+
 function isHandoffFact(record) {
   return record.type === 'open_question'
     || (record.tags ?? []).some((tag) => HANDOFF_TAGS.has(tag))
-    || HANDOFF_SUBJECT.test(record.subject ?? '');
+    || HANDOFF_SUBJECT.test(record.subject ?? '')
+    || (record.evidence ?? []).some((entry) => entry.kind === 'file' && HANDOFF_EVIDENCE.test(String(entry.ref ?? '')));
 }
 
 // Section titles say what the section is for, because the agent reading them
@@ -544,6 +855,80 @@ export function selectBootRecords(groups, budget, baseLines) {
     }
   }
   return { lines, included };
+}
+
+// Why the briefing chose what it chose. `aw-memory boot --explain` prints
+// this, so a wrong pick can be diagnosed from the command line instead of by
+// reading the ranking code: it names how many records each section had to
+// choose from, why each shown record ranked where it did, what the runner-up
+// was, and why a section is empty. The pilot's briefing was wrong in six of
+// six slots for four separate reasons and there was no way to see any of them
+// (defect D4).
+export function explainBootSelection(records, { budget = 4000, includeCandidates = false, now = new Date() } = {}) {
+  const eligible = projectionEligibleRecords(records, { includeCandidates });
+  const dropped = {
+    placeholder: eligible.filter(isDocPlaceholder).length,
+    doc_meta_fact: eligible.filter((record) => !isDocPlaceholder(record) && isDocMetaFact(record)).length,
+    disputed_by_candidate: eligible.filter((record) => !isDocPlaceholder(record) && !isDocMetaFact(record) && record.pending_correction).length,
+  };
+  const groups = rankBootRecords(eligible);
+  const shown = new Set(selectBootRecords(groups, budget, ['# Project Memory Boot Context', '', MEMORY_DATA_NOTICE])
+    .included.map((record) => record.id));
+
+  const signals = (record) => ({
+    recency_day: bootRecencyDay(record, now) || '(no date)',
+    severe: severityRank(record) === 0,
+    standing_boundary: STANDING_BOUNDARY.test(String(record.statement ?? '')),
+    specificity: specificityScore(record),
+    evidence_strength: evidenceStrength(record),
+  });
+
+  const sections = BOOT_GROUPS.map(({ title }) => {
+    const group = groups.find((entry) => entry.title === title);
+    if (!group) {
+      return { title, considered: 0, shown: 0, empty_reason: 'no current accepted record belongs to this section', records: [] };
+    }
+    const picked = group.records.filter((record) => shown.has(record.id));
+    const runnerUp = group.records.find((record) => !shown.has(record.id));
+    return {
+      title,
+      considered: group.records.length,
+      shown: picked.length,
+      ...(picked.length === 0 ? { empty_reason: 'the budget was spent before this section came round' } : {}),
+      records: picked.map((record) => ({ id: record.id, chosen: true, subject: record.subject, ...signals(record) })),
+      ...(runnerUp ? { runner_up: { id: runnerUp.id, subject: runnerUp.subject, ...signals(runnerUp) } } : {}),
+    };
+  });
+
+  return { budget, eligible: eligible.length, dropped, sections };
+}
+
+function describeSignals(entry) {
+  return [
+    `newest date it is about ${entry.recency_day}`,
+    entry.severe ? 'severe wording' : 'not severe',
+    entry.standing_boundary ? 'standing boundary' : null,
+    `specificity ${entry.specificity}`,
+    `evidence ${entry.evidence_strength}`,
+  ].filter(Boolean).join(', ');
+}
+
+export function renderBootExplain(explain) {
+  const lines = [
+    '## Briefing selection',
+    '',
+    `Budget ${explain.budget} characters. ${explain.eligible} current accepted record(s) considered.`,
+    `Never shown: ${explain.dropped.placeholder} placeholder(s), ${explain.dropped.doc_meta_fact} fact(s) about documents, ${explain.dropped.disputed_by_candidate} record(s) an unreviewed candidate disputes.`,
+    '',
+  ];
+  for (const section of explain.sections) {
+    lines.push(`### ${section.title}`, '', `${section.considered} candidate(s), ${section.shown} shown.`);
+    if (section.empty_reason) lines.push(`Empty: ${section.empty_reason}.`);
+    for (const entry of section.records) lines.push(`- ${entry.id} chosen: ${describeSignals(entry)}.`);
+    if (section.runner_up) lines.push(`- next in line ${section.runner_up.id}: ${describeSignals(section.runner_up)}.`);
+    lines.push('');
+  }
+  return `${lines.join('\n').trimEnd()}\n`;
 }
 
 // `matches` lets a caller pass task matches it already ranked (bootMemory uses

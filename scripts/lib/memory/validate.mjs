@@ -45,7 +45,7 @@ const enumSets = Object.freeze({
 const REVIEW_FIELDS = Object.freeze(['state', 'reviewed_by', 'reviewed_at', 'verification', 'auto_review']);
 const VERIFICATION_FIELDS = Object.freeze(['verified_at', 'head', 'evidence']);
 const VERIFICATION_ENTRY_FIELDS = Object.freeze(['index', 'kind', 'status', 'reason', 'fingerprint']);
-const AUTO_REVIEW_FIELDS = Object.freeze(['decision', 'tier', 'reason', 'stages', 'model', 'ai', 'input_hash', 'merged_into', 'elapsed_ms', 'ai_ms']);
+const AUTO_REVIEW_FIELDS = Object.freeze(['decision', 'tier', 'reason', 'stages', 'model', 'ai', 'input_hash', 'merged_into', 'retry', 'elapsed_ms', 'ai_ms']);
 const STAGE_FIELDS = Object.freeze(['stage', 'status', 'detail']);
 const AI_FIELDS = Object.freeze(['verdict', 'confidence', 'reason']);
 const SHA256_FINGERPRINT = /^sha256:[0-9a-f]{64}$/;
@@ -240,6 +240,11 @@ function validateAutoReview(errors, autoReview, path, decisions = enumSets.decis
   if (autoReview.merged_into !== undefined && !(typeof autoReview.merged_into === 'string' && /^mem_[a-z0-9_]+$/.test(autoReview.merged_into))) {
     errors.push(diagnostic('schema.id', fieldPath(path, 'merged_into'), 'must be a memory id'));
   }
+  // How many times `--retry-escalated` re-ran this candidate at this input
+  // hash (auto-review.mjs, MAX_ESCALATION_RETRIES). Absent means none.
+  if (autoReview.retry !== undefined && !(Number.isInteger(autoReview.retry) && autoReview.retry > 0 && autoReview.retry <= 100)) {
+    errors.push(diagnostic('schema.type', fieldPath(path, 'retry'), 'must be a positive integer of at most 100'));
+  }
   // Per-decision timing (optional): the whole decision and the reviewer call.
   for (const field of ['elapsed_ms', 'ai_ms']) {
     const value = autoReview[field];
@@ -353,6 +358,17 @@ export function validateMemoryRecord(record, { path = '$' } = {}) {
   validateTags(errors, record.tags, fieldPath(path, 'tags'));
   assertEnum(errors, record.created_by, enumSets.creators, fieldPath(path, 'created_by'));
   assertIsoTimestamp(errors, record.created_at, fieldPath(path, 'created_at'));
+
+  // `retired` is the typed retirement signal for a tool (schema.mjs,
+  // isRetiredTool). Nothing else can be retired this way: a decision or a trap
+  // is superseded or expired, not retired.
+  if (Object.hasOwn(record, 'retired')) {
+    if (typeof record.retired !== 'boolean') {
+      errors.push(diagnostic('schema.type', fieldPath(path, 'retired'), 'must be a boolean'));
+    } else if (record.type !== 'script') {
+      errors.push(diagnostic('schema.retired', fieldPath(path, 'retired'), 'is only allowed on script records'));
+    }
+  }
 
   for (const field of RESERVED_RECORD_FIELDS) {
     if (Object.hasOwn(record, field)) {

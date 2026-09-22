@@ -19,11 +19,15 @@ import { createReanchorContext, reanchorEvidence } from './reanchor.mjs';
 import {
   BOOT_TASK_LIMIT,
   MEMORY_DATA_NOTICE,
+  annotateDisputes,
   annotatePendingCorrections,
   buildBootContext,
+  explainBootSelection,
   findStaleProjections,
   pendingCorrections,
+  preferCurrentOfDisputed,
   recordLine,
+  renderBootExplain,
   writeMemoryProjections,
   renderReviewList,
   renderSearchMatches,
@@ -151,7 +155,10 @@ export async function loadValidatedLedger(root) {
   const inbox = await readMemoryInbox(root);
   if (inbox.diagnostics.length > 0) return fresh;
   const corrections = pendingCorrections([...fresh.records, ...inbox.records]);
-  return { ok: true, records: annotatePendingCorrections(fresh.records, corrections) };
+  // Two accepted records that give the same quantity different values carry a
+  // read-time `disputed` label, so an agent never silently trusts one of them
+  // (projections.mjs, defect D3).
+  return { ok: true, records: annotateDisputes(annotatePendingCorrections(fresh.records, corrections)) };
 }
 
 // The corpus is ledger plus inbox. Inbox candidates may reference ledger records
@@ -168,7 +175,7 @@ export async function loadValidatedCorpus(root) {
 
   const fresh = await annotateWithFreshness(root, corpus.records);
   if (!fresh.ok) return fresh;
-  return { ok: true, records: annotatePendingCorrections(fresh.records) };
+  return { ok: true, records: annotateDisputes(annotatePendingCorrections(fresh.records)) };
 }
 
 // Current accepted records labeled possibly stale.
@@ -235,8 +242,15 @@ export async function bootMemory(root, {
   const coverage = await memoryCoverage(root);
   const note = coverageNote(coverage);
   const withNote = note ? `${boot.text}\n${note}\n` : boot.text;
-  const text = retrieval ? withExplain(withNote, { 'Boot task': retrieval }, explain) : withNote;
-  return { ok: true, task, notice: MEMORY_DATA_NOTICE, records: boot.records, possibly_stale: countPossiblyStale(ledger.records), coverage, retrieval, text };
+  // Without a task the briefing is chosen by the section rules, not by
+  // retrieval, so --explain reports the section rules (projections.mjs,
+  // explainBootSelection) rather than adapter ranks.
+  const selection = explain && !task
+    ? explainBootSelection(ledger.records, { budget: positiveInteger(budget, DEFAULT_BOOT_BUDGET), includeCandidates: Boolean(includeCandidates) })
+    : null;
+  let text = retrieval ? withExplain(withNote, { 'Boot task': retrieval }, explain) : withNote;
+  if (selection) text = `${text}\n${renderBootExplain(selection)}`;
+  return { ok: true, task, notice: MEMORY_DATA_NOTICE, records: boot.records, possibly_stale: countPossiblyStale(ledger.records), coverage, retrieval, selection, text };
 }
 
 // How much of the project's human docs memory covers (human-docs.mjs), for
@@ -281,8 +295,12 @@ export async function searchMemory(root, query, {
     includeHistorical: Boolean(historical),
     limit: positiveInteger(limit, DEFAULT_SEARCH_LIMIT),
   });
-  const text = withExplain(renderSearchMatches(query, ranked.records), { Search: ranked.explain }, explain);
-  const result = { ok: true, query, notice: MEMORY_DATA_NOTICE, records: ranked.records, retrieval: ranked.explain, text };
+  // Where two disputed records both make the cut, the newer one is read
+  // first. Both stay, both keep the DISPUTED label: relevance must not be
+  // what decides which of two disagreeing values an agent sees (defect D3).
+  const records = preferCurrentOfDisputed(ranked.records);
+  const text = withExplain(renderSearchMatches(query, records), { Search: ranked.explain }, explain);
+  const result = { ok: true, query, notice: MEMORY_DATA_NOTICE, records, retrieval: ranked.explain, text };
   if (!federated) return result;
 
   const sources = await searchFederatedSources(root, query, { limit: positiveInteger(limit, DEFAULT_SEARCH_LIMIT), store: sharedStore });

@@ -247,7 +247,7 @@ is on (the default), because it only states that a commit exists and an
 - low risk, machine-verified: accept when no AI reviewer is configured or it
   answers `supports`; otherwise escalate. With
   `auto_review.inventory_without_ai` (the default), imported script inventory
-  (not tagged `retired-tool`) and imported commit artifacts are accepted
+  (not marked retired) and imported commit artifacts are accepted
   without a reviewer call when every evidence entry is verified
 - out of time: no reviewer call starts with less than 15 s (CLI) or 3 s
   (HTTP, command) of the run's time box left, and a call the time box cuts
@@ -1268,6 +1268,8 @@ Script records describe tools and their status. A script record should include:
 - command or path in `statement`
 - owner or source in evidence when known
 - tags that support lookup, such as `analysis`, `migration`, or `retired-tool`
+  (a `script` record may also carry `retired: true`, which the importer sets
+  only when the file's own header declares it; both are read as retired)
 - `retired` status when the command should no longer be used
 
 Retired scripts remain searchable so an agent can explain why an old command is

@@ -77,10 +77,14 @@ export function candidateRecord({
   confidence = 'low',
   createdBy = 'importer',
   supersedes = [],
+  // Only for `script` records; omitted entirely when not passed, so no other
+  // importer carries the field (schema.mjs, isRetiredTool).
+  retired = null,
   now = new Date(),
 }) {
   const timestamp = isoNow(now);
   return {
+    ...(retired === null ? {} : { retired }),
     schema_version: MEMORY_SCHEMA_VERSION,
     id,
     type,

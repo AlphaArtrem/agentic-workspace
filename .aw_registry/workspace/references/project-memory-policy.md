@@ -312,7 +312,7 @@ so the reviewer is whatever the owner's machine offers (see Which AI It Uses).
 | `allow_auto_block` | `false` | When false, the guard caps every record accepted by reviewer `auto` at `warn`. Set true only when the project owner accepts that an automatically reviewed record can stop an action. |
 | `limit` | `25` | Candidates per run (1 to 500), taken in `priority` order; the rest wait for the next run. |
 | `timeout_ms` | `120000` | Time box of a background run (1000 to 600000). No new candidate starts after it, and no reviewer call starts with less than 15 s (CLI) or 3 s (HTTP, command) left. A call the time box cuts short defers its candidate to the next run instead of escalating it. |
-| `inventory_without_ai` | `true` | Accept low-risk imported inventory without a reviewer call when every evidence entry is machine-verified: script inventory from the scripts importer (not tagged `retired-tool`) and commit artifacts from the git importer. Doc facts and anything recorded by an agent or person still go to the reviewer. |
+| `inventory_without_ai` | `true` | Accept low-risk imported inventory without a reviewer call when every evidence entry is machine-verified: script inventory from the scripts importer (not marked retired: the importer sets `retired: true` only when the script's own header comment declares it, and a person or agent can mark one with the `retired-tool` tag) and commit artifacts from the git importer. Doc facts and anything recorded by an agent or person still go to the reviewer. |
 | `priority.types` | three tiers (below) | Review order by type, most valuable first: `operator_action`, `trap`, `invariant`, `decision`, `failure`; then `open_question`, `result`, `experiment`; then `script`, `workflow`, `artifact`, `supersession`. A type in no tier comes last; each type at most once. A candidate that retires or contradicts an accepted record comes before every tier, because until it is reviewed the record it corrects is still served as current. |
 | `priority.sources` | `recorded`, `docs`, `sessions`, `commits`, `tests`, `scripts`, `other` | Order within a tier by source: recorded by an agent or person, doc facts, session captures, commits, test output, script inventory. Then oldest first. |
 | `in_session_review` | `true` | At Stop, ask the working agent (once per session) to review low-risk candidates that escalated only because the AI reviewer failed or was unavailable. High-risk items are never offered, and an agent cannot accept a candidate auto-review tiered high. |
@@ -511,6 +511,7 @@ upkeep `doc-import` step turn docs into memory (see
     "max_ai_calls_per_run": 20,
     "max_chunk_chars": 6000,
     "max_chunks_per_doc": 40,
+    "max_new_docs": 50,
     "ai_timeout_ms": 300000
   }
 }
@@ -526,12 +527,22 @@ upkeep `doc-import` step turn docs into memory (see
 | `max_ai_calls_per_run` | `20` | AI extraction calls per run (1 to 500), separate from `auto_review.ai.max_reviews_per_run`. |
 | `max_chunk_chars` | `6000` | Characters of doc text per AI call (1000 to 30000); sections are packed up to it, and a larger section is split at blank lines. |
 | `max_chunks_per_doc` | `40` | AI calls per doc per run (1 to 500). |
+| `max_new_docs` | `50` | Docs memory has never seen that one run may take on (1 to 2000). Over it the run stops with `docs.too_many_new`, naming the count and the first few paths, instead of filling the review queue from a tree the project did not mean to import. |
 | `ai_timeout_ms` | `300000` | Timeout of one extraction call (10000 to 900000), in place of the reviewer's per-call timeout: an answer lists many facts. A failed call leaves its sections for the next run. |
 
 An AI-extracted fact is kept only when its quote is found at its cited lines
 by evidence verification; every other one is dropped and counted. Progress is
 tracked per section content hash in `.aw/memory/doc-coverage.json`, so a
 capped run continues next time without resending finished sections.
+
+`import docs` with no path argument reads the project's tracked doc set: every
+`context.human_docs` glob, every doc already in `doc-coverage.json`, and the
+root project docs (`README.md`, `AGENTS.md`, `CLAUDE.md`). No walk enters a
+nested checkout (a directory with its own `.git`), a worktree, tool,
+dependency, build, archive, or output directory, and paths the version control
+system ignores are dropped. `--include` and `--exclude` take repeatable path
+globs; a path named on the command line starts the walk there, with the same
+rules below it, and a named file is always read.
 
 ## Context
 

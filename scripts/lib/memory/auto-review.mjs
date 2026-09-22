@@ -182,10 +182,25 @@ function isUnchangedEscalation(candidate, hash) {
 // never retried, so the retry can never quietly clear the real queue.
 export const RETRYABLE_ESCALATION_STAGES = Object.freeze(['evidence', 'ai']);
 
+// One retry per candidate per input hash. Without this the flag was a loop:
+// on the pilot, five consecutive `--retry-escalated` runs returned the same
+// 25 ids and byte-identical results (defect D5). A retry re-runs the same
+// stages over the same record with the same configuration, so it writes the
+// same escalation with the same input hash, which made the candidate
+// retryable again -- and, being first in priority order, it filled the whole
+// run allowance again, so the 194 escalations behind it were counted as
+// "retried" and never reached. A retry that changed nothing is now marked,
+// and the next run moves on to the ones behind it. Anything that really does
+// change -- a re-anchored quote, an edited record, a new threshold, a
+// different reviewer -- changes the input hash, and the candidate comes back
+// through the ordinary unreviewed path with its retry count cleared.
+export const MAX_ESCALATION_RETRIES = 1;
+
 export function isRetryableEscalation(candidate) {
   const autoReview = candidate.review?.auto_review;
   if (candidate.status !== 'candidate' || candidate.review?.state !== 'needs-human') return false;
   if (autoReview?.decision !== 'escalate') return false;
+  if ((autoReview.retry ?? 0) >= MAX_ESCALATION_RETRIES) return false;
   const last = autoReview.stages?.at(-1);
   return Boolean(last && RETRYABLE_ESCALATION_STAGES.includes(last.stage) && last.status === 'escalate');
 }
@@ -408,7 +423,7 @@ async function semanticStage(semantic, candidate, ledger, { config, deadline }) 
 // `record` on the result is the candidate the decision was made about: the
 // same object, or a copy with re-anchored evidence refs.
 async function decideCandidate(root, original, context) {
-  const { ledger, policy, config, reviewer, git, hookState, now, deadline, hash } = context;
+  const { ledger, policy, config, reviewer, git, hookState, now, deadline, hash, retry = 0 } = context;
   let candidate = original;
   const stages = [];
   let moves = [];
@@ -425,6 +440,7 @@ async function decideCandidate(root, original, context) {
     mergedInto: extra.mergedInto,
     aiMs: extra.aiMs ?? null,
     hash,
+    retry,
   });
 
   const schema = schemaStage(candidate);
@@ -508,6 +524,10 @@ function reviewDetails(result) {
     elapsed_ms: result.elapsedMs ?? null,
     ai_ms: result.aiMs ?? null,
   };
+  // How many times --retry-escalated has re-run this candidate at this input
+  // hash, so the flag cannot re-queue the same head of the list forever
+  // (MAX_ESCALATION_RETRIES).
+  if (result.retry > 0) autoReview.retry = result.retry;
   if (result.mergedInto) autoReview.merged_into = result.mergedInto;
   return result.verification
     ? { verification: storedVerification(result.verification), auto_review: autoReview }
@@ -592,7 +612,10 @@ function renderAutoReview(result) {
     lines.push(`Time: ${elapsed} ms; ${calls} reviewer call(s)${calls > 0 ? `, ${ms} ms in total, ${Math.round(ms / calls)} ms on average` : ''}.`);
   }
   if (result.reanchored > 0) lines.push(`Re-anchored ${result.reanchored} evidence ref(s) to the current text before verification.`);
-  if (result.retried > 0) lines.push(`Re-ran ${result.retried} previously escalated candidate(s) (--retry-escalated).`);
+  if (result.retried > 0) {
+    const waiting = result.retry_pending > 0 ? ` ${result.retry_pending} more wait for the next run.` : '';
+    lines.push(`Re-ran ${result.retried} previously escalated candidate(s) (--retry-escalated).${waiting}`);
+  }
   if (result.free_path && result.free_path.queued > 0) {
     lines.push(`Swept ${result.free_path.queued} imported inventory candidate(s) first, before any reviewer call; ${result.free_path.pending} still waiting.`);
   }
@@ -662,12 +685,13 @@ export async function runAutoReview(root, {
     const items = [];
     const pending = [];
     let retried = 0;
+    let retryPending = 0;
     for (const candidate of sortMemoryRecords(inputs.inbox)) {
       const hash = reviewInputHash(candidate, config, provider, semanticHashContext);
-      if (needsReview(candidate, hash)) pending.push({ candidate, hash });
+      if (needsReview(candidate, hash)) pending.push({ candidate, hash, retry: 0 });
       else if (retryEscalated && isUnchangedEscalation(candidate, hash) && isRetryableEscalation(candidate)) {
-        pending.push({ candidate, hash });
-        retried += 1;
+        pending.push({ candidate, hash, retry: (candidate.review.auto_review.retry ?? 0) + 1 });
+        retryPending += 1;
       } else if (isUnchangedEscalation(candidate, hash)) counts.unchanged += 1;
     }
     // Most valuable first (auto_review.priority), so a capped run never
@@ -707,13 +731,17 @@ export async function runAutoReview(root, {
       aiBudget: budget,
     };
     const closed = [];
-    for (const [position, { candidate, hash }] of queued.entries()) {
+    // `retried` counts the escalations this run actually re-ran, not the ones
+    // it queued: the run allowance still applies, and a summary that counted
+    // queued items reported 194 retries where the run reached 25 (defect D5).
+    retried = queued.filter((entry) => entry.retry > 0).length;
+    for (const [position, { candidate, hash, retry }] of queued.entries()) {
       if (deadline !== null && Date.now() >= deadline) {
         counts.deferred += queued.length - position;
         break;
       }
       const decisionStarted = Date.now();
-      const result = await decideCandidate(root, candidate, { ...context, ledger, hash });
+      const result = await decideCandidate(root, candidate, { ...context, ledger, hash, retry });
       result.elapsedMs = Date.now() - decisionStarted;
       if (result.aiMs !== null) {
         timing.ai_calls += 1;
@@ -781,6 +809,7 @@ export async function runAutoReview(root, {
       closed,
       reanchored,
       retried,
+      retry_pending: Math.max(0, retryPending - retried),
       free_path: { queued: Math.min(free.length, max), pending: Math.max(0, free.length - max) },
       escalation_causes: countEscalationCauses(items.filter((entry) => entry.decision === 'escalate')),
       timing: { ...timing, elapsed_ms: Date.now() - runStarted },

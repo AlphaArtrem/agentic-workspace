@@ -28,7 +28,15 @@ Boot context answers, in this order, the four things an agent cannot start witho
 3. **Traps (known ways this project bites)** — the most severe active trap first, not merely the newest.
 4. **Handoff And Next Steps (what changed recently)**, then **Invariants (rules that must keep holding)**, recent decisions, and everything else.
 
-Records are ranked by the newest date they carry — on the record, on its evidence, or inside the text they quote — then by how specific the statement is (numbers, names, paths), so a vague restatement never outranks the fact with the figures in it. Near-identical statements collapse to one inside a section, so a single topic repeated by four documents cannot fill the budget, and each section keeps its turn, so a long trap list cannot crowd out the rest. Facts *about* documents, placeholder records, and anything an unreviewed candidate disputes are left out. The result is deterministic and fits the budget.
+Records are ranked by the newest date they carry — on the record, on its evidence, or inside the text they quote, ignoring dates in the future, which are expiries and range bounds rather than freshness — then by how specific the statement is (numbers, names, paths), so a vague restatement never outranks the fact with the figures in it. Near-identical statements collapse to one inside a section, so a single topic repeated by four documents cannot fill the budget, and each section keeps its turn, so a long trap list cannot crowd out the rest. A fact cited from a handoff, status, or changelog document counts as a handoff fact whatever its subject says. Facts *about* documents, placeholder records, and anything an unreviewed candidate disputes are left out. The result is deterministic and fits the budget.
+
+When the briefing picks something surprising, ask it why:
+
+```bash
+aw-memory boot --explain
+```
+
+It reports how many records each section had to choose from, the ranking signals behind every record it showed (the newest date it is about, whether the wording is severe, whether it reads as a standing boundary, how specific it is, how strong its evidence is), what each section nearly chose instead, and why a section is empty.
 
 It ends with a coverage line, so an agent knows where memory may be incomplete:
 
