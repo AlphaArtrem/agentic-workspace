@@ -134,14 +134,18 @@ function usage() {
     '                 accepts, rejects, merges, or escalates each unreviewed candidate as reviewer auto',
     '  aw-memory review digest [--since <iso|24h|7d>] [--root <dir>] [--json]',
     '                 escalated items and what auto-review did; writes .aw/memory/projections/review-digest.md',
-    '  aw-memory reconcile [--doc <path>]... [--dry-run] [--root <dir>] [--json]',
+    '  aw-memory reconcile [--doc <path>]... [--fact <id>]... [--ai auto|off] [--dry-run] [--root <dir>] [--json]',
     '                 checks each accepted fact against what its source document says NOW: a quote the document',
     '                 no longer carries, a value one of the document\'s current facts contradicts, or a later',
     '                 dated line about the same setting. Retires or supersedes what it is sure of (reviewer',
     '                 auto, citing the old and the new evidence) and files the rest as review candidates that',
     '                 label the record PENDING CORRECTION. Runs at the end of \'import docs\' over the docs that',
     '                 run re-read, so upkeep does it nightly; with no --doc it takes every document whose',
-    '                 content changed since its last reconciliation',
+    '                 content changed since its last reconciliation. The live-state pass then asks a model',
+    '                 whether the documents still state each current VALUE memory serves (a limit, a version,',
+    '                 a roster, what is staged), including in another document, and supersedes one only with a',
+    '                 verbatim quote verified against the file; a claim without that quote escalates. --ai off',
+    '                 (or reconcile.ai: off) leaves the deterministic checks alone',
     '  aw-memory freshness check [--dry-run] [--root <dir>] [--json]',
     '                 re-fingerprints the evidence of accepted records: fresh, moved (re-anchored), changed, or',
     '                 gone; baselines records reviewed without a fingerprint; appends to .aw/memory/freshness.jsonl',
@@ -291,6 +295,15 @@ function parseArgs(argv) {
       if (value === undefined) throw new Error(`${arg} requires a path glob, like "docs/**"`);
       const key = arg.slice(2);
       options[key] = [...(options[key] ?? []), ...value.split(',').map((item) => item.trim()).filter(Boolean)];
+      continue;
+    }
+
+    // Repeatable record id for `reconcile`: check exactly these live values
+    // now, instead of the run's own risk-ordered selection.
+    if (arg === '--fact') {
+      const value = rest[++index];
+      if (value === undefined) throw new Error('--fact requires a memory record id');
+      options.fact = [...(options.fact ?? []), ...value.split(',').map((item) => item.trim()).filter(Boolean)];
       continue;
     }
 
@@ -975,7 +988,9 @@ async function commandFreshness(options) {
 async function commandReconcile(options) {
   const result = unwrap(await runReconcile(options.root, {
     paths: [...(options.doc ?? []), ...options.positional],
+    facts: options.fact ?? [],
     dryRun: Boolean(options.dryRun),
+    ...(options.ai === undefined ? {} : { ai: options.ai }),
   }));
   if (options.json) process.stdout.write(`${JSON.stringify(reconcilePayload(result), null, 2)}\n`);
   else process.stdout.write(result.text);

@@ -244,6 +244,7 @@ const policyDefaults = normalizePolicy({
   freshness: {},
   upkeep: {},
   doc_import: {},
+  reconcile: {},
   context: {},
 });
 

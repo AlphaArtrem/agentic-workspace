@@ -32,6 +32,7 @@ Commit these so the team shares the memory:
 | `schemas.lock.json` | Locks the event schema version (`project-memory.event.v1`) and records the creation time. | `init`, only when absent |
 | `policy.yaml` | The project policy described below. | `init` and `scaffold`, only when absent; never overwritten |
 | `doc-coverage.json` | Which docs were imported as facts: each doc's content hash, fact ids, and how far AI extraction got, so the next run continues where one stopped. | `import docs`, `scaffold`, `upkeep` |
+| `reconcile-state.json` | What the live-state pass decided about each current-value fact, against a fingerprint of the text it was judged on, and the "current state" parts of the docs no accepted fact cites. Paths, headings, topics, line numbers, hashes, and verdict names only. | `reconcile`, `import docs`, `upkeep` |
 
 Generated views, regenerated from the ledger. Commit them if you want them readable in the repository (the scheduled CI workflow commits all but the digest and report):
 
@@ -336,6 +337,19 @@ How `aw-memory import docs`, the scaffold, and upkeep turn docs into facts.
 | `max_chunks_per_doc` | integer | `40` | AI calls per doc per run, 1 to 500. |
 | `max_new_docs` | integer | `50` | Docs memory has never seen that one run may take on, 1 to 2000. Over it the run stops with an error naming the count and the first few paths, instead of filling the review queue from a tree the project did not mean to import. |
 | `ai_timeout_ms` | integer | `300000` | Timeout of one AI extraction call, 10000 to 900000. An extraction answer lists many facts, so it gets longer than a review. |
+
+## `reconcile`
+
+How `aw-memory reconcile`, and the reconciliation at the end of `import docs`, check live values against the current documents. The deterministic checks always run; these settings bound the AI live-state pass ([Document Reconciliation](../project-memory/project-memory-maintenance.md#document-reconciliation)).
+
+| Key | Type | Default | Validation and meaning |
+| --- | --- | --- | --- |
+| `ai` | string | `auto` | `auto` runs the live-state pass through the `auto_review.ai` provider when one is available; `off` leaves the deterministic checks only, and the report says so. |
+| `max_checks_per_run` | integer | `25` | Live-state facts checked per run, 0 to 200. One check is one model call. A fact confirmed against unchanged text is not re-checked, so successive runs advance through the rest. |
+| `max_gap_extractions` | integer | `5` | Coverage gaps extracted per run, 0 to 50. One extraction is one model call. |
+| `max_docs_per_check` | integer | `3` | Documents one check may show, 1 to 10: the fact's own document and the ones whose text best matches it. |
+| `max_doc_chars` | integer | `6000` | Characters of document text one check may show, 1000 to 30000. The lines the fact cites come first. |
+| `ai_timeout_ms` | integer | `300000` | Timeout of one call, 10000 to 900000. |
 
 ## `context`
 

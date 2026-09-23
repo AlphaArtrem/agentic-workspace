@@ -18,6 +18,7 @@ import { normalizeFreshnessConfig, validateFreshnessConfig } from './freshness-c
 import { normalizeSemanticConfig, validateSemanticConfig } from './semantic-config.mjs';
 import { normalizeUpkeepConfig, validateUpkeepConfig } from './upkeep-config.mjs';
 import { normalizeDocImportConfig, validateDocImportConfig } from './doc-import-config.mjs';
+import { normalizeReconcileConfig, validateReconcileConfig } from './reconcile-config.mjs';
 import { normalizeContextConfig, validateContextConfig } from './context-config.mjs';
 
 export const POLICY_VERSION = 1;
@@ -54,8 +55,9 @@ export const DEFAULT_RECORD_OUTCOMES = Object.freeze({
 // `semantic` configures meaning-based judgement (semantic-config.mjs);
 // `upkeep` configures the nightly upkeep job and catch-up (upkeep-config.mjs);
 // `doc_import` configures doc fact extraction (doc-import-config.mjs);
+// `reconcile` configures reconciliation of facts against the current docs (reconcile-config.mjs);
 // `context` configures agent reads of human docs (context-config.mjs).
-const POLICY_FIELDS = Object.freeze(['version', 'mode', 'record_outcomes', 'human_only_commands', 'blocked_commands', 'domains', 'retrieval', 'maintenance', 'sharing', 'auto_review', 'freshness', 'semantic', 'upkeep', 'doc_import', 'context']);
+const POLICY_FIELDS = Object.freeze(['version', 'mode', 'record_outcomes', 'human_only_commands', 'blocked_commands', 'domains', 'retrieval', 'maintenance', 'sharing', 'auto_review', 'freshness', 'semantic', 'upkeep', 'doc_import', 'reconcile', 'context']);
 const DOMAIN_FIELDS = Object.freeze(['name', 'outcome', 'reason', 'commands', 'paths', 'tags']);
 const DOMAIN_OUTCOMES = Object.freeze(GUARD_OUTCOMES.filter((outcome) => outcome !== 'allow'));
 const NAME_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
@@ -87,6 +89,7 @@ export function renderPolicyFile(policy) {
     '# retrieval / semantic: search adapters and meaning-based judgement (embeddings provider, thresholds); never hold an API key.',
     '# upkeep: optional nightly upkeep (schedule time, time budget, steps, session-start catch-up).',
     '# doc_import: optional doc fact extraction (mode, AI extraction, heading hints, per-run caps).',
+    '# reconcile: optional live-state reconciliation against the current docs (AI pass on or off, per-run call caps).',
     '# context: agent reads of human docs (docs_access off, warn, or block; human_docs globs); project context comes from memory.',
     '# Reference: .aw_registry/workspace/references/project-memory-policy.md',
     JSON.stringify(policy, null, 2),
@@ -285,6 +288,7 @@ export function validatePolicy(raw, { file = 'policy.yaml' } = {}) {
   diagnostics.push(...validateSemanticConfig(raw.semantic, `${root}.semantic`));
   diagnostics.push(...validateUpkeepConfig(raw.upkeep, `${root}.upkeep`));
   diagnostics.push(...validateDocImportConfig(raw.doc_import, `${root}.doc_import`));
+  diagnostics.push(...validateReconcileConfig(raw.reconcile, `${root}.reconcile`));
   diagnostics.push(...validateContextConfig(raw.context, `${root}.context`));
 
   // Policies are usually committed, so they get the same secret checks as memory.
@@ -300,7 +304,7 @@ export function validatePolicy(raw, { file = 'policy.yaml' } = {}) {
 // normalizeAutoReviewConfig(policy.auto_review), and
 // normalizeFreshnessConfig(policy.freshness), and
 // normalizeSemanticConfig(policy.semantic), normalizeUpkeepConfig(policy.upkeep),
-// normalizeDocImportConfig(policy.doc_import), and normalizeContextConfig(policy.context)
+// normalizeDocImportConfig(policy.doc_import), normalizeReconcileConfig(policy.reconcile), and normalizeContextConfig(policy.context)
 // for the effective settings.
 export function normalizePolicy(raw) {
   const retrieval = raw.retrieval === undefined ? {} : { retrieval: normalizeRetrievalConfig(raw.retrieval) };
@@ -311,6 +315,7 @@ export function normalizePolicy(raw) {
   const semantic = raw.semantic === undefined ? {} : { semantic: normalizeSemanticConfig(raw.semantic) };
   const upkeep = raw.upkeep === undefined ? {} : { upkeep: normalizeUpkeepConfig(raw.upkeep) };
   const docImport = raw.doc_import === undefined ? {} : { doc_import: normalizeDocImportConfig(raw.doc_import) };
+  const reconcile = raw.reconcile === undefined ? {} : { reconcile: normalizeReconcileConfig(raw.reconcile) };
   const context = raw.context === undefined ? {} : { context: normalizeContextConfig(raw.context) };
   return {
     version: POLICY_VERSION,
@@ -334,6 +339,7 @@ export function normalizePolicy(raw) {
     ...semantic,
     ...upkeep,
     ...docImport,
+    ...reconcile,
     ...context,
   };
 }

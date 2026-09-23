@@ -131,6 +131,8 @@ Freshness asks whether the lines a record cites still say what they said. That i
 ```bash
 aw-memory reconcile                       # every document whose content changed since its last reconciliation
 aw-memory reconcile --doc docs/live.md    # one document, whether or not it changed
+aw-memory reconcile --fact mem_...        # check these live values now, and nothing else
+aw-memory reconcile --ai off              # the deterministic checks only, no model call
 aw-memory reconcile --dry-run [--json]    # report only; writes nothing
 ```
 
@@ -153,6 +155,40 @@ What it does with a finding depends on how sure a machine can be:
 | dispute | Everything else, and every record a human or an agent reviewed | An unreviewed `supersession` candidate tagged `doc-reconciled` names the record, which labels it `PENDING CORRECTION` everywhere it is read, keeps it out of session-start context, and counts it in `doctor` and the health report as "accepted facts contradicted by their own source doc". Reviewing the candidate settles it. |
 
 A machine never overrules a person's review, and nothing is ever deleted. Requiring the same subject for an automatic supersession is deliberate: two facts that disagree about a related subject are usually two different facts — a residue in units against a sweep in minutes, or two rows of one table — and retiring either would lose a good record.
+
+### The live-state pass
+
+Those three checks are lexical, and they compare a fact with its **own** document. The case they cannot reach is the one that costs money: the value moved into a *different* document, in different words, and the sentence that corrects it restates the old number beside the new one. Loosening the comparator until it reaches that case was measured on a real store and it retired good facts instead, so the question is asked in language — and the answer is acted on only with evidence a machine verified.
+
+With `reconcile.ai: auto` (the default) and an available provider ([Which AI It Uses](./ai-providers.mdx)), every run ends with a bounded pass over the current-value facts an agent acts on: a configured limit, a version, a roster, what is staged. A fact qualifies when it is a current-state type, carries a value (a number, a number in words, a version, a key, a flag), and either says it is current or states a labelled quantity. One fact is one call, capped by `reconcile.max_checks_per_run` (25); the model sees the lines the fact cites plus the passages of up to `reconcile.max_docs_per_check` documents that best match it, ranked over the documents' own text so a document memory has never read can still correct memory.
+
+| Verdict | What has to hold | Effect |
+| --- | --- | --- |
+| still current | A quote found verbatim at the lines it cites | The check is recorded against a fingerprint of the exact text it was judged against, so the fact costs nothing again until a document changes. Without a verifiable quote, nothing at all happens. |
+| superseded | A verbatim quote found at the cited lines, whose lines carry every number and date of the replacement, and three arithmetic checks below | The replacement is the document's own fact where memory has one, and otherwise is extracted from the quoted lines in the same run. Then the ordinary supersession: a `retired` tombstone, reviewer `auto`, citing both sides. On a record a human or agent reviewed, the label instead — a machine still never overrules a person. |
+| unclear, unverifiable, or malformed | — | Escalated: named in the run report, kept in `reconcile-state.json`, and nothing is written. A model claim without evidence is not evidence, and labelling a good fact on one is the expensive mistake. |
+
+The model decides whether two statements are about the same thing — the part arithmetic cannot do — and arithmetic decides whether the value moved. A `superseded` verdict has to pass all three, each added because it caught a wrong supersession on a copy of a real store:
+
+- **a number, not a date.** The replacement must state a number the record does not. A document that adds the window a measurement covered has restated it, not replaced it.
+- **the same unit.** A number's unit is the word written after it, whatever that word is: "2,074,080 lamports" and "0.00204 SOL" are one quantity, twice.
+- **a labelled quantity.** Where the record states numbers at all, the lexical comparator must agree that some labelled quantity differs, so a record of nine measurements is not replaced by a fragment quoting one number that matches none of its labels. A record that states no number — "orders split three ways" — skips this one.
+
+Anything that fails escalates. The model's answer is untrusted data throughout: one JSON object with exactly the expected keys, parsed strictly, with every line it was shown redaction-checked and size-capped first. `reconcile.ai: off` (or `--ai off`) leaves the deterministic checks alone and says so in the report.
+
+### Coverage gaps
+
+The other way memory is wrong about what is live is having nothing at all. The same pass records every run of lines in a "current state" section of a document that no accepted fact cites — a table row, a list item, a paragraph — into `.aw/memory/reconcile-state.json`, and extracts from up to `reconcile.max_gap_extractions` (5) of them through the ordinary doc-extract path, verbatim quote and all.
+
+Session start and search then say so when the question matches one:
+
+```
+Coverage gap for this topic: memory holds no accepted fact from `docs/live.md` "landing arms"
+(Live > 1. Current state, lines 72-73). If the question is about what is current there, say memory
+has nothing on it rather than answering from an older record.
+```
+
+The note is ranked from the headings and topics memory recorded, so it costs one small JSON read and no document access.
 
 ## Semantic Judgement
 

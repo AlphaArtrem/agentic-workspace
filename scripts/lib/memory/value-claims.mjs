@@ -161,6 +161,28 @@ export function addedValues(left, right) {
   return found.sort((a, b) => (a.left.length + a.right.length) - (b.left.length + b.right.length) || a.label.localeCompare(b.label));
 }
 
+// The unit each number is WRITTEN in: the `%` suffix or the word right after
+// it, whatever that word is. Stricter than `UNIT_WORDS` above on purpose, and
+// used only where a wrong match is expensive: the live-state gate
+// (reconcile-ai.mjs), which must not read "2,074,080 lamports" and "0.00204
+// SOL" - the same rent, twice - as a value that changed. The dispute detector
+// keeps the generic list, because there "0.02 SOL ticket" and "0.30 ticket"
+// have to compare.
+const NUMBER_WITH_UNIT = /(\d+(?:[.,]\d+)*)\s*(%|[a-z]{2,12})?/gi;
+
+export function writtenUnits(text) {
+  const units = new Map();
+  for (const match of String(text ?? '').matchAll(NUMBER_WITH_UNIT)) {
+    const value = Number.parseFloat(match[1].replace(/,/g, ''));
+    if (!Number.isFinite(value)) continue;
+    const key = String(value);
+    const seen = units.get(key) ?? new Set();
+    seen.add((match[2] ?? '').toLowerCase());
+    units.set(key, seen);
+  }
+  return units;
+}
+
 // ---------------------------------------------------------------------------
 // Is this the same subject?
 

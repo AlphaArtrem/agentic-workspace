@@ -92,6 +92,7 @@ import { checkFreshness } from './freshness.mjs';
 import { normalizeContextConfig } from './context-config.mjs';
 import { readDocCoverage } from './doc-coverage.mjs';
 import { coverageNote, summarizeMemoryCoverage } from './human-docs.mjs';
+import { memoryGapNote } from './reconcile-state.mjs';
 
 // Automatic review and the escalation digest live in auto-review.mjs and
 // follow the same { ok, ..., text } contract; they are re-exported here so the
@@ -241,7 +242,12 @@ export async function bootMemory(root, {
   });
   const coverage = await memoryCoverage(root);
   const note = coverageNote(coverage);
-  const withNote = note ? `${boot.text}\n${note}\n` : boot.text;
+  // A topic that matches a part of a document no accepted fact comes from:
+  // memory says so rather than answering from an older record
+  // (reconcile-state.mjs, recorded by `aw-memory reconcile`).
+  const gap = await memoryGapNote(root, task);
+  const notes = [note, gap].filter(Boolean).join('\n');
+  const withNote = notes === '' ? boot.text : `${boot.text}\n${notes}\n`;
   // Without a task the briefing is chosen by the section rules, not by
   // retrieval, so --explain reports the section rules (projections.mjs,
   // explainBootSelection) rather than adapter ranks.
@@ -299,8 +305,10 @@ export async function searchMemory(root, query, {
   // first. Both stay, both keep the DISPUTED label: relevance must not be
   // what decides which of two disagreeing values an agent sees (defect D3).
   const records = preferCurrentOfDisputed(ranked.records);
-  const text = withExplain(renderSearchMatches(query, records), { Search: ranked.explain }, explain);
-  const result = { ok: true, query, notice: MEMORY_DATA_NOTICE, records, retrieval: ranked.explain, text };
+  const gap = await memoryGapNote(root, query);
+  const matched = renderSearchMatches(query, records);
+  const text = withExplain(gap ? `${matched}\n${gap}\n` : matched, { Search: ranked.explain }, explain);
+  const result = { ok: true, query, notice: MEMORY_DATA_NOTICE, records, retrieval: ranked.explain, coverage_gap: gap, text };
   if (!federated) return result;
 
   const sources = await searchFederatedSources(root, query, { limit: positiveInteger(limit, DEFAULT_SEARCH_LIMIT), store: sharedStore });

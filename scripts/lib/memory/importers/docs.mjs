@@ -103,7 +103,11 @@ function evidenceRef(file, draft) {
   return draft.start === draft.end ? `${file}:${draft.start}` : `${file}:${draft.start}-${draft.end}`;
 }
 
-function factRecord(file, draft, now) {
+// One doc fact as an inbox candidate. Exported because the live-state
+// reconciliation pass (reconcile-ai.mjs) builds the replacement it extracts
+// from a document in exactly this shape: same id rule, tags, and evidence
+// ref, so review, retrieval, and the next import all treat it as one fact.
+export function docFactRecord(file, draft, now) {
   const tags = ['imported', 'docs', 'doc-fact', draft.method === 'ai' ? 'ai-extract' : 'rule-extract', ...(draft.tags ?? [])];
   return candidateRecord({
     id: stableMemoryId('import_doc', [draft.type, normalizeText(draft.statement).toLowerCase()]),
@@ -252,9 +256,9 @@ export async function extractDocFacts(root, files, { config, reviewer = null, ai
       keys.add(key);
       const existing = byKey.get(key);
       if (!existing) {
-        byKey.set(key, factRecord(file, draft, now));
+        byKey.set(key, docFactRecord(file, draft, now));
       } else if (existing.evidence.length < MAX_EVIDENCE && !existing.evidence.some((entry) => entry.ref.startsWith(`${file}:`))) {
-        existing.evidence.push(factRecord(file, draft, now).evidence[0]);
+        existing.evidence.push(docFactRecord(file, draft, now).evidence[0]);
       }
     }
     docKeys.set(file, keys);

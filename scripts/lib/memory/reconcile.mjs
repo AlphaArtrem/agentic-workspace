@@ -49,15 +49,30 @@
 //              ever overruling a human's review.
 //
 // Nothing is ever silently kept on both sides, and nothing is deleted.
+//
+// The three checks above are lexical, and Phase 30 measured what happens when
+// the comparator is loosened to reach the cross-document case: 3 of 5
+// automatic retirements were then wrong. So the cross-document case is asked
+// in language instead, by the live-state pass (reconcile-ai.mjs), which runs
+// after these checks when `reconcile.ai` is `auto` and a provider is
+// available. It changes memory only on a verbatim quote a machine verified,
+// and it records the coverage gaps that let boot and search say memory has
+// nothing on a topic.
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
+import { createAiReviewer } from './ai-reviewer.mjs';
+import { normalizeAutoReviewConfig } from './auto-review-config.mjs';
+import { loadPolicy } from './policy.mjs';
+import { normalizeReconcileConfig } from './reconcile-config.mjs';
+import { emptyLiveState, runLiveStatePass } from './reconcile-ai.mjs';
+import { readReconcileState, writeReconcileState } from './reconcile-state.mjs';
 import { fileLines, normalizeText, parseFileRef, readRootFile } from './evidence-verify.mjs';
 import { isAutoRetirable } from './freshness.mjs';
 import { candidateRecord, isoNow, shortQuote, stableMemoryId } from './importers/common.mjs';
 import { readDocCoverage, writeDocCoverage } from './doc-coverage.mjs';
 import { isDocPlaceholder } from './doc-placeholder.mjs';
 import { appendImportCandidates } from './operations.mjs';
-import { DOC_RECONCILE_TAG, isCurrentStateFact, isDocMetaFact } from './projections.mjs';
+import { DOC_RECONCILE_TAG, claimsToBeCurrent, isDocMetaFact } from './projections.mjs';
 import { locateQuoteLines } from './reanchor.mjs';
 import { projectReviewQueue, retireAcceptedRecord } from './review.mjs';
 import { currentAcceptedRecords } from './search.mjs';
@@ -258,17 +273,9 @@ function recordKeys(record) {
 // The document dates a later line about the same key. Changelogs, era tables,
 // and dated runbook rows all say what changed and when; a fact taken from an
 // older row of one of them and worded as the current state ("orders now split
-// a third each") is exactly what the document has moved past.
-// Does the record read as a claim about now? The briefing's test, plus the
-// plain present-tense words a fact uses when it was written from a changelog
-// row ("orders now split a third each"), which is exactly the wording that
-// goes stale when the next row is written.
-const PRESENT_CLAIM = /\b(?:now|currently|today|at present|as of now|still)\b/i;
-
-function claimsToBeCurrent(record) {
-  return isCurrentStateFact(record) || PRESENT_CLAIM.test(String(record.statement ?? ''));
-}
-
+// a third each") is exactly what the document has moved past. Whether a
+// record claims to be current is projections.mjs claimsToBeCurrent, shared
+// with the live-state pass.
 function docMovedOn(record, path, lines, located, day) {
   if (!claimsToBeCurrent(record)) return null;
   if (day === '') return null;
@@ -479,6 +486,85 @@ function docsToReconcile(coverage, paths) {
     .slice(0, RECONCILE_LIMITS.maxDocs);
 }
 
+// The live-state pass, or a stated no-op. Every reason a pass does not run -
+// policy off, no provider, nothing selected - is reported rather than
+// silently skipped, so "nothing was checked" never reads as "nothing was
+// wrong". `disputed` are records this run already labelled, which need no
+// model call.
+async function runAiPass(projectRoot, {
+  ai, config, policy, corpus, accepted, coverage, citingDoc, disputed, state, queue, docs, facts,
+  dryRun, deadline, now, env, fetchImpl, context,
+}) {
+  if (ai === 'off') return emptyLiveState('the live-state pass is off (reconcile.ai)');
+  const reviewer = await createAiReviewer(normalizeAutoReviewConfig(policy.auto_review).ai, {
+    root: projectRoot,
+    env,
+    ...(fetchImpl ? { fetchImpl } : {}),
+    ...(context ? { context } : {}),
+  });
+  if (reviewer.provider === 'none') {
+    return emptyLiveState('no AI provider is available (auto_review.ai), so live values were not checked against the documents');
+  }
+  const labelled = new Set(disputed);
+  for (const record of corpus) {
+    if (record.status !== 'candidate' || !(record.tags ?? []).includes(DOC_RECONCILE_TAG)) continue;
+    for (const id of record.supersedes ?? []) labelled.add(id);
+  }
+  const cache = new Map();
+  const readDoc = async (path) => {
+    if (cache.has(path)) return cache.get(path);
+    const file = await readRootFile(projectRoot, path);
+    const lines = file.problem ? null : fileLines(file.text);
+    cache.set(path, lines);
+    return lines;
+  };
+  return runLiveStatePass(projectRoot, {
+    reviewer,
+    config,
+    corpus,
+    accepted,
+    coverage,
+    citingDoc,
+    labelled,
+    state,
+    readDoc,
+    queue,
+    buildTombstone: buildReconcileTombstone,
+    docs,
+    facts,
+    dryRun,
+    deadline,
+    now,
+  });
+}
+
+function renderLiveState(live) {
+  if (!live) return [];
+  const lines = ['## Live state', ''];
+  if (!live.ran) return [...lines, `${live.reason}.`, ''];
+  if (live.selected === 0) return [...lines, `${live.reason}: no live-value fact to check.`, ''];
+  if (live.calls === 0 && !live.dry_run) {
+    return [...lines, `${live.reason}: ${live.selected} live-value fact(s) selected, all already confirmed against unchanged document text.`, ''];
+  }
+  lines.push(
+    `${live.reason}: ${live.selected} live-value fact(s) selected, ${live.calls} checked (${live.skipped_confirmed} already confirmed against unchanged text).`,
+    `${live.confirmed} still current, ${live.superseded} superseded, ${live.disputed} filed for review, ${live.escalated} escalated, ${live.unchanged} left alone, ${live.failed} call(s) failed. ${live.elapsed_ms} ms.`,
+    '',
+  );
+  for (const item of live.items) {
+    if (item.action === 'confirm') continue;
+    lines.push(`- ${item.action} \`${item.record_id}\`: ${item.reason}`);
+  }
+  if (live.items.some((item) => item.action !== 'confirm')) lines.push('');
+  if (live.escalated > 0) {
+    lines.push(`${live.escalated} item(s) escalated: the model could not settle the question, claimed a change without a line that shows it, or answered in a way this pass could not read. Nothing was written on its word; check them by hand.`, '');
+  }
+  if (live.gaps > 0) {
+    lines.push(`${live.gaps} part(s) of the documents' "current state" sections have no accepted fact citing them; ${live.gap_calls} were extracted this run (${live.gap_facts} verified fact(s), ${live.candidates ?? 0} candidate(s) added). Session start and search now say memory has nothing on those topics.`, '');
+  }
+  return lines;
+}
+
 function renderReconcile(result) {
   const lines = [`# Doc Reconciliation${result.dry_run ? ' (dry run)' : ''}`, ''];
   lines.push(
@@ -502,6 +588,7 @@ function renderReconcile(result) {
   if (result.totals.disputed > 0) {
     lines.push(`${result.totals.disputed} record(s) now carry a PENDING CORRECTION label until the filed candidate is reviewed (\`aw-memory review list\`).`, '');
   }
+  lines.push(...renderLiveState(result.live_state));
   if (result.dry_run) lines.push('Dry run: nothing was written.', '');
   return lines.join('\n');
 }
@@ -509,10 +596,23 @@ function renderReconcile(result) {
 // Reconciles the accepted facts of each document against what it says now.
 // Options: paths (documents to reconcile; default every document in coverage),
 // dryRun, now. Returns { ok, docs, totals, failed, text }.
-export async function runReconcile(root, { paths = [], dryRun = false, now = new Date() } = {}) {
+export async function runReconcile(root, {
+  paths = [],
+  facts = [],
+  dryRun = false,
+  ai,
+  now = new Date(),
+  deadline = null,
+  env = process.env,
+  fetchImpl,
+  context,
+} = {}) {
   const projectRoot = resolve(root);
   const corpus = await readMemoryCorpus(projectRoot);
   if (corpus.diagnostics.length > 0) return failure(corpus.diagnostics);
+  const policy = await loadPolicy(projectRoot);
+  if (!policy.ok) return policy;
+  const config = normalizeReconcileConfig(policy.policy.reconcile);
   const coverage = await readDocCoverage(projectRoot);
   const chosen = docsToReconcile(coverage, paths);
 
@@ -573,6 +673,33 @@ export async function runReconcile(root, { paths = [], dryRun = false, now = new
     docs.push({ path, state: 'checked', records: citing.length, facts: facts.length, findings: reported });
   }
 
+  // The live-state pass: the cross-document and same-value-different-wording
+  // cases the lexical checks above cannot reach, asked in language and acted
+  // on only with a verified quote (reconcile-ai.mjs).
+  const state = await readReconcileState(projectRoot);
+  const live = await runAiPass(projectRoot, {
+    ai: ai ?? config.ai,
+    config,
+    policy: policy.policy,
+    corpus: corpus.records,
+    accepted,
+    coverage,
+    citingDoc,
+    disputed: new Set(disputes.flatMap((candidate) => candidate.supersedes ?? [])),
+    state,
+    queue,
+    docs: paths.map((path) => String(path).replace(/\\/g, '/')),
+    facts,
+    dryRun,
+    deadline,
+    now,
+    env,
+    fetchImpl,
+    context,
+  });
+  if (live.diagnostics) return failure(live.diagnostics);
+  for (const dispute of live.disputes ?? []) disputes.push(buildDisputeCandidate(dispute.finding.record, dispute.finding, dispute.decision, now));
+
   // Filed disputes are ordinary inbox candidates, so a re-run adds nothing new
   // (their ids come from their content) and review handles them as usual.
   const added = disputes.length > 0
@@ -591,12 +718,17 @@ export async function runReconcile(root, { paths = [], dryRun = false, now = new
     }
     await writeDocCoverage(projectRoot, next);
   }
+  if (!dryRun && live.checked !== undefined && (live.calls > 0 || live.gaps > 0)) {
+    await writeReconcileState(projectRoot, { facts: live.facts ?? state.facts, gaps: live.gap_list ?? state.gaps });
+  }
 
+  const { items, failures, gap_list: gapList, disputes: _disputes, facts: _facts, ...liveTotals } = live;
   const result = {
     ok: true,
     dry_run: dryRun,
     docs,
     totals: { ...totals, duplicates: added.duplicates },
+    live_state: { ...liveTotals, items: items ?? [], failures: failures ?? [], gap_list: gapList ?? [] },
     failed,
   };
   return { ...result, text: renderReconcile(result) };

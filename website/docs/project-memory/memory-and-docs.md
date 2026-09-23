@@ -46,6 +46,14 @@ Memory coverage: 9 of 12 human doc(s) imported and current; not imported: `docs/
 
 Run `aw-memory import docs` (and review) until the line says every doc is imported and current. Placeholder records left by old imports are retired automatically once their doc is fully covered by extracted facts, and each run reconciles the facts that cite the re-read docs against what those docs say now ([Document Reconciliation](./project-memory-maintenance.md#document-reconciliation)).
 
+Reconciliation also records the parts of a document's "current state" sections that no accepted fact comes from, and session start and search add a second line when the task or the query matches one:
+
+```text
+Coverage gap for this topic: memory holds no accepted fact from `docs/live.md` "landing arms" (Live > 1. Current state, lines 72-73). If the question is about what is current there, say memory has nothing on it rather than answering from an older record.
+```
+
+That is the honest answer, and it is better than the nearest older record: say memory has nothing, and ask whether to read the document.
+
 ## Update The Instruction Files
 
 Many `AGENTS.md` and `CLAUDE.md` files tell agents to read docs first ("at the start of a session, read `docs/handoff.md`, then `docs/traps.md`"). The instruction patch replaces only those passages with a pointer to memory and adds the Project Memory Protocol section. Every other line stays as it was.

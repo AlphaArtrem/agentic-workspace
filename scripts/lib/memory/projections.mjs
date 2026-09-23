@@ -556,6 +556,18 @@ export function isCurrentStateFact(record) {
   return CURRENT_STATE_CUES.some((cue) => cue.test(statement));
 }
 
+// Does the record read as a claim about now? The briefing's test, plus the
+// plain present-tense words a fact uses when it was written from a changelog
+// row ("orders now split a third each"), which is exactly the wording that
+// goes stale when the next row is written. Reconciliation (reconcile.mjs and
+// reconcile-ai.mjs) selects on this: a fact that dates itself claims nothing
+// about today and cannot be contradicted by today's document.
+const PRESENT_CLAIM = /\b(?:now|currently|today|at present|as of now|still)\b/i;
+
+export function claimsToBeCurrent(record) {
+  return isCurrentStateFact(record) || PRESENT_CLAIM.test(String(record?.statement ?? ''));
+}
+
 // How badly it reads if this is broken. Severity beats recency inside the
 // boundary, trap, and invariant sections: a two-week-old "never do X on the
 // live system" outranks a harmless trap recorded yesterday.

@@ -171,6 +171,13 @@ export async function runDocImport(root, {
     paths: extracted.docs.filter((doc) => doc.state === 'extracted').map((doc) => doc.path),
     dryRun,
     now,
+    deadline,
+    env,
+    ...(fetchImpl ? { fetchImpl } : {}),
+    ...(context ? { context } : {}),
+    // `--ai off`, or no provider, means this command makes no model call at
+    // all: the live-state pass is part of the same budget as extraction.
+    ...(extractor.reviewer ? {} : { ai: 'off' }),
   });
   if (!reconciled.ok) return reconciled;
 
