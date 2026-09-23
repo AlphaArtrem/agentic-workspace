@@ -13,6 +13,7 @@
 import { createHash } from 'node:crypto';
 import { findRedactionIssues } from './redaction.mjs';
 import { locateQuote, normalizeText } from './evidence-verify.mjs';
+import { unsupportedClaimTerms } from './value-claims.mjs';
 import { DOC_FACT_TYPES } from './doc-import-config.mjs';
 import { QUOTE_WORDS } from './importers/doc-rules.mjs';
 
@@ -76,6 +77,8 @@ export const AI_EXTRACT_INSTRUCTIONS = [
   '- "tags": 0 to 4 lowercase tags of letters, digits, and hyphens',
   '- "start_line" and "end_line": the numbers of the lines the fact comes from',
   `- "quote": 5 to ${QUOTE_WORDS} words copied exactly, character for character, from those lines (without the "N| " prefix). Never paraphrase or join text from far-apart lines. A fact whose quote is not found verbatim at the cited lines is discarded.`,
+  '',
+  'State only what the lines you cite say. Every number, date, identifier, flag, and path in the statement must appear in those lines: do not add a count, a timestamp, a scope ("all eight wallets", "every environment"), a cause, or a value you know from elsewhere in the excerpt or from general knowledge. A fact whose statement claims more than its cited lines carry is discarded, and a narrower statement that the lines fully support is always better than a wider one they do not.',
 ].join('\n');
 
 function isPlainObject(value) {
@@ -209,6 +212,8 @@ export function parseExtractionObject(value) {
 // Keeps a fact only when its quote (trimmed to QUOTE_WORDS words) is found
 // verbatim at its cited lines, inside the chunk that was sent. Returns
 // { fact } or { dropped: reason }.
+export const UNSUPPORTED_STATEMENT = 'statement claims more than the cited lines state';
+
 export function verifyExtractedFact(fact, lines, chunk) {
   if (fact.start < chunk.start || fact.end > chunk.end) return { dropped: 'cited lines are outside the excerpt' };
   if (fact.end - fact.start > EXTRACT_LIMITS.maxLineSpan) return { dropped: 'cited line range is too wide' };
@@ -218,6 +223,18 @@ export function verifyExtractedFact(fact, lines, chunk) {
   if (quote.includes(WITHHELD)) return { dropped: 'quote cites withheld text' };
   const found = locateQuote(lines, quote, fact.start, fact.end);
   if (found !== 'near') return { dropped: found === 'file' ? 'quote is in the file but not at the cited lines' : 'quote is not in the file' };
+  // The quote being real is not the same as the statement being supported. A
+  // model that quotes one sentence faithfully and then widens it - "...for all
+  // 8 active wallets, zeroed at 2026-08-18T18:41:12Z", where the cited lines
+  // say neither - passes every check above, because the quote IS present; only
+  // the trailer is invented. Two of every 25 sampled facts in the pilot were
+  // this shape (Phase 29 defect D4), and no reviewer downstream catches it:
+  // the evidence verifies. So the statement's own checkable terms have to be
+  // in the span it cites.
+  const missing = unsupportedClaimTerms(fact.statement, lines.slice(fact.start - 1, fact.end).join('\n'));
+  // One stable reason, so the per-doc drop_reasons map counts the class rather
+  // than one entry per invented number.
+  if (missing.length > 0) return { dropped: UNSUPPORTED_STATEMENT, terms: missing.slice(0, 3) };
   return { fact: { ...fact, quote } };
 }
 
@@ -239,7 +256,7 @@ export async function extractChunk(reviewer, file, lines, chunk, { deadline = nu
   for (const fact of answer.verdict.facts.slice(0, EXTRACT_LIMITS.factsPerChunk)) {
     const checked = verifyExtractedFact(fact, lines, chunk);
     if (checked.fact) facts.push(checked.fact);
-    else dropped.push({ reason: checked.dropped });
+    else dropped.push({ reason: checked.dropped, ...(checked.terms ? { terms: checked.terms } : {}) });
   }
   const overflow = Math.max(0, answer.verdict.facts.length - EXTRACT_LIMITS.factsPerChunk);
   return { ok: true, facts, dropped, malformed: answer.verdict.malformed + overflow, model: answer.model };

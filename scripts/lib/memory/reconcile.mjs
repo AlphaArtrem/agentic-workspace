@@ -1,0 +1,608 @@
+// Doc reconciliation: `aw-memory reconcile [--doc <path>] [--dry-run]`, and
+// the last step of `aw-memory import docs` (so upkeep's doc-import step runs
+// it too).
+//
+// Freshness answers "do the lines this record cites still say what they said".
+// That is not the same question as "does the document still say this". A doc
+// edited so a value moves to a DIFFERENT line leaves the old record's own
+// citation verbatim and correct, and the old value goes on being served as
+// current with nothing marking it: on the pilot memory held a startup guard
+// floor of 4.75 SOL and landing arms split three ways days after the document
+// said 4.45 and one arm, and `freshness check` reported all 2,114 records
+// fresh, because every one of those citations was still there (Phase 29
+// defect D1).
+//
+// So, for each document, this compares the accepted facts that cite it with
+// what the document says NOW:
+//
+//   quote gone       the record's quote is nowhere in the document any more
+//                    (the Phase 24 re-anchor search, so a moved quote is not a
+//                    missing one)
+//   value contradicted  a current fact of the document gives a different value
+//                    for the same labelled quantity, about the same subject
+//                    (value-claims.mjs)
+//   doc moved on     the document dates a later line about the same
+//                    configuration key, and the record claims to be current
+//
+// "What the document says now" is the set of facts extracted from its current
+// content, which doc-coverage.json lists per doc. Those include the facts this
+// very run extracted, because `import docs` appends candidates before it
+// reconciles: the Phase 29 ordering left a re-import unable to see its own
+// replacement and the whole class invisible.
+//
+// What it then does, and what it never does:
+//
+//   supersede  the machine is sure: the record was accepted by the automatic
+//              reviewer, and exactly one current fact of the document replaces
+//              it. A `retired` tombstone (reviewer `auto`) citing BOTH the old
+//              and the new evidence is appended, and the record gets the
+//              supersession backlink - the same auditable path the freshness
+//              recheck uses.
+//   retire     the same, for a quote the document no longer contains at all
+//              and nothing to replace it with.
+//   dispute    everything else, including every record a human or an agent
+//              reviewed: an unreviewed `supersession` candidate naming the
+//              record in `supersedes`, tagged `doc-reconciled`. That is what
+//              puts the PENDING CORRECTION label on the record in boot,
+//              search, tool lookup, guard output and projections, keeps it out
+//              of the briefing, and counts it in `doctor` - without a machine
+//              ever overruling a human's review.
+//
+// Nothing is ever silently kept on both sides, and nothing is deleted.
+import { createHash } from 'node:crypto';
+import { resolve } from 'node:path';
+import { fileLines, normalizeText, parseFileRef, readRootFile } from './evidence-verify.mjs';
+import { isAutoRetirable } from './freshness.mjs';
+import { candidateRecord, isoNow, shortQuote, stableMemoryId } from './importers/common.mjs';
+import { readDocCoverage, writeDocCoverage } from './doc-coverage.mjs';
+import { isDocPlaceholder } from './doc-placeholder.mjs';
+import { appendImportCandidates } from './operations.mjs';
+import { DOC_RECONCILE_TAG, isCurrentStateFact, isDocMetaFact } from './projections.mjs';
+import { locateQuoteLines } from './reanchor.mjs';
+import { projectReviewQueue, retireAcceptedRecord } from './review.mjs';
+import { currentAcceptedRecords } from './search.mjs';
+import { readMemoryCorpus } from './store.mjs';
+import {
+  addedValues,
+  CLAIM_LIMITS,
+  codeTerms,
+  contentWords,
+  numericDisagreements,
+  quantityClaims,
+  sameLeadSubject,
+  sharedHeadingLength,
+  sharedWords,
+  SIBLING_HEADING_WORDS,
+  statementOverlap,
+  subjectTerms,
+  subjectWords,
+} from './value-claims.mjs';
+
+export const RECONCILE_LIMITS = Object.freeze({
+  // Documents one run reconciles, newest coverage entry first.
+  maxDocs: 100,
+  // Accepted records checked against one document.
+  maxRecordsPerDoc: 500,
+  // Current facts of one document compared against one record.
+  maxDocFacts: 500,
+  // Lines scanned for "the document dates a later line about this key".
+  maxLines: 20_000,
+  // Identifier length worth treating as a configuration key.
+  minKeyLength: 6,
+  keysPerRecord: 6,
+});
+
+const ISO_DATE = /\d{4}-\d{2}-\d{2}/g;
+
+function failure(diagnostics) {
+  return { ok: false, diagnostics };
+}
+
+function oneLine(text, limit = 160) {
+  const value = String(text ?? '').replace(/\s+/g, ' ').trim();
+  return value.length > limit ? `${value.slice(0, limit - 3).trimEnd()}...` : value;
+}
+
+// ---------------------------------------------------------------------------
+// Reading the ledger's view of one document
+
+export function evidenceDocPath(ref) {
+  const parsed = parseFileRef(ref);
+  return parsed ? parsed.path : null;
+}
+
+// File evidence entries of `record` that cite `path`, with their line range.
+function citations(record, path) {
+  const found = [];
+  for (const [index, entry] of (record.evidence ?? []).entries()) {
+    if (entry.kind !== 'file' && entry.kind !== 'test') continue;
+    const parsed = parseFileRef(entry.ref);
+    if (!parsed || parsed.path !== path) continue;
+    found.push({ index, entry, start: parsed.start, end: parsed.end });
+  }
+  return found;
+}
+
+// The newest day a record is about: its statement, its quotes, and the lines
+// those quotes sit on today. `valid_from` is deliberately left out - it is when
+// the importer read the file, which is the same day for every fact of one run
+// and says nothing about when the fact was true.
+function factDay(record, context = '') {
+  let newest = '';
+  const consider = (value) => {
+    for (const match of String(value ?? '').matchAll(ISO_DATE)) if (match[0] > newest) newest = match[0];
+  };
+  consider(record.statement);
+  for (const entry of record.evidence ?? []) consider(entry.quote);
+  consider(context);
+  return newest;
+}
+
+// Where this record's quotes sit in the document NOW: [{ start, end, found }]
+// per line-anchored citation, located by the Phase 24 re-anchor search so a
+// quote that moved is followed rather than lost. Stored refs go stale the
+// moment a document is edited above them, so every check below reads the
+// located lines, never the cited ones.
+function locateCitations(record, path, lines) {
+  return citations(record, path)
+    .filter((item) => item.start !== null && typeof item.entry.quote === 'string' && item.entry.quote.trim() !== '')
+    .map((item) => {
+      const found = locateQuoteLines(lines, item.entry.quote, item.start);
+      return { ...item, found, start: found?.start ?? item.start, end: found?.end ?? item.end };
+    });
+}
+
+function citedText(located, lines) {
+  return located.filter((item) => item.found).map((item) => lines.slice(item.start - 1, item.end).join('\n')).join('\n');
+}
+
+// ---------------------------------------------------------------------------
+// The three checks (pure: text in, findings out)
+
+// Is the record's quote still somewhere in the document? A quote that moved is
+// not a quote that is gone, so this is the re-anchor search, not a line check.
+// Only a line-anchored citation quotes the document. A record that cites a
+// whole file carries a quote the importer wrote about it ("referenced by
+// scripts/retire-wallet.sh"), which was never the document's own words and
+// whose absence says nothing.
+function quoteIsGone(located) {
+  if (located.length === 0) return null;
+  const missing = located.filter((item) => item.found === null);
+  if (missing.length === 0 || missing.length < located.length) return null;
+  return {
+    kind: 'quote_gone',
+    detail: `the document no longer contains the quoted text "${oneLine(missing[0].entry.quote, 80)}"`,
+  };
+}
+
+// Same subject? The dispute detector's test, unchanged: two shared subject
+// words and most of the same statement words. A looser test was tried against
+// the pilot's real store and it read two measurements from two different
+// studies in one analysis document as a contradiction - the cost of a false
+// contradiction is a good fact struck out of the briefing, so this stays where
+// the false-positive discipline of Phase 28 put it.
+function aboutTheSameThing(left, right) {
+  if (sharedHeadingLength(left.heading, right.heading) >= SIBLING_HEADING_WORDS) return false;
+  if (!sameLeadSubject(left.heading, right.heading)) return false;
+  return sharedWords(left.terms, right.terms).length >= CLAIM_LIMITS.minSharedSubjectTerms
+    && statementOverlap(left.words, right.words) >= CLAIM_LIMITS.minStatementOverlap;
+}
+
+function prepare(record, { window = CLAIM_LIMITS.labelWindow } = {}) {
+  return {
+    record,
+    terms: subjectTerms(record),
+    heading: subjectWords(record),
+    words: contentWords(record.statement),
+    claims: quantityClaims(record.statement, { window }),
+  };
+}
+
+// A current fact of the document that gives a different value for one of the
+// record's own labelled quantities. `hard` disagreements (neither side mentions
+// the other's number) are what may retire a record on their own; a `soft` one
+// is the document restating the old number beside the new ("= 4.45 SOL (4.75
+// while both wallets were on)"), which contradicts nobody in words and
+// supersedes the old fact all the same.
+function valueContradiction(target, candidates) {
+  const hard = [];
+  const soft = [];
+  for (const other of candidates) {
+    if (other.record.id === target.record.id) continue;
+    if (!aboutTheSameThing(target, other)) continue;
+    const clashes = numericDisagreements(target.claims, other.claims);
+    if (clashes.length > 0) {
+      hard.push({ other, clashes });
+      continue;
+    }
+    const added = addedValues(target.claims, other.claims);
+    if (added.length > 0) soft.push({ other, clashes: added });
+  }
+  return { hard, soft };
+}
+
+function describeClash(clash, oldId, newId) {
+  return `${clash.label} is ${clash.left.join('/')} in \`${oldId}\` and ${clash.right.join('/')} in \`${newId}\``;
+}
+
+// Configuration keys a record commits to: `landing.shares.d`, `--apply`,
+// `DATABASE_URL`. Only what the record writes as code, because a dotted word
+// in prose is a venue or a host, not a setting, and a document mentions those
+// on every other line.
+const FILE_SUFFIX = /\.(?:md|mdx|txt|json|ya?ml|toml|ini|env|mjs|cjs|jsx?|tsx?|py|rb|go|rs|java|kt|sh|bash|zsh|sql|html?|css|lock)$/i;
+
+function recordKeys(record) {
+  const text = `${record.statement} ${(record.evidence ?? []).map((entry) => entry.quote ?? '').join(' ')}`;
+  const keys = new Set();
+  const structured = (identifier) => identifier.length >= RECONCILE_LIMITS.minKeyLength
+    // A plain word in backticks is not a setting either. `processed` names a
+    // consistency level in one project and a column in another, and the
+    // documents that mention it mention it everywhere; a key has structure -
+    // a dot, a slash, a dash, an underscore, or a leading flag.
+    && /[./_-]/.test(identifier)
+    // A file name is not a setting. Every document mentions its neighbours,
+    // and "this document names `traps.md` on a later line" says nothing about
+    // whether the fact still holds.
+    && !FILE_SUFFIX.test(identifier);
+  for (const identifier of codeTerms(text)) {
+    if (!structured(identifier)) continue;
+    keys.add(identifier);
+    // A document writes `landing.shares` where the record wrote
+    // `landing.shares.d`, so the parent counts as the same key.
+    const parent = identifier.replace(/\.[^.]+$/, '');
+    if (parent !== identifier && structured(parent)) keys.add(parent);
+  }
+  return [...keys].sort().slice(0, RECONCILE_LIMITS.keysPerRecord);
+}
+
+// The document dates a later line about the same key. Changelogs, era tables,
+// and dated runbook rows all say what changed and when; a fact taken from an
+// older row of one of them and worded as the current state ("orders now split
+// a third each") is exactly what the document has moved past.
+// Does the record read as a claim about now? The briefing's test, plus the
+// plain present-tense words a fact uses when it was written from a changelog
+// row ("orders now split a third each"), which is exactly the wording that
+// goes stale when the next row is written.
+const PRESENT_CLAIM = /\b(?:now|currently|today|at present|as of now|still)\b/i;
+
+function claimsToBeCurrent(record) {
+  return isCurrentStateFact(record) || PRESENT_CLAIM.test(String(record.statement ?? ''));
+}
+
+function docMovedOn(record, path, lines, located, day) {
+  if (!claimsToBeCurrent(record)) return null;
+  if (day === '') return null;
+  const keys = recordKeys(record);
+  if (keys.length === 0) return null;
+  const inCitation = (number) => located.some((item) => number >= item.start && number <= item.end);
+  let best = null;
+  const limit = Math.min(lines.length, RECONCILE_LIMITS.maxLines);
+  for (let index = 0; index < limit; index += 1) {
+    const line = lines[index];
+    if (!/\d{4}-\d{2}-\d{2}/.test(line)) continue;
+    if (inCitation(index + 1)) continue;
+    const lower = line.toLowerCase();
+    const key = keys.find((item) => lower.includes(item));
+    if (!key) continue;
+    let newest = '';
+    for (const match of line.matchAll(ISO_DATE)) if (match[0] > newest) newest = match[0];
+    if (newest <= day) continue;
+    if (best === null || newest > best.day) best = { day: newest, line: index + 1, key, text: line };
+  }
+  if (best === null) return null;
+  return {
+    kind: 'doc_moved_on',
+    detail: `\`${path}\` line ${best.line} is dated ${best.day} and is about \`${best.key}\`, later than the ${day} this record states as current`,
+    newer: { ref: `${path}:${best.line}`, quote: shortQuote(best.text) },
+  };
+}
+
+// Every finding for one document. `citing` are the current accepted records
+// that cite it; `facts` are the records extracted from its current content.
+export function findDocContradictions(path, lines, citing, facts) {
+  const prepared = facts.slice(0, RECONCILE_LIMITS.maxDocFacts)
+    .filter((record) => !isDocPlaceholder(record) && !isDocMetaFact(record) && /\d/.test(String(record.statement ?? '')))
+    .map((record) => prepare(record, { window: CLAIM_LIMITS.labelWindowWide }));
+  const findings = [];
+  for (const record of citing.slice(0, RECONCILE_LIMITS.maxRecordsPerDoc)) {
+    if (isDocPlaceholder(record) || isDocMetaFact(record)) continue;
+    const located = locateCitations(record, path, lines);
+    const gone = quoteIsGone(located);
+    if (gone) {
+      findings.push({ record, doc: path, ...gone, replacements: [] });
+      continue;
+    }
+    const day = factDay(record, citedText(located, lines));
+    if (/\d/.test(String(record.statement ?? ''))) {
+      const target = prepare(record, { window: CLAIM_LIMITS.labelWindowWide });
+      // Only a fact that can be NEWER than this one may correct it: one the
+      // document's current content produced and review has not seen, or an
+      // accepted fact about a later day. Two accepted facts of the same age
+      // that disagree are a dispute between peers, which findDisputedFacts
+      // labels; calling either one superseded would be a coin toss, and on the
+      // pilot it retired both sides of the same pair.
+      const newer = prepared.filter((item) => item.record.status === 'candidate' || factDay(item.record) > day);
+      const { hard, soft } = valueContradiction(target, newer);
+      const chosen = hard.length > 0 ? hard : soft;
+      if (chosen.length > 0) {
+        const replacements = chosen.map((item) => item.other.record);
+        findings.push({
+          record,
+          doc: path,
+          kind: 'value_contradicted',
+          certain: hard.length > 0,
+          detail: `\`${path}\` now states ${chosen.slice(0, 2).map((item) => describeClash(item.clashes[0], record.id, item.other.record.id)).join('; ')}`,
+          replacements,
+        });
+        continue;
+      }
+    }
+    const moved = docMovedOn(record, path, lines, located, day);
+    if (moved) findings.push({ record, doc: path, ...moved, replacements: [] });
+  }
+  return findings;
+}
+
+// ---------------------------------------------------------------------------
+// What to do with a finding
+
+// A record the automatic reviewer accepted may be retired automatically; one a
+// human or an agent reviewed is only ever disputed, so automation never undoes
+// a person's decision (the freshness recheck's rule, isAutoRetirable).
+//
+// Superseding one fact by another writes the ledger, so it asks for more than
+// the label does: the replacement must state the SAME SUBJECT, word for word
+// after normalisation. Against the pilot's real store, a numeric
+// disagreement about a related subject was right about the subject and wrong
+// about the fact three times out of five - a rent residue in SOL against a
+// rent sweep in minutes, a 0.02 ticket row against the 0.20 row of the same
+// table, one wallet's replay against another's. Each would have retired a good
+// record. With the same subject required, a machine writes only what a
+// re-import of one changed value produces, and everything else is labelled and
+// left for a reviewer.
+function sameSubject(left, right) {
+  return normalizeText(left.subject ?? '').toLowerCase() === normalizeText(right.subject ?? '').toLowerCase()
+    && left.scope === right.scope;
+}
+
+export function decideFinding(finding) {
+  const auto = isAutoRetirable(finding.record);
+  if (finding.kind === 'quote_gone') {
+    return auto ? { action: 'retire', reason: finding.detail } : { action: 'dispute', reason: finding.detail };
+  }
+  const replacement = finding.replacements?.length === 1 ? finding.replacements[0] : null;
+  if (finding.kind === 'value_contradicted' && auto && finding.certain && replacement && sameSubject(finding.record, replacement)) {
+    return { action: 'supersede', reason: finding.detail, replacement };
+  }
+  return { action: 'dispute', reason: finding.detail };
+}
+
+function reconcileEvidence(record, finding, at) {
+  const evidence = (record.evidence ?? []).slice(0, 2).map((entry) => ({
+    kind: entry.kind,
+    ref: entry.ref,
+    ...(entry.quote ? { quote: entry.quote } : {}),
+    observed_at: at,
+  }));
+  const replacement = finding.replacements?.[0];
+  const newer = replacement?.evidence?.[0] ?? finding.newer;
+  if (newer) {
+    evidence.push({
+      kind: newer.kind ?? 'file',
+      ref: newer.ref,
+      ...(newer.quote ? { quote: newer.quote } : {}),
+      observed_at: at,
+    });
+  }
+  return evidence;
+}
+
+const RETIRABLE_TYPES = new Set(['script', 'workflow']);
+
+// The `retired` tombstone for a record its own document contradicts. Same
+// shape as the freshness recheck's (freshness.mjs buildRetirement), so one
+// audit path covers both.
+export function buildReconcileTombstone(record, finding, decision, now) {
+  const at = isoNow(now);
+  const replacement = decision.replacement;
+  const statement = replacement
+    ? `Retired by doc reconciliation: ${decision.reason}, so ${record.id} no longer holds; \`${replacement.id}\` states what \`${finding.doc}\` says now. Previously: ${record.statement}`
+    : `Retired by doc reconciliation: ${decision.reason}, so ${record.id} no longer holds. Previously: ${record.statement}`;
+  return {
+    schema_version: record.schema_version,
+    id: stableMemoryId('doc_reconcile', [record.id, finding.doc, decision.reason]),
+    type: RETIRABLE_TYPES.has(record.type) ? record.type : 'supersession',
+    scope: record.scope,
+    subject: record.subject,
+    statement: oneLine(statement, 900),
+    status: 'retired',
+    valid_from: at,
+    valid_until: null,
+    supersedes: [record.id],
+    superseded_by: [],
+    evidence: reconcileEvidence(record, finding, at),
+    confidence: record.confidence ?? 'medium',
+    review: {
+      state: 'reviewed',
+      reviewed_by: 'auto',
+      reviewed_at: at,
+      auto_review: {
+        decision: 'retire',
+        tier: null,
+        reason: decision.reason,
+        stages: [{ stage: 'evidence', status: 'fail', detail: `doc reconciliation of ${finding.doc}: ${finding.kind}` }],
+        model: null,
+        ai: null,
+        input_hash: `sha256:${createHash('sha256').update(`${record.id}\n${finding.doc}\n${decision.reason}`, 'utf8').digest('hex')}`,
+      },
+    },
+    tags: [...new Set([...(record.tags ?? []), DOC_RECONCILE_TAG])].slice(0, 20),
+    created_by: 'agent',
+    created_at: at,
+  };
+}
+
+// The unreviewed candidate that labels a record its document disagrees with.
+// It supersedes the record on purpose: `pendingCorrections` reads `supersedes`
+// on a candidate, which is what carries the PENDING CORRECTION label into
+// every read path.
+export function buildDisputeCandidate(record, finding, decision, now) {
+  const replacement = finding.replacements?.[0];
+  const statement = `\`${finding.doc}\` no longer supports \`${record.id}\`: ${decision.reason}.${replacement ? ` The document's current wording is in \`${replacement.id}\`.` : ''} Check which is current before acting on: ${record.statement}`;
+  return candidateRecord({
+    id: stableMemoryId('doc_reconcile', [record.id, finding.doc, finding.kind, decision.reason]),
+    type: 'supersession',
+    scope: record.scope,
+    subject: record.subject,
+    statement: oneLine(statement, 900),
+    evidence: reconcileEvidence(record, finding, isoNow(now)),
+    supersedes: [record.id],
+    tags: [...new Set([...(record.tags ?? []).slice(0, 5), DOC_RECONCILE_TAG, 'reconcile'])].slice(0, 8),
+    confidence: 'low',
+    now,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// The run
+
+// Named documents are always reconciled; without names, every document whose
+// content has changed since its last reconciliation, and every one that has
+// never had one. Coverage carries the marker (`reconciled`), so a nightly
+// upkeep run over an unchanged project costs one hash comparison per document.
+function docsToReconcile(coverage, paths) {
+  const wanted = new Set(paths.map((path) => String(path).replace(/\\/g, '/')));
+  const chosen = Object.entries(coverage.docs)
+    .filter(([path, entry]) => (wanted.size > 0 ? wanted.has(path) : entry.reconciled?.sha256 !== entry.sha256));
+  return chosen.map(([path, entry]) => ({ path, entry }))
+    .sort((left, right) => left.path.localeCompare(right.path))
+    .slice(0, RECONCILE_LIMITS.maxDocs);
+}
+
+function renderReconcile(result) {
+  const lines = [`# Doc Reconciliation${result.dry_run ? ' (dry run)' : ''}`, ''];
+  lines.push(
+    `${result.totals.docs} document(s) checked against ${result.totals.records} accepted fact(s) that cite them.`,
+    `${result.totals.findings} contradiction(s): ${result.totals.retired} retired, ${result.totals.superseded} superseded, ${result.totals.disputed} filed for review, ${result.totals.unchanged} left alone.`,
+    '',
+  );
+  for (const doc of result.docs) {
+    if (doc.findings.length === 0) continue;
+    lines.push(`## \`${doc.path}\``, '');
+    for (const finding of doc.findings) {
+      lines.push(`- ${finding.action} \`${finding.record_id}\` (${finding.kind}): ${finding.reason}`);
+    }
+    lines.push('');
+  }
+  if (result.totals.findings === 0) lines.push('Every accepted fact is still supported by the document it cites.', '');
+  if (result.failed.length > 0) {
+    for (const item of result.failed) lines.push(`Could not reconcile \`${item.record_id}\`: ${item.codes.join(', ')}.`);
+    lines.push('');
+  }
+  if (result.totals.disputed > 0) {
+    lines.push(`${result.totals.disputed} record(s) now carry a PENDING CORRECTION label until the filed candidate is reviewed (\`aw-memory review list\`).`, '');
+  }
+  if (result.dry_run) lines.push('Dry run: nothing was written.', '');
+  return lines.join('\n');
+}
+
+// Reconciles the accepted facts of each document against what it says now.
+// Options: paths (documents to reconcile; default every document in coverage),
+// dryRun, now. Returns { ok, docs, totals, failed, text }.
+export async function runReconcile(root, { paths = [], dryRun = false, now = new Date() } = {}) {
+  const projectRoot = resolve(root);
+  const corpus = await readMemoryCorpus(projectRoot);
+  if (corpus.diagnostics.length > 0) return failure(corpus.diagnostics);
+  const coverage = await readDocCoverage(projectRoot);
+  const chosen = docsToReconcile(coverage, paths);
+
+  const byId = new Map(corpus.records.map((record) => [record.id, record]));
+  const accepted = currentAcceptedRecords(corpus.records);
+  const citingDoc = new Map();
+  for (const record of accepted) {
+    for (const entry of record.evidence ?? []) {
+      if (entry.kind !== 'file' && entry.kind !== 'test') continue;
+      const path = evidenceDocPath(entry.ref);
+      if (path === null) continue;
+      const bucket = citingDoc.get(path) ?? [];
+      if (!bucket.includes(record)) bucket.push(record);
+      citingDoc.set(path, bucket);
+    }
+  }
+
+  const docs = [];
+  const queue = projectReviewQueue(projectRoot);
+  const disputes = [];
+  const failed = [];
+  const totals = { docs: 0, records: 0, findings: 0, retired: 0, superseded: 0, disputed: 0, unchanged: 0 };
+
+  for (const { path, entry } of chosen) {
+    const file = await readRootFile(projectRoot, path);
+    if (file.problem) {
+      docs.push({ path, state: 'unreadable', reason: file.problem, findings: [] });
+      continue;
+    }
+    const lines = fileLines(file.text);
+    const citing = citingDoc.get(path) ?? [];
+    const facts = (entry.fact_ids ?? []).map((id) => byId.get(id)).filter(Boolean);
+    totals.docs += 1;
+    totals.records += citing.length;
+    const findings = findDocContradictions(path, lines, citing, facts);
+    const reported = [];
+    for (const finding of findings) {
+      const decision = decideFinding(finding);
+      totals.findings += 1;
+      reported.push({ record_id: finding.record.id, kind: finding.kind, action: decision.action, reason: decision.reason });
+      if (decision.action === 'dispute') {
+        disputes.push(buildDisputeCandidate(finding.record, finding, decision, now));
+        totals.disputed += 1;
+        continue;
+      }
+      const tombstone = buildReconcileTombstone(finding.record, finding, decision, now);
+      if (dryRun) {
+        totals[decision.action === 'retire' ? 'retired' : 'superseded'] += 1;
+        continue;
+      }
+      const written = await retireAcceptedRecord(queue, finding.record.id, tombstone, { now });
+      if (!written.ok) {
+        failed.push({ record_id: finding.record.id, codes: written.diagnostics.map((item) => item.code) });
+        continue;
+      }
+      totals[decision.action === 'retire' ? 'retired' : 'superseded'] += 1;
+    }
+    docs.push({ path, state: 'checked', records: citing.length, facts: facts.length, findings: reported });
+  }
+
+  // Filed disputes are ordinary inbox candidates, so a re-run adds nothing new
+  // (their ids come from their content) and review handles them as usual.
+  const added = disputes.length > 0
+    ? await appendImportCandidates(projectRoot, disputes, { dryRun, reanchor: false })
+    : { ok: true, appended: 0, duplicates: 0, invalid: [] };
+  if (!added.ok) return added;
+  totals.disputed = added.appended;
+  totals.unchanged = Math.max(0, totals.records - totals.findings);
+
+  if (!dryRun && chosen.length > 0) {
+    const next = { docs: { ...coverage.docs } };
+    const at = isoNow(now);
+    for (const doc of docs) {
+      if (doc.state !== 'checked') continue;
+      next.docs[doc.path] = { ...next.docs[doc.path], reconciled: { sha256: next.docs[doc.path].sha256, at } };
+    }
+    await writeDocCoverage(projectRoot, next);
+  }
+
+  const result = {
+    ok: true,
+    dry_run: dryRun,
+    docs,
+    totals: { ...totals, duplicates: added.duplicates },
+    failed,
+  };
+  return { ...result, text: renderReconcile(result) };
+}
+
+export function reconcilePayload(result) {
+  const { ok: _ok, text: _text, ...payload } = result;
+  return payload;
+}

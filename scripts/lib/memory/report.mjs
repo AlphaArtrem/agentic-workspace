@@ -11,7 +11,7 @@
 // untrusted data: Markdown output keeps it on one line, and HTML output
 // escapes every value.
 import { MEMORY_STATUSES, MEMORY_TYPES } from './schema.mjs';
-import { MEMORY_DATA_NOTICE, findDisputedFacts, findMemoryConflicts, findStaleMemory, pendingCorrections } from './projections.mjs';
+import { DISPUTE_REPORT_LIMIT, MEMORY_DATA_NOTICE, findDisputedFacts, findDocContradictions, findMemoryConflicts, findStaleMemory, pendingCorrections } from './projections.mjs';
 import { currentAcceptedRecords, sortMemoryRecords } from './search.mjs';
 import { analyzeDocsDrift } from './docs-drift.mjs';
 import { policyRuleOutcome, recordGuardOutcome } from './guard.mjs';
@@ -102,6 +102,14 @@ function staleSection(ledger, inbox) {
       label: dispute.label,
       detail: dispute.detail,
       record_ids: dispute.records.map((record) => record.id),
+    })),
+    // Accepted facts their own source document now contradicts, filed by
+    // `aw-memory reconcile` and still unreviewed.
+    contradicted_by_doc: findDocContradictions(corpus).map((item) => ({
+      record_id: item.record.id,
+      candidate_id: item.candidate.id,
+      subject: item.record.subject,
+      detail: item.detail,
     })),
     records: findStaleMemory(ledger, corrections).map((record) => ({
       ...brief(record),
@@ -241,6 +249,7 @@ function actionItems(report) {
   };
   add('problem', 'conflicts', report.stale.conflicts.length, 'accepted current records disagree about the same subject; supersede one of each pair');
   add('problem', 'disputed_records', report.stale.disputed.length, 'two accepted current records give the same quantity different values; both are served to agents until one is superseded');
+  add('problem', 'doc_contradictions', report.stale.contradicted_by_doc.length, 'accepted facts are contradicted by the document they cite; review the reconciliation candidates that label them');
   add('problem', 'stale_records', report.stale.records.length, 'accepted records are expired, superseded, or contradicted by an unreviewed candidate; review or retire them');
   add('problem', 'docs_drift', report.docs_drift.drift_findings, 'hand-written docs drift from memory; run aw-memory docs drift for details');
   add('info', 'aging_candidates', report.candidates.filter((item) => item.aging).length, `candidates are ${report.thresholds.candidate_age_days}+ days old; review, merge, or reject them`);
@@ -373,11 +382,14 @@ export function renderReportMarkdown(report) {
   }
 
   lines.push('## Stale Facts', '');
-  if (report.stale.conflicts.length === 0 && report.stale.disputed.length === 0 && report.stale.records.length === 0) lines.push('No conflicts or stale accepted records.');
+  if (report.stale.conflicts.length === 0 && report.stale.disputed.length === 0 && report.stale.records.length === 0 && report.stale.contradicted_by_doc.length === 0) lines.push('No conflicts or stale accepted records.');
   for (const conflict of report.stale.conflicts) {
     lines.push(`- conflict ${oneLine(`${conflict.type}/${conflict.scope}/${conflict.subject}`)}: ${idList(conflict.record_ids)}`);
   }
-  for (const dispute of report.stale.disputed) lines.push(`- disputed: ${oneLine(dispute.detail)}`);
+  for (const dispute of report.stale.disputed.slice(0, DISPUTE_REPORT_LIMIT)) lines.push(`- disputed: ${oneLine(dispute.detail)}`);
+  if (report.stale.disputed.length > DISPUTE_REPORT_LIMIT) lines.push(`- disputed: ${report.stale.disputed.length - DISPUTE_REPORT_LIMIT} more pair(s) not shown`);
+  for (const item of report.stale.contradicted_by_doc.slice(0, DISPUTE_REPORT_LIMIT)) lines.push(`- contradicted by its doc: ${item.record_id} (${oneLine(item.detail)})`);
+  if (report.stale.contradicted_by_doc.length > DISPUTE_REPORT_LIMIT) lines.push(`- contradicted by their doc: ${report.stale.contradicted_by_doc.length - DISPUTE_REPORT_LIMIT} more not shown`);
   for (const item of report.stale.records) lines.push(`- stale (${item.reason}): ${mdItem(item)}`);
   lines.push('');
 
@@ -502,6 +514,7 @@ export function renderReportHtml(report) {
     htmlSection('stale', 'Stale facts', [
       htmlTable(['Conflict', 'Records'], report.stale.conflicts.map((item) => [`${item.type}/${item.scope}/${item.subject}`, item.record_ids.join(', ')]), 'No conflicting accepted records.'),
       htmlTable(['Disputed quantity', 'Records'], report.stale.disputed.map((item) => [item.detail, item.record_ids.join(', ')]), 'No disputed accepted records.'),
+      htmlTable(['Contradicted by its document', 'Review candidate'], report.stale.contradicted_by_doc.map((item) => [`${item.record_id}: ${item.detail}`, item.candidate_id]), 'No accepted fact is contradicted by its own document.'),
       htmlTable(['Record', 'Kind', 'Subject', 'Reason'], report.stale.records.map((item) => [item.id, statusText(item), item.subject, item.reason]), 'No stale accepted records.'),
     ].join('\n')),
     htmlSection('candidates', 'Unresolved candidates', htmlTable(

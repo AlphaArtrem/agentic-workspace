@@ -15,7 +15,7 @@ The goal is not to replace project documentation with another pile of generated 
 
 ## Implementation Status
 
-Phases 0 through 18 are implemented in this workspace: the record contract and fixtures (0), the ledger and validator (1), the SQLite index and projections (2), importers and review (3), the MCP server and memory skills (4), the guard (5), session close (6), generated doc blocks and drift (7), optional retrieval adapters (8), the health report, maintenance, compaction, and bundles (9), sharing and federated search (10), the one-command scaffold with its skill (11), automatic harness and git hooks (12), evidence verification with automatic review (13), evidence freshness with automatic recheck (14), meaning-based retrieval with AI judgement (15), scheduled upkeep (16), safe concurrent writes with self-repair (17), and using the owner's own AI with no mandatory API keys (18). Phase 19, the real pilot, has completed its setup step, whose findings led to Phase 20: typed fact extraction from docs with a quote-verification gate, review ordered by value, and fixes for the twelve setup bugs, which is implemented. Phase 21, the memory-first agent protocol (a global Project Context rule, the instruction patch command, docs-access hooks, boot ranking with a coverage note, placeholder retirement, and the Stop-hook doc update request), is implemented. Phase 22 (keeping workspace docs updated) is implemented, and Phase 23 (re-running and verifying the pilot) has run: an independent verification measured 29% recall at agent defaults with no hallucination, and traced most of the gap to one bug that left 84% of extracted facts stuck as candidates. Phase 24, fixing the defects that verification found, is implemented. Phase 25 drained the pilot backlog and found three more faults; Phase 26, the session-start briefing and tool lookup, is implemented. The pilot re-verification is still to run; [Pilot Readiness](#pilot-readiness) lists what the pilot must still verify. Phases 2 through 18, 20, 21, 24, and 26 each end with an implementation checkpoint that records what was built, where it differs from the original deliverables, and a "Deferred" list of known gaps; Phases 0 and 1 are covered by their deliverables and the `workspace:project-memory-model` reference. No checkpoint records the pilot acceptance runs in [Validation Strategy](#validation-strategy) or the rollout steps after step 1, so treat those as not yet done; they need real projects.
+Phases 0 through 18 are implemented in this workspace: the record contract and fixtures (0), the ledger and validator (1), the SQLite index and projections (2), importers and review (3), the MCP server and memory skills (4), the guard (5), session close (6), generated doc blocks and drift (7), optional retrieval adapters (8), the health report, maintenance, compaction, and bundles (9), sharing and federated search (10), the one-command scaffold with its skill (11), automatic harness and git hooks (12), evidence verification with automatic review (13), evidence freshness with automatic recheck (14), meaning-based retrieval with AI judgement (15), scheduled upkeep (16), safe concurrent writes with self-repair (17), and using the owner's own AI with no mandatory API keys (18). Phase 19, the real pilot, has completed its setup step, whose findings led to Phase 20: typed fact extraction from docs with a quote-verification gate, review ordered by value, and fixes for the twelve setup bugs, which is implemented. Phase 21, the memory-first agent protocol (a global Project Context rule, the instruction patch command, docs-access hooks, boot ranking with a coverage note, placeholder retirement, and the Stop-hook doc update request), is implemented. Phase 22 (keeping workspace docs updated) is implemented, and Phase 23 (re-running and verifying the pilot) has run: an independent verification measured 29% recall at agent defaults with no hallucination, and traced most of the gap to one bug that left 84% of extracted facts stuck as candidates. Phase 24, fixing the defects that verification found, is implemented. Phase 25 drained the pilot backlog and found three more faults; Phase 26, the session-start briefing and tool lookup, is implemented. Phase 28 (retrieval ranking, accepted-vs-accepted disputes, briefing selection, import path safety) and Phase 30 (document reconciliation for values that moved, complete dispute detection, a briefing recency signal that does not saturate, and an extraction gate for statements that claim more than they cite) are implemented. The pilot re-verification is still to run; [Pilot Readiness](#pilot-readiness) lists what the pilot must still verify. Phases 2 through 18, 20, 21, 24, and 26 each end with an implementation checkpoint that records what was built, where it differs from the original deliverables, and a "Deferred" list of known gaps; Phases 0 and 1 are covered by their deliverables and the `workspace:project-memory-model` reference. No checkpoint records the pilot acceptance runs in [Validation Strategy](#validation-strategy) or the rollout steps after step 1, so treat those as not yet done; they need real projects.
 
 ## Problem Statement
 
@@ -1848,6 +1848,101 @@ Implementation status: done, with the deferred items named at the end.
   volume, the silent `user-prompt-submit` hook, `show` on a candidate, extraction overreach,
   session-capture noise, shell-indirection evasions) are untouched.
 
+
+## Appended Phase: Phase 30: Stale-Value Reconciliation
+
+The third independent verification of the pilot measured 68% recall at agent defaults (from 55%, from 29%),
+4.8% missing, and nothing contradicting the docs across three runs - and named one blocking defect anyway:
+**five current values were served as current after the documents had moved past them**, with no label on
+four of them, in a project where those values size real orders. Both mechanisms built to catch that missed
+it. Freshness could not: the old records' cited lines were unchanged, so all 2,114 accepted records were
+"fresh". The accepted-vs-accepted dispute detector could not either, and had stopped reporting the one pair
+it was built for during that phase's own doc re-import.
+
+Implementation status: done, with the deferred items named at the end.
+
+- **Doc reconciliation (`reconcile.mjs`, defect D1).** A new pass asks a question freshness does not: not
+  "do the cited lines still say this" but "does the document still say this". For each accepted fact citing
+  a document it checks whether the quote is still anywhere in it (the Phase 24 re-anchor search, so a moved
+  quote is followed, not lost), whether a current fact of that document gives a different value for the same
+  labelled quantity about the same subject, and whether the document dates a later line about the same
+  configuration key while the record claims to be current. What it does with a finding depends on how sure a
+  machine can be: a quote that is gone, or a contradiction where exactly one current fact of the document
+  states the *same subject*, retires or supersedes the record through the freshness recheck's own auditable
+  path (a `retired` tombstone, reviewer `auto`, citing both the old and the new evidence); everything else,
+  and every record a human or an agent reviewed, is filed as an unreviewed `supersession` candidate tagged
+  `doc-reconciled`, which labels the record `PENDING CORRECTION` in boot, search, tool lookup, guard output
+  and projections, keeps it out of the briefing, and counts it in `doctor` and the health report. Nothing is
+  ever silently kept on both sides. `aw-memory reconcile [--doc <path>] [--dry-run] [--json]` runs it by
+  hand; `import docs` runs it last, over the docs that run re-read, which is also how upkeep gets it - and
+  running it there is what makes a replacement extracted in the same run usable, the ordering that made the
+  whole class invisible before.
+- **Measured against the pilot's real store.** On a copy of the pilot's 4,350-record corpus and its 16
+  documents, one pass over 1,985 accepted facts that cite them reports 2 contradictions in 13 s, each filed
+  for review. Every rule below it was set by measurement on that store rather than by taste, because the
+  first version reported 207. An automatic supersession requires the replacement to state the same subject
+  after normalisation: with a looser test, 3 of the 5 records it would have retired were good facts (a
+  residue in units against a sweep in minutes, the 0.02 row of a table against the 0.20 row, one wallet's
+  replay against another's). A replacement must be a candidate from the document's current content or a fact
+  about a later day, because two accepted facts of the same age that disagree are peers, and the first
+  version retired both sides of one pair. A quantity stated in minutes or megabytes is never the same
+  quantity as one with no unit. Two subjects that lead with different words are two subjects. A "later dated
+  line about this key" counts only keys the record writes as code, because a venue name or a neighbouring
+  document in prose appears on every other line. Together these took the false findings out without losing
+  the one the verification named. The hermetic fixture is the pilot's own shape reduced to
+  eight lines: a settings table edited on one line, a dated change note left alone, the accepted fact quoting
+  the note. `freshness check` reports it fresh; reconciliation supersedes it and the superseded number
+  stops being served.
+- **Complete dispute detection (`projections.mjs`, defect D2).** Phase 28 called a subject term distinctive
+  when it named at most 1% of accepted memory and skipped its whole bucket otherwise - so the more a project
+  accumulated records about a subject, the less able the detector was to see that subject. On the pilot the
+  wallet name that identifies the disputed live ticket grew from 18 accepted records to 25 against a
+  21-record ceiling, and the money pair left `doctor` between one re-import and the next. Distinctiveness now
+  bounds the scan and never decides which pairs exist: the ceiling is `max(40, 1% of memory)`, which does not
+  shrink as memory grows; every qualifying pair is reported rather than the first found; each pair is named
+  by the smaller record id first and the list is ordered by id, so a pair keeps its place as unrelated
+  records are added; and the scan is bounded by a documented comparison budget that says so when it stops.
+  `doctor` and `report` print the first 20 pairs and count the rest. The Phase 28 false-positive discipline
+  is unchanged and is asserted by its own test, and two rules added here make it stricter: a quantity in a
+  named unit (minutes, megabytes) never disagrees with one that names no unit, and two subjects that lead
+  with different words are two subjects. On the pilot copy the report goes from 4 pairs to 5 in 65 ms - both
+  halves of the money pair carry `DISPUTED` again where before they carried nothing, and two pairs the old
+  detector reported turn out to be one wallet's measurement against another's and are gone.
+- **A recency signal that discriminates (`projections.mjs`, defect D3).** `boot --explain` showed 140
+  "Current State" candidates all scoring the same day, because a fact's date came partly from its evidence's
+  `observed_at` - when the importer read the file, the same day for every fact of one run - so the order fell
+  through to a 0-5 specificity integer and a study closed on 2026-09-06 led the section. `observed_at` is no
+  longer part of it; ties now break on whether the project has finished with the work the fact describes
+  (closed, retired, deprecated, rolled back), which sorts last in "what is live now" and nowhere else,
+  because a retirement is exactly what "what changed recently" exists to carry; then on whether the record is
+  the newest fact from its own document, computed once per briefing from the ledger rather than by reading
+  files; then specificity and evidence as before. Both new signals are named in `--explain`. On the pilot
+  copy the closed study falls from rank 3 to rank 133 in Current State, and the live tip-ceiling fact the
+  verification said was "literally next in line" moves up.
+- **An extraction gate for statements that claim more than they cite (`doc-extract-ai.mjs`, defect D4).**
+  2 of 25 sampled facts carried a faithful quote under a statement that widened it, and no downstream check
+  could see it, because the quote genuinely verifies. Every number and date in a statement must now appear
+  in the lines the fact cites, compared through the same normalisation used elsewhere (0.30 is 0.3, 170,000
+  is 170000, "three routes" covers 3 but "one" does not cover 8, and a date counts however the source
+  punctuates it). A fact that fails is dropped with one stable reason and the run report says how many drops
+  were of that kind; the extraction instructions say the same thing in words.
+  What the gate covers was decided by measurement against the pilot's 1,606 accepted AI-extracted facts,
+  each quote re-anchored first. Gating identifiers as well rejected 9.5% of them, almost all of it the model
+  naming the column, file, or flag the section is about; numbers and dates alone reject 6.4%, and the spot
+  checks are unambiguous ("change it from 15 to 1" and "the 2026-09-11 consolidation", both cited to lines
+  that carry neither). The span is the cited LINES, not the 25-word quote inside them, because the lines are
+  what evidence verification checks and what the reviewer reads: gating on the quote alone rejects 11.3%,
+  including facts whose cited lines state every number they claim - and, measured the same way, the two
+  facts the verification named are of that shape, supported by their cited lines and not by their quote.
+- **Not done.** The two stale values that are cross-document and carry no shared label are still unlabelled:
+  a floor of 4.75 against a document that now says 4.45 in another file shares one subject word with its
+  correction and 33% of its statement words against a 40% bar, and the correcting candidate restates the old
+  number, so every lexical test refuses it - honestly, because loosening any of them produced false
+  retirements on the same store. Catching that class needs meaning, not arithmetic: an AI reconciliation pass
+  over live-state facts, or an era marker on facts extracted from dated change rows. Two of the five named
+  values (the roster, what is staged) are coverage gaps, not contradictions - memory holds no current fact to
+  reconcile against. The `tool find` regression on landing cost (D5), the guard's missing credit-cost binding
+  (D6), and escalation noise (D7) are untouched.
 
 ## Pilot Readiness
 

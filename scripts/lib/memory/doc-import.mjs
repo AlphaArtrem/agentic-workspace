@@ -20,6 +20,7 @@ import { readMemoryCorpus } from './store.mjs';
 import { collectFiles } from './importers/common.mjs';
 import { DOC_EXTENSIONS, extractDocFacts, importDocPlaceholders, isDocPlaceholder } from './importers/docs.mjs';
 import { retireCoveredPlaceholders } from './placeholder-retire.mjs';
+import { runReconcile } from './reconcile.mjs';
 
 function failure(diagnostics) {
   return { ok: false, diagnostics };
@@ -161,6 +162,17 @@ export async function runDocImport(root, {
   // rejected (candidates) with an auditable auto-review record.
   const retirement = await retireCoveredPlaceholders(projectRoot, { now, dryRun });
   if (!retirement.ok) return retirement;
+  // Reconciliation runs last, over the docs this run re-read, so it sees the
+  // candidates this run appended: a value that moved to another line of the
+  // doc is caught by the same run that imported its replacement. Before
+  // Phase 30 the replacement arrived after the check that would have used it,
+  // which is what made the whole class invisible (defect D1).
+  const reconciled = await runReconcile(projectRoot, {
+    paths: extracted.docs.filter((doc) => doc.state === 'extracted').map((doc) => doc.path),
+    dryRun,
+    now,
+  });
+  if (!reconciled.ok) return reconciled;
 
   const result = {
     ok: true,
@@ -175,6 +187,7 @@ export async function runDocImport(root, {
     duplicates: added.duplicates,
     invalid: added.invalid,
     placeholders: { retired: retirement.retired, rejected: retirement.rejected, failed: retirement.failed },
+    reconcile: reconciled.totals,
     legacy_placeholders: await legacyPlaceholders(projectRoot),
   };
   return { ...result, text: renderDocImport(result) };
@@ -226,7 +239,7 @@ export function renderDocImport(result) {
     // The drop rate is the anti-hallucination gate's own measurement. A run
     // -level figure makes a provider regression visible without reading the
     // per-doc lines or the JSON (bug B18).
-    const dropRate = offered > 0 ? ` ${(100 * totals.ai_dropped / offered).toFixed(1)}% of AI facts dropped by quote verification.` : '';
+    const dropRate = offered > 0 ? ` ${(100 * totals.ai_dropped / offered).toFixed(1)}% of AI facts dropped by verification, ${totals.ai_unsupported ?? 0} of them for claiming more than the cited lines state.` : '';
     lines.push(
       `${result.ai}.`,
       `${totals.docs} doc(s): ${totals.extracted} extracted, ${totals.unchanged} unchanged, ${totals.pending} pending. ${totals.facts} fact(s): ${totals.rule_facts} from rules, ${totals.ai_facts} from AI (${totals.ai_calls} call(s), ${totals.ai_dropped} dropped by quote verification, ${totals.ai_malformed} malformed).${dropRate} ${totals.elapsed_ms} ms.`,
@@ -247,6 +260,10 @@ export function renderDocImport(result) {
     lines.push('', `${verb} ${done.retired.length} accepted and ${result.dry_run ? 'reject' : 'rejected'} ${done.rejected.length} candidate pre-Phase-20 placeholder record(s): their docs are fully covered by extracted facts (reviewer auto, recorded in the ledger).`);
   }
   for (const item of done?.failed ?? []) lines.push(`Could not retire placeholder ${item.id}: ${item.codes.join(', ')}.`);
+  const reconcile = result.reconcile;
+  if (reconcile && reconcile.findings > 0) {
+    lines.push('', `Reconciled ${reconcile.docs} re-read doc(s) against the facts that cite them: ${reconcile.findings} contradiction(s) - ${reconcile.retired} retired, ${reconcile.superseded} superseded, ${reconcile.disputed} filed for review (\`aw-memory reconcile\` explains each).`);
+  }
   const legacy = result.legacy_placeholders;
   if (legacy.accepted.length + legacy.candidates.length > 0) {
     lines.push('', `${legacy.accepted.length + legacy.candidates.length} pre-Phase-20 placeholder doc record(s) are still in memory; they hold no facts and stay out of boot context. Each is retired automatically once its doc is fully covered by extracted facts (run \`aw-memory import docs\` until its extraction completes): ${[...legacy.candidates, ...legacy.accepted].slice(0, 20).join(', ')}${legacy.accepted.length + legacy.candidates.length > 20 ? ', ...' : ''}.`);

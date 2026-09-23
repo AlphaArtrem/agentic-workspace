@@ -14,7 +14,7 @@
 // only points at the doc. It is kept for projects that want it.
 import { createHash } from 'node:crypto';
 import { normalizeText } from '../evidence-verify.mjs';
-import { extractChunk, buildChunks, sectionHash } from '../doc-extract-ai.mjs';
+import { extractChunk, buildChunks, sectionHash, UNSUPPORTED_STATEMENT } from '../doc-extract-ai.mjs';
 import { defaultDocImportConfig } from '../doc-import-config.mjs';
 import { isDocPlaceholder, PLACEHOLDER_STATEMENT_PREFIX } from '../doc-placeholder.mjs';
 import { extractRuleFacts, phraseType } from './doc-rules.mjs';
@@ -294,6 +294,9 @@ export async function extractDocFacts(root, files, { config, reviewer = null, ai
     ai_calls: extracted.reduce((sum, doc) => sum + doc.ai.calls, 0),
     ai_failed_calls: extracted.reduce((sum, doc) => sum + (doc.ai.failed ?? 0), 0),
     ai_dropped: extracted.reduce((sum, doc) => sum + doc.ai.dropped, 0),
+    // The share of the drops that were a faithful quote under an unfaithful
+    // statement, which is the one class no downstream check can see.
+    ai_unsupported: extracted.reduce((sum, doc) => sum + (doc.ai.drop_reasons?.[UNSUPPORTED_STATEMENT] ?? 0), 0),
     ai_malformed: extracted.reduce((sum, doc) => sum + doc.ai.malformed, 0),
     ai_planned_calls: extracted.reduce((sum, doc) => sum + (doc.ai.planned_calls ?? 0), 0),
     elapsed_ms: Date.now() - started,

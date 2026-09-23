@@ -14,7 +14,7 @@ import { rebuildMemoryIndex } from './lib/memory/indexer.mjs';
 import { recoverPendingWrites } from './lib/memory/write-layer.mjs';
 import { describeRepair, repairMemory } from './lib/memory/self-repair.mjs';
 import { formatDiagnostics, validateFreshnessEvents, validateMemoryRecords } from './lib/memory/validate.mjs';
-import { memoryDoctorReport, writeMemoryProjections } from './lib/memory/projections.mjs';
+import { DISPUTE_REPORT_LIMIT, memoryDoctorReport, writeMemoryProjections } from './lib/memory/projections.mjs';
 import {
   appendImportCandidates,
   autoReviewPayload,
@@ -59,6 +59,7 @@ import { loadPolicy } from './lib/memory/policy.mjs';
 import { GUARD_EXIT_CODES } from './lib/memory/guard.mjs';
 import { SESSION_CLOSE_STRICT_EXIT_CODE, SESSION_LIST_FIELDS } from './lib/memory/session-close.mjs';
 import { docImportPayload, runDocImport } from './lib/memory/doc-import.mjs';
+import { reconcilePayload, runReconcile } from './lib/memory/reconcile.mjs';
 import { importGitCandidates } from './lib/memory/importers/git.mjs';
 import { importScriptCandidates } from './lib/memory/importers/scripts.mjs';
 import { importSessionCandidates } from './lib/memory/importers/sessions.mjs';
@@ -133,6 +134,14 @@ function usage() {
     '                 accepts, rejects, merges, or escalates each unreviewed candidate as reviewer auto',
     '  aw-memory review digest [--since <iso|24h|7d>] [--root <dir>] [--json]',
     '                 escalated items and what auto-review did; writes .aw/memory/projections/review-digest.md',
+    '  aw-memory reconcile [--doc <path>]... [--dry-run] [--root <dir>] [--json]',
+    '                 checks each accepted fact against what its source document says NOW: a quote the document',
+    '                 no longer carries, a value one of the document\'s current facts contradicts, or a later',
+    '                 dated line about the same setting. Retires or supersedes what it is sure of (reviewer',
+    '                 auto, citing the old and the new evidence) and files the rest as review candidates that',
+    '                 label the record PENDING CORRECTION. Runs at the end of \'import docs\' over the docs that',
+    '                 run re-read, so upkeep does it nightly; with no --doc it takes every document whose',
+    '                 content changed since its last reconciliation',
     '  aw-memory freshness check [--dry-run] [--root <dir>] [--json]',
     '                 re-fingerprints the evidence of accepted records: fresh, moved (re-anchored), changed, or',
     '                 gone; baselines records reviewed without a fingerprint; appends to .aw/memory/freshness.jsonl',
@@ -282,6 +291,15 @@ function parseArgs(argv) {
       if (value === undefined) throw new Error(`${arg} requires a path glob, like "docs/**"`);
       const key = arg.slice(2);
       options[key] = [...(options[key] ?? []), ...value.split(',').map((item) => item.trim()).filter(Boolean)];
+      continue;
+    }
+
+    // Repeatable document path for `reconcile`, also accepting one
+    // comma-separated value.
+    if (arg === '--doc') {
+      const value = rest[++index];
+      if (value === undefined) throw new Error('--doc requires a project-relative document path');
+      options.doc = [...(options.doc ?? []), ...value.split(',').map((item) => item.trim()).filter(Boolean)];
       continue;
     }
 
@@ -954,6 +972,15 @@ async function commandFreshness(options) {
   return undefined;
 }
 
+async function commandReconcile(options) {
+  const result = unwrap(await runReconcile(options.root, {
+    paths: [...(options.doc ?? []), ...options.positional],
+    dryRun: Boolean(options.dryRun),
+  }));
+  if (options.json) process.stdout.write(`${JSON.stringify(reconcilePayload(result), null, 2)}\n`);
+  else process.stdout.write(result.text);
+}
+
 async function commandReview(options) {
   const action = options.positional[0];
   if (action === 'auto') return commandReviewAuto(options);
@@ -989,6 +1016,7 @@ function renderDoctorText(report) {
     'Project memory doctor',
     `conflicts: ${report.conflicts.length}`,
     `disputed accepted records (two current records give different values): ${report.disputed.length}`,
+    `accepted facts contradicted by their own source doc: ${report.contradicted_by_doc.length}`,
     `stale accepted records: ${report.stale.length}`,
     `possibly stale records (evidence changed after review): ${report.possibly_stale.length}`,
     `candidate records: ${report.candidates.length}`,
@@ -1002,8 +1030,18 @@ function renderDoctorText(report) {
     );
   }
 
-  for (const dispute of report.disputed) {
+  for (const dispute of report.disputed.slice(0, DISPUTE_REPORT_LIMIT)) {
     lines.push(`disputed ${dispute.detail} (both accepted and current; review and supersede one)`);
+  }
+  if (report.disputed.length > DISPUTE_REPORT_LIMIT) {
+    lines.push(`disputed: ${report.disputed.length - DISPUTE_REPORT_LIMIT} more pair(s) not shown; \`aw-memory doctor --json\` lists them all`);
+  }
+
+  for (const item of report.contradicted_by_doc.slice(0, DISPUTE_REPORT_LIMIT)) {
+    lines.push(`contradicted by its doc ${item.record_id}: ${item.detail} (review candidate ${item.candidate_id})`);
+  }
+  if (report.contradicted_by_doc.length > DISPUTE_REPORT_LIMIT) {
+    lines.push(`contradicted by their doc: ${report.contradicted_by_doc.length - DISPUTE_REPORT_LIMIT} more not shown`);
   }
 
   for (const record of report.stale) {
@@ -1044,6 +1082,14 @@ async function commandDoctor(options) {
       term: dispute.term,
       detail: dispute.detail,
       records: dispute.records.map((record) => ({ id: record.id, type: record.type, subject: record.subject, statement: record.statement, valid_from: record.valid_from })),
+    })),
+    // A fact its own source document contradicts, filed by `aw-memory
+    // reconcile` and waiting for review: the corpus holds both sides.
+    contradicted_by_doc: memoryDoctorReport(corpus).contradicted_by_doc.map((item) => ({
+      record_id: item.record.id,
+      candidate_id: item.candidate.id,
+      subject: item.record.subject,
+      detail: item.detail,
     })),
     possibly_stale: records.filter((record) => record.freshness?.state === 'needs_recheck'),
     self_repair: { repairs: repair.repairs, quarantine: repair.quarantine },
@@ -1373,6 +1419,7 @@ async function main() {
   if (command === 'review') return commandReview(options);
   if (command === 'close-session') return commandCloseSession(options);
   if (command === 'freshness') return commandFreshness(options);
+  if (command === 'reconcile') return commandReconcile(options);
   if (command === 'doctor') return commandDoctor(options);
   if (command === 'project') return commandProject(options);
   if (command === 'docs') return commandDocs(options);

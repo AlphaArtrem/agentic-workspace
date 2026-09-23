@@ -44,7 +44,7 @@ It ends with a coverage line, so an agent knows where memory may be incomplete:
 Memory coverage: 9 of 12 human doc(s) imported and current; not imported: `docs/vps-runbook.md`; changed since import: `docs/traps.md`; 14 doc fact(s) await review. Memory may be incomplete there: say so rather than guessing, and read a doc only if the user asks.
 ```
 
-Run `aw-memory import docs` (and review) until the line says every doc is imported and current. Placeholder records left by old imports are retired automatically once their doc is fully covered by extracted facts.
+Run `aw-memory import docs` (and review) until the line says every doc is imported and current. Placeholder records left by old imports are retired automatically once their doc is fully covered by extracted facts, and each run reconciles the facts that cite the re-read docs against what those docs say now ([Document Reconciliation](./project-memory-maintenance.md#document-reconciliation)).
 
 ## Update The Instruction Files
 

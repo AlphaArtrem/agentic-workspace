@@ -72,7 +72,9 @@ Accepting a correction does not always retire what it corrects, and two accepted
 
 Search reads the newer, better-evidenced one first and still returns the other, so the disagreement is never hidden. `doctor` and `report` list each pair with the quantity and the two values, which is what to supersede.
 
-The check is deliberately narrow, because a false dispute on every session start is worse than none: the two records must share more than one content word in their subjects, one of which is distinctive in this project; they must give different values, in the same unit, for the same labelled quantity; and neither may mention the other's value anywhere, so a record describing a change ("promoted from 0.02 to 0.30") disputes neither side of it. Two rows of the same document table, and two facts *about* documents, are never a dispute. A disagreement with no numbers in it ("counts every account" against "counts only the buying one") needs meaning rather than arithmetic and stays a job for review.
+The check is deliberately narrow, because a false dispute on every session start is worse than none: the two records must share more than one content word in their subjects, one of which is distinctive in this project, and their subjects must lead with the same word, because a subject that opens with the thing it is about names it there and two different leads are two different things; they must give different values for the same labelled quantity, in the same unit, where a quantity stated in minutes or megabytes is never the same quantity as one with no unit at all; and neither may mention the other's value anywhere, so a record describing a change ("promoted from 0.02 to 0.30") disputes neither side of it. Two rows of the same document table, and two facts *about* documents, are never a dispute. A disagreement with no numbers in it ("counts every account" against "counts only the buying one") needs meaning rather than arithmetic and stays a job for review.
+
+Every qualifying pair is reported, in a stable order by record id, so a pair keeps its place as memory grows around it. "Distinctive" bounds the scan and never decides which pairs exist: a subject word counts as a name unless it appears in more than 40 accepted records (or 1% of them, whichever is larger), a ceiling that does not shrink as a project accumulates records about one subject. `doctor` and the health report print the first 20 pairs and say how many more there are; `doctor --json` lists them all.
 
 ### Which AI Reviews
 
@@ -121,6 +123,36 @@ A recheck runs each possibly stale record through the automatic review pipeline 
 Retirement is the only recheck outcome that writes `events.jsonl`, through the same supersession backlink as `review supersede`. It is reversible the same way: record the fact again with current evidence.
 
 With `freshness.trigger` set to `["post-commit"]` (the scaffold does this), the git post-commit hook starts `freshness check --head --background` detached. It checks only the records whose file or test evidence cites a path the commit changed (both sides of a rename), and with `freshness.auto_recheck` it rechecks what it flagged, refreshes the digest, and logs one line to `hook.log`. It is time-boxed by `freshness.timeout_ms` and waits for the auto-review lock rather than overlapping a review run. A full check runs from `maintain` or by hand.
+
+## Document Reconciliation
+
+Freshness asks whether the lines a record cites still say what they said. That is not the same question as whether the document still says it. Edit a document so a value moves to a *different* line — a settings table updated while the change note below it is left alone — and the old record's citation is still verbatim, still fresh, and now wrong.
+
+```bash
+aw-memory reconcile                       # every document whose content changed since its last reconciliation
+aw-memory reconcile --doc docs/live.md    # one document, whether or not it changed
+aw-memory reconcile --dry-run [--json]    # report only; writes nothing
+```
+
+It also runs at the end of `aw-memory import docs`, over the documents that run re-read, so the nightly upkeep does it without being asked. Running it there is what lets a re-import see its own replacement: the facts extracted from the new content are already in the inbox when the comparison happens.
+
+For each accepted fact that cites a document, three questions:
+
+| Finding | What it means |
+| --- | --- |
+| quote gone | The record's quote is nowhere in the document any more. A quote that merely *moved* is followed (the same re-anchor search freshness uses), so moving text is never a finding. |
+| value contradicted | A current fact of that document gives a different value for the same labelled quantity, about the same subject. |
+| document moved on | The document dates a later line about the same configuration key — one the record writes as code, so a venue name or a neighbouring file in prose does not count — while the record states its claim as current ("traffic is now split three ways"). |
+
+What it does with a finding depends on how sure a machine can be:
+
+| Action | When | Effect |
+| --- | --- | --- |
+| retire | The quote is gone and auto-review is what accepted the record | A `retired` tombstone with reviewer `auto` supersedes it, citing the old evidence. |
+| supersede | A value contradiction where exactly one current fact of the document states the *same subject* | The same tombstone, citing both the old evidence and the new line, and naming the replacement record. |
+| dispute | Everything else, and every record a human or an agent reviewed | An unreviewed `supersession` candidate tagged `doc-reconciled` names the record, which labels it `PENDING CORRECTION` everywhere it is read, keeps it out of session-start context, and counts it in `doctor` and the health report as "accepted facts contradicted by their own source doc". Reviewing the candidate settles it. |
+
+A machine never overrules a person's review, and nothing is ever deleted. Requiring the same subject for an automatic supersession is deliberate: two facts that disagree about a related subject are usually two different facts — a residue in units against a sweep in minutes, or two rows of one table — and retiring either would lose a good record.
 
 ## Semantic Judgement
 
