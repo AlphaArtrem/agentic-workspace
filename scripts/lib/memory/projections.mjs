@@ -4,12 +4,16 @@ import { join } from 'node:path';
 import { memoryPaths } from './store.mjs';
 import { isDocPlaceholder } from './doc-placeholder.mjs';
 import { normalizeText } from './evidence-verify.mjs';
+import { appliedOutranksPending } from './change-log.mjs';
+import { erasDiffer, recordEra } from './era.mjs';
 import {
   CLAIM_LIMITS,
   contentWords,
+  differentTools,
   numericDisagreements,
   quantityClaims,
   sameLeadSubject,
+  sharedFocus,
   sharedHeadingLength,
   sharedWords,
   SIBLING_HEADING_WORDS,
@@ -61,6 +65,11 @@ function evidenceSummary(record) {
 export function recordLine(record) {
   const evidence = evidenceSummary(record);
   const suffix = evidence ? ` Evidence: ${evidence}.` : '';
+  // A fact taken from a dated row, a dated section, or a "written <date>"
+  // block says which day it is about before it says anything else (era.mjs),
+  // so it is never read as the present state.
+  const era = recordEra(record);
+  const asOf = era === '' ? '' : ` AS OF ${era}:`;
   const stale = record.freshness?.state === 'needs_recheck'
     ? ` POSSIBLY STALE (cited evidence changed on ${record.freshness.since}; recheck pending):`
     : '';
@@ -70,7 +79,7 @@ export function recordLine(record) {
   const disputed = record.disputed
     ? ` DISPUTED (two current records disagree: ${record.disputed.with.slice(0, 3).join(', ')} ${record.disputed.reason}; check which is current before acting):`
     : '';
-  return `- \`${record.id}\` [${record.type}/${record.scope}/${record.status}]${stale}${correction}${disputed} ${record.subject}: ${record.statement}${suffix}`;
+  return `- \`${record.id}\` [${record.type}/${record.scope}/${record.status}]${asOf}${stale}${correction}${disputed} ${record.subject}: ${record.statement}${suffix}`;
 }
 
 function renderRecordSection(title, records, emptyText) {
@@ -198,6 +207,19 @@ export function correctingCandidateIds(records) {
 //   3. neither record mentions the other's number anywhere, so a record that
 //      describes the change ("promoted from 0.02 to 0.30") disputes neither
 //      side of it.
+//   4. they are about the same thing rather than two members of one family:
+//      the same configuration key written as code, or subjects whose shared
+//      words cover most of the shorter one (value-claims.mjs sharedFocus).
+//      Shared number words never count.
+//   5. they are about the same day (era.mjs). Two dated reads of one thing,
+//      and a dated diagnosis beside a current setting, are both true.
+//   6. they are not two different tools: two `script` records citing two
+//      different files state what each file does.
+//
+// Conditions 4 to 6 are Phase 33's, from the pilot's nine false disputes: a
+// crash-loop rule against a table of bucket values, a verdict rule at 600
+// closed positions against the checkpoint rule at 300, two dated reads of one
+// wallet, and the deploy scripts of two different wallets.
 //
 // What this does not catch is a disagreement with no numbers in it ("counts
 // all wallets" against "counts only the buying wallet"). That needs meaning,
@@ -242,6 +264,12 @@ function disputeBetween(left, right) {
   if (shared.length < CLAIM_LIMITS.minSharedSubjectTerms) return null;
   if (sharedHeadingLength(left.heading, right.heading) >= SIBLING_HEADING_WORDS) return null;
   if (!sameLeadSubject(left.heading, right.heading)) return null;
+  // The same subject or the same configuration key, never shared number words
+  // (value-claims.mjs sharedFocus); two records about two eras are both true;
+  // two tools are two tools.
+  if (!sharedFocus(left.record, right.record)) return null;
+  if (erasDiffer(left.record, right.record)) return null;
+  if (differentTools(left.record, right.record)) return null;
   if (statementOverlap(left.words, right.words) < CLAIM_LIMITS.minStatementOverlap) return null;
   const clashes = numericDisagreements(left.claims, right.claims);
   return clashes.length === 0 ? null : clashes;
@@ -318,6 +346,9 @@ export function findDisputedFacts(records) {
           term,
           label: clashes.map((clash) => clash.label).slice(0, DISPUTE_LABELS_SHOWN).join(', '),
           detail: describeClashes(clashes, left.record, right.record),
+          // The day each side is about, so `doctor` and the health report show
+          // an era mismatch at a glance rather than in the statements.
+          eras: [recordEra(left.record), recordEra(right.record)],
           records: [left.record, right.record],
         });
       }
@@ -328,6 +359,15 @@ export function findDisputedFacts(records) {
     || left.detail.localeCompare(right.detail));
   if (truncated) ordered.truncated = true;
   return ordered;
+}
+
+// The days the two sides of a dispute are about, for `doctor` and the health
+// report. An era mismatch is then visible at a glance instead of buried in the
+// statements - and a pair that shows one is a pair this detector should not
+// have reported (era.mjs).
+export function describeDisputeEras(eras = []) {
+  if (eras.length === 0 || eras.every((era) => era === '')) return '';
+  return ` (as of ${eras.map((era) => (era === '' ? 'undated' : era)).join(' and ')})`;
 }
 
 // Map of record id -> { with: [ids], reason }, for the read-time DISPUTED label.
@@ -351,10 +391,35 @@ export function annotateDisputes(records, disputes = disputedRecords(records)) {
   return records.map((record) => (disputes.has(record.id) ? { ...record, disputed: disputes.get(record.id) } : record));
 }
 
-// Of two disputed records, the one a reader should see first: the newer, and
-// at equal age the better-evidenced. The conflict is still labelled on both —
-// preferring one never hides the other.
-export function disputePrecedence(left, right) {
+// Which of two records about the same thing answers "what is it now": the one
+// a reader must see first, whatever relevance said. Negative means `left`.
+//
+//   1. an applied change beats a pending line, however old it is: that is the
+//      change-log precedence rule (change-log.mjs), and it comes first because
+//      the stale line is usually the newer of the two - the pilot's live-config
+//      table read PENDING DEPLOY for a change its change log had recorded
+//      DEPLOYED nine days earlier;
+//   2. a current fact beats an era fact about an older day (era.mjs): a value
+//      lifted out of a dated analysis section is not today's value.
+//
+// It answers 0 for every other pair, so the caller's own order stands.
+export function currencyPrecedence(left, right, config) {
+  if (appliedOutranksPending(left, right, config)) return -1;
+  if (appliedOutranksPending(right, left, config)) return 1;
+  const here = recordEra(left);
+  const there = recordEra(right);
+  if (here === there) return 0;
+  if (here !== '' && (there === '' || there > here)) return 1;
+  if (there !== '' && (here === '' || here > there)) return -1;
+  return 0;
+}
+
+// Of two disputed records, the one a reader should see first: the current side
+// by the rule above, then the newer, and at equal age the better-evidenced. The
+// conflict is still labelled on both — preferring one never hides the other.
+export function disputePrecedence(left, right, config) {
+  const currency = currencyPrecedence(left, right, config);
+  if (currency !== 0) return currency;
   const age = String(effectiveFrom(right)).localeCompare(String(effectiveFrom(left)));
   if (age !== 0) return age;
   const evidence = (right.evidence ?? []).length - (left.evidence ?? []).length;
@@ -371,15 +436,49 @@ function compareRecordIds(left, right) {
 // the two positions swap, so every other rank is untouched and nothing is
 // dropped.
 export function preferCurrentOfDisputed(records) {
+  return swapByPrecedence(records, (record) => (record.disputed ? record.disputed.with : []), disputePrecedence);
+}
+
+// The same swap for a pair nothing labelled: an era fact above the current fact
+// about the same setting, or a pending line above the applied change. Search
+// ranks by relevance, and relevance has no idea which of two records is about
+// today (Phase 33 findings d and the precedence rule). Bounded: each record is
+// compared with the records ranked above it, up to ANSWER_PAIRS comparisons.
+const ANSWER_PAIRS = 400;
+
+export function preferCurrentAnswers(records, config) {
+  let budget = ANSWER_PAIRS;
+  const partners = new Map();
+  for (let index = 0; index < records.length; index += 1) {
+    for (let other = 0; other < index && budget > 0; other += 1) {
+      budget -= 1;
+      const left = records[other];
+      const right = records[index];
+      // `left` ranks above `right` and should not: it is noted as the record
+      // whose partner below it outranks it, which is what swapByPrecedence
+      // reads.
+      if (currencyPrecedence(left, right, config) <= 0) continue;
+      if (!sharedFocus(left, right)) continue;
+      const bucket = partners.get(left.id) ?? [];
+      bucket.push(right.id);
+      partners.set(left.id, bucket);
+    }
+  }
+  const ordered = swapByPrecedence(records, (record) => partners.get(record.id) ?? [], (left, right) => currencyPrecedence(left, right, config));
+  return preferCurrentOfDisputed(ordered);
+}
+
+// One pass of pairwise swaps: for each record, the partners named by `related`
+// that rank below it and should rank above it change places with it.
+function swapByPrecedence(records, related, precedence) {
   const ordered = [...records];
   const at = new Map(ordered.map((record, index) => [record.id, index]));
   for (const record of records) {
-    if (!record.disputed) continue;
-    for (const otherId of record.disputed.with) {
+    for (const otherId of related(record)) {
       const here = at.get(record.id);
       const there = at.get(otherId);
       if (here === undefined || there === undefined || there < here) continue;
-      if (disputePrecedence(record, ordered[there]) <= 0) continue;
+      if (precedence(record, ordered[there]) <= 0) continue;
       [ordered[here], ordered[there]] = [ordered[there], ordered[here]];
       at.set(ordered[here].id, here);
       at.set(ordered[there].id, there);
@@ -750,9 +849,27 @@ function byRecencyWith(context) {
 // the wrong answer however recent it is, so it sorts before the date. The
 // other sections keep recency first: a retirement is exactly the kind of
 // change "what changed recently" exists to carry.
+//
+// A fact about one dated day is the wrong answer here for the same reason, so
+// it follows the facts that claim no day of their own, newest era first
+// (era.mjs). This is an ordering rather than the pairwise precedence rule
+// above, because a comparator has to stay transitive: the applied-over-pending
+// rule is pairwise and is applied where a reader asks a question
+// (preferCurrentAnswers).
+function byEraLast(left, right) {
+  const here = recordEra(left);
+  const there = recordEra(right);
+  if (here === there) return 0;
+  if (here === '') return -1;
+  if (there === '') return 1;
+  return there.localeCompare(here);
+}
+
 function byCurrencyWith(context) {
   const recency = byRecencyWith(context);
-  return (left, right) => (isConcludedWork(left) ? 1 : 0) - (isConcludedWork(right) ? 1 : 0) || recency(left, right);
+  return (left, right) => (isConcludedWork(left) ? 1 : 0) - (isConcludedWork(right) ? 1 : 0)
+    || byEraLast(left, right)
+    || recency(left, right);
 }
 
 function bySeverityWith(context) {

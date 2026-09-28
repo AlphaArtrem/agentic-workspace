@@ -11,7 +11,7 @@
 // untrusted data: Markdown output keeps it on one line, and HTML output
 // escapes every value.
 import { MEMORY_STATUSES, MEMORY_TYPES } from './schema.mjs';
-import { DISPUTE_REPORT_LIMIT, MEMORY_DATA_NOTICE, findDisputedFacts, findDocContradictions, findMemoryConflicts, findStaleMemory, pendingCorrections } from './projections.mjs';
+import { DISPUTE_REPORT_LIMIT, MEMORY_DATA_NOTICE, describeDisputeEras, findDisputedFacts, findDocContradictions, findMemoryConflicts, findStaleMemory, pendingCorrections } from './projections.mjs';
 import { currentAcceptedRecords, sortMemoryRecords } from './search.mjs';
 import { analyzeDocsDrift } from './docs-drift.mjs';
 import { policyRuleOutcome, recordGuardOutcome } from './guard.mjs';
@@ -101,6 +101,8 @@ function staleSection(ledger, inbox) {
     disputed: findDisputedFacts(ledger).map((dispute) => ({
       label: dispute.label,
       detail: dispute.detail,
+      // The day each side is about, so an era mismatch shows in the report.
+      eras: dispute.eras ?? [],
       record_ids: dispute.records.map((record) => record.id),
     })),
     // Accepted facts their own source document now contradicts, filed by
@@ -386,7 +388,7 @@ export function renderReportMarkdown(report) {
   for (const conflict of report.stale.conflicts) {
     lines.push(`- conflict ${oneLine(`${conflict.type}/${conflict.scope}/${conflict.subject}`)}: ${idList(conflict.record_ids)}`);
   }
-  for (const dispute of report.stale.disputed.slice(0, DISPUTE_REPORT_LIMIT)) lines.push(`- disputed: ${oneLine(dispute.detail)}`);
+  for (const dispute of report.stale.disputed.slice(0, DISPUTE_REPORT_LIMIT)) lines.push(`- disputed: ${oneLine(dispute.detail)}${describeDisputeEras(dispute.eras)}`);
   if (report.stale.disputed.length > DISPUTE_REPORT_LIMIT) lines.push(`- disputed: ${report.stale.disputed.length - DISPUTE_REPORT_LIMIT} more pair(s) not shown`);
   for (const item of report.stale.contradicted_by_doc.slice(0, DISPUTE_REPORT_LIMIT)) lines.push(`- contradicted by its doc: ${item.record_id} (${oneLine(item.detail)})`);
   if (report.stale.contradicted_by_doc.length > DISPUTE_REPORT_LIMIT) lines.push(`- contradicted by their doc: ${report.stale.contradicted_by_doc.length - DISPUTE_REPORT_LIMIT} more not shown`);
@@ -513,7 +515,7 @@ export function renderReportHtml(report) {
     ].join('\n')),
     htmlSection('stale', 'Stale facts', [
       htmlTable(['Conflict', 'Records'], report.stale.conflicts.map((item) => [`${item.type}/${item.scope}/${item.subject}`, item.record_ids.join(', ')]), 'No conflicting accepted records.'),
-      htmlTable(['Disputed quantity', 'Records'], report.stale.disputed.map((item) => [item.detail, item.record_ids.join(', ')]), 'No disputed accepted records.'),
+      htmlTable(['Disputed quantity', 'As of', 'Records'], report.stale.disputed.map((item) => [item.detail, (item.eras ?? []).map((era) => (era === '' ? 'undated' : era)).join(' / '), item.record_ids.join(', ')]), 'No disputed accepted records.'),
       htmlTable(['Contradicted by its document', 'Review candidate'], report.stale.contradicted_by_doc.map((item) => [`${item.record_id}: ${item.detail}`, item.candidate_id]), 'No accepted fact is contradicted by its own document.'),
       htmlTable(['Record', 'Kind', 'Subject', 'Reason'], report.stale.records.map((item) => [item.id, statusText(item), item.subject, item.reason]), 'No stale accepted records.'),
     ].join('\n')),

@@ -1,5 +1,6 @@
 import {
   AI_VERDICTS,
+  AS_OF_PATTERN,
   AUTO_REVIEW_DECISIONS,
   AUTO_REVIEW_STAGES,
   AUTO_REVIEW_STAGE_STATUSES,
@@ -358,6 +359,15 @@ export function validateMemoryRecord(record, { path = '$' } = {}) {
   validateTags(errors, record.tags, fieldPath(path, 'tags'));
   assertEnum(errors, record.created_by, enumSets.creators, fieldPath(path, 'created_by'));
   assertIsoTimestamp(errors, record.created_at, fieldPath(path, 'created_at'));
+
+  // `as_of` is the day the fact is about, when its document dates it
+  // (era.mjs): a day, not a timestamp, because the hour a document prints says
+  // nothing more about which of two facts is current.
+  if (Object.hasOwn(record, 'as_of')) {
+    if (typeof record.as_of !== 'string' || !AS_OF_PATTERN.test(record.as_of) || Number.isNaN(Date.parse(`${record.as_of}T00:00:00Z`))) {
+      errors.push(diagnostic('schema.as_of', fieldPath(path, 'as_of'), 'must be a day like 2026-09-19'));
+    }
+  }
 
   // `retired` is the typed retirement signal for a tool (schema.mjs,
   // isRetiredTool). Nothing else can be retired this way: a decision or a trap

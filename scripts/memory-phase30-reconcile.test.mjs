@@ -311,6 +311,13 @@ test('D1: reconciliation only reads the documents whose content changed since th
   assert.equal(forced.totals.docs, 1);
 });
 
+// Phase 33 narrowed this check: a fact the document itself DATES (a change-log
+// row, a dated section) is no longer disputed by a later dated line, because it
+// now carries that day as its `as_of` and is served with it (era.mjs). What
+// remains, and is what this asserts, is the case the check was built for: a
+// fact that claims the present with no era of its own, and a later dated line
+// about the same configuration key. The dated-row half of the old fixture is
+// asserted the other way round in memory-phase33-eras.test.mjs.
 test('D1: the document dating a later line about the same setting labels a present-tense fact', async () => {
   const eraDoc = [
     '# Live settings',
@@ -319,19 +326,19 @@ test('D1: the document dating a later line about the same setting labels a prese
     '| --- | --- |',
     '| routes | `route.shares` a/b/c/d **1/0/0/0 since 2026-09-22T21:51:04Z** |',
     '',
-    '## Era boundaries — newest first',
+    '## Notes',
     '',
-    '| 2026-09-20T17:05:26Z | APPLIED | route d retired: `route.shares.d` 1 to 0, config only |',
+    'Traffic is split a third each across a/b/c (`route.shares`), unchanged since 2026-09-13.',
     '',
   ].join('\n');
   const oldShares = accepted('mem_shares_old', {
     type: 'decision',
-    subject: 'route d retirement',
-    statement: 'Route d is retired; `route.shares.d` went from 1 to 0; traffic is now split a/b/c a third each.',
+    subject: 'route share split',
+    statement: 'Traffic is now split a/b/c a third each (`route.shares`), unchanged since 2026-09-13.',
     evidence: [{
       kind: 'file',
       ref: 'docs/live.md:9',
-      quote: 'route d retired: `route.shares.d` 1 to 0, config only',
+      quote: 'Traffic is split a third each across a/b/c (`route.shares`), unchanged since 2026-09-13.',
       observed_at: DAY(20),
     }],
   });
@@ -354,8 +361,8 @@ test('D1: the document dating a later line about the same setting labels a prese
   const prose = accepted('mem_venue_old', {
     type: 'decision',
     subject: 'venue choice',
-    statement: 'Entries now go to route.shares style venues at broker.example only, per traps.md.',
-    evidence: [{ kind: 'file', ref: 'docs/live.md:9', quote: 'route d retired', observed_at: DAY(20) }],
+    statement: 'Entries now go to route.shares style venues at broker.example only, per traps.md, unchanged since 2026-09-13.',
+    evidence: [{ kind: 'file', ref: 'docs/live.md:9', quote: 'Traffic is split a third each across a/b/c', observed_at: DAY(20) }],
   });
   const quiet = await fixtureProject({
     records: [prose],

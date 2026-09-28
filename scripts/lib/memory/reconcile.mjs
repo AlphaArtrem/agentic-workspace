@@ -20,9 +20,18 @@
 //                    missing one)
 //   value contradicted  a current fact of the document gives a different value
 //                    for the same labelled quantity, about the same subject
-//                    (value-claims.mjs)
+//                    (value-claims.mjs) and the same day (era.mjs)
 //   doc moved on     the document dates a later line about the same
 //                    configuration key, and the record claims to be current
+//                    with no day of its own
+//
+// Two of Phase 33's rules live here, both from the pilot's nine false disputes.
+// A fact the document DATES - a change-log row, a dated section - is about that
+// day (era.mjs), so a later row does not contradict it and neither does a
+// reading taken two days earlier; the day is served in front of the statement
+// instead. And an entry that records a change as APPLIED outranks a line
+// elsewhere marked PENDING, whichever is newer (change-log.mjs), which is the
+// one case where an older statement supersedes a newer one.
 //
 // "What the document says now" is the set of facts extracted from its current
 // content, which doc-coverage.json lists per doc. Those include the facts this
@@ -77,16 +86,20 @@ import { locateQuoteLines } from './reanchor.mjs';
 import { projectReviewQueue, retireAcceptedRecord } from './review.mjs';
 import { currentAcceptedRecords } from './search.mjs';
 import { readMemoryCorpus } from './store.mjs';
+import { appliedOutranksPending, changeLogVocabulary } from './change-log.mjs';
+import { citedEraDate, recordEra } from './era.mjs';
 import {
   addedValues,
   CLAIM_LIMITS,
-  codeTerms,
+  configKeys,
   contentWords,
+  differentTools,
   numericDisagreements,
   quantityClaims,
   sameLeadSubject,
+  sharedConfigKeys,
+  sharedFocus,
   sharedHeadingLength,
-  sharedWords,
   SIBLING_HEADING_WORDS,
   statementOverlap,
   subjectTerms,
@@ -102,9 +115,6 @@ export const RECONCILE_LIMITS = Object.freeze({
   maxDocFacts: 500,
   // Lines scanned for "the document dates a later line about this key".
   maxLines: 20_000,
-  // Identifier length worth treating as a configuration key.
-  minKeyLength: 6,
-  keysPerRecord: 6,
 });
 
 const ISO_DATE = /\d{4}-\d{2}-\d{2}/g;
@@ -190,16 +200,31 @@ function quoteIsGone(located) {
   };
 }
 
-// Same subject? The dispute detector's test, unchanged: two shared subject
-// words and most of the same statement words. A looser test was tried against
-// the pilot's real store and it read two measurements from two different
-// studies in one analysis document as a contradiction - the cost of a false
-// contradiction is a good fact struck out of the briefing, so this stays where
-// the false-positive discipline of Phase 28 put it.
-function aboutTheSameThing(left, right) {
+// Same subject? The dispute detector's test: the same configuration key, or
+// subjects that name the same thing, and then most of the same statement words.
+// A looser test was tried against the pilot's real store and it read two
+// measurements from two different studies in one analysis document as a
+// contradiction - the cost of a false contradiction is a good fact struck out
+// of the briefing, so this keeps the false-positive discipline of Phase 28 and
+// adds Phase 33's: a shared number word is not a shared subject, and two
+// records about two eras are both true (value-claims.mjs sharedFocus,
+// findDocContradictions).
+//
+// One pair needs no word overlap at all: the same key written as code, where
+// one side records the change as applied and the other only stages it. A
+// live-config table row and the dated change-log row that superseded it are
+// worded nothing alike, and comparing exactly those two is what the precedence
+// rule is for. Outside that pair a shared key is not enough - a key beside its
+// value is quoted by every record that mentions the setting.
+function aboutTheSameThing(left, right, changeLog) {
+  if (differentTools(left.record, right.record)) return false;
+  if (sharedConfigKeys(left.record, right.record).length > 0
+    && (appliedOutranksPending(left.record, right.record, changeLog) || appliedOutranksPending(right.record, left.record, changeLog))) {
+    return true;
+  }
   if (sharedHeadingLength(left.heading, right.heading) >= SIBLING_HEADING_WORDS) return false;
   if (!sameLeadSubject(left.heading, right.heading)) return false;
-  return sharedWords(left.terms, right.terms).length >= CLAIM_LIMITS.minSharedSubjectTerms
+  return sharedFocus(left.record, right.record)
     && statementOverlap(left.words, right.words) >= CLAIM_LIMITS.minStatementOverlap;
 }
 
@@ -219,12 +244,27 @@ function prepare(record, { window = CLAIM_LIMITS.labelWindow } = {}) {
 // is the document restating the old number beside the new ("= 4.45 SOL (4.75
 // while both wallets were on)"), which contradicts nobody in words and
 // supersedes the old fact all the same.
-function valueContradiction(target, candidates) {
+function valueContradiction(target, candidates, { era = '', changeLog } = {}) {
   const hard = [];
   const soft = [];
   for (const other of candidates) {
     if (other.record.id === target.record.id) continue;
-    if (!aboutTheSameThing(target, other)) continue;
+    // Only a fact about NOW may correct another, or one about the same day as
+    // this record (a dated row whose own value was edited). A fact about some
+    // other day contradicts nothing: two dated reads of one thing, or a dated
+    // diagnosis beside a current setting, are both true, and four of the
+    // pilot's nine false disputes were exactly that (Phase 33 finding b).
+    // `era` is the day the document gives this record; the other side's day is
+    // read from the record itself (era.mjs recordEra: its stored `as_of`, or
+    // the day its subject or quoted row names).
+    //
+    // The one exception is the precedence rule: a dated entry that records a
+    // change as APPLIED where this record only stages it is the one era fact
+    // that does correct today's line, because the change log is what actually
+    // happened (change-log.mjs).
+    const otherEra = recordEra(other.record);
+    if (otherEra !== '' && otherEra !== era && !appliedOutranksPending(other.record, target.record, changeLog)) continue;
+    if (!aboutTheSameThing(target, other, changeLog)) continue;
     const clashes = numericDisagreements(target.claims, other.claims);
     if (clashes.length > 0) {
       hard.push({ other, clashes });
@@ -240,46 +280,23 @@ function describeClash(clash, oldId, newId) {
   return `${clash.label} is ${clash.left.join('/')} in \`${oldId}\` and ${clash.right.join('/')} in \`${newId}\``;
 }
 
-// Configuration keys a record commits to: `landing.shares.d`, `--apply`,
-// `DATABASE_URL`. Only what the record writes as code, because a dotted word
-// in prose is a venue or a host, not a setting, and a document mentions those
-// on every other line.
-const FILE_SUFFIX = /\.(?:md|mdx|txt|json|ya?ml|toml|ini|env|mjs|cjs|jsx?|tsx?|py|rb|go|rs|java|kt|sh|bash|zsh|sql|html?|css|lock)$/i;
-
-function recordKeys(record) {
-  const text = `${record.statement} ${(record.evidence ?? []).map((entry) => entry.quote ?? '').join(' ')}`;
-  const keys = new Set();
-  const structured = (identifier) => identifier.length >= RECONCILE_LIMITS.minKeyLength
-    // A plain word in backticks is not a setting either. `processed` names a
-    // consistency level in one project and a column in another, and the
-    // documents that mention it mention it everywhere; a key has structure -
-    // a dot, a slash, a dash, an underscore, or a leading flag.
-    && /[./_-]/.test(identifier)
-    // A file name is not a setting. Every document mentions its neighbours,
-    // and "this document names `traps.md` on a later line" says nothing about
-    // whether the fact still holds.
-    && !FILE_SUFFIX.test(identifier);
-  for (const identifier of codeTerms(text)) {
-    if (!structured(identifier)) continue;
-    keys.add(identifier);
-    // A document writes `landing.shares` where the record wrote
-    // `landing.shares.d`, so the parent counts as the same key.
-    const parent = identifier.replace(/\.[^.]+$/, '');
-    if (parent !== identifier && structured(parent)) keys.add(parent);
-  }
-  return [...keys].sort().slice(0, RECONCILE_LIMITS.keysPerRecord);
-}
-
 // The document dates a later line about the same key. Changelogs, era tables,
 // and dated runbook rows all say what changed and when; a fact taken from an
 // older row of one of them and worded as the current state ("orders now split
 // a third each") is exactly what the document has moved past. Whether a
 // record claims to be current is projections.mjs claimsToBeCurrent, shared
 // with the live-state pass.
-function docMovedOn(record, path, lines, located, day) {
+//
+// A fact the document itself dates is NOT such a fact, however present-tense
+// its wording (`era`, from era.mjs): it is served with its day in front of it,
+// so nothing has to be disputed for a reader to see that a later row exists.
+// Four of the pilot's nine false disputes were dated rows of one era table
+// being corrected by later rows of the same table (Phase 33 finding b).
+function docMovedOn(record, path, lines, located, day, era) {
+  if (era !== '') return null;
   if (!claimsToBeCurrent(record)) return null;
   if (day === '') return null;
-  const keys = recordKeys(record);
+  const keys = configKeys(record);
   if (keys.length === 0) return null;
   const inCitation = (number) => located.some((item) => number >= item.start && number <= item.end);
   let best = null;
@@ -306,7 +323,9 @@ function docMovedOn(record, path, lines, located, day) {
 
 // Every finding for one document. `citing` are the current accepted records
 // that cite it; `facts` are the records extracted from its current content.
-export function findDocContradictions(path, lines, citing, facts) {
+// `changeLog` is the project's applied/pending vocabulary (change-log.mjs).
+export function findDocContradictions(path, lines, citing, facts, { changeLog } = {}) {
+  const vocabulary = changeLog ?? changeLogVocabulary();
   const prepared = facts.slice(0, RECONCILE_LIMITS.maxDocFacts)
     .filter((record) => !isDocPlaceholder(record) && !isDocMetaFact(record) && /\d/.test(String(record.statement ?? '')))
     .map((record) => prepare(record, { window: CLAIM_LIMITS.labelWindowWide }));
@@ -320,31 +339,43 @@ export function findDocContradictions(path, lines, citing, facts) {
       continue;
     }
     const day = factDay(record, citedText(located, lines));
+    // The day this record is ABOUT, if the document dates it: its own `as_of`,
+    // or the dated row, dated heading, or "written <date>" note its citation
+    // sits in (era.mjs). Records imported before Phase 33 carry no `as_of`, so
+    // the citation is read for them and they are protected without a
+    // re-import.
+    const era = recordEra(record) || citedEraDate(lines, located.filter((item) => item.found));
     if (/\d/.test(String(record.statement ?? ''))) {
       const target = prepare(record, { window: CLAIM_LIMITS.labelWindowWide });
       // Only a fact that can be NEWER than this one may correct it: one the
-      // document's current content produced and review has not seen, or an
-      // accepted fact about a later day. Two accepted facts of the same age
-      // that disagree are a dispute between peers, which findDisputedFacts
-      // labels; calling either one superseded would be a coin toss, and on the
-      // pilot it retired both sides of the same pair.
-      const newer = prepared.filter((item) => item.record.status === 'candidate' || factDay(item.record) > day);
-      const { hard, soft } = valueContradiction(target, newer);
+      // document's current content produced and review has not seen, an
+      // accepted fact about a later day, or - whatever the dates say - a dated
+      // entry that records as applied what this record only stages
+      // (change-log.mjs). Two accepted facts of the same age that disagree are
+      // a dispute between peers, which findDisputedFacts labels; calling
+      // either one superseded would be a coin toss, and on the pilot it
+      // retired both sides of the same pair.
+      const newer = prepared.filter((item) => item.record.status === 'candidate'
+        || factDay(item.record) > day
+        || appliedOutranksPending(item.record, record, vocabulary));
+      const { hard, soft } = valueContradiction(target, newer, { era, changeLog: vocabulary });
       const chosen = hard.length > 0 ? hard : soft;
       if (chosen.length > 0) {
         const replacements = chosen.map((item) => item.other.record);
+        const applied = replacements.some((replacement) => appliedOutranksPending(replacement, record, vocabulary));
         findings.push({
           record,
           doc: path,
           kind: 'value_contradicted',
-          certain: hard.length > 0,
-          detail: `\`${path}\` now states ${chosen.slice(0, 2).map((item) => describeClash(item.clashes[0], record.id, item.other.record.id)).join('; ')}`,
+          certain: hard.length > 0 || applied,
+          applied_precedence: applied,
+          detail: `\`${path}\` now states ${chosen.slice(0, 2).map((item) => describeClash(item.clashes[0], record.id, item.other.record.id)).join('; ')}${applied ? ', and records that change as applied where this record has it pending' : ''}`,
           replacements,
         });
         continue;
       }
     }
-    const moved = docMovedOn(record, path, lines, located, day);
+    const moved = docMovedOn(record, path, lines, located, day, era);
     if (moved) findings.push({ record, doc: path, ...moved, replacements: [] });
   }
   return findings;
@@ -378,7 +409,13 @@ export function decideFinding(finding) {
     return auto ? { action: 'retire', reason: finding.detail } : { action: 'dispute', reason: finding.detail };
   }
   const replacement = finding.replacements?.length === 1 ? finding.replacements[0] : null;
-  if (finding.kind === 'value_contradicted' && auto && finding.certain && replacement && sameSubject(finding.record, replacement)) {
+  // The same subject word for word, or - as strong and not a matter of wording
+  // - the same configuration key where one side records the change as applied
+  // and this record only stages it (change-log.mjs). A live-config table row
+  // and the change-log row that superseded it never share a subject line.
+  const sameThing = replacement !== null
+    && (sameSubject(finding.record, replacement) || finding.applied_precedence === true);
+  if (finding.kind === 'value_contradicted' && auto && finding.certain && sameThing) {
     return { action: 'supersede', reason: finding.detail, replacement };
   }
   return { action: 'dispute', reason: finding.detail };
@@ -613,6 +650,8 @@ export async function runReconcile(root, {
   const policy = await loadPolicy(projectRoot);
   if (!policy.ok) return policy;
   const config = normalizeReconcileConfig(policy.policy.reconcile);
+  // The project's applied/pending vocabulary, compiled once for the run.
+  const changeLog = changeLogVocabulary(config);
   const coverage = await readDocCoverage(projectRoot);
   const chosen = docsToReconcile(coverage, paths);
 
@@ -647,7 +686,7 @@ export async function runReconcile(root, {
     const facts = (entry.fact_ids ?? []).map((id) => byId.get(id)).filter(Boolean);
     totals.docs += 1;
     totals.records += citing.length;
-    const findings = findDocContradictions(path, lines, citing, facts);
+    const findings = findDocContradictions(path, lines, citing, facts, { changeLog });
     const reported = [];
     for (const finding of findings) {
       const decision = decideFinding(finding);

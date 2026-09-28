@@ -80,11 +80,15 @@ export function candidateRecord({
   // Only for `script` records; omitted entirely when not passed, so no other
   // importer carries the field (schema.mjs, isRetiredTool).
   retired = null,
+  // The day a dated document says this fact is about (era.mjs). Omitted when
+  // nothing dates it, which is what a live-config line looks like.
+  asOf = '',
   now = new Date(),
 }) {
   const timestamp = isoNow(now);
   return {
     ...(retired === null ? {} : { retired }),
+    ...(asOf === '' || asOf === null || asOf === undefined ? {} : { as_of: asOf }),
     schema_version: MEMORY_SCHEMA_VERSION,
     id,
     type,

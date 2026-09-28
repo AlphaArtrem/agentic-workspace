@@ -93,6 +93,13 @@ export function isRetiredTool(record) {
   return Array.isArray(record?.tags) && record.tags.includes('retired-tool');
 }
 
+// Optional typed field on any record: the day the fact is ABOUT, when a
+// document dates it - a change-log row, a dated section heading, an "as of
+// <date>" block (era.mjs). `valid_from` cannot carry it: that is when the
+// importer read the file, the same instant for every fact of one run.
+// `YYYY-MM-DD`, because an era is a day.
+export const AS_OF_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
 // A read-time copy back to its stored shape, so code that validates or hashes
 // a loaded record is not tripped by labels the loader attached. Strip every
 // reserved field, not one of them: `report` broke when `pending_correction`

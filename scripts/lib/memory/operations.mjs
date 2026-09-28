@@ -25,7 +25,7 @@ import {
   explainBootSelection,
   findStaleProjections,
   pendingCorrections,
-  preferCurrentOfDisputed,
+  preferCurrentAnswers,
   recordLine,
   renderBootExplain,
   writeMemoryProjections,
@@ -53,6 +53,7 @@ import {
 } from './review.mjs';
 import { candidateRecord, isoNow, stableMemoryId } from './importers/common.mjs';
 import { loadPolicy } from './policy.mjs';
+import { normalizeReconcileConfig } from './reconcile-config.mjs';
 import { evaluateGuard, outcomeSeverity, renderGuardResult } from './guard.mjs';
 import { createAiReviewer } from './ai-reviewer.mjs';
 import { normalizeAutoReviewConfig } from './auto-review-config.mjs';
@@ -203,6 +204,15 @@ export async function loadRetrievalConfig(root, { adapters } = {}) {
   return { ok: true, config: applyAdapterSelection(normalizeRetrievalConfig(policy.policy.retrieval), names) };
 }
 
+// The change-log vocabularies a project uses (`reconcile.applied_words`,
+// `reconcile.pending_words`; change-log.mjs). A policy that cannot be read
+// falls back to the defaults: how a result is ordered must not depend on a
+// policy problem the caller has already been told about elsewhere.
+async function changeLogConfig(root) {
+  const policy = await loadPolicy(root);
+  return normalizeReconcileConfig(policy.ok ? policy.policy.reconcile : undefined);
+}
+
 // The explain text is appended only on request; `retrieval` is always returned
 // so callers can decide what to show.
 function withExplain(text, sections, explain) {
@@ -230,7 +240,10 @@ export async function bootMemory(root, {
       filter: searchFilter({ includeCandidates: Boolean(includeCandidates) }),
       limit: BOOT_TASK_LIMIT,
     });
-    matches = ranked.records;
+    // A task is a question, so the same ordering search uses applies: the
+    // applied change before the pending line, today's fact before the fact
+    // about a dated day (projections.mjs preferCurrentAnswers).
+    matches = preferCurrentAnswers(ranked.records, await changeLogConfig(root));
     retrieval = ranked.explain;
   }
 
@@ -301,10 +314,13 @@ export async function searchMemory(root, query, {
     includeHistorical: Boolean(historical),
     limit: positiveInteger(limit, DEFAULT_SEARCH_LIMIT),
   });
-  // Where two disputed records both make the cut, the newer one is read
-  // first. Both stay, both keep the DISPUTED label: relevance must not be
-  // what decides which of two disagreeing values an agent sees (defect D3).
-  const records = preferCurrentOfDisputed(ranked.records);
+  // Where two records about one setting both make the cut, the one that is
+  // about now is read first: the applied change before the pending line, the
+  // current fact before the fact about a dated day, and the newer of two
+  // disputed records. Every record stays and keeps its label: relevance must
+  // not be what decides which of two values an agent sees (defect D3, and
+  // Phase 33's era and precedence rules).
+  const records = preferCurrentAnswers(ranked.records, await changeLogConfig(root));
   const gap = await memoryGapNote(root, query);
   const matched = renderSearchMatches(query, records);
   const text = withExplain(gap ? `${matched}\n${gap}\n` : matched, { Search: ranked.explain }, explain);

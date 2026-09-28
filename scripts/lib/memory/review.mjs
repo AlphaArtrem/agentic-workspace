@@ -59,6 +59,20 @@ function reviewedRecord(record, { status, reviewer, now, overrides = {}, details
   };
 }
 
+// A rejection is the opposite of a supersession: nothing was replaced. The
+// links have to go with it, because the ledger requires both directions
+// (validate.mjs ledger.supersession_link) and the record the candidate named
+// must NOT gain a backlink to a rejected claim. Leaving them on made every
+// reconciliation candidate impossible to reject - `review reject` failed with
+// `ledger.supersession_link` on each of the pilot's nine (Phase 33 finding a),
+// which is also why the label on a correct fact could not be cleared. The
+// rejected record stays in the ledger and its statement still names the record
+// it was about, so nothing is lost but the claim.
+function withoutSupersessionLinks(record) {
+  if ((record.supersedes ?? []).length === 0 && (record.superseded_by ?? []).length === 0) return record;
+  return { ...record, supersedes: [], superseded_by: [] };
+}
+
 function withSupersededBy(record, replacementId, now) {
   return {
     ...record,
@@ -172,6 +186,15 @@ export async function listQueueCandidates(queue) {
   };
 }
 
+// The ids in `targetIds` that the ledger holds. The merge paths append a
+// record carrying the `supersedes` of the candidate they keep, and the ledger
+// requires a backlink for every link (validate.mjs): the ones this finds get
+// one, and a link to a record appended in the same commit already has its own.
+function ledgerTargets(ledger, targetIds) {
+  const known = new Set(ledger.map((record) => record.id));
+  return [...new Set(targetIds)].filter((targetId) => known.has(targetId));
+}
+
 function supersedeReplacements(ledger, targetIds, replacementId, now) {
   const byId = new Map(ledger.map((record) => [record.id, record]));
   const diagnostics = [];
@@ -227,7 +250,7 @@ async function performLockedReview(queue, id, { action, reviewer, supersedes, no
   if (!candidate) return failure(missingCandidate(id));
 
   if (action === 'reject') {
-    const rejected = reviewedRecord(candidate, { status: 'rejected', reviewer, now, details });
+    const rejected = reviewedRecord(withoutSupersessionLinks(candidate), { status: 'rejected', reviewer, now, details });
     const result = await commitReview(queue, state, { appended: [rejected], reviewedIds: new Set([id]) });
     return result.ok ? { ...result, record: rejected } : result;
   }
@@ -235,31 +258,31 @@ async function performLockedReview(queue, id, { action, reviewer, supersedes, no
   const lock = citationLock(candidate);
   if (lock.length > 0) return failure(...lock);
 
-  if (action === 'accept') {
-    const accepted = reviewedRecord(candidate, { status: 'accepted', reviewer, now, details });
-    const result = await commitReview(queue, state, { appended: [accepted], reviewedIds: new Set([id]) });
-    return result.ok ? { ...result, record: accepted } : result;
-  }
-
-  const targetIds = [...new Set(Array.isArray(supersedes) ? supersedes : [])];
-  if (targetIds.length === 0) {
+  // Accept and supersede differ only in where the targets come from. A
+  // candidate that already names records in `supersedes` - every reconciliation
+  // finding does - is accepted as the supersession it says it is, backlinks and
+  // all; before Phase 33, `review accept` on one of those was refused by the
+  // ledger's own contract and only `review supersede` worked.
+  const targetIds = [...new Set([
+    ...(candidate.supersedes ?? []),
+    ...(action === 'supersede' && Array.isArray(supersedes) ? supersedes : []),
+  ])];
+  if (action === 'supersede' && targetIds.length === 0) {
     return failure(diagnostic('review.missing_target', id, 'supersede requires at least one --supersedes target'));
   }
 
   const { replacements, diagnostics } = supersedeReplacements(state.ledger, targetIds, id, now);
   if (diagnostics.length > 0) return failure(...diagnostics);
 
-  // The replacement keeps the candidate's own type: a trap that supersedes a
-  // stale trap must stay a trap so the guard keeps warning. The `supersedes`
-  // link, not the type, is what records the replacement.
+  // The record keeps the candidate's own type: a trap that supersedes a stale
+  // trap must stay a trap so the guard keeps warning. The `supersedes` link,
+  // not the type, is what records the replacement.
   const accepted = reviewedRecord(candidate, {
     status: 'accepted',
     reviewer,
     now,
     details,
-    overrides: {
-      supersedes: [...new Set([...(candidate.supersedes ?? []), ...targetIds])],
-    },
+    overrides: { supersedes: targetIds },
   });
   const result = await commitReview(queue, state, {
     appended: [accepted],
@@ -304,6 +327,10 @@ async function mergeLocked(queue, id, { duplicateIds, reviewer, now }) {
   const lock = citationLock({ id, evidence });
   if (lock.length > 0) return failure(...lock);
 
+  // The kept record carries every claim the merged candidates made, including
+  // what they said they supersede; the merged-away records give theirs up, so
+  // one claim is recorded once and the ledger is asked for one backlink rather
+  // than one per duplicate.
   const merged = reviewedRecord(kept, {
     status: 'accepted',
     reviewer,
@@ -311,17 +338,32 @@ async function mergeLocked(queue, id, { duplicateIds, reviewer, now }) {
     overrides: {
       evidence,
       tags: [...new Set([kept, ...duplicates].flatMap((record) => record.tags ?? []))],
-      supersedes: [...new Set([...(kept.supersedes ?? []), ...duplicateIds])],
+      supersedes: [...new Set([
+        ...(kept.supersedes ?? []),
+        ...duplicates.flatMap((duplicate) => duplicate.supersedes ?? []).filter((target) => target !== id),
+        ...duplicateIds,
+      ])],
     },
   });
   const mergedAway = duplicates.map((duplicate) => withSupersededBy(
-    reviewedRecord(duplicate, { status: 'superseded', reviewer, now }),
+    reviewedRecord({ ...duplicate, supersedes: [] }, { status: 'superseded', reviewer, now }),
     id,
     now,
   ));
+  // The kept candidate may itself supersede accepted records (a reconciliation
+  // finding merged with its duplicate). Those get their backlink here, or the
+  // merge would be refused by the ledger contract.
+  const { replacements, diagnostics } = supersedeReplacements(
+    state.ledger,
+    ledgerTargets(state.ledger, merged.supersedes ?? []),
+    id,
+    now,
+  );
+  if (diagnostics.length > 0) return failure(...diagnostics);
 
   const result = await commitReview(queue, state, {
     appended: [...mergedAway, merged],
+    replacements,
     reviewedIds: new Set([id, ...duplicateIds]),
   });
   return result.ok ? { ...result, record: merged, merged: mergedAway.map((record) => record.id) } : result;
@@ -345,12 +387,19 @@ async function mergeIntoRecordLocked(queue, id, targetId, { now, details }) {
   const target = state.ledger.find((record) => record.id === targetId && record.status === 'accepted');
   if (!target) return failure(diagnostic('review.missing_target', targetId, 'merge target is not an accepted ledger record'));
 
+  // A merge decides that the candidate adds nothing new, and nothing more. Its
+  // own supersession claims are dropped rather than carried out: the accepted
+  // record it was merged into is not the reviewer of them, and superseding a
+  // third record as a side effect of "this is a duplicate" is an action nobody
+  // decided. The merged-away record keeps its statement, so the claim stays
+  // readable, and the ledger keeps the one link the merge did decide.
   const mergedAway = withSupersededBy(
-    reviewedRecord(candidate, { status: 'superseded', reviewer: 'auto', now, details }),
+    reviewedRecord({ ...candidate, supersedes: [] }, { status: 'superseded', reviewer: 'auto', now, details }),
     targetId,
     now,
   );
   const kept = { ...target, supersedes: [...new Set([...(target.supersedes ?? []), id])] };
+
   const result = await commitReview(queue, state, {
     appended: [mergedAway],
     replacements: new Map([[targetId, kept]]),

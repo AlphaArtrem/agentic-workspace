@@ -29,6 +29,14 @@ export const CLAIM_LIMITS = Object.freeze({
   minSharedSubjectTerms: 2,
   minStatementOverlap: 0.4,
   minWordLength: 3,
+  // Share of the shorter subject's terms the two must have in common before
+  // they are about one thing (sharedFocus). Two shared words out of five is
+  // two neighbours in one family, not one subject.
+  minSubjectCoverage: 0.6,
+  // An identifier length worth treating as a configuration key, and how many
+  // of a record's keys are compared.
+  minKeyLength: 6,
+  keysPerRecord: 6,
 });
 
 const NUMBER_WORD = /^\d+(?:\.\d+)?%?$/;
@@ -186,9 +194,13 @@ export function writtenUnits(text) {
 // ---------------------------------------------------------------------------
 // Is this the same subject?
 
+// The content words of a subject. A bare number is not one of them: a subject
+// that carries a date or a value ("... the read 2026-09-15", "ticket 0.30")
+// yields "2026" and "30", and two records sharing nothing but those were being
+// read as two claims about one thing (Phase 33 finding c).
 export function subjectTerms(record) {
   return new Set(String(record?.subject ?? '').toLowerCase().split(/[^a-z0-9]+/)
-    .filter((word) => word.length >= CLAIM_LIMITS.minWordLength && !STOPWORDS.has(word)));
+    .filter((word) => word.length >= CLAIM_LIMITS.minWordLength && !STOPWORDS.has(word) && !/^\d+$/.test(word)));
 }
 
 export function subjectWords(record) {
@@ -235,6 +247,113 @@ export function sharedHeadingLength(left, right) {
   let length = 0;
   while (length < left.length && length < right.length && left[length] === right[length]) length += 1;
   return length;
+}
+
+// ---------------------------------------------------------------------------
+// The same subject, or the same configuration key
+//
+// Two shared subject words are not a shared subject. On the pilot they paired a
+// crash-loop rule with a table of bucket values, a verdict rule at 600 closed
+// positions with the checkpoint rule at 300, and two timeout readings of one
+// socket that differ in a decimal place - all true, none of them disagreeing
+// with anything (Phase 33 finding c). Before two records may be called
+// disputed, one of these has to hold:
+//
+//   the same configuration key   both write the same dotted key, flag, or
+//                                environment name as code, which is as
+//                                unambiguous as a shared subject gets;
+//   the same subject             the words they share cover most of the
+//                                shorter subject, so what is left over is
+//                                wording rather than a second thing.
+//
+// A shared bare number is never enough (subjectTerms drops them).
+
+// Configuration keys a record commits to: `landing.shares.d`, `--apply`,
+// `DATABASE_URL`. Only what it writes AS CODE, because a dotted word in prose
+// is a venue or a host, not a setting, and a document mentions those on every
+// other line.
+const FILE_SUFFIX = /\.(?:md|mdx|txt|json|ya?ml|toml|ini|env|mjs|cjs|jsx?|tsx?|py|rb|go|rs|java|kt|sh|bash|zsh|sql|html?|css|lock)$/i;
+
+export function configKeys(record) {
+  const text = `${record?.statement ?? ''} ${(record?.evidence ?? []).map((entry) => entry.quote ?? '').join(' ')}`;
+  const keys = new Set();
+  const structured = (identifier) => identifier.length >= CLAIM_LIMITS.minKeyLength
+    // A plain word in backticks is not a setting either. `processed` names a
+    // consistency level in one project and a column in another, and the
+    // documents that mention it mention it everywhere; a key has structure -
+    // a dot, a slash, a dash, an underscore, or a leading flag.
+    && /[./_-]/.test(identifier)
+    // A key has no spaces. `stopLossExitReturn 0.4` is a key AND its value, and
+    // treating the pair as one key made two records that merely quote the same
+    // setting-with-value read as claims about one thing.
+    && !/\s/.test(identifier)
+    // A file name is not a setting. Every document names its neighbours, and
+    // "this document names `traps.md` on a later line" says nothing about
+    // whether the fact still holds.
+    && !FILE_SUFFIX.test(identifier);
+  for (const identifier of codeTerms(text)) {
+    if (!structured(identifier)) continue;
+    keys.add(identifier);
+    // A document writes `landing.shares` where the record wrote
+    // `landing.shares.d`, so the parent counts as the same key.
+    const parent = identifier.replace(/\.[^.]+$/, '');
+    if (parent !== identifier && structured(parent)) keys.add(parent);
+  }
+  return [...keys].sort().slice(0, CLAIM_LIMITS.keysPerRecord);
+}
+
+// The keys that NAME a setting: a dotted path or an underscored environment
+// name. A bare flag is not one. `--apply` is written by every script a runbook
+// documents, and two records that share nothing but that flag are not two
+// claims about one setting - on the pilot it paired a wallet's seed change with
+// a bidding policy. Flags stay in `configKeys`, where the question is only
+// whether a document dates a later line mentioning them.
+export function settingKeys(record) {
+  return configKeys(record).filter((key) => /[._]/.test(key) && !key.startsWith('--'));
+}
+
+export function sharedConfigKeys(left, right) {
+  const keys = new Set(settingKeys(right));
+  return settingKeys(left).filter((key) => keys.has(key));
+}
+
+// Do the two subjects name the same thing? The shared terms must cover
+// `minSubjectCoverage` of the shorter subject.
+export function sameSubjectFocus(leftTerms, rightTerms) {
+  const shared = sharedWords(leftTerms, rightTerms).length;
+  if (shared < CLAIM_LIMITS.minSharedSubjectTerms) return false;
+  const smaller = Math.min(leftTerms.size, rightTerms.size);
+  return smaller > 0 && shared / smaller >= CLAIM_LIMITS.minSubjectCoverage;
+}
+
+// The same setting, by either route. `left` and `right` are records.
+export function sharedFocus(left, right) {
+  if (sharedConfigKeys(left, right).length > 0) return true;
+  return sameSubjectFocus(subjectTerms(left), subjectTerms(right));
+}
+
+// Two records about two different tools. A `script` or `workflow` record states
+// what ONE file does; two of them citing different files and quoting different
+// numbers are two tools, not a disagreement. On the pilot the deploy scripts of
+// two different wallets were reported as disputing each other's ticket size.
+const COMMAND_TYPES = new Set(['script', 'workflow']);
+
+function citedFiles(record) {
+  return new Set((record?.evidence ?? [])
+    .filter((entry) => entry.kind === 'file' || entry.kind === 'test')
+    .map((entry) => String(entry.ref ?? '').replace(/(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)$/, ''))
+    .filter(Boolean));
+}
+
+// Each names a file the other does not. Both also cite the document that
+// mentions them, which is why "no file in common" is the wrong test: two deploy
+// scripts described by one runbook share the runbook and nothing else.
+export function differentTools(left, right) {
+  if (!COMMAND_TYPES.has(left?.type) || !COMMAND_TYPES.has(right?.type)) return false;
+  const here = citedFiles(left);
+  const there = citedFiles(right);
+  if (here.size === 0 || there.size === 0) return false;
+  return [...here].some((path) => !there.has(path)) && [...there].some((path) => !here.has(path));
 }
 
 // ---------------------------------------------------------------------------

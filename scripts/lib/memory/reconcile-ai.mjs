@@ -72,7 +72,7 @@ import { isDocPlaceholder } from './doc-placeholder.mjs';
 import { locateQuote, normalizeText, parseFileRef } from './evidence-verify.mjs';
 import { isAutoRetirable } from './freshness.mjs';
 import { QUOTE_WORDS } from './importers/doc-rules.mjs';
-import { docFactRecord } from './importers/docs.mjs';
+import { docFactRecord, eraFor } from './importers/docs.mjs';
 import { isoNow } from './importers/common.mjs';
 import { parseMarkdownDoc } from './importers/doc-parse.mjs';
 import { prepareCorpus, queryTerms, scoreDocument } from './lexical.mjs';
@@ -736,9 +736,12 @@ const FALLBACK_TYPE = 'result';
 // The replacement candidate extracted from the lines the model quoted. Same
 // shape, tags, and id rule as a doc-extract fact, so review, retrieval, and a
 // later re-import all treat it as one.
-export function buildReplacementCandidate(record, replacement, now) {
+// `lines` are the replacement document's lines, when the caller has them: a
+// replacement quoted out of a dated change-log row is a fact about that day,
+// exactly as it would be if the doc importer had extracted it (era.mjs).
+export function buildReplacementCandidate(record, replacement, now, lines = null) {
   const type = DOC_FACT_TYPES.includes(record.type) ? record.type : FALLBACK_TYPE;
-  return docFactRecord(replacement.file, {
+  const draft = {
     type,
     subject: String(record.subject ?? '').toLowerCase(),
     statement: replacement.statement,
@@ -747,7 +750,8 @@ export function buildReplacementCandidate(record, replacement, now) {
     end: replacement.end,
     quote: replacement.quote,
     method: 'ai',
-  }, now);
+  };
+  return docFactRecord(replacement.file, { ...draft, as_of: lines ? eraFor(lines, draft) : '' }, now);
 }
 
 // An existing fact of the quoted document that already states the new value:
@@ -959,7 +963,8 @@ export async function runLiveStatePass(root, {
     // verbatim-quote gate as any doc fact.
     let replacement = findExistingReplacement(corpus, decision.replacement);
     if (!replacement) {
-      replacement = buildReplacementCandidate(record, decision.replacement, now);
+      const source = await readPrepared(decision.replacement.file);
+      replacement = buildReplacementCandidate(record, decision.replacement, now, source?.lines ?? null);
       newCandidates.push(replacement);
     }
     const finding = aiFinding(record, decision, replacement);
@@ -1000,7 +1005,9 @@ export async function runLiveStatePass(root, {
       failures.push({ record_id: `${gap.doc}:${gap.start}`, error: extracted.error });
       continue;
     }
-    for (const fact of extracted.facts) newCandidates.push(docFactRecord(gap.doc, { ...fact, method: 'ai' }, now));
+    for (const fact of extracted.facts) {
+      newCandidates.push(docFactRecord(gap.doc, { ...fact, method: 'ai', as_of: eraFor(lines, fact) }, now));
+    }
     totals.gap_facts += extracted.facts.length;
   }
 

@@ -350,6 +350,8 @@ How `aw-memory reconcile`, and the reconciliation at the end of `import docs`, c
 | `max_docs_per_check` | integer | `3` | Documents one check may show, 1 to 10: the fact's own document and the ones whose text best matches it. |
 | `max_doc_chars` | integer | `6000` | Characters of document text one check may show, 1000 to 30000. The lines the fact cites come first. |
 | `ai_timeout_ms` | integer | `300000` | Timeout of one call, 10000 to 900000. |
+| `applied_words` | string[] | `["applied","apply","deployed","deploy","landed","shipped","released","rolled out","live","in effect","enabled","switched on","done","completed","merged","retired"]` | 1 to 40 words or phrases of at most 40 characters, matched case-insensitively on whole words. A dated entry carrying one of them records a change as done and outranks a pending line about the same setting ([Change-log precedence](../project-memory/project-memory-maintenance.md#change-log-precedence)). A list here replaces the default rather than adding to it. |
+| `pending_words` | string[] | `["pending","staged","planned","scheduled","proposed","queued","awaiting","draft","upcoming","todo","to do","not deployed","not applied","not yet applied","not yet deployed","not live","yet to be applied","yet to be deployed","blocked on"]` | Same shape. Matched before the applied words, so negated wording ("is NOT deployed") reads as pending. A list here replaces the default. |
 
 ## `context`
 

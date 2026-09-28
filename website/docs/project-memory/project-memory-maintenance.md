@@ -60,7 +60,7 @@ An accepted record is only as current as the queue behind it. When an unreviewed
 - `mem_...` [decision/project/accepted] PENDING CORRECTION (unreviewed candidate mem_... reports it retired or replaced; treat as disputed): ...
 ```
 
-It is also counted by `doctor` and `report` as a stale accepted record, kept out of session-start context, and the candidate correcting it goes to the front of the review queue. Reviewing that candidate clears the label. Detection is by subject, so a correction worded about a differently named subject is still only found by a person, or by `search --include-candidates`.
+It is also counted by `doctor` and `report` as a stale accepted record, kept out of session-start context, and the candidate correcting it goes to the front of the review queue. Reviewing that candidate clears the label — `review reject` when the correction is wrong (the rejected record keeps its statement but drops its supersession claim, so the record it named stays current and unlabelled), `review accept` or `review supersede` when it is right (both write the supersession links the ledger requires). Detection is by subject, so a correction worded about a differently named subject is still only found by a person, or by `search --include-candidates`.
 
 ### Two Accepted Records That Disagree
 
@@ -72,9 +72,9 @@ Accepting a correction does not always retire what it corrects, and two accepted
 
 Search reads the newer, better-evidenced one first and still returns the other, so the disagreement is never hidden. `doctor` and `report` list each pair with the quantity and the two values, which is what to supersede.
 
-The check is deliberately narrow, because a false dispute on every session start is worse than none: the two records must share more than one content word in their subjects, one of which is distinctive in this project, and their subjects must lead with the same word, because a subject that opens with the thing it is about names it there and two different leads are two different things; they must give different values for the same labelled quantity, in the same unit, where a quantity stated in minutes or megabytes is never the same quantity as one with no unit at all; and neither may mention the other's value anywhere, so a record describing a change ("promoted from 0.02 to 0.30") disputes neither side of it. Two rows of the same document table, and two facts *about* documents, are never a dispute. A disagreement with no numbers in it ("counts every account" against "counts only the buying one") needs meaning rather than arithmetic and stays a job for review.
+The check is deliberately narrow, because a false dispute on every session start is worse than none. The two records must be about the same thing: either both write the same configuration key as code (a dotted key or an underscored environment name — a bare flag like `--apply` is not one), or the words their subjects share cover most of the shorter subject. Shared number words never count, so two dated readings whose subjects both carry a date are not about one thing on that account. They must also be about the same day ([Facts about one day](#facts-about-one-day)); give different values for the same labelled quantity, in the same unit, where a quantity stated in minutes or megabytes is never the same quantity as one with no unit at all; lead with the same subject word, because a subject that opens with the thing it is about names it there; and neither may mention the other's value anywhere, so a record describing a change ("promoted from 0.02 to 0.30") disputes neither side of it. Two rows of the same document table, two facts *about* documents, and two `script` records that each cite a file the other does not (two tools, not two claims about one) are never a dispute. A disagreement with no numbers in it ("counts every account" against "counts only the buying one") needs meaning rather than arithmetic and stays a job for review.
 
-Every qualifying pair is reported, in a stable order by record id, so a pair keeps its place as memory grows around it. "Distinctive" bounds the scan and never decides which pairs exist: a subject word counts as a name unless it appears in more than 40 accepted records (or 1% of them, whichever is larger), a ceiling that does not shrink as a project accumulates records about one subject. `doctor` and the health report print the first 20 pairs and say how many more there are; `doctor --json` lists them all.
+`doctor` and the health report print each pair with the day each side is about (`as of 2026-09-15 and undated`), so an era mismatch shows without reading the statements. Every qualifying pair is reported, in a stable order by record id, so a pair keeps its place as memory grows around it. "Distinctive" bounds the scan and never decides which pairs exist: a subject word counts as a name unless it appears in more than 40 accepted records (or 1% of them, whichever is larger), a ceiling that does not shrink as a project accumulates records about one subject. `doctor` and the health report print the first 20 pairs and say how many more there are; `doctor --json` lists them all.
 
 ### Which AI Reviews
 
@@ -143,18 +143,43 @@ For each accepted fact that cites a document, three questions:
 | Finding | What it means |
 | --- | --- |
 | quote gone | The record's quote is nowhere in the document any more. A quote that merely *moved* is followed (the same re-anchor search freshness uses), so moving text is never a finding. |
-| value contradicted | A current fact of that document gives a different value for the same labelled quantity, about the same subject. |
-| document moved on | The document dates a later line about the same configuration key — one the record writes as code, so a venue name or a neighbouring file in prose does not count — while the record states its claim as current ("traffic is now split three ways"). |
+| value contradicted | A current fact of that document gives a different value for the same labelled quantity, about the same subject and the same day. Only a fact about *now*, or about the same day as the record, may correct it, so two readings taken two days apart are both kept. |
+| document moved on | The document dates a later line about the same configuration key — one the record writes as code, so a venue name or a neighbouring file in prose does not count — while the record states its claim as current ("traffic is now split three ways") and carries no day of its own. A fact the document itself dates is served with that day instead of being disputed. |
 
 What it does with a finding depends on how sure a machine can be:
 
 | Action | When | Effect |
 | --- | --- | --- |
 | retire | The quote is gone and auto-review is what accepted the record | A `retired` tombstone with reviewer `auto` supersedes it, citing the old evidence. |
-| supersede | A value contradiction where exactly one current fact of the document states the *same subject* | The same tombstone, citing both the old evidence and the new line, and naming the replacement record. |
+| supersede | A value contradiction where exactly one current fact of the document states the *same subject*, or records as applied what this record only stages ([Change-log precedence](#change-log-precedence)) | The same tombstone, citing both the old evidence and the new line, and naming the replacement record. |
 | dispute | Everything else, and every record a human or an agent reviewed | An unreviewed `supersession` candidate tagged `doc-reconciled` names the record, which labels it `PENDING CORRECTION` everywhere it is read, keeps it out of session-start context, and counts it in `doctor` and the health report as "accepted facts contradicted by their own source doc". Reviewing the candidate settles it. |
 
 A machine never overrules a person's review, and nothing is ever deleted. Requiring the same subject for an automatic supersession is deliberate: two facts that disagree about a related subject are usually two different facts — a residue in units against a sweep in minutes, or two rows of one table — and retiring either would lose a good record.
+
+### Facts About One Day
+
+A document states two kinds of thing about one setting. "The timeout is 30 seconds" is a claim about now. "| 2026-09-19 | DEPLOYED | the timeout went 15 to 30 |" is a claim about one day, and so is a section headed "Analysis written 2026-09-16". A fact taken from the second kind carries that day:
+
+```text
+- `mem_...` [decision/project/accepted] AS OF 2026-09-16: batch analysis: the batch size is 0.02 units ...
+```
+
+The day is stored as `as_of` (a date, never a timestamp) when the doc importer or the reconciliation pass extracts the fact, read from a dated row, a dated heading, or an "as of", "written", "measured", or "recorded" note. Words that mark *currency* rather than an era — "verified", "current", "live since", a bare "since &lt;date&gt;" — are deliberately not era markers, so a live-config section that says it was verified this morning still reads as the present state.
+
+What the day changes:
+
+- every read path prints `AS OF <date>` before the statement, so an era fact is never mistaken for the present state;
+- in "what is live or configured now" an era fact follows the facts that claim no day of their own, newest era first;
+- in a search or a task-matched briefing, a current fact about the same setting is read before an era fact about an older day, whatever relevance said;
+- an era fact never disputes a current fact, and two statements about different days never contradict each other.
+
+Records imported before this existed carry no `as_of`, and nothing about them changes on disk. Where a record's own subject or quoted row names its day, the read paths and reconciliation use that, so an existing store is protected without waiting for a re-import; from now on `aw-memory import docs` stores the day on the facts it extracts.
+
+### Change-Log Precedence
+
+A project's documents say the same thing twice: a live-config table lists a setting, and a dated change log records what was done to it. When the two disagree the change log is right — on the pilot a live-config table read "PENDING DEPLOY" for a change its change log had recorded DEPLOYED nine days earlier, and memory imported the stale line.
+
+So a dated entry that records a change as **applied, deployed, landed, shipped, or released** outranks a line elsewhere marked **pending, staged, planned, or scheduled**, whichever line is newer, and between two applied entries the newer date wins. Negated wording ("is NOT deployed", "not yet applied") reads as pending. The rule decides which side reconciliation treats as current, what it supersedes, and which of the two a reader is shown first. Both vocabularies are policy fields — `reconcile.applied_words` and `reconcile.pending_words` — so a project that writes "rolled out" or "in flight" says so there instead of renaming its columns.
 
 ### The live-state pass
 

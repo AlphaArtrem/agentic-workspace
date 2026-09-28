@@ -14,6 +14,7 @@
 // only points at the doc. It is kept for projects that want it.
 import { createHash } from 'node:crypto';
 import { normalizeText } from '../evidence-verify.mjs';
+import { docEraDate } from '../era.mjs';
 import { extractChunk, buildChunks, sectionHash, UNSUPPORTED_STATEMENT } from '../doc-extract-ai.mjs';
 import { defaultDocImportConfig } from '../doc-import-config.mjs';
 import { isDocPlaceholder, PLACEHOLDER_STATEMENT_PREFIX } from '../doc-placeholder.mjs';
@@ -107,6 +108,10 @@ function evidenceRef(file, draft) {
 // reconciliation pass (reconcile-ai.mjs) builds the replacement it extracts
 // from a document in exactly this shape: same id rule, tags, and evidence
 // ref, so review, retrieval, and the next import all treat it as one fact.
+//
+// `draft.as_of`, when the lines it cites are dated (see eraFor below), is what
+// keeps a fact lifted out of a change-log row or a dated analysis section from
+// being served as the present state (era.mjs).
 export function docFactRecord(file, draft, now) {
   const tags = ['imported', 'docs', 'doc-fact', draft.method === 'ai' ? 'ai-extract' : 'rule-extract', ...(draft.tags ?? [])];
   return candidateRecord({
@@ -118,8 +123,17 @@ export function docFactRecord(file, draft, now) {
     evidence: [{ kind: 'file', ref: evidenceRef(file, draft), quote: draft.quote, observed_at: isoNow(now) }],
     tags: [...new Set(tags)].slice(0, 8),
     confidence: 'medium',
+    asOf: draft.as_of ?? '',
     now,
   });
+}
+
+// The era of one draft: the day the document dates the lines it cites, whether
+// those lines came from the deterministic rules or from the model. Both kinds
+// of draft carry `start` and `end`, so one pass over the parsed lines dates
+// every fact of a document (era.mjs docEraDate).
+export function eraFor(lines, draft) {
+  return docEraDate(lines, { start: draft.start, end: draft.end });
 }
 
 // Runs AI extraction over the sections of one doc not yet done, within the
@@ -248,8 +262,12 @@ export async function extractDocFacts(root, files, { config, reviewer = null, ai
     else aiResult = { drafts: [], ai: { state: aiOff ? 'off' : 'unavailable', sections_total: rules.sections.length, sections_done: previous?.ai?.sections_done ?? [], facts: 0, dropped: 0, malformed: 0, calls: 0 } };
 
     const merged = mergeDrafts(aiResult.drafts, rules.drafts.map((draft) => ({ ...draft, method: 'rules' })));
-    const aiDrafts = merged.ai;
-    const ruleDrafts = merged.rules;
+    // Every draft is dated by the lines it cites before it becomes a record, so
+    // a fact from a change-log row or a dated section is stored as a fact about
+    // that day rather than about now (era.mjs).
+    const dated = (drafts) => drafts.map((draft) => ({ ...draft, as_of: draft.as_of ?? eraFor(rules.lines, draft) }));
+    const aiDrafts = dated(merged.ai);
+    const ruleDrafts = dated(merged.rules);
     const keys = new Set();
     for (const draft of [...aiDrafts, ...ruleDrafts]) {
       const key = factKey(draft);

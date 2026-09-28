@@ -14,7 +14,7 @@ import { rebuildMemoryIndex } from './lib/memory/indexer.mjs';
 import { recoverPendingWrites } from './lib/memory/write-layer.mjs';
 import { describeRepair, repairMemory } from './lib/memory/self-repair.mjs';
 import { formatDiagnostics, validateFreshnessEvents, validateMemoryRecords } from './lib/memory/validate.mjs';
-import { DISPUTE_REPORT_LIMIT, memoryDoctorReport, writeMemoryProjections } from './lib/memory/projections.mjs';
+import { DISPUTE_REPORT_LIMIT, describeDisputeEras, memoryDoctorReport, writeMemoryProjections } from './lib/memory/projections.mjs';
 import {
   appendImportCandidates,
   autoReviewPayload,
@@ -1046,7 +1046,7 @@ function renderDoctorText(report) {
   }
 
   for (const dispute of report.disputed.slice(0, DISPUTE_REPORT_LIMIT)) {
-    lines.push(`disputed ${dispute.detail} (both accepted and current; review and supersede one)`);
+    lines.push(`disputed ${dispute.detail}${describeDisputeEras(dispute.eras)} (both accepted and current; review and supersede one)`);
   }
   if (report.disputed.length > DISPUTE_REPORT_LIMIT) {
     lines.push(`disputed: ${report.disputed.length - DISPUTE_REPORT_LIMIT} more pair(s) not shown; \`aw-memory doctor --json\` lists them all`);
@@ -1096,7 +1096,10 @@ async function commandDoctor(options) {
       label: dispute.label,
       term: dispute.term,
       detail: dispute.detail,
-      records: dispute.records.map((record) => ({ id: record.id, type: record.type, subject: record.subject, statement: record.statement, valid_from: record.valid_from })),
+      // The day each side is about ('' when nothing dates it), so an era
+      // mismatch is visible without reading the statements (era.mjs).
+      eras: dispute.eras ?? [],
+      records: dispute.records.map((record) => ({ id: record.id, type: record.type, subject: record.subject, statement: record.statement, valid_from: record.valid_from, ...(record.as_of ? { as_of: record.as_of } : {}) })),
     })),
     // A fact its own source document contradicts, filed by `aw-memory
     // reconcile` and waiting for review: the corpus holds both sides.
