@@ -71,6 +71,8 @@ That is the honest answer, and it is better than the nearest older record: say m
 
 4. **Pairwise currency.** Where two records in the pool are about one setting, an applied change comes before a pending line and a current fact before an era fact. This step is skipped for a past question, which asked for the older fact.
 
+A long record that bundles many facts (a table rendered as one line, a multi-sentence summary) is not penalised for its length: its statement scores as the better of the whole text and its best part (a sentence, a `;` clause or a table cell, at most 40 parts of three words or more, weighted 0.9), so one clause that answers a short question can lead the record to the top.
+
 The values are `retrieval.currency` in the policy ([Memory Config](../reference/memory-config.md#retrievalcurrency)). `aw-memory search --explain` shows the intent and the multiplier behind each result, and with `--json` adds `rank_reasons` to each record.
 
 ## Update The Instruction Files

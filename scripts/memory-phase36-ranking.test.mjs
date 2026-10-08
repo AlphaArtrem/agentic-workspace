@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { initMemoryProject } from './lib/memory/store.mjs';
-import { rankLexical } from './lib/memory/lexical.mjs';
+import { rankLexical, statementParts } from './lib/memory/lexical.mjs';
 import { bootMemory, searchMemory } from './lib/memory/operations.mjs';
 import { queryIntent } from './lib/memory/query-intent.mjs';
 import { applyCurrency, chainHeadsFirst, poolSize, recordMultipliers } from './lib/memory/currency-rank.mjs';
@@ -355,4 +355,99 @@ test('retrieval.currency is validated and normalized', () => {
   assert.deepEqual(codes({ currency: { archive: '0.5' } }), ['policy.type $.retrieval.currency.archive']);
   assert.deepEqual(codes({ currency: { stale: 0.5 } }), ['policy.unknown_field $.retrieval.currency.stale']);
   assert.deepEqual(codes({ currency: [] }), ['policy.type $.retrieval.currency']);
+});
+
+// ---------------------------------------------------------------------------
+// Phase 36.2: a long record that bundles many facts does not lose a short query.
+//
+// BM25 divides a term's frequency by the field's length, so a whole table
+// rendered as one statement, or a long multi-sentence summary, lost short
+// queries to short records that merely mentioned one of the words. The
+// statement now scores as the better of the whole field and its best part (a
+// sentence, "; " clause or table-row segment), so a clause that answers the
+// question is not diluted by the clauses around it.
+
+const FILLER_TOPICS = ['queue depth', 'log rotation', 'release checklist', 'backup window', 'index rebuild', 'worker restart', 'alert routing', 'schema review'];
+
+// "ttl" and "seconds" are ordinary words in this project, so only "cache" is rare.
+const COMMON_SETTINGS = ['retry timeout seconds is 30', 'lock ttl is short', 'token ttl seconds is 900', 'poll interval seconds is 5', 'lease ttl is renewed', 'drain wait seconds is 20', 'grace period seconds is 10', 'job ttl is one day'];
+
+function fillerRecords(count = 12) {
+  const topics = Array.from({ length: count }, (_, index) => accepted(`mem_filler_${String(index).padStart(2, '0')}`, {
+    subject: FILLER_TOPICS[index % FILLER_TOPICS.length],
+    statement: `${FILLER_TOPICS[index % FILLER_TOPICS.length]} is reviewed every week by the platform team.`,
+  }));
+  const settings = COMMON_SETTINGS.map((text, index) => accepted(`mem_common_${index}`, {
+    subject: `${text.split(' ')[0]} setting`,
+    statement: `The ${text} for the worker pool.`,
+  }));
+  return [...topics, ...settings];
+}
+
+// Thirty clauses of unrelated settings with the answer in the middle.
+function bundledStatement(answer, clauses = 30) {
+  const rows = Array.from({ length: clauses }, (_, index) => `the ${FILLER_TOPICS[index % FILLER_TOPICS.length]} setting in slot ${index} holds value ${index * 7} and is reviewed by the platform team`);
+  rows[Math.floor(clauses / 2)] = answer;
+  return rows.join('; ');
+}
+
+const rankedIds = (records, query) => rankLexical(records, query).map((match) => match.record.id);
+
+test('a clause that answers the question lifts a long multi-fact record above a tangential short one', () => {
+  const long = accepted('mem_bundle_limits', {
+    subject: 'service limits',
+    statement: bundledStatement('cache ttl seconds is 300 for the session store'),
+  });
+  const tangent = accepted('mem_tangent_cache', {
+    subject: 'nightly warmup',
+    statement: 'Nightly warmup fills the cache before the traffic peak.',
+  });
+  const records = [tangent, long, ...fillerRecords()];
+  const order = rankedIds(records, 'cache ttl seconds');
+  assert.ok(order.indexOf('mem_bundle_limits') < order.indexOf('mem_tangent_cache'), order.join(', '));
+});
+
+test('a short record that fully matches still beats a long record that matches one term weakly', () => {
+  const short = accepted('mem_short_ttl', { subject: 'cache ttl', statement: 'Cache ttl seconds is 300.' });
+  const long = accepted('mem_bundle_weak', {
+    subject: 'service limits',
+    statement: bundledStatement('the cache is warmed before the traffic peak each morning'),
+  });
+  const records = [long, short, ...fillerRecords()];
+  const order = rankedIds(records, 'cache ttl seconds');
+  assert.equal(order[0], 'mem_short_ttl', order.join(', '));
+  assert.ok(order.indexOf('mem_short_ttl') < order.indexOf('mem_bundle_weak'), order.join(', '));
+});
+
+test('table-row and pipe segments are parts too', () => {
+  const table = accepted('mem_bundle_table', {
+    subject: 'service limits',
+    statement: `Limits: ${bundledStatement('session store cache ttl seconds 300').replaceAll('; ', ' | ')}`,
+  });
+  const tangent = accepted('mem_tangent_cache', { subject: 'nightly warmup', statement: 'Nightly warmup fills the cache before the traffic peak.' });
+  const order = rankedIds([tangent, table, ...fillerRecords()], 'cache ttl seconds');
+  assert.ok(order.indexOf('mem_bundle_table') < order.indexOf('mem_tangent_cache'), order.join(', '));
+});
+
+test('a 500-clause statement keeps at most 40 parts and scoring stays fast', () => {
+  const clauses = (index) => Array.from({ length: 500 }, (_, clause) => `cache ttl ${clause}`).join('; ') + ` of bundle ${index}`;
+  assert.equal(statementParts(clauses(0)).length, 40);
+  // Fragments under three words are not parts, and one part is just the field.
+  assert.deepEqual(statementParts('Yes; 300 | ok.'), []);
+  assert.deepEqual(statementParts('A single sentence with no breaks.'), []);
+  assert.deepEqual(statementParts('Cache ttl is 300 seconds. Restart workers after a deploy; wait for the drain.'), [
+    'Cache ttl is 300 seconds.', 'Restart workers after a deploy', 'wait for the drain.',
+  ]);
+
+  const huge = Array.from({ length: 200 }, (_, index) => accepted(`mem_huge_${String(index).padStart(3, '0')}`, {
+    subject: `bundle ${index}`,
+    statement: clauses(index),
+  }));
+  const started = performance.now();
+  const ranked = rankLexical(huge, 'cache ttl seconds');
+  const elapsed = performance.now() - started;
+  assert.equal(ranked.length, 200);
+  // Loose bound (about 170 ms measured, most of it tokenizing the whole field);
+  // parts add at most 40 short ones per record.
+  assert.ok(elapsed < 600, `ranking 200 records of 500 clauses took ${Math.round(elapsed)} ms`);
 });
