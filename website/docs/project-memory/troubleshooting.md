@@ -68,7 +68,17 @@ echo '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command"
 - Point tier 1 at an endpoint, including a local LM Studio chat model. See [Which AI It Uses](./ai-providers.mdx).
 - Check that `AW_MEMORY_DISCOVERY=off` is not set in your shell; it disables CLI discovery, LM Studio, the user config, and the Keychain.
 
-A re-run skips escalations whose content and reviewer settings did not change, so fixing the reviewer does not re-review old escalations until something changes. `aw-memory review auto --retry-escalated` re-runs the ones that stopped at the evidence or reviewer stage. Each one is retried once per unchanged input, so repeated runs work through the queue instead of returning the same items; the summary says how many were re-run and how many are still waiting. Decide the rest from the digest.
+A re-run skips escalations whose content and reviewer settings did not change, so fixing the reviewer does not re-review old escalations until something changes; the exception is an escalation caused by a failed reviewer call ("AI reviewer failed"), which is reviewed once more automatically on the next run with a working provider. `aw-memory review auto --retry-escalated` re-runs the ones that stopped at the evidence or reviewer stage. Each one is retried once per unchanged input, so repeated runs work through the queue instead of returning the same items; the summary says how many were re-run and how many are still waiting. Decide the rest from the digest.
+
+### Runs defer everything, or `ai status` says "unavailable until"
+
+`aw-memory ai status` shows `Availability: unavailable until <time> (<cause>): <reason> (aw-memory ai reset <provider> to ask again now)`. The provider hit its usage limit (`quota`), was signed out or rejected a key (`auth`), or its CLI kept exiting non-zero (`failing`), and memory is leaving it alone so each run does not spend another window's quota on calls that fail. Runs say so in one line (`AI reviewer unavailable: ... until ...`) and defer the work: candidates stay unreviewed, doc sections stay undone, and nothing is escalated for it.
+
+- `quota`: wait for the time shown, or switch provider (pin one in the user config, see [Which AI It Uses](./ai-providers.mdx)).
+- `auth`: sign in again (`claude auth login`, `codex login`) or fix the key. The note lasts until its time; run `aw-memory ai reset <provider>` to ask again now.
+- `failing`: run the CLI by hand to see why it exits non-zero. The note lasts 15 minutes.
+
+`auto_review.ai.cooldown_minutes` sets the wait when the error names no reset time. Once the time passes, the next run calls the provider again, and a success clears the note.
 
 ### The digest is full and the reason looks the same every time
 

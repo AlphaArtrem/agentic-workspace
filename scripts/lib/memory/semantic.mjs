@@ -209,8 +209,14 @@ function verdictLabel(answer) {
 // ---------------------------------------------------------------------------
 // Auto-review: near-duplicates and semantic conflicts
 
+// The judge could not be asked because the provider is unavailable
+// (ai-health.mjs): the check is left for a later run, never decided.
+function deferred(answer) {
+  return { decision: 'defer', detail: `semantic check deferred: AI reviewer unavailable until ${answer.unavailable.until} (${answer.unavailable.class})`, unavailable: answer.unavailable, model: null, ai: null };
+}
+
 // Checks a candidate against current accepted records of the same type and
-// scope. Returns { decision: 'merge' | 'escalate' | 'pass', detail,
+// scope. Returns { decision: 'merge' | 'escalate' | 'pass' | 'defer', detail,
 // mergedInto?, model, ai }. `exclude` lists ids the candidate supersedes.
 export async function semanticDuplicateCheck(context, candidate, ledger, { minConfidence, deadline = null, exclude = [] } = {}) {
   const peers = sortMemoryRecords(currentAcceptedRecords(ledger))
@@ -249,6 +255,8 @@ export async function semanticDuplicateCheck(context, candidate, ledger, { minCo
         return { decision: 'merge', mergedInto: target.id, detail: `semantic near-duplicate of ${target.id} (cosine ${round(nearest.score)}, lexical agreement ${round(agreement)}); no AI confirmation (${answer.error})`, model: null, ai: null };
       }
       return { decision: 'escalate', detail: `possible near-duplicate of ${target.id} (cosine ${round(nearest.score)}, lexical agreement ${round(agreement)} below ${context.config.lexical_agreement}); no AI reviewer to confirm`, model: null, ai: null };
+    } else if (answer.unavailable) {
+      return deferred(answer);
     } else {
       return { decision: 'escalate', detail: `possible near-duplicate of ${target.id} (cosine ${round(nearest.score)}); AI reviewer failed: ${answer.error}`, model: answer.model, ai: null };
     }
@@ -272,6 +280,7 @@ export async function semanticDuplicateCheck(context, candidate, ledger, { minCo
         }
         continue;
       }
+      if (answer.unavailable) return deferred(answer);
       return {
         decision: 'escalate',
         detail: answer.skipped

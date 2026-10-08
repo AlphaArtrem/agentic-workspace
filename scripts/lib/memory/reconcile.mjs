@@ -580,6 +580,10 @@ function renderLiveState(live) {
   const lines = ['## Live state', ''];
   if (!live.ran) return [...lines, `${live.reason}.`, ''];
   if (live.selected === 0) return [...lines, `${live.reason}: no live-value fact to check.`, ''];
+  if (live.ai_unavailable && live.calls === 0) {
+    const { provider, class: failureClass, until } = live.ai_unavailable;
+    return [...lines, `AI reviewer unavailable: ${provider} until ${until} (${failureClass}); ${live.deferred} check(s) deferred to a later run. Nothing was decided.`, ''];
+  }
   if (live.calls === 0 && !live.dry_run) {
     return [...lines, `${live.reason}: ${live.selected} live-value fact(s) selected, all already confirmed against unchanged document text.`, ''];
   }
@@ -593,6 +597,10 @@ function renderLiveState(live) {
     lines.push(`- ${item.action} \`${item.record_id}\`: ${item.reason}`);
   }
   if (live.items.some((item) => item.action !== 'confirm')) lines.push('');
+  if (live.ai_unavailable) {
+    const { provider, class: failureClass, until } = live.ai_unavailable;
+    lines.push(`AI reviewer unavailable: ${provider} until ${until} (${failureClass}); ${live.deferred} check(s) or extraction(s) deferred to a later run.`, '');
+  }
   if (live.escalated > 0) {
     lines.push(`${live.escalated} item(s) escalated: the model could not settle the question, claimed a change without a line that shows it, or answered in a way this pass could not read. Nothing was written on its word; check them by hand.`, '');
   }

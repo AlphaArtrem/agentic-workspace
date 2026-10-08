@@ -15,6 +15,8 @@ import { guardAction } from './lib/memory/operations.mjs';
 import { runHook } from './lib/memory/hooks.mjs';
 import { callMemoryTool, findTool } from './lib/memory/mcp-tools.mjs';
 import { ANTHROPIC_MESSAGES_URL } from './lib/memory/ai-reviewer.mjs';
+import { machineContext } from './lib/memory/ai-config.mjs';
+import { readAiHealth } from './lib/memory/ai-health.mjs';
 
 // Hermetic: never discover AI CLIs, LM Studio, the user config, or the Keychain
 // on the machine running the tests (ai-config.mjs). Tests that exercise
@@ -90,6 +92,11 @@ const input = JSON.parse(readFileSync(0, 'utf8'));
 appendFileSync(new URL('./ai-requests.jsonl', import.meta.url), JSON.stringify(input) + '\\n');
 const mode = readFileSync(new URL('./ai-mode.txt', import.meta.url), 'utf8').trim();
 if (mode === 'sleep') await new Promise((resolve) => setTimeout(resolve, 2500));
+if (mode === 'quota') {
+  process.stderr.write("You've hit your usage limit. Try again in 2 hours 5 minutes.\\n");
+  process.exit(1);
+}
+if (mode === 'exit') process.exit(1);
 const verdicts = {
   supports: { verdict: 'supports', confidence: 0.95, reason: 'The excerpt states it directly.' },
   sleep: { verdict: 'supports', confidence: 0.95, reason: 'The excerpt states it directly.' },
@@ -442,7 +449,7 @@ test('the anthropic provider calls the Messages API with the env key, retries, a
     ['refusal', [anthropicResponse(supports, { stopReason: 'refusal' })], 'escalate'],
     ['truncated', [anthropicResponse('{"verdict": "supp', { stopReason: 'max_tokens' })], 'escalate'],
     ['prose', [anthropicResponse(`Here you go: ${supports}`)], 'escalate'],
-    ['unauthorized', [anthropicResponse('', { status: 401 })], 'escalate'],
+    ['unauthorized', [anthropicResponse('', { status: 401 })], 'defer'],
     ['oversized', [anthropicResponse(`${' '.repeat(70000)}${supports}`)], 'escalate'],
   ];
   for (const [name, responses, decision] of cases) {
@@ -454,8 +461,17 @@ test('the anthropic provider calls the Messages API with the env key, retries, a
     };
     const result = await review(root, { env: cleanEnv({ ANTHROPIC_API_KEY: FAKE_KEY }), fetchImpl, sleep: async () => {} });
     assert.equal(result.provider, 'anthropic', name);
-    assert.equal(result.items[0].decision, decision, name);
-    assert.equal(result.items[0].model, 'claude-haiku-4-5-20251001', `${name}: low risk uses the default model`);
+    if (decision === 'defer') {
+      // A rejected key is a provider problem, not an answer about the candidate:
+      // it is deferred (and the provider is left alone until it is fixed).
+      assert.equal(result.items.length, 0, name);
+      assert.equal(result.counts.deferred, 1, name);
+      assert.equal(result.counts.escalated, 0, name);
+      assert.equal(result.ai_unavailable.class, 'auth', name);
+    } else {
+      assert.equal(result.items[0].decision, decision, name);
+      assert.equal(result.items[0].model, 'claude-haiku-4-5-20251001', `${name}: low risk uses the default model`);
+    }
 
     const { url, init } = calls[0];
     assert.equal(url, ANTHROPIC_MESSAGES_URL);
@@ -468,7 +484,7 @@ test('the anthropic provider calls the Messages API with the env key, retries, a
     assert.ok(!init.body.includes(FAKE_KEY), `${name}: the key is only in the header`);
     if (name === 'retry') assert.equal(calls.length, 2);
     if (name === 'unauthorized') {
-      assert.match(result.items[0].reason, /status 401 \(authentication_error\)/);
+      assert.match(JSON.parse(await readFile(join(root, '.aw', 'memory', 'cache', 'ai-health.json'), 'utf8')).providers.anthropic.reason, /status 401 \(authentication_error\)/);
       assert.equal(calls.length, 1, 'a 401 is not retried');
     }
 
@@ -671,4 +687,130 @@ test('hooks start auto-review in the background without waiting for it', async (
   const stop = await runHook('stop', JSON.stringify({ session_id: 's1', transcript_path: transcript, cwd: sessionRoot }), { root: sessionRoot, env, spawnImpl: failing });
   assert.equal(stop.exitCode, 0);
   assert.match(await readFile(join(sessionRoot, '.aw', 'memory', 'cache', 'hook.log'), 'utf8'), /auto-review trigger failed: spawn failed/);
+});
+
+// ---------------------------------------------------------------------------
+// Phase 34.3: a failing provider is not progress
+
+// A command-provider context with an injectable clock (epoch ms).
+function clockContext(clock) {
+  return machineContext({ env: { ...cleanEnv() }, now: () => clock.at });
+}
+
+async function requestCount(root) {
+  try {
+    return (await readFile(join(root, 'ai-requests.jsonl'), 'utf8')).split('\n').filter(Boolean).length;
+  } catch (error) {
+    if (error.code === 'ENOENT') return 0;
+    throw error;
+  }
+}
+
+function lowRisk(count, prefix = 'quota') {
+  return Array.from({ length: count }, (_, index) => record(`mem_auto_${prefix}_${index}`, {
+    type: 'workflow',
+    statement: `Run npm run build before every release (${prefix} ${index}).`,
+    evidence: [{ kind: 'file', ref: 'docs/build.md:3', quote: 'Run npm run build before every release.', observed_at: T0 }],
+  }));
+}
+
+test('a usage-limit failure from the command provider costs one call: the rest is deferred, not escalated, and not retried until the reset', async () => {
+  const clock = { at: Math.floor(Date.now() / 1000) * 1000 };
+  const root = await project({ policy: { auto_review: { ai: COMMAND_AI } }, inbox: lowRisk(4), aiMode: 'quota' });
+  const run = () => review(root, { context: clockContext(clock) });
+
+  const first = await run();
+  assert.equal(await requestCount(root), 1, 'one call, then the gate closes');
+  assert.deepEqual([first.items.length, first.counts.deferred, first.counts.escalated], [0, 4, 0]);
+  assert.equal(first.ai_calls, 1);
+  assert.deepEqual(first.ai_failures, { quota: 1 });
+  assert.equal(first.ai_unavailable.class, 'quota');
+  assert.equal(Date.parse(first.ai_unavailable.until) - clock.at, (2 * 60 + 5) * 60_000);
+  assert.match(first.text, /AI reviewer unavailable: command until \S+ \(quota\); 4 candidate\(s\) deferred/);
+  assert.ok((await readJsonl(root, 'inbox.jsonl')).every((item) => item.review.state === 'unreviewed'));
+
+  clock.at += 30 * 60_000;
+  const second = await run();
+  assert.equal(await requestCount(root), 1, 'no call in the next run');
+  assert.equal(second.counts.deferred, 4);
+  assert.equal(second.ai_calls, 0);
+
+  // After the reset, with a working provider, everything is reviewed and the entry is gone.
+  await writeFile(join(root, 'ai-mode.txt'), 'supports', 'utf8');
+  clock.at += 2 * 3600_000;
+  const third = await run();
+  assert.equal(third.counts.accepted, 4);
+  assert.equal(third.ai_unavailable, undefined);
+  assert.deepEqual((await readAiHealth(root)).providers, {});
+});
+
+test('items decided without the reviewer carry on while the provider is unavailable', async () => {
+  const clock = { at: Math.floor(Date.now() / 1000) * 1000 };
+  const fabricated = record('mem_auto_fabricated_while_down', {
+    type: 'workflow',
+    statement: 'Run yarn deploy nightly.',
+    evidence: [{ kind: 'file', ref: 'docs/build.md:3', quote: 'Run yarn deploy nightly', observed_at: T0 }],
+  });
+  const root = await project({ policy: { auto_review: { ai: COMMAND_AI } }, inbox: [...lowRisk(2), fabricated], aiMode: 'quota' });
+  const result = await review(root, { context: clockContext(clock) });
+  assert.equal(await requestCount(root), 1);
+  const decided = Object.fromEntries(result.items.map((item) => [item.id, item.decision]));
+  assert.equal(decided.mem_auto_fabricated_while_down, 'reject', 'a contradicted quote is rejected by machine checks whatever the provider does');
+  assert.equal(result.counts.deferred, 2);
+});
+
+test('an old "AI reviewer failed" escalation is reviewed once more when the provider is healthy, then left to a human', async () => {
+  const [failing] = lowRisk(1, 'sticky');
+  const root = await project({ policy: { auto_review: { ai: COMMAND_AI } }, inbox: [failing], aiMode: 'malformed' });
+
+  // A garbled answer escalates the candidate as a failed reviewer call (this is
+  // how every provider failure escalated before they deferred).
+  const first = await review(root);
+  assert.equal(first.items[0].decision, 'escalate');
+  assert.match(first.items[0].reason, /^AI reviewer failed/);
+  const [stored] = await readJsonl(root, 'inbox.jsonl');
+  assert.equal(stored.review.state, 'needs-human');
+  assert.equal(stored.review.auto_review.retry, undefined);
+
+  // Nothing changed: the escalation is sticky while the answers stay broken -
+  // but the provider is healthy, so it is re-reviewed without --retry-escalated.
+  const second = await review(root);
+  assert.equal(await requestCount(root), 2, 'one more call for the sticky failure');
+  assert.equal(second.retried_after_failure, 1);
+  assert.equal(second.items[0].decision, 'escalate');
+  assert.match(second.text, /Re-ran 1 candidate\(s\) an earlier failed reviewer call had escalated/);
+  assert.equal((await readJsonl(root, 'inbox.jsonl'))[0].review.auto_review.retry, 1);
+
+  // At most once more: the third run leaves it alone.
+  const third = await review(root);
+  assert.equal(await requestCount(root), 2);
+  assert.equal(third.counts.unchanged, 1);
+  assert.equal(third.retried_after_failure, 0);
+
+  // A different escalation (the AI said insufficient) is never retried this way.
+  const [asked] = lowRisk(1, 'insufficient');
+  const other = await project({ policy: { auto_review: { ai: COMMAND_AI } }, inbox: [asked], aiMode: 'weak' });
+  await writeFile(join(other, 'ai-mode.txt'), 'contradicts', 'utf8');
+  assert.equal((await review(other)).items[0].decision, 'escalate');
+  const again = await review(other);
+  assert.equal(again.retried_after_failure, 0);
+  assert.equal(await requestCount(other), 1);
+});
+
+test('a failed escalation waits for an available provider and is not retried while it is down', async () => {
+  const clock = { at: Math.floor(Date.now() / 1000) * 1000 };
+  const [failing] = lowRisk(1, 'wait');
+  const root = await project({ policy: { auto_review: { ai: COMMAND_AI } }, inbox: [failing], aiMode: 'malformed' });
+  await review(root, { context: clockContext(clock) });
+  assert.equal((await readJsonl(root, 'inbox.jsonl'))[0].review.state, 'needs-human');
+
+  await writeFile(join(root, 'ai-mode.txt'), 'quota', 'utf8');
+  const down = await review(root, { context: clockContext(clock) });
+  assert.equal(down.counts.deferred, 1, 'deferred, not decided');
+  assert.equal((await readJsonl(root, 'inbox.jsonl'))[0].review.auto_review.retry, undefined, 'the retry was not spent');
+
+  await writeFile(join(root, 'ai-mode.txt'), 'supports', 'utf8');
+  clock.at += 3 * 3600_000;
+  const healthy = await review(root, { context: clockContext(clock) });
+  assert.equal(healthy.counts.accepted, 1);
 });

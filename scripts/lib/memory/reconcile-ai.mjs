@@ -73,6 +73,7 @@ import { locateQuote, normalizeText, parseFileRef } from './evidence-verify.mjs'
 import { isAutoRetirable } from './freshness.mjs';
 import { QUOTE_WORDS } from './importers/doc-rules.mjs';
 import { docFactRecord, eraFor } from './importers/docs.mjs';
+import { summarizeUnavailable } from './ai-health.mjs';
 import { isoNow } from './importers/common.mjs';
 import { parseMarkdownDoc } from './importers/doc-parse.mjs';
 import { prepareCorpus, queryTerms, scoreDocument } from './lexical.mjs';
@@ -809,6 +810,11 @@ function emptyTotals() {
     gap_calls: 0,
     gap_facts: 0,
     candidates: 0,
+    // Facts and gaps left for a later run because the provider stopped being
+    // asked (ai-health.mjs), and what the provider cost this run.
+    deferred: 0,
+    ai_calls: 0,
+    ai_failures: {},
     elapsed_ms: 0,
   };
 }
@@ -844,6 +850,7 @@ async function checkOne(reviewer, record, request, config, deadline) {
     schema: AI_RECONCILE_SCHEMA,
     parseObject,
   });
+  if (answer.unavailable) return { ok: false, malformed: false, error: answer.error, model: answer.model, unavailable: answer.unavailable };
   if (!answer.ok) return { ok: false, malformed: isMalformedReply(answer.error, replied), error: answer.error, model: answer.model };
   return { ok: true, answer: answer.verdict, model: answer.model };
 }
@@ -906,7 +913,10 @@ export async function runLiveStatePass(root, {
   // replacement candidate is safely in the inbox, so a run that fails halfway
   // can never leave a retired fact with nothing to replace it.
   const supersessions = [];
-  for (const { record, doc } of selected) {
+  // Set when the provider cannot be asked: the rest of the pass is left for a
+  // later run and nothing is decided on its absence.
+  let unavailable = null;
+  for (const [position, { record, doc }] of selected.entries()) {
     if (totals.calls >= config.max_checks_per_run) break;
     if (deadline !== null && Date.now() >= deadline) break;
     const gathered = await gatherDocuments(record, doc, { readPrepared, docPaths, config });
@@ -924,7 +934,24 @@ export async function runLiveStatePass(root, {
 
     totals.calls += 1;
     totals.checked += 1;
+    const callsBefore = reviewer.calls;
     const result = await checkOne(reviewer, record, buildLiveStateRequest(record, gathered.documents), config, deadline);
+    if (result.unavailable) {
+      unavailable = summarizeUnavailable(result.unavailable);
+      // A real call that failed counts as a failed check; the gate answering
+      // without a call is not a check at all.
+      const made = reviewer.calls > callsBefore;
+      if (made) {
+        totals.failed += 1;
+        failures.push({ record_id: record.id, error: result.error });
+        items.push({ record_id: record.id, doc, action: 'failed', reason: result.error });
+      } else {
+        totals.calls -= 1;
+        totals.checked -= 1;
+      }
+      totals.deferred += selected.length - position - (made ? 1 : 0);
+      break;
+    }
     if (!result.ok && !result.malformed) {
       // A call that never produced an answer (a timeout, a network error, a
       // status) says nothing about the fact. It is reported and retried next
@@ -992,15 +1019,26 @@ export async function runLiveStatePass(root, {
   const byRecency = [...gapList].sort((left, right) => (docDays.get(right.doc) ?? '').localeCompare(docDays.get(left.doc) ?? '')
     || left.doc.localeCompare(right.doc)
     || left.start - right.start);
-  for (const gap of byRecency) {
+  for (const [position, gap] of byRecency.entries()) {
     if (dryRun) break;
+    if (unavailable) {
+      totals.deferred += byRecency.length - position;
+      break;
+    }
     if (totals.gap_calls >= config.max_gap_extractions) break;
     if (deadline !== null && Date.now() >= deadline) break;
     const lines = await readDoc(gap.doc);
     if (!lines) continue;
     const end = Math.min(gap.end, gap.start + LIVE_STATE_LIMITS.maxGapLines);
     totals.gap_calls += 1;
+    const gapCallsBefore = reviewer.calls;
     const extracted = await extractChunk(reviewer, gap.doc, lines, { start: gap.start, end, sections: [] }, { deadline, timeoutMs: config.ai_timeout_ms });
+    if (extracted.unavailable) {
+      unavailable = summarizeUnavailable(extracted.unavailable);
+      if (reviewer.calls === gapCallsBefore) totals.gap_calls -= 1;
+      totals.deferred += byRecency.length - position - (reviewer.calls > gapCallsBefore ? 1 : 0);
+      break;
+    }
     if (!extracted.ok) {
       failures.push({ record_id: `${gap.doc}:${gap.start}`, error: extracted.error });
       continue;
@@ -1010,6 +1048,10 @@ export async function runLiveStatePass(root, {
     }
     totals.gap_facts += extracted.facts.length;
   }
+
+  totals.ai_calls = reviewer.calls;
+  totals.ai_failures = reviewer.failures;
+  if (unavailable) totals.ai_unavailable = unavailable;
 
   // Candidates first, then the retirements that point at them.
   const added = await appendLiveStateCandidates(root, newCandidates, { dryRun });

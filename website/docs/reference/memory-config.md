@@ -295,6 +295,7 @@ The optional AI reviewer, also used by the freshness recheck and semantic confir
 | `max_retries` | integer | `2` | Retries for retryable statuses and network errors, 0 to 5. |
 | `max_response_bytes` | integer | `65536` | Response size cap, 1024 to 1048576; a larger answer escalates. |
 | `max_evidence_chars` | integer | `8000` | Evidence excerpt characters sent after redaction, 500 to 50000. |
+| `cooldown_minutes` | integer | `60` | How long a provider that is out of quota or logged out is left alone, 1 to 1440, when its error names no reset time. A reset time in the error ("try again in 2 hours", a timestamp, "resets 3pm") is used instead. A provider whose CLI only keeps exiting non-zero is left alone for 15 minutes after two failing calls in a row. See [When a provider runs out](../project-memory/ai-providers.mdx#when-a-provider-runs-out). |
 
 ## `freshness`
 

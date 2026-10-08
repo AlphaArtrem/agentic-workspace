@@ -70,7 +70,7 @@ import { applyInstructions, instructionsStatus, proposeInstructions } from './li
 import { runHookCli, writeHookLog } from './lib/memory/hooks.mjs';
 import { runBackgroundAutoReview } from './lib/memory/auto-review.mjs';
 import { runBackgroundFreshness } from './lib/memory/freshness.mjs';
-import { aiStatus, setKey } from './lib/memory/ai-status.mjs';
+import { aiStatus, resetAvailability, setKey } from './lib/memory/ai-status.mjs';
 import { readJsonlFile } from './lib/memory/store.mjs';
 import {
   applyHooks,
@@ -191,6 +191,9 @@ function usage() {
     '                 shows which AI each memory role uses on this machine and why: the reviewer (a configured',
     '                 OpenAI-compatible endpoint, else the Claude Code CLI, else the Codex CLI, else machine checks',
     '                 only) and embeddings (configured endpoint, LM Studio, Ollama, Voyage, local); never shows keys',
+    '  aw-memory ai reset [<provider>] [--root <dir>] [--json]',
+    '                 forgets that a provider was unavailable (out of quota, signed out, failing) so the next run',
+    '                 asks it again; without a provider, clears all; prints what it cleared',
     '  aw-memory ai set-key <ENV_NAME>',
     '                 stores an API key in the macOS login Keychain (service aw-memory, account <ENV_NAME>);',
     '                 the key is read from stdin, never from an argument',
@@ -1369,6 +1372,13 @@ async function commandAi(options) {
     else process.stdout.write(result.text);
     return;
   }
+  if (action === 'reset') {
+    if (extra.length > 1) throw new Error('ai reset takes at most one provider name');
+    const result = unwrap(await resetAvailability(options.root, extra[0] ?? null));
+    if (options.json) writeStructured(result);
+    else process.stdout.write(result.text);
+    return;
+  }
   if (action === 'set-key') {
     if (extra.length !== 1) throw new Error('ai set-key requires exactly one ENV_NAME; the key itself is read from stdin, never from an argument');
     const result = unwrap(await setKey(extra[0], readKeyFromStdin));
@@ -1376,7 +1386,7 @@ async function commandAi(options) {
     else process.stdout.write(result.text);
     return;
   }
-  throw new Error('ai requires status or set-key');
+  throw new Error('ai requires status, reset, or set-key');
 }
 
 async function commandEmbeddings(options) {

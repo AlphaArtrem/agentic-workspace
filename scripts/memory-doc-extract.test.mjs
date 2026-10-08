@@ -20,6 +20,8 @@ import { readDocCoverage } from './lib/memory/doc-coverage.mjs';
 import { AI_EXTRACT_KIND, parseExtractionObject, verifyExtractedFact } from './lib/memory/doc-extract-ai.mjs';
 import { scoreExtraction } from './lib/memory/doc-extract-eval.mjs';
 import { runUpkeep } from './lib/memory/upkeep.mjs';
+import { machineContext } from './lib/memory/ai-config.mjs';
+import { readAiHealth } from './lib/memory/ai-health.mjs';
 
 process.env.AW_MEMORY_DISCOVERY = 'off';
 
@@ -36,9 +38,15 @@ const THRESHOLDS = Object.freeze({
 
 const EXTRACT_STUB = `
 import { appendFileSync, readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 const input = JSON.parse(readFileSync(0, 'utf8'));
 appendFileSync(new URL('./extract-requests.jsonl', import.meta.url), JSON.stringify(input) + '\\n');
 const answers = JSON.parse(readFileSync(new URL('./ai-answers.json', import.meta.url), 'utf8')).answers;
+const mode = await readFile(new URL('./ai-mode.txt', import.meta.url), 'utf8').then((text) => text.trim(), () => '');
+if (mode === 'quota') {
+  process.stderr.write("You've hit your usage limit. Try again in 2 hours 5 minutes.\\n");
+  process.exit(1);
+}
 const numbers = input.request.lines.map((line) => Number(line.split('|')[0]));
 const first = Math.min(...numbers);
 const last = Math.max(...numbers);
@@ -320,4 +328,55 @@ test('doc_import policy is validated strictly and placeholder mode stays availab
   const inbox = await inboxOf(root);
   assert.equal(inbox.length, DOC_FILES.length);
   assert.ok(inbox.every((record) => record.type === 'artifact'));
+});
+
+// ---------------------------------------------------------------------------
+// Phase 34.3: a provider that runs out stops extraction
+
+test('a usage-limit failure stops extraction after one call, leaves the sections undone, and the next healthy run finishes them', async () => {
+  const clock = { at: Math.floor(Date.now() / 1000) * 1000 };
+  const context = () => machineContext({ env: { ...process.env }, now: () => clock.at });
+  const root = await fixtureProject({ ai: true });
+  await writeFile(join(root, 'ai-mode.txt'), 'quota', 'utf8');
+
+  const first = await runDocImport(root, { now: NOW, context: context() });
+  assert.equal((await readJsonl(join(root, 'extract-requests.jsonl'))).length, 1, 'one provider call, however many chunks remain');
+  assert.equal(first.totals.ai_calls, 1);
+  assert.deepEqual(first.totals.ai_failures, { quota: 1 });
+  assert.equal(first.totals.ai_facts, 0);
+  assert.equal(first.ai_unavailable.provider, 'command');
+  assert.equal(first.ai_unavailable.class, 'quota');
+  assert.ok(first.totals.ai_skipped_chunks > 0, 'the chunks that were not sent are counted');
+  assert.match(first.text, new RegExp(`AI extraction stopped: command unavailable until ${first.ai_unavailable.until} \\(quota\\)`));
+  assert.match(first.text, new RegExp(`${first.totals.ai_skipped_chunks} chunk\\(s\\) skipped`));
+
+  // No section was marked done, so nothing is complete and every doc is retried.
+  const coverage = await readDocCoverage(root);
+  assert.ok(Object.values(coverage.docs).every((entry) => !entry.complete && entry.ai.state !== 'complete' && entry.ai.facts === 0), JSON.stringify(coverage.docs));
+  assert.ok(Object.values(coverage.docs).some((entry) => entry.ai.unavailable?.class === 'quota'));
+
+  // The rules still ran: their facts are candidates even though the AI is down.
+  const ruleOnly = (await inboxOf(root)).length;
+  assert.ok(ruleOnly > 0);
+
+  // A second run, still inside the cooldown, makes no call at all.
+  clock.at += 20 * 60_000;
+  const second = await runDocImport(root, { now: NOW, context: context() });
+  assert.equal((await readJsonl(join(root, 'extract-requests.jsonl'))).length, 1);
+  assert.equal(second.totals.ai_calls, 0, 'a gated chunk is not a call');
+  assert.match(second.text, /AI extraction stopped: command unavailable until/);
+
+  // After the reset, with a working provider, the skipped sections are extracted.
+  await writeFile(join(root, 'ai-mode.txt'), 'ok', 'utf8');
+  clock.at += 2 * 3600_000;
+  let runs = 0;
+  let last;
+  do {
+    last = await runDocImport(root, { now: NOW, context: context() });
+    runs += 1;
+  } while (last.totals.ai_incomplete > 0 && runs < 20);
+  assert.equal(last.ai_unavailable, undefined);
+  assert.ok(Object.values((await readDocCoverage(root)).docs).every((entry) => entry.complete && entry.ai.state === 'complete'));
+  assert.ok((await inboxOf(root)).length > ruleOnly, 'the AI facts arrived');
+  assert.deepEqual((await readAiHealth(root)).providers, {});
 });

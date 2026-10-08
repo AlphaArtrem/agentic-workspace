@@ -41,6 +41,20 @@ const SECRET_PATTERNS = Object.freeze([
   },
 ]);
 
+const REDACTED = '[redacted]';
+
+// `text` with every span the patterns above match replaced, plus any long
+// opaque token (a key-shaped run of 24 or more letters, digits, `_` or `-`
+// that mixes letters and digits). For text that must be shown or stored even
+// though it came from a provider's error output.
+export function redactSecrets(text) {
+  let result = String(text ?? '');
+  for (const { pattern } of SECRET_PATTERNS) {
+    result = result.replace(new RegExp(pattern.source, `${pattern.flags.replace('g', '')}g`), REDACTED);
+  }
+  return result.replace(/[A-Za-z0-9_-]{24,}/g, (token) => (/[A-Za-z]/.test(token) && /\d/.test(token) ? REDACTED : token));
+}
+
 function isObject(value) {
   return value !== null && typeof value === 'object';
 }

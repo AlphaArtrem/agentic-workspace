@@ -16,6 +16,7 @@ import { createHash } from 'node:crypto';
 import { normalizeText } from '../evidence-verify.mjs';
 import { docEraDate } from '../era.mjs';
 import { extractChunk, buildChunks, sectionHash, UNSUPPORTED_STATEMENT } from '../doc-extract-ai.mjs';
+import { summarizeUnavailable } from '../ai-health.mjs';
 import { defaultDocImportConfig } from '../doc-import-config.mjs';
 import { isDocPlaceholder, PLACEHOLDER_STATEMENT_PREFIX } from '../doc-placeholder.mjs';
 import { extractRuleFacts, phraseType } from './doc-rules.mjs';
@@ -139,12 +140,12 @@ export function eraFor(lines, draft) {
 // Runs AI extraction over the sections of one doc not yet done, within the
 // shared call budget and deadline. Returns the AI part of the coverage entry
 // and the verified drafts.
-async function extractWithAi(file, parsed, previous, { reviewer, budget, deadline, config, plan = false }) {
+async function extractWithAi(file, parsed, previous, { reviewer, budget, deadline, config, aiState, plan = false }) {
   const allHashes = parsed.sections.map((section) => sectionHash(file, section, parsed.lines));
   const done = new Set((previous?.ai?.sections_done ?? []).filter((hash) => allHashes.includes(hash)));
   const { chunks, empty } = buildChunks(file, parsed.sections, parsed.lines, { done, maxChars: config.max_chunk_chars });
   for (const hash of empty) done.add(hash);
-  const ai = { calls: 0, facts: 0, dropped: 0, malformed: 0, failed: 0, error: null, drop_reasons: {} };
+  const ai = { calls: 0, facts: 0, dropped: 0, malformed: 0, failed: 0, skipped_chunks: 0, error: null, drop_reasons: {} };
   const drafts = [];
   let stopped = null;
   // A plan run (`import docs --dry-run`) costs nothing: it reports how many
@@ -173,6 +174,13 @@ async function extractWithAi(file, parsed, previous, { reviewer, budget, deadlin
       stopped = `doc_import.max_chunks_per_doc (${config.max_chunks_per_doc}) reached`;
       break;
     }
+    // The provider already said it is unavailable in this run: the rest of
+    // the chunks are left undone (not marked done) for a run that can ask.
+    if (aiState.unavailable) {
+      stopped = `AI provider unavailable until ${aiState.unavailable.until} (${aiState.unavailable.class})`;
+      ai.skipped_chunks += chunks.length - index;
+      break;
+    }
     if (budget.remaining <= 0) {
       stopped = `doc_import.max_ai_calls_per_run (${config.max_ai_calls_per_run}) used up`;
       break;
@@ -183,10 +191,25 @@ async function extractWithAi(file, parsed, previous, { reviewer, budget, deadlin
     }
     budget.remaining -= 1;
     ai.calls += 1;
+    const callsBefore = reviewer.calls;
     const result = await extractChunk(reviewer, file, parsed.lines, chunk, { deadline, timeoutMs: config.ai_timeout_ms });
     if (!result.ok) {
-      ai.failed += 1;
       ai.error ??= result.error;
+      if (result.unavailable) {
+        aiState.unavailable ??= summarizeUnavailable(result.unavailable);
+        // Whether the call that found the provider unavailable was a real one
+        // (it failed) or the gate answering (no call, no budget spent).
+        const made = reviewer.calls > callsBefore;
+        if (made) ai.failed += 1;
+        else {
+          ai.calls -= 1;
+          budget.remaining += 1;
+        }
+        stopped = `AI provider unavailable until ${result.unavailable.until} (${result.unavailable.class})`;
+        ai.skipped_chunks += chunks.length - index - (made ? 1 : 0);
+        break;
+      }
+      ai.failed += 1;
       continue;
     }
     for (const hash of chunk.sections) done.add(hash);
@@ -213,6 +236,8 @@ async function extractWithAi(file, parsed, previous, { reviewer, budget, deadlin
       calls: ai.calls,
       failed: ai.failed,
       provider: reviewer.provider,
+      ...(ai.skipped_chunks > 0 ? { skipped_chunks: ai.skipped_chunks } : {}),
+      ...(ai.skipped_chunks > 0 && aiState.unavailable ? { unavailable: aiState.unavailable } : {}),
       ...(ai.model ? { model: ai.model } : {}),
       ...(Object.keys(ai.drop_reasons).length > 0 ? { drop_reasons: ai.drop_reasons } : {}),
       ...(ai.error ? { error: String(ai.error).slice(0, 200) } : {}),
@@ -235,6 +260,9 @@ export async function extractDocFacts(root, files, { config, reviewer = null, ai
   const docs = [];
   const entries = {};
   const docKeys = new Map();
+  // Shared by every doc of the run: set by the first call that finds the
+  // provider unavailable, so no later chunk is sent.
+  const aiState = { unavailable: null };
   let processed = 0;
 
   for (const file of files) {
@@ -258,7 +286,7 @@ export async function extractDocFacts(root, files, { config, reviewer = null, ai
 
     const rules = extractRuleFacts(text, { hints: config.heading_hints, maxFacts: config.max_facts_per_doc });
     let aiResult;
-    if (aiWanted) aiResult = await extractWithAi(file, rules, previous, { reviewer, budget, deadline, config, plan });
+    if (aiWanted) aiResult = await extractWithAi(file, rules, previous, { reviewer, budget, deadline, config, aiState, plan });
     else aiResult = { drafts: [], ai: { state: aiOff ? 'off' : 'unavailable', sections_total: rules.sections.length, sections_done: previous?.ai?.sections_done ?? [], facts: 0, dropped: 0, malformed: 0, calls: 0 } };
 
     const merged = mergeDrafts(aiResult.drafts, rules.drafts.map((draft) => ({ ...draft, method: 'rules' })));
@@ -321,6 +349,11 @@ export async function extractDocFacts(root, files, { config, reviewer = null, ai
     ai_unsupported: extracted.reduce((sum, doc) => sum + (doc.ai.drop_reasons?.[UNSUPPORTED_STATEMENT] ?? 0), 0),
     ai_malformed: extracted.reduce((sum, doc) => sum + doc.ai.malformed, 0),
     ai_planned_calls: extracted.reduce((sum, doc) => sum + (doc.ai.planned_calls ?? 0), 0),
+    // The provider calls that failed this run, by class, and the chunks left
+    // undone because it stopped being asked (ai-health.mjs).
+    ai_failures: reviewer?.failures ?? {},
+    ai_skipped_chunks: extracted.reduce((sum, doc) => sum + (doc.ai.skipped_chunks ?? 0), 0),
+    ...(aiState.unavailable ? { ai_unavailable: aiState.unavailable } : {}),
     elapsed_ms: Date.now() - started,
   };
   return { records, docs, coverage: { docs: { ...coverage.docs, ...entries } }, entries, totals };

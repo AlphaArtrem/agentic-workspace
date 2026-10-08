@@ -150,6 +150,23 @@ Hooks inherit the harness environment. The nightly job does not read your shell 
 
 `retrieval.adapters.embeddings.provider` accepts `auto`, `openai`, `lmstudio`, `ollama`, `voyage`, `local`, or `command`. Every field is listed in [Memory configuration](../reference/memory-config.md), and the [`workspace:project-memory-policy`](../catalog/references/workspace/project-memory-policy.md) reference explains them in its Auto Review, Retrieval, and Which AI It Uses sections.
 
+## When A Provider Runs Out
+
+A provider that is out of quota, logged out, or whose CLI keeps failing is asked once and then left alone. After a failed call, memory reads what the provider said (an error status, a CLI's error output) and sorts it into one of four causes:
+
+| Cause | Examples | What happens |
+| --- | --- | --- |
+| `quota` | "You've hit your usage limit", HTTP 429 or 403 with a quota or billing message | Unavailable until the reset time in the message (an ISO timestamp, "try again in 2 hours 5 minutes", "resets 3pm"), else `auto_review.ai.cooldown_minutes` (60). |
+| `auth` | "not logged in", HTTP 401, an invalid key | Unavailable for `cooldown_minutes`. |
+| `failing` | A CLI that exits non-zero and says nothing recognisable | Unavailable for 15 minutes, after two failing calls in a row. |
+| `timeout`, `other` | A slow call, a garbled answer, a network error | Never marks the provider unavailable. |
+
+The note is kept in `.aw/memory/cache/ai-health.json` (a local cache), with a one-line reason that has anything key-shaped removed. While it lasts, every AI caller (auto-review, doc extraction, the freshness recheck, reconciliation, the semantic check) makes no call, in this run and in later ones. They defer instead of deciding: candidates stay unreviewed, doc sections stay undone, records stay due for a recheck. Nothing is escalated, retired, or marked done because the provider was away. Work that needs no AI (machine-verified inventory, evidence that is contradicted, exact duplicates, deterministic doc rules) carries on. A run costs at most one call to an exhausted provider, or two for a CLI that only fails.
+
+`aw-memory ai status` shows each provider as available, or as `unavailable until <time> (<cause>): <reason>`. Run summaries report `ai_calls`, `ai_failures` by cause, and, when a run stopped, `ai_unavailable` with the provider, cause, and time. After the time passes, the next call goes through, and a success clears the note. To ask again sooner (after signing in, say), run `aw-memory ai reset <provider>`; without a provider name it clears every note, and it prints what it cleared or `nothing to clear`.
+
+An escalation an older version wrote because a reviewer call failed ("AI reviewer failed: ...") is reviewed once more on the next run with a working provider, without `--retry-escalated`.
+
 ## In-Session Review
 
 When a low-risk candidate escalates only because the AI reviewer failed or was unavailable (a signed-out CLI, a network error, a timeout), the Stop hook asks the working agent once per session to review up to `auto_review.in_session_limit` (default 5) of them with the `aw_memory_review` MCP tool, recorded with reviewer `agent`. It never offers high-risk items, never fires while Claude Code reports `stop_hook_active`, and an agent cannot accept a candidate auto-review tiered high. Turn it off with `"in_session_review": false` under `auto_review`.

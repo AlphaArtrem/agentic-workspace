@@ -196,6 +196,9 @@ export async function runDocImport(root, {
     placeholders: { retired: retirement.retired, rejected: retirement.rejected, failed: retirement.failed },
     reconcile: reconciled.totals,
     legacy_placeholders: await legacyPlaceholders(projectRoot),
+    ai_calls: extracted.totals.ai_calls,
+    ai_failures: extracted.totals.ai_failures,
+    ...(extracted.totals.ai_unavailable ? { ai_unavailable: extracted.totals.ai_unavailable } : {}),
   };
   return { ...result, text: renderDocImport(result) };
 }
@@ -253,6 +256,12 @@ export function renderDocImport(result) {
     );
     if (result.dry_run) {
       lines.push(`Plan only: no model call was made. A real run would spend about ${totals.ai_planned_calls} AI call(s).`);
+    }
+    if (result.ai_unavailable) {
+      const { provider, class: failureClass, until } = result.ai_unavailable;
+      lines.push(`AI extraction stopped: ${provider} unavailable until ${until} (${failureClass}). ${totals.ai_skipped_chunks} chunk(s) skipped; they stay undone and are retried by a later run once the provider is available (\`aw-memory ai status\`).`);
+    } else if (Object.keys(result.ai_failures ?? {}).length > 0) {
+      lines.push(`AI calls failed: ${Object.entries(result.ai_failures).map(([failureClass, count]) => `${failureClass} ${count}`).join(', ')}.`);
     }
   }
   lines.push(...describeSelection(result));

@@ -24,6 +24,7 @@ import { machineContext, validateUserConfig } from './lib/memory/ai-config.mjs';
 import { resolveAiReviewer } from './lib/memory/ai-resolve.mjs';
 import { clearCliDiscoveryCache, clearCliLoginCache, claudeReviewArgs, codexReviewArgs, desktopClaudeBuilds, discoverCli, headlessEnv } from './lib/memory/ai-cli.mjs';
 import { createAiReviewer } from './lib/memory/ai-reviewer.mjs';
+import { readAiHealth } from './lib/memory/ai-health.mjs';
 import { clearKeychainCache } from './lib/memory/keychain.mjs';
 import { aiStatus, setKey } from './lib/memory/ai-status.mjs';
 import { isAgentReviewable } from './lib/memory/in-session-review.mjs';
@@ -52,6 +53,9 @@ const FAKE_KEY = 'sk-proj-PHASE18TESTKEYDONOTLEAK0123456789';
 const FAKE_DEEPSEEK = 'sk-DEEPSEEKTESTKEYDONOTLEAK0123456789';
 const FAKE_KEYCHAIN = 'sk-KEYCHAINTESTKEYDONOTLEAK0123456789';
 const SUPPORTS = { verdict: 'supports', confidence: 0.95, reason: 'Line 3 states it.' };
+// What an exhausted plan prints. The key-shaped text proves nothing a provider
+// says is stored or shown verbatim.
+const QUOTA_MESSAGE = `You've hit your usage limit (request ${FAKE_KEY}). Try again in 2 hours 5 minutes.`;
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -81,6 +85,8 @@ fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ argv: process.argv.sl
 const mode = fs.readFileSync(${JSON.stringify(modeFile)}, 'utf8').trim();
 const verdict = ${JSON.stringify(SUPPORTS)};
 if (mode === 'fail') process.exit(3);
+if (mode === 'quota' && ${JSON.stringify(tool)} === 'codex') { process.stderr.write(${JSON.stringify(QUOTA_MESSAGE)} + '\\n'); process.exit(1); }
+if (mode === 'quota') { process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: true, result: ${JSON.stringify(QUOTA_MESSAGE)} })); process.exit(1); }
 if (${JSON.stringify(tool)} === 'codex') {
   const out = process.argv[process.argv.indexOf('--output-last-message') + 1];
   fs.writeFileSync(out, mode === 'prose' ? 'Sure: ' + JSON.stringify(verdict) : JSON.stringify(verdict));
@@ -160,11 +166,11 @@ const EMPTY_SECURITY = await executable(join(await mkdtemp(join(tmpdir(), 'aw-me
 
 // A machine context for discovery tests: temporary HOME, explicit PATH,
 // discovery on, no system install directories, and a fake Keychain.
-function machine({ home, path = '', env = {}, platform = 'darwin', fetchImpl = refusingFetch, securityBin = EMPTY_SECURITY } = {}) {
+function machine({ home, path = '', env = {}, platform = 'darwin', fetchImpl = refusingFetch, securityBin = EMPTY_SECURITY, now } = {}) {
   clearCliDiscoveryCache();
   clearCliLoginCache();
   clearKeychainCache();
-  return machineContext({ env: { HOME: home, PATH: path, ...env }, home, platform, fetchImpl, systemDirs: [], securityBin });
+  return machineContext({ env: { HOME: home, PATH: path, ...env }, home, platform, fetchImpl, systemDirs: [], securityBin, ...(now ? { now } : {}) });
 }
 
 async function refusingFetch() {
@@ -834,7 +840,9 @@ test('Qwen3 and nomic prefixes apply to queries only (Qwen3) or by role (nomic),
 
 test('the Stop hook asks the agent once per session to review low-risk items the AI could not check', async () => {
   const dir = await tempDir('insession');
-  const claude = await fakeCli(dir, 'claude', 'fail');
+  // A garbled answer is the reviewer failing on each candidate; unlike a CLI that
+  // keeps exiting non-zero it does not make the provider unavailable.
+  const claude = await fakeCli(dir, 'claude', 'garbage');
   const root = await project({
     policy: { auto_review: { ai: { provider: 'claude-cli' }, in_session_limit: 1 } },
     inbox: [
@@ -917,4 +925,242 @@ test('upkeep shares one reviewer call budget and defers the rest to the next run
   assert.equal(second.steps.find((item) => item.name === 'auto-review').counts.accepted, 2);
   assert.equal((await claude.calls()).length, 4);
   assert.equal((await readJsonl(root, 'inbox.jsonl')).length, 0);
+});
+
+// ---------------------------------------------------------------------------
+// Phase 34.3: a failing provider is not progress
+
+const HOUR = 3600_000;
+const MINUTE = 60_000;
+
+function pendingCandidates(prefix, count = 3) {
+  return Array.from({ length: count }, (_, index) => candidate(`mem_${prefix}_${index}`, { statement: `Run npm run build before every release (${prefix} ${index}).` }));
+}
+
+// A reviewer run over a fake CLI with an injectable clock. `clock.at` is epoch ms.
+async function cliRun(tool, mode) {
+  const dir = await tempDir(`health-${tool}`);
+  const home = await tempDir(`health-home-${tool}`);
+  const cli = await fakeCli(dir, tool, mode);
+  const clock = { at: Math.floor(Date.now() / 1000) * 1000 };
+  const env = { [tool === 'claude' ? 'AW_MEMORY_CLAUDE_BIN' : 'AW_MEMORY_CODEX_BIN']: cli.path };
+  const context = () => machine({ home, env, now: () => clock.at });
+  const run = (root, options = {}) => runAutoReview(root, { now: NOW, context: context(), ...options });
+  return { cli, clock, context, run };
+}
+
+for (const tool of ['claude', 'codex']) {
+  test(`${tool}: a provider out of quota is called once, the rest is deferred, and the next run makes no call until it resets`, async () => {
+    const { cli, clock, context, run } = await cliRun(tool, 'quota');
+    const root = await project({ policy: { auto_review: { ai: { provider: `${tool}-cli` } } }, inbox: pendingCandidates('quota') });
+    const started = clock.at;
+
+    const first = await run(root);
+    assert.equal(first.provider, `${tool}-cli`);
+    assert.equal((await cli.calls()).length, 1, 'exactly one real provider call');
+    assert.equal(first.items.length, 0, 'nothing was decided');
+    assert.deepEqual([first.counts.deferred, first.counts.escalated], [3, 0], 'every candidate is deferred, none escalated');
+    assert.equal(first.ai_calls, 1);
+    assert.deepEqual(first.ai_failures, { quota: 1 });
+    assert.equal(first.ai_unavailable.provider, `${tool}-cli`);
+    assert.equal(first.ai_unavailable.class, 'quota');
+    assert.equal(first.ai_unavailable.until, new Date(started + 2 * HOUR + 5 * MINUTE).toISOString().replace(/\.\d{3}Z$/, 'Z'), 'the reset time in the message is used');
+    assert.match(first.text, /AI reviewer unavailable: .*until .*\(quota\)/);
+    assert.ok((await readJsonl(root, 'inbox.jsonl')).every((item) => item.review.state === 'unreviewed'), 'deferred candidates stay unreviewed');
+
+    // The state file.
+    const health = await readAiHealth(root);
+    assert.deepEqual(Object.keys(health.providers), [`${tool}-cli`]);
+    const entry = health.providers[`${tool}-cli`];
+    assert.equal(entry.state, 'unavailable');
+    assert.equal(entry.class, 'quota');
+    assert.equal(entry.failures, 1);
+    assert.match(entry.reason, /usage limit/);
+    assert.ok(entry.reason.length <= 200 && !entry.reason.includes('\n'));
+
+    // The next run, ten minutes later, makes no call at all.
+    clock.at = started + 10 * MINUTE;
+    const second = await run(root);
+    assert.equal((await cli.calls()).length, 1, 'no call while the provider is unavailable');
+    assert.equal(second.counts.deferred, 3);
+    assert.equal(second.ai_calls, 0);
+    assert.equal(second.ai_unavailable.class, 'quota');
+
+    // ai status shows the cooldown, in the module and through the CLI.
+    const status = await aiStatus(root, { context: context() });
+    assert.deepEqual(status.reviewer.availability, { available: false, provider: `${tool}-cli`, class: 'quota', until: entry.until, reason: entry.reason });
+    assert.match(status.text, /unavailable until \S+ \(quota\): .*usage limit/);
+    const { stdout } = await execFile(process.execPath, [cliPath, 'ai', 'status', '--root', root, '--json'], { env: { ...process.env, AW_MEMORY_CLAUDE_BIN: tool === 'claude' ? cli.path : 'none', AW_MEMORY_CODEX_BIN: tool === 'codex' ? cli.path : 'none', AW_MEMORY_DISCOVERY: 'off' } });
+    const payload = JSON.parse(stdout);
+    assert.equal(payload.reviewer.availability.available, false);
+    assert.equal(payload.reviewer.availability.until, entry.until);
+    assert.equal(payload.reviewer.availability.class, 'quota');
+    assert.equal(payload.reviewer.availability.provider, `${tool}-cli`);
+    assert.match(payload.reviewer.availability.reason, /usage limit/);
+    const textRun = await execFile(process.execPath, [cliPath, 'ai', 'status', '--root', root], { env: { ...process.env, AW_MEMORY_CLAUDE_BIN: tool === 'claude' ? cli.path : 'none', AW_MEMORY_CODEX_BIN: tool === 'codex' ? cli.path : 'none', AW_MEMORY_DISCOVERY: 'off' } });
+    assert.match(textRun.stdout, /unavailable until \S+ \(quota\)/);
+
+    // Nothing a provider said is stored or shown verbatim.
+    assertNoSecrets(first, 'first run');
+    assertNoSecrets(status, 'status');
+    assertNoSecrets(stdout, 'ai status --json');
+    assertNoSecrets(await allFiles(join(root, '.aw')), '.aw files');
+
+    // After `until` the provider is called again; a success clears the entry.
+    await cli.setMode('structured');
+    clock.at = started + 3 * HOUR;
+    const third = await run(root);
+    assert.equal(third.counts.accepted, 3, third.items.map((item) => item.reason).join('; '));
+    assert.equal((await cli.calls()).length, 4);
+    assert.equal(third.ai_unavailable, undefined);
+    assert.deepEqual((await readAiHealth(root)).providers, {}, 'a success clears the entry');
+    assert.equal((await aiStatus(root, { context: context() })).reviewer.availability.available, true);
+  });
+}
+
+test('a CLI that keeps exiting non-zero is unavailable for 15 minutes after two failing calls', async () => {
+  const { cli, clock, context, run } = await cliRun('claude', 'fail');
+  const root = await project({ policy: { auto_review: { ai: { provider: 'claude-cli' } } }, inbox: pendingCandidates('failing', 4) });
+  const started = clock.at;
+
+  const first = await run(root);
+  assert.equal((await cli.calls()).length, 2, 'two failing calls, then the gate closes');
+  assert.deepEqual(first.ai_failures, { failing: 2 });
+  assert.equal(first.items.length, 1, 'the first failure escalated its candidate');
+  assert.equal(first.counts.escalated, 1);
+  assert.equal(first.counts.deferred, 3);
+  assert.equal(first.ai_unavailable.class, 'failing');
+  assert.equal(Date.parse(first.ai_unavailable.until) - started, 15 * MINUTE, 'fifteen minutes');
+
+  // No call while it lasts; one more after it.
+  clock.at = started + 5 * MINUTE;
+  await run(root);
+  assert.equal((await cli.calls()).length, 2);
+  const entry = (await readAiHealth(root)).providers['claude-cli'];
+  assert.deepEqual([entry.class, entry.failures], ['failing', 2]);
+  assert.match((await aiStatus(root, { context: context() })).text, /unavailable until \S+ \(failing\)/);
+
+  await cli.setMode('structured');
+  clock.at = started + 16 * MINUTE;
+  const later = await run(root);
+  assert.equal(later.ai_unavailable, undefined);
+  assert.equal(later.retried_after_failure, 1, 'the candidate the first failed call escalated is reviewed once more');
+  assert.equal(later.counts.accepted, 4);
+  assert.deepEqual((await readAiHealth(root)).providers, {});
+});
+
+test('one failing call, a success, then another failing call never make a provider unavailable', async () => {
+  const dir = await tempDir('streak');
+  const claude = await fakeCli(dir, 'claude', 'fail');
+  const home = await tempDir('streak-home');
+  const root = await project({ policy: { auto_review: { ai: { provider: 'claude-cli' } } } });
+  const reviewer = await createAiReviewer(autoAi({ provider: 'claude-cli' }), { root, context: machine({ home, env: { AW_MEMORY_CLAUDE_BIN: claude.path } }) });
+  const request = { candidate: { id: 'mem_streak', type: 'workflow', scope: 'project', subject: 's', statement: 'Run npm run build.' }, evidence: [], accepted_memory: [] };
+
+  assert.equal((await reviewer.review(request)).unavailable, undefined);
+  await claude.setMode('structured');
+  assert.equal((await reviewer.review(request)).ok, true);
+  await claude.setMode('fail');
+  assert.equal((await reviewer.review(request)).unavailable, undefined, 'the streak was broken by a success');
+  assert.deepEqual(reviewer.failures, { failing: 2 });
+  assert.equal(reviewer.calls, 3);
+  assert.deepEqual((await readAiHealth(root)).providers, {});
+
+  // timeout and other never count towards unavailability.
+  await claude.setMode('garbage');
+  for (let index = 0; index < 4; index += 1) assert.equal((await reviewer.review(request)).unavailable, undefined);
+  assert.equal(reviewer.failures.other, 4);
+  assert.equal(reviewer.calls, 7);
+});
+
+test('an exhausted provider costs at most one call per run (two when it only keeps failing)', async () => {
+  const request = { candidate: { id: 'mem_hard_stop', type: 'workflow', scope: 'project', subject: 's', statement: 'Run npm run build.' }, evidence: [], accepted_memory: [] };
+
+  // HTTP: one fetch, however many reviews follow.
+  const root = await project({ policy: { auto_review: { ai: { provider: 'anthropic' } } } });
+  let fetches = 0;
+  const fetchImpl = async () => {
+    fetches += 1;
+    return new Response(JSON.stringify({ type: 'error', error: { type: 'insufficient_quota', message: 'You exceeded your current quota, please check your plan and billing details.' } }), { status: 429 });
+  };
+  const http = await createAiReviewer(autoAi({ provider: 'anthropic' }), { root, env: { ANTHROPIC_API_KEY: FAKE_KEY }, fetchImpl, sleep: async () => {}, context: machine({ home: await tempDir('hard-home'), env: { ANTHROPIC_API_KEY: FAKE_KEY }, fetchImpl }) });
+  const answers = [];
+  for (let index = 0; index < 6; index += 1) answers.push(await http.review(request));
+  assert.equal(fetches, 1, 'a quota error is not retried and the gate closes after it');
+  assert.equal(http.calls, 1);
+  assert.deepEqual(http.failures, { quota: 1 });
+  for (const answer of answers) {
+    assert.equal(answer.ok, false);
+    assert.equal(answer.unavailable.provider, 'anthropic');
+    assert.equal(answer.unavailable.class, 'quota');
+    assert.match(answer.error, /^AI reviewer unavailable until \d{4}-\d{2}-\d{2}T\S+Z: /);
+  }
+  assertNoSecrets(answers, 'answers');
+  assertNoSecrets(await allFiles(join(root, '.aw')), '.aw files');
+
+  // A second reviewer instance (the next run) sees the file and makes no call.
+  const next = await createAiReviewer(autoAi({ provider: 'anthropic' }), { root, env: { ANTHROPIC_API_KEY: FAKE_KEY }, fetchImpl, sleep: async () => {}, context: machine({ home: await tempDir('hard-home2'), env: { ANTHROPIC_API_KEY: FAKE_KEY }, fetchImpl }) });
+  assert.equal((await next.review(request)).unavailable.class, 'quota');
+  assert.equal(fetches, 1);
+  assert.equal(next.calls, 0, 'a gated review is not a provider call');
+
+  // CLI that only fails: two calls.
+  const dir = await tempDir('hard-cli');
+  const claude = await fakeCli(dir, 'claude', 'fail');
+  const cliRoot = await project({ policy: { auto_review: { ai: { provider: 'claude-cli' } } } });
+  const cli = await createAiReviewer(autoAi({ provider: 'claude-cli' }), { root: cliRoot, context: machine({ home: await tempDir('hard-home3'), env: { AW_MEMORY_CLAUDE_BIN: claude.path } }) });
+  for (let index = 0; index < 6; index += 1) await cli.review(request);
+  assert.equal((await claude.calls()).length, 2);
+  assert.equal(cli.calls, 2);
+});
+
+test('a plain HTTP rate limit is still retried before it counts as a failure', async () => {
+  const request = { candidate: { id: 'mem_retry', type: 'workflow', scope: 'project', subject: 's', statement: 'Run npm run build.' }, evidence: [], accepted_memory: [] };
+  const verdict = JSON.stringify(SUPPORTS);
+  const rateLimited = () => new Response(JSON.stringify({ type: 'error', error: { type: 'rate_limit_error', message: 'slow down' } }), { status: 429 });
+  const ok = () => new Response(JSON.stringify({ stop_reason: 'end_turn', content: [{ type: 'text', text: verdict }] }), { status: 200 });
+  const responses = [rateLimited, ok];
+  const fetchImpl = async () => responses.shift()();
+  const root = await project({ policy: { auto_review: { ai: { provider: 'anthropic' } } } });
+  const reviewer = await createAiReviewer(autoAi({ provider: 'anthropic' }), { root, env: { ANTHROPIC_API_KEY: FAKE_KEY }, fetchImpl, sleep: async () => {}, context: machine({ home: await tempDir('retry-home'), env: { ANTHROPIC_API_KEY: FAKE_KEY }, fetchImpl }) });
+  assert.equal((await reviewer.review(request)).ok, true, 'a plain rate limit is retried');
+  assert.equal(reviewer.calls, 1);
+});
+
+test('ai reset clears the unavailable note, so ai status shows available and the next run calls the provider', async () => {
+  const { cli, clock, context, run } = await cliRun('codex', 'quota');
+  const root = await project({ policy: { auto_review: { ai: { provider: 'codex-cli' } } }, inbox: pendingCandidates('reset', 2) });
+  const cliEnv = { ...process.env, AW_MEMORY_CODEX_BIN: cli.path, AW_MEMORY_CLAUDE_BIN: 'none', AW_MEMORY_DISCOVERY: 'off' };
+  const ai = (...args) => execFile(process.execPath, [cliPath, 'ai', ...args, '--root', root], { env: cliEnv });
+
+  await run(root);
+  assert.equal((await cli.calls()).length, 1);
+  const marked = (await aiStatus(root, { context: context() })).text;
+  assert.match(marked, /unavailable until \S+ \(quota\): .*\(aw-memory ai reset codex-cli to ask again now\)/);
+
+  // Another provider's name clears nothing.
+  assert.equal((await ai('reset', 'claude-cli')).stdout.trim(), 'nothing to clear');
+  assert.equal((await aiStatus(root, { context: context() })).reviewer.availability.available, false);
+
+  const reset = await ai('reset', 'codex-cli');
+  assert.match(reset.stdout, /^cleared codex-cli \(quota, until \S+\)$/m);
+  assert.deepEqual((await readAiHealth(root)).providers, {});
+  assert.equal((await aiStatus(root, { context: context() })).reviewer.availability.available, true);
+  assert.equal(JSON.parse((await ai('status', '--json')).stdout).reviewer.availability.available, true);
+  assert.equal((await ai('reset')).stdout.trim(), 'nothing to clear');
+
+  // The next run, well inside the old cooldown, calls the provider again.
+  await cli.setMode('structured');
+  clock.at += 5 * MINUTE;
+  const next = await run(root);
+  assert.equal((await cli.calls()).length, 2 + 1, 'both candidates are reviewed after one earlier call');
+  assert.equal(next.counts.accepted, 2);
+  assert.equal(next.ai_unavailable, undefined);
+
+  // With no provider named, every note is cleared, and --json reports it.
+  await cli.setMode('quota');
+  await writeFile(join(root, '.aw', 'memory', 'inbox.jsonl'), toJsonl(pendingCandidates('again', 2)), 'utf8');
+  await run(root);
+  const all = JSON.parse((await ai('reset', '--json')).stdout);
+  assert.deepEqual(all.cleared.map((item) => [item.provider, item.class]), [['codex-cli', 'quota']]);
 });

@@ -26,7 +26,9 @@
 //   project hook can never fire recursively inside the reviewer);
 // - sends the prompt on stdin (never argv), capped in size, with the project
 //   data inside the <review_data> block built by ai-reviewer.mjs;
-// - has a hard timeout and an output cap; stderr is discarded;
+// - has a hard timeout and an output cap; stderr is read (up to 8 KiB) only so
+//   ai-health.mjs can tell a usage limit from a crash, and is never logged or
+//   returned verbatim;
 // - is parsed strictly: anything but the verdict JSON is an error, which
 //   auto-review turns into an escalation.
 import { spawn } from 'node:child_process';
@@ -45,6 +47,8 @@ export const CLI_LIMITS = Object.freeze({
   maxPromptChars: 200000,
   maxOutputBytes: 1024 * 1024,
   discoveryCacheMs: 60000,
+  // How much of a CLI's stderr is kept for classifying a failure.
+  maxStderrBytes: 8 * 1024,
 });
 
 // Built-in Claude Code tools denied on top of `--tools ""`, in case a version
@@ -244,22 +248,28 @@ export function codexReviewArgs({ model, cwd, outputFile }) {
 }
 
 // Spawns `bin` without a shell in `cwd`, writes `input` to stdin, and
-// collects stdout up to `maxBytes`. Resolves { code, stdout } or rejects with
-// a fixed-text error (never stderr, never the input).
+// collects stdout up to `maxBytes`. Resolves { code, signal, stdout, stderr } or
+// rejects with a fixed-text error (never the input). `stderr` (the first
+// CLI_LIMITS.maxStderrBytes) is on the result, and on a rejection as
+// `error.stderr`, for failure classification only (ai-health.mjs): callers
+// never log it or return it verbatim.
 export function runHeadless(bin, args, { input, cwd, env, timeoutMs, maxBytes = CLI_LIMITS.maxOutputBytes, label }) {
   return new Promise((resolvePromise, reject) => {
     let settled = false;
     let timer = null;
+    const errorChunks = [];
+    let errorBytes = 0;
+    const stderrText = () => Buffer.concat(errorChunks).toString('utf8');
     const finish = (error, value) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (error) reject(error);
-      else resolvePromise(value);
+      if (error) reject(Object.assign(error, { stderr: stderrText() }));
+      else resolvePromise({ ...value, stderr: stderrText() });
     };
     let child;
     try {
-      child = spawn(bin, args, { cwd, env, stdio: ['pipe', 'pipe', 'ignore'], shell: false });
+      child = spawn(bin, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], shell: false });
     } catch (error) {
       finish(new Error(`${label} could not start (${error.code ?? 'error'})`));
       return;
@@ -278,6 +288,14 @@ export function runHeadless(bin, args, { input, cwd, env, timeoutMs, maxBytes = 
         return;
       }
       chunks.push(chunk);
+    });
+    // Always drained, so a chatty CLI can never block on a full pipe; only the
+    // first maxStderrBytes are kept.
+    child.stderr.on('data', (chunk) => {
+      if (errorBytes >= CLI_LIMITS.maxStderrBytes) return;
+      const kept = chunk.subarray(0, CLI_LIMITS.maxStderrBytes - errorBytes);
+      errorBytes += kept.length;
+      errorChunks.push(kept);
     });
     child.on('error', (error) => finish(new Error(`${label} could not run (${error.code ?? 'error'})`)));
     child.on('close', (code, signal) => finish(null, { code, signal, stdout: Buffer.concat(chunks).toString('utf8') }));
@@ -356,7 +374,8 @@ export async function withTempDir(task) {
 // Extracts the model's answer from `claude -p --output-format json` output:
 // the `structured_output` object when `--json-schema` produced one, else the
 // `result` text. Returns { ok, value } (an object) or { ok, text } or
-// { ok: false, error }.
+// { ok: false, error }. An error result also carries `failureText` (the
+// result message, capped), read only to classify the failure (ai-health.mjs).
 export function parseClaudeOutput(stdout) {
   let message;
   try {
@@ -372,7 +391,11 @@ export function parseClaudeOutput(stdout) {
       return { ok: false, error: `AI reviewer unavailable: Claude Code is not logged in (${LOGIN_HINT.claude})` };
     }
     const subtype = typeof message.subtype === 'string' && /^[a-z_]{1,64}$/.test(message.subtype) ? message.subtype : 'unknown';
-    return { ok: false, error: `Claude Code returned an error (${subtype})` };
+    return {
+      ok: false,
+      error: `Claude Code returned an error (${subtype})`,
+      ...(message.is_error === true && typeof message.result === 'string' ? { failureText: message.result.slice(0, CLI_LIMITS.maxStderrBytes) } : {}),
+    };
   }
   if (message.structured_output !== undefined && message.structured_output !== null) {
     return { ok: true, value: message.structured_output };
@@ -382,7 +405,10 @@ export function parseClaudeOutput(stdout) {
 }
 
 // One review through a CLI. `tool` is claude or codex. Returns
-// { ok: true, text | value } or { ok: false, error }; never throws.
+// { ok: true, text | value } or { ok: false, error, failure? }; never throws.
+// `failure` ({ exitCode, stderr }) is what ai-health.mjs classifies a failed
+// call from: the CLI's stderr and, for Claude, an error result's message. It
+// is for classification only and never reaches a log or a report.
 export async function runCliReview(tool, { bin, model, instructions, userText, schema, timeoutMs, env }) {
   const label = CLI_TOOLS[tool].label;
   const prompt = tool === 'claude' ? userText : `${instructions}\n\n${userText}`;
@@ -394,12 +420,16 @@ export async function runCliReview(tool, { bin, model, instructions, userText, s
         const run = await runHeadless(bin, claudeReviewArgs({ model, instructions, schema }), { input: prompt, cwd: dir, env: childEnv, timeoutMs, label });
         const parsed = parseClaudeOutput(run.stdout);
         // A failed run still prints a result message that says why.
-        if (run.code !== 0) return parsed.ok ? { ok: false, error: `${label} exited with status ${run.code ?? run.signal}` } : { ok: false, error: parsed.error.startsWith('Claude Code output') ? `${label} exited with status ${run.code ?? run.signal}` : parsed.error };
+        if (run.code !== 0) {
+          const error = parsed.ok || parsed.error.startsWith('Claude Code output') ? `${label} exited with status ${run.code ?? run.signal}` : parsed.error;
+          return { ok: false, error, failure: { exitCode: run.code ?? -1, stderr: [parsed.failureText, run.stderr].filter(Boolean).join('\n') } };
+        }
+        if (!parsed.ok && parsed.failureText) return { ...parsed, failure: { exitCode: 0, stderr: parsed.failureText } };
         return parsed;
       }
       const outputFile = join(dir, 'last-message.txt');
       const run = await runHeadless(bin, codexReviewArgs({ model, cwd: dir, outputFile }), { input: prompt, cwd: dir, env: childEnv, timeoutMs, label });
-      if (run.code !== 0) return { ok: false, error: `${label} exited with status ${run.code ?? run.signal}` };
+      if (run.code !== 0) return { ok: false, error: `${label} exited with status ${run.code ?? run.signal}`, failure: { exitCode: run.code ?? -1, stderr: run.stderr } };
       let text;
       try {
         text = await readFile(outputFile, 'utf8');
@@ -410,6 +440,6 @@ export async function runCliReview(tool, { bin, model, instructions, userText, s
       return { ok: true, text };
     });
   } catch (error) {
-    return { ok: false, error: String(error.message).slice(0, 200) };
+    return { ok: false, error: String(error.message).slice(0, 200), failure: { exitCode: null, stderr: error.stderr ?? '' } };
   }
 }

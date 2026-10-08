@@ -9,6 +9,7 @@ import { discoverCli } from './ai-cli.mjs';
 import { AI_KEY_ENV, discoveryEnabled, EMBEDDINGS_KEY_ENV, isValidEnvName, loadUserConfig, machineContext, WELL_KNOWN_KEYS } from './ai-config.mjs';
 import { readKeychainSecret, writeKeychainSecret } from './keychain.mjs';
 import { resolveAutoProvider } from './retrieval-adapters/embedding-providers.mjs';
+import { describeReset, providerAvailability, readAiHealth, resetAiHealth } from './ai-health.mjs';
 
 function diagnostic(code, path, message) {
   return { code, path, message };
@@ -30,10 +31,30 @@ function endpointSummary(endpoint) {
   return endpoint ? { base_url: endpoint.base_url, origin: endpoint.origin, source: endpoint.source, model: endpoint.model, escalation_model: endpoint.escalation_model ?? null } : null;
 }
 
-async function reviewerStatus(policy, context, userConfig) {
+// Whether each provider the project has recorded as unavailable may be called
+// now (ai-health.mjs), plus the resolved provider. A provider with no entry, or
+// an expired one, is available.
+async function availabilityStatus(root, provider, context) {
+  const health = await readAiHealth(root);
+  const at = context.now();
+  const describe = (name) => {
+    const status = providerAvailability(health, name, at);
+    return status.available
+      ? { provider: name, available: true }
+      : { provider: name, available: false, class: status.class, until: status.until, reason: status.reason };
+  };
+  const others = Object.keys(health.providers).filter((name) => name !== provider).map(describe).filter((item) => !item.available);
+  return { availability: describe(provider), others };
+}
+
+async function reviewerStatus(root, policy, context, userConfig) {
   const config = normalizeAutoReviewConfig(policy.auto_review);
   const resolved = await resolveAiReviewer(config.ai, { context, userConfig });
+  const { availability, others } = await availabilityStatus(root, resolved.provider, context);
   return {
+    availability,
+    other_unavailable: others,
+    cooldown_minutes: config.ai.cooldown_minutes,
     roles: ['auto-review', 'freshness recheck', 'semantic confirmation'],
     policy_provider: config.ai.provider,
     configured: policy.auto_review !== undefined,
@@ -80,7 +101,7 @@ export async function aiStatus(root, { context = machineContext() } = {}) {
     ok: true,
     discovery: discoveryEnabled(context.env) ? 'on' : 'off',
     user_config: { path: userConfig.path, status: userConfig.status, problems: userConfig.diagnostics.map((item) => `${item.path}: ${item.message}`) },
-    reviewer: await reviewerStatus(policy.policy, context, userConfig),
+    reviewer: await reviewerStatus(root, policy.policy, context, userConfig),
     embeddings: await embeddingsStatus(policy.policy, context, userConfig),
     cli: {
       claude: await discoverCli('claude', context),
@@ -93,6 +114,13 @@ export async function aiStatus(root, { context = machineContext() } = {}) {
 
 function tierLines(tiers) {
   return tiers.map((item) => `  - ${item.tier}: ${item.status} (${item.detail})`);
+}
+
+// "available." or "unavailable until <iso> (<class>): <reason>." For a provider
+// that is out of quota or logged out, the project leaves it alone until then
+// (auto_review.ai.cooldown_minutes sets the wait when its error names no time).
+function describeAvailability(item) {
+  return item.available ? 'available.' : `unavailable until ${item.until} (${item.class}): ${item.reason} (aw-memory ai reset ${item.provider} to ask again now).`;
 }
 
 export function renderAiStatus(status) {
@@ -112,6 +140,8 @@ export function renderAiStatus(status) {
   if (reviewer.endpoint) lines.push(`Endpoint: ${reviewer.endpoint.base_url} from ${reviewer.endpoint.source}.`);
   if (reviewer.key) lines.push(`Key: ${reviewer.key.set ? `${reviewer.key.name} from ${reviewer.key.from}` : `none (${reviewer.key.reason})`}.`);
   if (reviewer.bin) lines.push(`Binary: ${reviewer.bin}.`);
+  lines.push(`Availability: ${describeAvailability(reviewer.availability)}`);
+  for (const item of reviewer.other_unavailable) lines.push(`- note: ${item.provider} is ${describeAvailability(item)}`);
   lines.push(`Limits: at most ${reviewer.max_reviews_per_run} reviewer call(s) per run; in-session review ${reviewer.in_session_review ? `on (up to ${reviewer.in_session_limit} low-risk item(s), once per session)` : 'off'}.`);
   if (reviewer.tiers.length > 0) lines.push('Order checked:', ...tierLines(reviewer.tiers));
   lines.push(...reviewer.notes.map((note) => `- note: ${note}`));
@@ -133,6 +163,19 @@ export function renderAiStatus(status) {
   }
   lines.push('', 'Store a key in the macOS Keychain with `aw-memory ai set-key <ENV_NAME>` (reads the key from stdin).', '');
   return lines.join('\n');
+}
+
+// `aw-memory ai reset [provider]`: clears the unavailable note of one provider
+// (or all), so the next run asks again. Returns { ok, cleared, text }.
+export async function resetAvailability(root, provider = null) {
+  const policy = await loadPolicy(root);
+  if (!policy.ok) return { ok: false, diagnostics: policy.diagnostics };
+  if (provider !== null && !/^[a-z][a-z0-9-]{0,39}$/.test(provider)) {
+    return { ok: false, diagnostics: [diagnostic('input.invalid', 'provider', 'must be a provider name like codex-cli or claude-cli')] };
+  }
+  const cleared = await resetAiHealth(root, provider);
+  if (cleared === null) return { ok: false, diagnostics: [diagnostic('cache.busy', 'ai-health', 'the AI health cache is busy; try again')] };
+  return { ok: true, cleared, text: `${describeReset(cleared)}\n` };
 }
 
 // Reads a key from `readKey` (stdin) and stores it in the Keychain. Returns

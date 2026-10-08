@@ -68,7 +68,7 @@ export const DEFAULT_PRIORITY_TYPES = Object.freeze([
   Object.freeze(['open_question', 'result', 'experiment']),
   Object.freeze(['script', 'workflow', 'artifact', 'supersession']),
 ]);
-const AI_FIELDS = Object.freeze(['provider', 'model', 'escalation_model', 'endpoint', 'command', 'timeout_ms', 'cli_timeout_ms', 'max_reviews_per_run', 'max_retries', 'max_response_bytes', 'max_evidence_chars']);
+const AI_FIELDS = Object.freeze(['provider', 'model', 'escalation_model', 'endpoint', 'command', 'timeout_ms', 'cli_timeout_ms', 'max_reviews_per_run', 'max_retries', 'max_response_bytes', 'max_evidence_chars', 'cooldown_minutes']);
 const MAX_COMMAND_ARGS = 20;
 const MAX_ARG_LENGTH = 300;
 
@@ -125,6 +125,9 @@ export function defaultAutoReviewConfig() {
       max_retries: 2,
       max_response_bytes: 65536,
       max_evidence_chars: 8000,
+      // How long a provider that is out of quota or logged out is left alone
+      // when its error names no reset time (ai-health.mjs).
+      cooldown_minutes: 60,
     },
   };
 }
@@ -220,6 +223,7 @@ function validateAi(diagnostics, ai, path) {
   checkInteger(diagnostics, ai.max_retries, `${path}.max_retries`, 0, 5);
   checkInteger(diagnostics, ai.max_response_bytes, `${path}.max_response_bytes`, 1024, 1048576);
   checkInteger(diagnostics, ai.max_evidence_chars, `${path}.max_evidence_chars`, 500, 50000);
+  checkInteger(diagnostics, ai.cooldown_minutes, `${path}.cooldown_minutes`, 1, 1440);
 }
 
 function validatePriority(diagnostics, priority, path) {

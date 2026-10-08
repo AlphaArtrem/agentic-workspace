@@ -234,7 +234,7 @@ async function freshnessUpkeep(ctx) {
       retired: recheck.counts.retired,
       escalated: recheck.counts.escalated,
     });
-    detail += `; recheck: ${recheck.counts.reconfirmed} reconfirmed, ${recheck.counts.retired} retired, ${recheck.counts.escalated} escalated, ${recheck.counts.deferred} deferred`;
+    detail += `; recheck: ${recheck.counts.reconfirmed} reconfirmed, ${recheck.counts.retired} retired, ${recheck.counts.escalated} escalated, ${recheck.counts.deferred} deferred${recheck.ai_unavailable ? `; AI unavailable until ${recheck.ai_unavailable.until} (${recheck.ai_unavailable.class})` : ''}`;
   }
   return { status: ctx.dryRun ? 'checked' : 'checked and recorded', detail, counts, wrote: !ctx.dryRun };
 }
@@ -244,6 +244,7 @@ async function autoReviewUpkeep(ctx) {
   let passes = 0;
   let skipped = null;
   let provider = null;
+  let unavailable = null;
   for (;;) {
     const result = await runAutoReview(ctx.root, {
       dryRun: ctx.dryRun,
@@ -264,6 +265,7 @@ async function autoReviewUpkeep(ctx) {
     for (const key of ['accepted', 'merged', 'rejected', 'escalated', 'failed']) total[key] += result.counts[key];
     total.unchanged = result.counts.unchanged;
     total.deferred = result.counts.deferred;
+    unavailable = result.ai_unavailable ?? unavailable;
     const progressed = result.items.length > 0;
     // A dry run writes nothing, so a second pass would repeat the first.
     if (ctx.dryRun || total.deferred === 0 || !progressed || passes >= AUTO_REVIEW_MAX_PASSES) break;
@@ -272,7 +274,7 @@ async function autoReviewUpkeep(ctx) {
   if (skipped) return { status: 'skipped', detail: oneLine(skipped, 160), counts: {} };
   return {
     status: ctx.dryRun ? 'previewed' : 'reviewed',
-    detail: `${provider === 'none' ? 'machine checks only' : provider}: ${total.accepted} accepted, ${total.merged} merged, ${total.rejected} rejected, ${total.escalated} escalated, ${total.deferred} deferred, ${total.failed} failed`,
+    detail: `${provider === 'none' ? 'machine checks only' : provider}: ${total.accepted} accepted, ${total.merged} merged, ${total.rejected} rejected, ${total.escalated} escalated, ${total.deferred} deferred, ${total.failed} failed${unavailable ? `; AI unavailable until ${unavailable.until} (${unavailable.class})` : ''}`,
     counts: total,
     wrote: !ctx.dryRun,
   };
@@ -292,7 +294,7 @@ async function docImportUpkeep(ctx) {
   if (totals.docs === 0) return { status: 'none', detail: 'no imported docs to continue (aw-memory import docs starts coverage)', counts: {} };
   return {
     status: ctx.dryRun ? 'previewed' : 'imported',
-    detail: `${totals.extracted} doc(s) extracted, ${totals.unchanged} unchanged; ${result.appended} new candidate(s); ${totals.ai_calls} AI call(s), ${totals.ai_facts} verified, ${totals.ai_dropped} dropped; ${totals.pending + totals.ai_incomplete} doc(s) still to continue`,
+    detail: `${totals.extracted} doc(s) extracted, ${totals.unchanged} unchanged; ${result.appended} new candidate(s); ${totals.ai_calls} AI call(s), ${totals.ai_facts} verified, ${totals.ai_dropped} dropped; ${totals.pending + totals.ai_incomplete} doc(s) still to continue${result.ai_unavailable ? `; AI extraction stopped: ${result.ai_unavailable.provider} unavailable until ${result.ai_unavailable.until} (${result.ai_unavailable.class})` : ''}`,
     counts: { docs: totals.extracted, facts: result.appended, ai_calls: totals.ai_calls, ai_dropped: totals.ai_dropped },
     wrote: !ctx.dryRun && result.appended > 0,
   };

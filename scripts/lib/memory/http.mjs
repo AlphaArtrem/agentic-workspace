@@ -31,12 +31,32 @@ export async function readCappedText(response, maxBytes) {
 
 // The API error type from an error body, only when it is a plain identifier.
 // Anything else (including an echoed request) becomes `unknown_error`.
-export async function errorType(response, maxBytes) {
+function errorTypeOf(text) {
   try {
-    const type = JSON.parse(await readCappedText(response, maxBytes))?.error?.type;
+    const type = JSON.parse(text)?.error?.type;
     return typeof type === 'string' && /^[a-z_]{1,64}$/.test(type) ? type : 'unknown_error';
   } catch {
     return 'unknown_error';
+  }
+}
+
+export async function errorType(response, maxBytes) {
+  try {
+    return errorTypeOf(await readCappedText(response, maxBytes));
+  } catch {
+    return 'unknown_error';
+  }
+}
+
+// An error response read once: its error type (see errorType) and the first
+// `textBytes` of the body. The text is for failure classification only
+// (ai-health.mjs): it can echo a request, so it is never shown or stored.
+export async function readErrorBody(response, maxBytes, textBytes = 8192) {
+  try {
+    const text = await readCappedText(response, maxBytes);
+    return { type: errorTypeOf(text), text: text.slice(0, textBytes) };
+  } catch {
+    return { type: 'unknown_error', text: '' };
   }
 }
 

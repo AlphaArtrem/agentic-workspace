@@ -48,6 +48,7 @@ import {
   verifyTestEvidence,
 } from './evidence-verify.mjs';
 import { buildReviewRequest, createAiReviewer } from './ai-reviewer.mjs';
+import { summarizeUnavailable } from './ai-health.mjs';
 import { buildRef, createRenameFinder, headChangedPaths, parseNameStatus, refStyle } from './reanchor.mjs';
 import { acquireLock, oneLine, releaseLock, reviewDigest, riskTier, stage } from './auto-review.mjs';
 import { readHookState } from './hook-state.mjs';
@@ -469,11 +470,21 @@ function recheckEvidenceStage(verification) {
   return stage('evidence', 'pass', `${verified} verified, ${verification.evidence.length - verified} unverifiable`);
 }
 
+function deferredRecheck(unavailable) {
+  return {
+    decision: 'defer',
+    unavailable,
+    result: stage('ai', 'skip', `AI reviewer unavailable until ${unavailable.until} (${unavailable.class}); deferred to the next run`),
+    model: null,
+    ai: null,
+  };
+}
+
 // The AI stage for a recheck: supports reconfirms (high risk needs the
 // confidence threshold), contradicts with at least that confidence retires,
 // anything else escalates. Without a reviewer, low risk reconfirms on machine
 // verification and high risk escalates, as in Phase 13.
-async function recheckAiStage(reviewer, request, { tier, config, deadline, budget }) {
+async function recheckAiStage(reviewer, request, { tier, config, deadline, budget, aiState }) {
   const highRisk = tier === 'high';
   if (reviewer.provider === 'none') {
     return highRisk
@@ -483,8 +494,12 @@ async function recheckAiStage(reviewer, request, { tier, config, deadline, budge
   // Out of reviewer calls for this run (auto_review.ai.max_reviews_per_run):
   // the record stays needs_recheck for the next run.
   if (budget.remaining <= 0) return { decision: 'defer', result: stage('ai', 'skip', 'reviewer call budget used up for this run'), model: null, ai: null };
+  // A provider that is unavailable (ai-health.mjs) defers the record: it is
+  // never retired, reconfirmed, or escalated for want of an answer.
+  if (aiState.unavailable) return deferredRecheck(aiState.unavailable);
   budget.remaining -= 1;
   const answer = await reviewer.review(request, { highRisk, deadline });
+  if (answer.unavailable) return deferredRecheck(answer.unavailable);
   if (!answer.ok) return { decision: 'escalate', result: stage('ai', 'escalate', `AI reviewer failed: ${answer.error}`), model: answer.model, ai: null };
   const { verdict, confidence } = answer.verdict;
   const label = `AI reviewer (${answer.model}) says ${verdict} with confidence ${confidence}`;
@@ -496,7 +511,7 @@ async function recheckAiStage(reviewer, request, { tier, config, deadline, budge
 }
 
 async function decideRecheck(root, record, context) {
-  const { ledger, policy, autoConfig, reviewer, provider, git, hookState, now, deadline } = context;
+  const { ledger, policy, autoConfig, reviewer, provider, git, hookState, now, deadline, aiState } = context;
   const verification = recheckVerification(await verifyRecordEvidence(root, record, { now, git, hookState }));
   const hash = recheckInputHash(record, verification, autoConfig, provider);
   const stages = [];
@@ -513,9 +528,9 @@ async function decideRecheck(root, record, context) {
   stages.push(risk.result);
   const related = searchMemoryRecords(ledger, `${record.subject} ${record.statement}`, { limit: 5 }).filter((item) => item.id !== record.id);
   const request = buildReviewRequest(record, verification, related, { maxEvidenceChars: autoConfig.ai.max_evidence_chars });
-  const ai = await recheckAiStage(reviewer, request, { tier: risk.tier, config: autoConfig, deadline, budget: context.aiBudget });
+  const ai = await recheckAiStage(reviewer, request, { tier: risk.tier, config: autoConfig, deadline, budget: context.aiBudget, aiState });
   stages.push(ai.result);
-  if (ai.decision === 'defer') return { decision: 'defer', hash, verification };
+  if (ai.decision === 'defer') return { decision: 'defer', hash, verification, unavailable: ai.unavailable ?? null };
   const extra = { tier: risk.tier, model: ai.model, ai: ai.ai };
   if (ai.decision === 'retire') return retireOrEscalate(record, decide, `${ai.result.detail}; the current evidence no longer supports the record`, extra);
   if (ai.decision === 'escalate') return decide('escalate', ai.result.detail, extra);
@@ -631,6 +646,12 @@ function renderRecheck(output) {
     return lines.join('\n');
   }
   const { counts } = output;
+  if (output.ai_unavailable) {
+    const { provider, class: failureClass, until } = output.ai_unavailable;
+    lines.push(`AI reviewer unavailable: ${provider} until ${until} (${failureClass}); ${counts.deferred} record(s) deferred to a later run, ${output.ai_calls} provider call(s) made. See \`aw-memory ai status\`.`);
+  } else if (Object.keys(output.ai_failures ?? {}).length > 0) {
+    lines.push(`Provider calls: ${output.ai_calls}; failed: ${Object.entries(output.ai_failures).map(([failureClass, count]) => `${failureClass} ${count}`).join(', ')}.`);
+  }
   lines.push(`Result: ${counts.reconfirmed} reconfirmed, ${counts.retired} retired, ${counts.escalated} escalated to a human, ${counts.unchanged} already escalated and unchanged, ${counts.deferred} deferred, ${counts.failed} failed.`, '');
   for (const item of output.items) {
     const note = item.error ? ` (not written: ${item.error})` : '';
@@ -689,6 +710,9 @@ export async function recheckFreshness(root, {
     const counts = emptyRecheckCounts();
     counts.deferred = Math.max(0, pending.length - max);
     const items = [];
+    // Set by the first record that finds the provider unavailable; later records
+    // that reach the AI stage are deferred without a call.
+    const aiState = { unavailable: null };
     const context = {
       policy: inputs.policy,
       autoConfig,
@@ -699,6 +723,7 @@ export async function recheckFreshness(root, {
       now,
       deadline,
       aiBudget: budget,
+      aiState,
     };
 
     for (const [position, stored] of pending.slice(0, max).entries()) {
@@ -715,6 +740,7 @@ export async function recheckFreshness(root, {
       }
       if (decision.decision === 'defer') {
         counts.deferred += 1;
+        if (decision.unavailable) aiState.unavailable ??= decision.unavailable;
         continue;
       }
       const item = { id: record.id, type: record.type, subject: record.subject, decision: decision.decision, tier: decision.tier, reason: decision.reason, stages: decision.stages, model: decision.model, written: false };
@@ -754,7 +780,14 @@ export async function recheckFreshness(root, {
       else counts[RECHECK_COUNT_KEYS[decision.decision]] += 1;
       items.push(item);
     }
-    const output = { ...base, items, counts };
+    const output = {
+      ...base,
+      items,
+      counts,
+      ai_calls: reviewer.calls,
+      ai_failures: reviewer.failures,
+      ...(aiState.unavailable ? { ai_unavailable: summarizeUnavailable(aiState.unavailable) } : {}),
+    };
     return { ...output, text: renderRecheck(output) };
   } finally {
     if (!dryRun) await releaseLock(root);

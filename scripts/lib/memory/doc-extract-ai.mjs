@@ -239,7 +239,9 @@ export function verifyExtractedFact(fact, lines, chunk) {
 }
 
 // Runs extraction for one chunk. `reviewer` is from createAiReviewer.
-// Returns { ok, facts, dropped: [{ reason }], malformed, model, error? }.
+// Returns { ok, facts, dropped: [{ reason }], malformed, model, error?,
+// unavailable? }: `unavailable` is set when the provider cannot be asked
+// (ai-health.mjs), and the caller stops extracting for the run.
 export async function extractChunk(reviewer, file, lines, chunk, { deadline = null, timeoutMs = null } = {}) {
   const answer = await reviewer.review(buildExtractRequest(file, lines, chunk), {
     highRisk: false,
@@ -250,7 +252,7 @@ export async function extractChunk(reviewer, file, lines, chunk, { deadline = nu
     schema: AI_EXTRACT_SCHEMA,
     parseObject: parseExtractionObject,
   });
-  if (!answer.ok) return { ok: false, error: answer.error, model: answer.model, facts: [], dropped: [], malformed: 0 };
+  if (!answer.ok) return { ok: false, error: answer.error, model: answer.model, facts: [], dropped: [], malformed: 0, ...(answer.unavailable ? { unavailable: answer.unavailable } : {}) };
   const facts = [];
   const dropped = [];
   for (const fact of answer.verdict.facts.slice(0, EXTRACT_LIMITS.factsPerChunk)) {

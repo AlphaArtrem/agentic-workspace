@@ -55,6 +55,10 @@ appendFileSync(new URL('./requests.jsonl', import.meta.url), JSON.stringify({
   documents: (input.request.documents ?? []).map((document) => document.file),
   chars: JSON.stringify(input.request).length,
 }) + '\\n');
+if (script.quota) {
+  process.stderr.write("You've hit your usage limit. Try again in 2 hours 5 minutes.\\n");
+  process.exit(1);
+}
 if (input.kind === 'aw-memory.reconcile-live-state') {
   const answer = script.checks[input.request.fact.id] ?? script.checks.default;
   if (answer === undefined) throw new Error('no scripted answer for ' + input.request.fact.id);
@@ -369,6 +373,35 @@ test('the per-run call cap bounds the pass, and the rest wait for the next run',
   assert.equal(run.live_state.calls, 2);
   const requests = await requestsOf(root);
   assert.equal(requests.filter((item) => item.kind === 'aw-memory.reconcile-live-state').length, 2);
+});
+
+test('a provider that runs out ends the pass after one call: the rest is deferred and nothing is decided', async () => {
+  const many = Array.from({ length: 4 }, (_, index) => accepted(`mem_floor_${index}`, {
+    subject: `launcher floor ${index}`,
+    statement: `Worker ${index} currently runs with a floor of 4.75 units.`,
+  }));
+  const root = await fixtureProject({
+    records: many,
+    coverage: { 'docs/runbook.md': coverageEntry(many.map((record) => record.id)), 'docs/live-state.md': coverageEntry([]) },
+    answers: { quota: true, checks: {}, extract: {} },
+  });
+  const run = await runReconcile(root);
+  assert.equal(run.ok, true);
+  assert.equal((await requestsOf(root)).length, 1, 'one provider call');
+  assert.equal(run.live_state.ai_calls, 1);
+  assert.deepEqual(run.live_state.ai_failures, { quota: 1 });
+  assert.equal(run.live_state.ai_unavailable.class, 'quota');
+  assert.equal(run.live_state.superseded + run.live_state.disputed + run.live_state.escalated, 0, 'nothing is decided without an answer');
+  assert.ok(run.live_state.deferred >= 3, 'the facts after the failed one are deferred');
+  assert.match(run.text, /AI reviewer unavailable: command until \S+ \(quota\)/);
+  const state = await readReconcileState(root);
+  assert.deepEqual(state.facts, {}, 'no fact was labelled or marked confirmed');
+
+  // The next run does not even try.
+  const again = await runReconcile(root);
+  assert.equal((await requestsOf(root)).length, 1);
+  assert.equal(again.live_state.ai_calls, 0);
+  assert.equal(again.live_state.ai_unavailable.class, 'quota');
 });
 
 test('one check shows bounded, chosen documents rather than the whole doc set', async () => {

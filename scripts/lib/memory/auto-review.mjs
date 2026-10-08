@@ -72,6 +72,7 @@ import {
   verifyRecordEvidence,
 } from './evidence-verify.mjs';
 import { buildReviewRequest, createAiReviewer } from './ai-reviewer.mjs';
+import { summarizeUnavailable } from './ai-health.mjs';
 import { createReanchorContext, describeMoves, reanchorEvidence } from './reanchor.mjs';
 import { recordGuardOutcome } from './guard.mjs';
 import { correctingCandidateIds, findMemoryConflicts, MEMORY_DATA_NOTICE } from './projections.mjs';
@@ -167,6 +168,19 @@ function needsReview(candidate, hash) {
   const review = candidate.review ?? {};
   if (review.state === 'unreviewed') return true;
   return review.reviewed_by === 'auto' && review.state === 'needs-human' && review.auto_review?.input_hash !== hash;
+}
+
+// An escalation an older run wrote because the reviewer call failed ("AI
+// reviewer failed: ..."), before a failing provider deferred instead. It says
+// nothing about the candidate, so the next run with a working provider reviews
+// it once more without `--retry-escalated`, and then leaves it to a human. The
+// retry counter is the one --retry-escalated uses.
+export function isFailedReviewEscalation(candidate) {
+  const autoReview = candidate.review?.auto_review;
+  if (candidate.status !== 'candidate' || candidate.review?.state !== 'needs-human' || candidate.review?.reviewed_by !== 'auto') return false;
+  if (autoReview?.decision !== 'escalate' || (autoReview.retry ?? 0) >= MAX_ESCALATION_RETRIES) return false;
+  const last = autoReview.stages?.at(-1);
+  return Boolean(last && last.stage === 'ai' && last.status === 'escalate' && String(last.detail ?? '').startsWith('AI reviewer failed'));
 }
 
 function isUnchangedEscalation(candidate, hash) {
@@ -376,7 +390,21 @@ export function acceptanceThreshold(config, verification) {
   return allEvidenceVerified(verification) ? config.verified_evidence_min_confidence : config.high_risk_min_confidence;
 }
 
-async function aiStage(reviewer, request, { tier, config, deadline, budget, threshold }) {
+// What to say, and what to carry, when the provider cannot be called: the
+// candidate is deferred, never decided.
+function unavailableStage(unavailable, extra = {}) {
+  return {
+    defer: true,
+    accept: false,
+    unavailable,
+    result: stage('ai', 'skip', `AI reviewer unavailable until ${unavailable.until} (${unavailable.class}); deferred to the next run`),
+    model: null,
+    ai: null,
+    ...extra,
+  };
+}
+
+async function aiStage(reviewer, request, { tier, config, deadline, budget, threshold, aiState }) {
   const highRisk = tier === 'high';
   if (reviewer.provider === 'none') {
     return highRisk
@@ -391,10 +419,13 @@ async function aiStage(reviewer, request, { tier, config, deadline, budget, thre
   if (deadline !== null && deadline - Date.now() < minAiCallMs(reviewer.provider)) {
     return { defer: true, accept: false, result: stage('ai', 'skip', 'too little of the run time box left for a reviewer call; deferred to the next run'), model: null, ai: null };
   }
+  // The provider already said it is unavailable in this run: no further call.
+  if (aiState.unavailable) return unavailableStage(aiState.unavailable);
   budget.remaining -= 1;
   const started = Date.now();
   const answer = await reviewer.review(request, { highRisk, deadline });
   const aiMs = Date.now() - started;
+  if (answer.unavailable) return unavailableStage(answer.unavailable, { model: answer.model, aiMs });
   if (!answer.ok && deadline !== null && Date.now() >= deadline - DEADLINE_SLACK_MS) {
     // The run's time box cut the call short: not the reviewer's answer.
     return { defer: true, accept: false, result: stage('ai', 'skip', `the run time box cut the reviewer call short (${answer.error}); deferred to the next run`), model: answer.model, ai: null, aiMs };
@@ -419,11 +450,19 @@ async function semanticStage(semantic, candidate, ledger, { config, deadline }) 
   }
 }
 
+// The semantic check could not ask an unavailable provider: the candidate is
+// deferred (its machine stages are not enough to decide a possible duplicate).
+function semanticDeferral(decision, semantic, stages, aiState, verification) {
+  aiState.unavailable ??= semantic.unavailable;
+  stages.push(stage('ai', 'skip', semantic.detail));
+  return decision('defer', semantic.detail, { verification, unavailable: semantic.unavailable });
+}
+
 // Runs the stages for one candidate and returns the decision. Never writes.
 // `record` on the result is the candidate the decision was made about: the
 // same object, or a copy with re-anchored evidence refs.
 async function decideCandidate(root, original, context) {
-  const { ledger, policy, config, reviewer, git, hookState, now, deadline, hash, retry = 0 } = context;
+  const { ledger, policy, config, reviewer, git, hookState, now, deadline, hash, retry = 0, aiState } = context;
   let candidate = original;
   const stages = [];
   let moves = [];
@@ -439,6 +478,7 @@ async function decideCandidate(root, original, context) {
     verification: extra.verification ?? null,
     mergedInto: extra.mergedInto,
     aiMs: extra.aiMs ?? null,
+    unavailable: extra.unavailable ?? null,
     hash,
     retry,
   });
@@ -472,6 +512,7 @@ async function decideCandidate(root, original, context) {
   // confirms a near-duplicate it merges; anything else still escalates.
   if (duplicates.result.status === 'escalate' && context.semantic && duplicates.conflicting) {
     const semantic = await semanticStage(context.semantic, candidate, ledger, { config, deadline });
+    if (semantic.decision === 'defer') return semanticDeferral(decision, semantic, stages, aiState, verification);
     if (semantic.decision === 'merge' && duplicates.conflicting.includes(semantic.mergedInto)) {
       stages[stages.length - 1] = stage('duplicates', 'pass', `${duplicates.result.detail}; ${semantic.detail}`);
       return decision('merge', `${semantic.detail}; merged with its evidence kept on the merged record`, { verification, model: semantic.model, ai: semantic.ai, mergedInto: semantic.mergedInto });
@@ -483,6 +524,7 @@ async function decideCandidate(root, original, context) {
 
   if (context.semantic) {
     const semantic = await semanticStage(context.semantic, candidate, ledger, { config, deadline });
+    if (semantic.decision === 'defer') return semanticDeferral(decision, semantic, stages, aiState, verification);
     stages[stages.length - 1] = stage('duplicates', semantic.decision === 'escalate' ? 'escalate' : 'pass', `${duplicates.result.detail}; ${semantic.detail}`);
     const extra = { verification, model: semantic.model, ai: semantic.ai };
     if (semantic.decision === 'merge') {
@@ -504,9 +546,9 @@ async function decideCandidate(root, original, context) {
     return decision('accept', `low risk, machine-verified evidence; ${skip.detail}`, { verification, tier: risk.tier });
   }
   const request = buildReviewRequest(candidate, verification, duplicates.related, { maxEvidenceChars: config.ai.max_evidence_chars });
-  const ai = await aiStage(reviewer, request, { tier: risk.tier, config, deadline, budget: context.aiBudget, threshold: acceptanceThreshold(config, verification) });
+  const ai = await aiStage(reviewer, request, { tier: risk.tier, config, deadline, budget: context.aiBudget, threshold: acceptanceThreshold(config, verification), aiState });
   stages.push(ai.result);
-  if (ai.defer) return decision('defer', ai.result.detail, { verification, tier: risk.tier, aiMs: ai.aiMs });
+  if (ai.defer) return decision('defer', ai.result.detail, { verification, tier: risk.tier, aiMs: ai.aiMs, unavailable: ai.unavailable });
   const extra = { verification, tier: risk.tier, model: ai.model, ai: ai.ai, aiMs: ai.aiMs };
   if (!ai.accept) return decision('escalate', ai.result.detail, extra);
   return decision('accept', `${risk.tier} risk, machine-verified evidence; ${ai.result.detail}`, extra);
@@ -611,10 +653,19 @@ function renderAutoReview(result) {
     const { ai_calls: calls, ai_ms: ms, elapsed_ms: elapsed } = result.timing;
     lines.push(`Time: ${elapsed} ms; ${calls} reviewer call(s)${calls > 0 ? `, ${ms} ms in total, ${Math.round(ms / calls)} ms on average` : ''}.`);
   }
+  if (result.ai_unavailable) {
+    const { provider, class: failureClass, until } = result.ai_unavailable;
+    lines.push(`AI reviewer unavailable: ${provider} until ${until} (${failureClass}); ${counts.deferred} candidate(s) deferred to a later run, ${result.ai_calls} provider call(s) made. See \`aw-memory ai status\`.`);
+  } else if (Object.keys(result.ai_failures ?? {}).length > 0) {
+    lines.push(`Provider calls: ${result.ai_calls}; failed: ${Object.entries(result.ai_failures).map(([failureClass, count]) => `${failureClass} ${count}`).join(', ')}.`);
+  }
   if (result.reanchored > 0) lines.push(`Re-anchored ${result.reanchored} evidence ref(s) to the current text before verification.`);
   if (result.retried > 0) {
     const waiting = result.retry_pending > 0 ? ` ${result.retry_pending} more wait for the next run.` : '';
     lines.push(`Re-ran ${result.retried} previously escalated candidate(s) (--retry-escalated).${waiting}`);
+  }
+  if (result.retried_after_failure > 0) {
+    lines.push(`Re-ran ${result.retried_after_failure} candidate(s) an earlier failed reviewer call had escalated.`);
   }
   if (result.free_path && result.free_path.queued > 0) {
     lines.push(`Swept ${result.free_path.queued} imported inventory candidate(s) first, before any reviewer call; ${result.free_path.pending} still waiting.`);
@@ -689,7 +740,11 @@ export async function runAutoReview(root, {
     for (const candidate of sortMemoryRecords(inputs.inbox)) {
       const hash = reviewInputHash(candidate, config, provider, semanticHashContext);
       if (needsReview(candidate, hash)) pending.push({ candidate, hash, retry: 0 });
-      else if (retryEscalated && isUnchangedEscalation(candidate, hash) && isRetryableEscalation(candidate)) {
+      else if (provider !== 'none' && isFailedReviewEscalation(candidate) && isUnchangedEscalation(candidate, hash)) {
+        // An old "AI reviewer failed" escalation: one more review, now that the
+        // provider can be asked, without --retry-escalated.
+        pending.push({ candidate, hash, retry: (candidate.review.auto_review.retry ?? 0) + 1, afterFailure: true });
+      } else if (retryEscalated && isUnchangedEscalation(candidate, hash) && isRetryableEscalation(candidate)) {
         pending.push({ candidate, hash, retry: (candidate.review.auto_review.retry ?? 0) + 1 });
         retryPending += 1;
       } else if (isUnchangedEscalation(candidate, hash)) counts.unchanged += 1;
@@ -701,6 +756,10 @@ export async function runAutoReview(root, {
     pending.sort((left, right) => byPriority(left.candidate, right.candidate));
     const runStarted = Date.now();
     const timing = { ai_calls: 0, ai_ms: 0 };
+    // Set by the first AI-stage item that finds the provider unavailable: every
+    // later item that reaches the AI stage is deferred without a call, while
+    // items decided by machine checks alone carry on.
+    const aiState = { unavailable: null };
     const max = limit ?? config.limit;
     // The free path first, then the reviewed one, each with its own allowance
     // of `max`. A candidate that costs no reviewer call must never queue behind
@@ -729,26 +788,30 @@ export async function runAutoReview(root, {
       deadline,
       semantic,
       aiBudget: budget,
+      aiState,
     };
     const closed = [];
     // `retried` counts the escalations this run actually re-ran, not the ones
     // it queued: the run allowance still applies, and a summary that counted
     // queued items reported 194 retries where the run reached 25 (defect D5).
-    retried = queued.filter((entry) => entry.retry > 0).length;
+    retried = queued.filter((entry) => entry.retry > 0 && !entry.afterFailure).length;
     for (const [position, { candidate, hash, retry }] of queued.entries()) {
       if (deadline !== null && Date.now() >= deadline) {
         counts.deferred += queued.length - position;
         break;
       }
       const decisionStarted = Date.now();
+      const callsBefore = reviewer.calls;
       const result = await decideCandidate(root, candidate, { ...context, ledger, hash, retry });
       result.elapsedMs = Date.now() - decisionStarted;
-      if (result.aiMs !== null) {
+      // A call the gate refused (an unavailable provider) is not a reviewer call.
+      if (result.aiMs !== null && reviewer.calls > callsBefore) {
         timing.ai_calls += 1;
         timing.ai_ms += result.aiMs;
       }
       if (result.decision === 'defer') {
         counts.deferred += 1;
+        if (result.unavailable) aiState.unavailable ??= result.unavailable;
         continue;
       }
       const item = {
@@ -809,10 +872,15 @@ export async function runAutoReview(root, {
       closed,
       reanchored,
       retried,
+      retried_after_failure: queued.filter((entry) => entry.afterFailure).length,
       retry_pending: Math.max(0, retryPending - retried),
       free_path: { queued: Math.min(free.length, max), pending: Math.max(0, free.length - max) },
       escalation_causes: countEscalationCauses(items.filter((entry) => entry.decision === 'escalate')),
       timing: { ...timing, elapsed_ms: Date.now() - runStarted },
+      // What the provider cost this run, and why it stopped if it did.
+      ai_calls: reviewer.calls,
+      ai_failures: reviewer.failures,
+      ...(aiState.unavailable ? { ai_unavailable: summarizeUnavailable(aiState.unavailable) } : {}),
     };
     return { ...result, text: renderAutoReview(result) };
   } finally {

@@ -22,14 +22,34 @@
 // - none: no AI stage.
 // No key is ever stored, logged, echoed in errors, placed in argv, or read
 // from configuration.
+//
+// Provider health (ai-health.mjs): a failed call is classified. A provider
+// that is out of quota, logged out, or keeps exiting non-zero is remembered as
+// unavailable until a time, and from then on review() answers at once with an
+// `unavailable` field and makes no call, in this run and in later ones. Callers
+// defer on it; they never decide a candidate because the provider is down.
 import { findRedactionIssues } from './redaction.mjs';
 import { AI_VERDICTS } from './schema.mjs';
 import { runJsonCommand } from './retrieval-adapters/command.mjs';
-import { RETRYABLE_STATUSES, defaultSleep, describeFetchError, errorType, readCappedText, retryDelay } from './http.mjs';
+import { RETRYABLE_STATUSES, defaultSleep, describeFetchError, readCappedText, readErrorBody, retryDelay } from './http.mjs';
 import { machineContext, resolveEndpointKey } from './ai-config.mjs';
 import { keychainReader } from './keychain.mjs';
 import { runCliReview } from './ai-cli.mjs';
 import { resolveAiReviewer } from './ai-resolve.mjs';
+import {
+  DEFAULT_COOLDOWN_MINUTES,
+  FAILING_COOLDOWN_MINUTES,
+  FAILING_STREAK,
+  classifyAiFailure,
+  clearAiProvider,
+  failureReason,
+  isExhaustedText,
+  providerAvailability,
+  readAiHealth,
+  recordAiUnavailable,
+  resolveUntil,
+  untilIso,
+} from './ai-health.mjs';
 
 export const ANTHROPIC_MESSAGES_URL = 'https://api.anthropic.com/v1/messages';
 export const ANTHROPIC_VERSION = '2023-06-01';
@@ -176,23 +196,30 @@ function parseMessage(body, parseObject) {
 
 // POSTs `body` with retries on retryable statuses and network errors, each
 // attempt cut at min(timeout_ms, time left). Returns parse(text) on success or
-// { ok: false, error } with a fixed description (never the body or a header).
+// { ok: false, error, failure } with a fixed description (never the body or a
+// header). `failure` ({ status, body }) is the last error response's status and
+// first bytes, for classifying the failure only (ai-health.mjs). A body that
+// says the account is out of quota is not retried: it cannot succeed.
 async function postWithRetries(url, { headers, body, ai, fetchImpl, sleep, deadline, parse }) {
   let lastError = 'no attempt made';
+  let failure;
   for (let attempt = 0; attempt <= ai.max_retries; attempt += 1) {
     const remaining = deadline === null ? ai.timeout_ms : Math.min(ai.timeout_ms, deadline - Date.now());
-    if (remaining <= 0) return { ok: false, error: `${lastError}; run time box reached` };
+    if (remaining <= 0) return { ok: false, error: `${lastError}; run time box reached`, failure };
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), remaining);
     let response;
+    failure = undefined;
     try {
       response = await fetchImpl(url, { method: 'POST', headers, body, signal: controller.signal });
       if (response.ok) {
         const text = await readCappedText(response, ai.max_response_bytes);
         return parse(text);
       }
-      lastError = `status ${response.status} (${await errorType(response, ai.max_response_bytes)})`;
-      if (!RETRYABLE_STATUSES.has(response.status)) return { ok: false, error: lastError };
+      const errorBody = await readErrorBody(response, ai.max_response_bytes);
+      lastError = `status ${response.status} (${errorBody.type})`;
+      failure = { status: response.status, body: errorBody.text };
+      if (!RETRYABLE_STATUSES.has(response.status) || isExhaustedText(errorBody.text)) return { ok: false, error: lastError, failure };
     } catch (error) {
       // Never include error.cause or request details: only a fixed description.
       lastError = describeFetchError(error, { aborted: controller.signal.aborted, timeoutMs: remaining });
@@ -202,7 +229,7 @@ async function postWithRetries(url, { headers, body, ai, fetchImpl, sleep, deadl
     }
     if (attempt < ai.max_retries) await sleep(retryDelay(response, attempt));
   }
-  return { ok: false, error: `${lastError} after ${ai.max_retries + 1} attempt(s)` };
+  return { ok: false, error: `${lastError} after ${ai.max_retries + 1} attempt(s)`, failure };
 }
 
 async function callAnthropic({ apiKey, model, userText, instructions, ai, fetchImpl, sleep, deadline, schema, parseObject }) {
@@ -276,47 +303,66 @@ async function callOpenAiCompatible({ endpoint, apiKey, model, userText, instruc
 // ---------------------------------------------------------------------------
 // Reviewer factory
 
-// Returns { provider, resolution, review(request, { highRisk, deadline,
-// instructions, kind, schema, parseObject }) }. The provider is resolved once,
-// here (see ai-resolve.mjs for the order). review resolves to { ok: true,
-// verdict, model } or { ok: false, error, model }; it never throws for
-// provider failures. `instructions` and `kind` default to the candidate
+// Returns { provider, resolution, calls, failures, review(request, { highRisk,
+// deadline, instructions, kind, schema, parseObject }) }. The provider is
+// resolved once, here (see ai-resolve.mjs for the order). review resolves to
+// { ok: true, verdict, model } or { ok: false, error, model }; it never throws
+// for provider failures. `instructions` and `kind` default to the candidate
 // review; the semantic judge (semantic.mjs) passes its own, with the same
 // verdict contract. Doc extraction (doc-extract-ai.mjs) also passes its own
-// `schema` and strict `parseObject`, and `verdict` is then the parsed answer. Options: root, env, fetchImpl, sleep, context (a machineContext;
-// built from env and fetchImpl when absent), resolution (reuse one).
+// `schema` and strict `parseObject`, and `verdict` is then the parsed answer.
+//
+// Provider health: a failed answer carries `failure_class` (ai-health.mjs).
+// When the provider is unavailable (recorded in `.aw/memory/cache/ai-health.json`
+// by an earlier call or run, or marked by this one) review makes no call and
+// answers { ok: false, unavailable: { provider, class, until, reason }, error,
+// model }. `calls` counts the real provider calls this reviewer made and
+// `failures` the failed ones by class, for run summaries.
+//
+// Options: root, env, fetchImpl, sleep, context (a machineContext; built from
+// env and fetchImpl when absent, and its `now` is the clock for health), resolution (reuse one).
 export async function createAiReviewer(baseAi, { root, env = process.env, fetchImpl = globalThis.fetch, sleep = defaultSleep, context = null, resolution = null } = {}) {
   const machine = context ?? machineContext({ env, fetchImpl });
   const resolved = resolution ?? await resolveAiReviewer(baseAi, { context: machine });
   const provider = resolved.provider;
   const fetcher = machine.fetchImpl;
   const env_ = machine.env;
+  const cooldownMinutes = baseAi.cooldown_minutes ?? DEFAULT_COOLDOWN_MINUTES;
+  const stats = { calls: 0, failures: {} };
+  let failingStreak = 0;
+  // The entry this reviewer marked itself: kept even when the state file cannot
+  // be written, so a run never calls an unavailable provider again.
+  let marked = null;
+  const clock = () => (typeof machine.now === 'function' ? machine.now() : Date.now());
 
-  async function reviewWithOpenAi(configuredModel, { userText, instructions, deadline, parseObject, ai }) {
+  async function reviewWithOpenAi(configuredModel, { userText, instructions, deadline, parseObject, ai, track }) {
     const model = configuredModel ? `openai:${configuredModel}` : 'openai';
     if (!resolved.endpoint) return { ok: false, error: 'no OpenAI-compatible endpoint is configured', model };
     if (typeof fetcher !== 'function') return { ok: false, error: 'fetch is not available in this Node.js', model };
     // Read at call time; the value goes only into the request header.
     const key = await resolveEndpointKey('ai', resolved.endpoint, { env: env_, readSecret: keychainReader(machine) });
     if (!key.value && !resolved.endpoint.loopback) return { ok: false, error: `AI reviewer unavailable: no API key for ${resolved.endpoint.origin}`, model };
+    track();
     const result = await callOpenAiCompatible({ endpoint: resolved.endpoint, apiKey: key.value, model: configuredModel, userText, instructions, ai, fetchImpl: fetcher, sleep, deadline, parseObject });
     return { ...result, model };
   }
 
-  async function reviewWithCli(configuredModel, { userText, instructions, remaining, schema, parseObject, ai }) {
+  async function reviewWithCli(configuredModel, { userText, instructions, remaining, schema, parseObject, ai, track }) {
     const tool = provider === 'claude-cli' ? 'claude' : 'codex';
     const model = `${provider}:${configuredModel ?? 'default'}`;
     if (!resolved.bin) return { ok: false, error: `AI reviewer unavailable: ${resolved.cli?.reason ?? 'CLI not found'}`, model };
     if (resolved.login?.state === 'logged-out') return { ok: false, error: `AI reviewer unavailable: ${resolved.login.detail}`, model };
     const timeoutMs = remaining === null ? ai.cli_timeout_ms : Math.min(ai.cli_timeout_ms, remaining);
+    track();
     const answer = await runCliReview(tool, { bin: resolved.bin, model: configuredModel, instructions, userText, schema, timeoutMs, env: env_ });
-    if (!answer.ok) return { ok: false, error: answer.error, model };
+    if (!answer.ok) return { ok: false, error: answer.error, model, failure: answer.failure };
     return { ...(answer.value !== undefined ? parseObject(answer.value) : parseVerdictAnswer(answer.text, parseObject)), model };
   }
 
-  async function reviewWithCommand(configuredModel, { userText, instructions, request, highRisk, kind, remaining, parseObject, ai }) {
+  async function reviewWithCommand(configuredModel, { userText, instructions, request, highRisk, kind, remaining, parseObject, ai, track }) {
     const model = `command:${configuredModel}`;
     const timeoutMs = remaining === null ? ai.timeout_ms : Math.min(ai.timeout_ms, remaining);
+    track();
     try {
       const output = await runJsonCommand(ai.command, {
         version: 1,
@@ -326,38 +372,128 @@ export async function createAiReviewer(baseAi, { root, env = process.env, fetchI
         instructions,
         input: userText,
         request,
-      }, { cwd: root, timeoutMs, maxBytes: ai.max_response_bytes });
+      }, { cwd: root, timeoutMs, maxBytes: ai.max_response_bytes, captureStderr: true });
       return { ...parseObject(output), model };
     } catch (error) {
-      return { ok: false, error: oneLine(error.message, 200), model };
+      return { ok: false, error: oneLine(error.message, 200), model, failure: { exitCode: error.exitCode ?? null, stderr: error.stderr ?? '' } };
     }
+  }
+
+  // One provider call (or a refusal before any call, which `track` never sees).
+  async function callProvider(request, { highRisk, deadline, instructions, kind, schema, parseObject, timeoutMs, track }) {
+    const ai = timeoutMs ? { ...baseAi, timeout_ms: timeoutMs, cli_timeout_ms: timeoutMs } : baseAi;
+    const configuredModel = resolved.models ? (highRisk ? resolved.models.escalation_model : resolved.models.model) : null;
+    const userText = renderReviewData(request);
+    const remaining = deadline === null ? null : deadline - Date.now();
+    if (remaining !== null && remaining <= 0) return { ok: false, error: 'run time box reached', model: configuredModel };
+
+    if (provider === 'anthropic') {
+      const apiKey = env_.ANTHROPIC_API_KEY;
+      if (typeof apiKey !== 'string' || apiKey.trim() === '') {
+        return { ok: false, error: 'AI reviewer unavailable: ANTHROPIC_API_KEY is not set', model: configuredModel };
+      }
+      if (typeof fetcher !== 'function') return { ok: false, error: 'fetch is not available in this Node.js', model: configuredModel };
+      track();
+      const result = await callAnthropic({ apiKey: apiKey.trim(), model: configuredModel, userText, instructions, ai, fetchImpl: fetcher, sleep, deadline, schema, parseObject });
+      return { ...result, model: configuredModel };
+    }
+    if (provider === 'openai') return reviewWithOpenAi(configuredModel, { userText, instructions, deadline, parseObject, ai, track });
+    if (provider === 'claude-cli' || provider === 'codex-cli') return reviewWithCli(configuredModel, { userText, instructions, remaining, schema, parseObject, ai, track });
+    return reviewWithCommand(configuredModel, { userText, instructions, request, highRisk, kind, remaining, parseObject, ai, track });
+  }
+
+  // The health file is a cache: a read or write that fails must not turn a
+  // review into a failure, so it is skipped and the in-memory mark stands.
+  async function bestEffort(task) {
+    try {
+      return await task();
+    } catch {
+      return null;
+    }
+  }
+
+  // The reason this provider may not be called now, or null.
+  async function currentlyUnavailable() {
+    const at = clock();
+    if (marked) {
+      if (Date.parse(marked.until) > at) return marked;
+      marked = null;
+    }
+    if (!root) return null;
+    const health = await bestEffort(() => readAiHealth(root));
+    const status = health ? providerAvailability(health, provider, at) : { available: true };
+    return status.available ? null : { provider, class: status.class, until: status.until, reason: status.reason };
+  }
+
+  function unavailableAnswer(info, model, failureClass = info.class) {
+    return { ok: false, unavailable: { ...info }, failure_class: failureClass, error: `AI reviewer unavailable until ${info.until}: ${info.reason}`, model };
+  }
+
+  // Classifies a failed call and, when it makes the provider unavailable,
+  // records that. Returns the answer review() hands back.
+  async function settleFailure(result) {
+    const { failure = {}, ...answer } = result;
+    const evidence = failure.stderr ?? failure.body;
+    const failureClass = classifyAiFailure({ error: answer.error, stderr: evidence, exitCode: failure.exitCode, status: failure.status });
+    stats.failures[failureClass] = (stats.failures[failureClass] ?? 0) + 1;
+    failingStreak = failureClass === 'failing' ? failingStreak + 1 : 0;
+    const marks = failureClass === 'quota' || failureClass === 'auth' || (failureClass === 'failing' && failingStreak >= FAILING_STREAK);
+    if (!marks) return { ...answer, failure_class: failureClass };
+
+    const at = clock();
+    const until = resolveUntil([answer.error, evidence].filter(Boolean).join('\n'), at, failureClass === 'failing' ? FAILING_COOLDOWN_MINUTES : cooldownMinutes);
+    const reason = failureReason(failureClass, { error: answer.error, stderr: failure.stderr });
+    const info = { provider, class: failureClass, until: untilIso(until), reason };
+    marked = info;
+    if (root) await bestEffort(() => recordAiUnavailable(root, provider, { class: failureClass, reason, until, now: at, failures: failureClass === 'failing' ? failingStreak : 1 }));
+    failingStreak = 0;
+    return unavailableAnswer(info, answer.model);
   }
 
   return {
     provider,
     resolution: resolved,
+    get calls() {
+      return stats.calls;
+    },
+    get failures() {
+      return { ...stats.failures };
+    },
     // `timeoutMs` replaces the per-call timeout for this call (doc extraction
     // answers with many facts and needs longer than a verdict).
     async review(request, { highRisk = false, deadline = null, instructions = AI_REVIEW_INSTRUCTIONS, kind = AI_REVIEW_KIND, schema = AI_VERDICT_SCHEMA, parseObject = parseVerdictObject, timeoutMs = null } = {}) {
       if (provider === 'none') return { ok: false, error: 'no AI reviewer configured', model: null };
-      const ai = timeoutMs ? { ...baseAi, timeout_ms: timeoutMs, cli_timeout_ms: timeoutMs } : baseAi;
-      const configuredModel = resolved.models ? (highRisk ? resolved.models.escalation_model : resolved.models.model) : null;
-      const userText = renderReviewData(request);
-      const remaining = deadline === null ? null : deadline - Date.now();
-      if (remaining !== null && remaining <= 0) return { ok: false, error: 'run time box reached', model: configuredModel };
-
-      if (provider === 'anthropic') {
-        const apiKey = env_.ANTHROPIC_API_KEY;
-        if (typeof apiKey !== 'string' || apiKey.trim() === '') {
-          return { ok: false, error: 'AI reviewer unavailable: ANTHROPIC_API_KEY is not set', model: configuredModel };
-        }
-        if (typeof fetcher !== 'function') return { ok: false, error: 'fetch is not available in this Node.js', model: configuredModel };
-        const result = await callAnthropic({ apiKey: apiKey.trim(), model: configuredModel, userText, instructions, ai, fetchImpl: fetcher, sleep, deadline, schema, parseObject });
-        return { ...result, model: configuredModel };
+      const blocked = await currentlyUnavailable();
+      if (blocked) {
+        const configuredModel = resolved.models ? (highRisk ? resolved.models.escalation_model : resolved.models.model) : null;
+        return unavailableAnswer(blocked, modelLabel(provider, configuredModel));
       }
-      if (provider === 'openai') return reviewWithOpenAi(configuredModel, { userText, instructions, deadline, parseObject, ai });
-      if (provider === 'claude-cli' || provider === 'codex-cli') return reviewWithCli(configuredModel, { userText, instructions, remaining, schema, parseObject, ai });
-      return reviewWithCommand(configuredModel, { userText, instructions, request, highRisk, kind, remaining, parseObject, ai });
+      let called = false;
+      const track = () => {
+        called = true;
+        stats.calls += 1;
+      };
+      const result = await callProvider(request, { highRisk, deadline, instructions, kind, schema, parseObject, timeoutMs, track });
+      if (result.ok) {
+        failingStreak = 0;
+        if (called && root) await bestEffort(() => clearAiProvider(root, provider, { now: clock() }));
+        return result;
+      }
+      // A refusal before any call (no key, no binary, the run time box) says
+      // nothing about the provider's health.
+      if (!called) {
+        const { failure: _failure, ...refusal } = result;
+        return refusal;
+      }
+      return settleFailure(result);
     },
   };
+}
+
+// The model label a review answer carries, as each provider builds it.
+function modelLabel(provider, configuredModel) {
+  if (provider === 'anthropic') return configuredModel;
+  if (provider === 'openai') return configuredModel ? `openai:${configuredModel}` : 'openai';
+  if (provider === 'claude-cli' || provider === 'codex-cli') return `${provider}:${configuredModel ?? 'default'}`;
+  return `command:${configuredModel}`;
 }

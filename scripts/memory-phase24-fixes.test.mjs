@@ -108,8 +108,10 @@ const input = JSON.parse(readFileSync(0, 'utf8'));
 appendFileSync(new URL('./ai-calls.jsonl', import.meta.url), JSON.stringify(input) + '\\n');
 const mode = readFileSync(new URL('./ai-confidence.txt', import.meta.url), 'utf8').trim();
 if (mode === 'fail') {
-  process.stderr.write('reviewer unavailable');
-  process.exit(1);
+  // An unreadable answer fails each call without making the provider
+  // unavailable (a command that kept exiting non-zero would, ai-health.mjs).
+  process.stdout.write('the reviewer is having a bad day');
+  process.exit(0);
 }
 const confidence = Number(mode);
 const flat = (text) => String(text ?? '').replace(/\\s+/g, ' ').trim();
@@ -258,7 +260,7 @@ test('D2: a renamed file is followed, and a loose match moves the ref without ve
   assert.equal(verified.evidence[0].status, 'contradicted');
 });
 
-test('D2: review auto --retry-escalated re-runs only evidence and reviewer escalations', async () => {
+test('D2: review auto --retry-escalated re-runs only evidence and reviewer escalations, and a failed call is retried on its own', async () => {
   // The facts cite the doc exactly as it stands, so nothing is re-anchored and
   // the only thing that changes between the runs is the reviewer itself.
   const facts = STALE_FACTS.filter((fact) => fact.type !== 'result').map((fact) => candidate(fact.id, {
@@ -302,21 +304,42 @@ test('D2: review auto --retry-escalated re-runs only evidence and reviewer escal
   assert.equal(facts.every((record) => isRetryableEscalation(byId.get(record.id))), true);
   assert.equal(isRetryableEscalation(byId.get('mem_import_doc_conflict')), false);
 
-  // The reviewer comes back. Nothing about the candidates or the policy
-  // changed, so their input hash did not either: a plain re-run leaves the
-  // whole queue alone, which is how the pilot's 233-item digest stayed put.
+  // The reviewer comes back. Those escalations were a failed reviewer call,
+  // which says nothing about the candidates, so the next plain run reviews them
+  // once more without --retry-escalated (Phase 34.3). The conflict is a real
+  // question for a human and stays put.
   await writeFile(join(root, 'ai-confidence.txt'), '0.9', 'utf8');
   const again = await runAutoReview(root, { now: NOW, env: cleanEnv() });
-  assert.equal(again.counts.accepted, 0, again.text);
-  assert.equal(again.counts.unchanged, facts.length + 1);
+  assert.equal(again.counts.accepted, facts.length, again.text);
+  assert.equal(again.retried_after_failure, facts.length);
+  assert.equal(again.counts.unchanged, 1);
+  assert.deepEqual((await readJsonl(root, 'inbox.jsonl')).map((record) => record.id), ['mem_import_doc_conflict']);
 
-  const retried = await runAutoReview(root, { now: NOW, env: cleanEnv(), retryEscalated: true });
+  // --retry-escalated is for escalations the reviewer itself caused: here it
+  // answered below the threshold, and its confidence has since come up. A plain
+  // re-run leaves the whole queue alone, which is how the pilot's 233-item
+  // digest stayed put.
+  const weak = await project({
+    policy: { auto_review: { ai: COMMAND_AI } },
+    events: [rival],
+    inbox: [...facts, conflicting],
+    confidence: '0.55',
+    runbook: RUNBOOK_AT_IMPORT,
+  });
+  const second = await runAutoReview(weak, { now: NOW, env: cleanEnv() });
+  assert.deepEqual(second.escalation_causes, { ai_below_threshold: facts.length, duplicates: 1 });
+  await writeFile(join(weak, 'ai-confidence.txt'), '0.9', 'utf8');
+  const plain = await runAutoReview(weak, { now: NOW, env: cleanEnv() });
+  assert.equal(plain.counts.accepted, 0, plain.text);
+  assert.equal(plain.counts.unchanged, facts.length + 1);
+
+  const retried = await runAutoReview(weak, { now: NOW, env: cleanEnv(), retryEscalated: true });
   assert.equal(retried.retried, facts.length);
   assert.equal(retried.counts.accepted, facts.length, retried.text);
   assert.equal(retried.counts.unchanged, 1);
   assert.match(retried.text, /Re-ran 4 previously escalated candidate\(s\)/);
   // The conflict is still waiting for a human.
-  const left = await readJsonl(root, 'inbox.jsonl');
+  const left = await readJsonl(weak, 'inbox.jsonl');
   assert.deepEqual(left.map((record) => record.id), ['mem_import_doc_conflict']);
 });
 

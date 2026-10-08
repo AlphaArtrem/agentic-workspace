@@ -74,6 +74,10 @@ const verdicts = {
   supports: { verdict: 'supports', confidence: 0.95, reason: 'The current excerpt still states it.' },
   contradicts: { verdict: 'contradicts', confidence: 0.9, reason: 'The current file says otherwise.' },
 };
+if (mode === 'quota') {
+  process.stderr.write("You've hit your usage limit. Try again in 2 hours 5 minutes.\\n");
+  process.exit(1);
+}
 if (mode === 'malformed') process.stdout.write('Sure! {"verdict": "supports"}');
 else process.stdout.write(JSON.stringify(verdicts[mode]));
 `;
@@ -486,6 +490,36 @@ test('recheck reconfirms, retires, or escalates through the stub AI reviewer, ap
   assert.equal(rerun.counts.unchanged, 1);
   assert.equal(await readText(root, 'freshness.jsonl'), freshnessBefore);
   assert.equal((await checkFreshness(root, { now: LATER })).counts.written, 0);
+});
+
+test('a recheck whose provider ran out defers every record: no call after the first, nothing retired or escalated', async () => {
+  const root = await project({ policy: { auto_review: { ai: COMMAND_AI } } });
+  await autoAccept(root, [
+    record('mem_down_a', { statement: 'scripts/format.sh formats the code.', evidence: cites('docs/tools.md:2', 'scripts/format.sh') }),
+    record('mem_down_b', { statement: 'scripts/bundle.sh bundles the app.', evidence: cites('docs/tools.md:4', 'scripts/bundle.sh') }),
+    record('mem_down_c', { statement: 'scripts/deploy.sh deploys to staging.', evidence: cites('docs/tools.md:6', 'scripts/deploy.sh') }),
+  ]);
+  await writeProjectFile(root, 'docs/tools.md', lines('# Tools', 'Format only changed files with scripts/format.sh --changed.', '', 'Bundle for production with scripts/bundle.sh --prod.', '', 'Deploy to production with scripts/deploy.sh --prod.'));
+  await checkFreshness(root, { now: NOW });
+  await writeFile(join(root, 'ai-mode.txt'), 'quota', 'utf8');
+
+  const ledgerBefore = await readText(root, 'events.jsonl');
+  const freshnessBefore = await readText(root, 'freshness.jsonl');
+  const result = await recheckFreshness(root, { now: LATER, env: cleanEnv() });
+  assert.equal(result.ok, true, JSON.stringify(result.diagnostics));
+  assert.deepEqual(result.items, []);
+  assert.deepEqual([result.counts.deferred, result.counts.escalated, result.counts.retired], [3, 0, 0]);
+  assert.equal(result.ai_calls, 1, 'one provider call, then the gate closes');
+  assert.deepEqual(result.ai_failures, { quota: 1 });
+  assert.equal(result.ai_unavailable.class, 'quota');
+  assert.match(result.text, /AI reviewer unavailable: command until \S+ \(quota\); 3 record\(s\) deferred/);
+  assert.equal(await readText(root, 'events.jsonl'), ledgerBefore, 'the ledger is untouched');
+  assert.equal(await readText(root, 'freshness.jsonl'), freshnessBefore, 'nothing is recorded as a recheck decision');
+
+  // A later run, with the provider still down, makes no call at all.
+  const again = await recheckFreshness(root, { now: LATER, env: cleanEnv() });
+  assert.equal(again.ai_calls, 0);
+  assert.equal(again.counts.deferred, 3);
 });
 
 test('recheck retires on contradicted or missing evidence without an AI reviewer, and escalates high risk', async () => {

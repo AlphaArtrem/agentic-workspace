@@ -328,6 +328,7 @@ so the reviewer is whatever the owner's machine offers (see Which AI It Uses).
 | `ai.max_retries` | `2` | Retries (0 to 5) for 408, 409, 429, 5xx, 529, and network errors (`anthropic` and `openai`). |
 | `ai.max_response_bytes` | `65536` | Response size cap (1024 to 1048576); a larger answer escalates. |
 | `ai.max_evidence_chars` | `8000` | Total evidence excerpt characters sent (500 to 50000), after redaction. |
+| `ai.cooldown_minutes` | `60` | How long (1 to 1440) a provider that is out of quota or logged out is left alone when its error names no reset time. A reset time in the error ("try again in 2 hours") is used instead. A CLI that only keeps exiting non-zero is left alone for 15 minutes after two failing calls in a row. Runs defer, never escalate, while a provider is unavailable. |
 
 There is no field for an API key, and unknown fields are errors: keys come
 from the environment or the macOS Keychain of the process that runs the review
