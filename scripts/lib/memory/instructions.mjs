@@ -11,22 +11,30 @@
 // Detection (findContextBlocks) is deterministic and line-based. The file is
 // split into blocks: list items with their continuation lines, and
 // paragraphs; fenced code and headings are never blocks. A block is
-// context-loading when all three hold:
-// - it has a read verb (read, re-read, check, consult, review, open, skim,
-//   look at, go through, start with, load);
-// - it names a human doc path (`docs/...`, or a `.md`/`.mdx`/`.markdown`/
-//   `.txt` path that is not an agent instruction file or a README outside
-//   docs/; human-docs.mjs);
+// context-loading when both hold:
+// - one of its sentences tells the reader to load a human doc: the sentence
+//   names a human doc path (`docs/...`, or a `.md`/`.mdx`/`.markdown`/`.txt`
+//   path that is not an agent instruction file or a README outside docs/;
+//   human-docs.mjs) and has a read verb (read, re-read, check, consult,
+//   review, open, skim, look at, go through, start with), or the next
+//   sentence is a pronoun read ("Read it.");
 // - it or its heading has a session-start or before-work cue ("start of
 //   session", "session start", "first", "before you ...", "every session",
 //   "getting started", "onboarding", "context").
+// A doc named only as a citation is not something to load: a path inside
+// parentheses that hold no read verb ("(`docs/analysis-guide.md` §5)") or
+// after "see" is ignored, so a rule that cites the doc its method lives in
+// is never taken for a context instruction.
 // Inside such a block, the rewrite (rewriteContextBlock) works per sentence
 // and per "then" clause: clauses naming a doc are removed, and the first one
 // becomes "load project context from memory, not the docs (see Project
 // Memory Protocol)"; clauses without a doc ("check the host clock") stay. A
 // short pronoun follow-up of a removed sentence ("Read it.", "Each entry is
-// there because ...") goes with it. Inline references elsewhere ("see
-// `docs/traps.md` §7") are not instructions to load context and are kept.
+// there because ...") goes with it, and so does a later sentence that
+// restates where context comes from ("Also load memory; the docs remain
+// authoritative"), which the phrase replaces or contradicts. Citations
+// ("see `docs/traps.md` §7") are not instructions to load context and are
+// kept.
 //
 // Proposal files: `.aw/memory/proposals/agent-instructions.patch.md` (for
 // people: targets, unified diffs, the protocol section) and
@@ -194,23 +202,61 @@ export function markdownBlocks(contents) {
   }));
 }
 
+// A sentence may end inside closing emphasis ("**Check limits first.** The
+// pool ..."), so a bold rule title is its own sentence.
+const SENTENCE_SPLIT = /(?<=[.!?:][*_]{0,3})\s+(?=[A-Z`*_[(])/;
+const PARENTHETICAL = /\([^()]*\)/g;
+const SEE_CITATION = /\bsee\s+(?:`[^`]*`|\S+)(?:\s*§\s*[\w.-]+)?/gi;
+const PRONOUN_READ = /^\W*(?:read|re-?read|check|review|consult|open|skim)\s+(?:it|them|this|these|those|that)\b/i;
+
+// `text` without its citations: parentheses that hold no read verb, and "see
+// <path> §id". What is left names only the docs a sentence asks to load.
+function withoutCitations(text) {
+  return String(text)
+    .replace(PARENTHETICAL, (group) => (READ_VERB.test(group) ? group : ' '))
+    .replace(SEE_CITATION, ' ');
+}
+
+// Human docs `text` asks the reader to load (citations excluded).
+function docTargetsIn(text) {
+  return docPathsIn(withoutCitations(text));
+}
+
+// True when a sentence of `text` tells the reader to load a doc: it names one
+// and has a read verb, or a later sentence reads it by pronoun ("Read it.")
+// before another doc is named.
+function asksToLoadDocs(text) {
+  const sentences = text.split(SENTENCE_SPLIT);
+  return sentences.some((sentence, index) => {
+    if (docTargetsIn(sentence).length === 0) return false;
+    if (READ_VERB.test(withoutCitations(sentence))) return true;
+    for (const later of sentences.slice(index + 1)) {
+      if (docTargetsIn(later).length > 0) return false;
+      if (PRONOUN_READ.test(later)) return true;
+    }
+    return false;
+  });
+}
+
 // Blocks that tell agents to load context from docs. The protocol section
 // itself is never one.
 export function findContextBlocks(contents) {
   const protocolHeading = AGENT_PROTOCOL_HEADING.replace(/^#+\s*/, '');
   return markdownBlocks(contents).filter((block) => block.heading !== protocolHeading
-    && READ_VERB.test(block.text)
-    && docPathsIn(block.text).length > 0
+    && asksToLoadDocs(block.text)
     && (CUE.test(block.text) || HEADING_CUE.test(block.heading)));
 }
 
 // ---------------------------------------------------------------------------
 // Rewrite
 
-const SENTENCE_SPLIT = /(?<=[.!?:])\s+(?=[A-Z`*_[(])/;
 // "then" chains and semicolons separate clauses; the separator is kept.
 const CLAUSE_SPLIT = /(,?\s*(?:and\s+)?then\s+|;\s+)/i;
 const PRONOUN_FOLLOW_UP = /^\W*(?:(?:read|check|review|consult|open|see)\s+(?:it|them|this|these|those|that)\b|(?:it|they|this|these|those|each|every|its|their)\b)/i;
+// A path-less sentence about where context comes from: loading memory, or the
+// docs' standing against it. Once the phrase is in, it restates or
+// contradicts it ("Also load memory; the docs remain authoritative").
+const CONTEXT_SOURCE = /\bload(?:s|ing)?\s+(?:the\s+)?(?:project\s+)?memory\b|\bmemory\s+protocol\b|\bseeded\s+from\b|\bdocs?\b[^.!?]*\b(?:authoritative|source\s+of\s+truth|canonical|take\s+precedence)\b/i;
 
 export function memoryPhrase(protocolTarget) {
   const where = protocolTarget === 'AGENTS.md' ? 'the Project Memory Protocol in `AGENTS.md`' : 'Project Memory Protocol';
@@ -233,8 +279,12 @@ export function rewriteContextText(text, phrase) {
   let inserted = false;
   let previousDropped = false;
   for (const sentence of text.split(SENTENCE_SPLIT)) {
-    if (docPathsIn(sentence).length === 0) {
+    if (docTargetsIn(sentence).length === 0) {
       if (previousDropped && PRONOUN_FOLLOW_UP.test(sentence)) continue;
+      if (inserted && CONTEXT_SOURCE.test(sentence)) {
+        previousDropped = true;
+        continue;
+      }
       out.push(sentence);
       previousDropped = false;
       continue;
@@ -244,12 +294,12 @@ export function rewriteContextText(text, phrase) {
     let dropHere = false;
     for (let index = 0; index < parts.length; index += 2) {
       const clause = parts[index];
-      if (docPathsIn(clause).length > 0) {
+      if (docTargetsIn(clause).length > 0) {
         // A lead-in before the read verb ("At the start of a session, read
         // ...") stays, and the phrase takes the rest of the clause.
         const verb = READ_VERB.exec(clause);
         const leadIn = verb && verb.index > 0 ? clause.slice(0, verb.index) : '';
-        if (!inserted && !dropHere && /[,:]\s*$/.test(leadIn) && docPathsIn(leadIn).length === 0) {
+        if (!inserted && !dropHere && /[,:]\s*$/.test(leadIn) && docTargetsIn(leadIn).length === 0) {
           kept.push({ clause: `${leadIn}${phrase}`, separator: index > 0 ? parts[index - 1] : '', phrase: true });
           dropHere = true;
           continue;

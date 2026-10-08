@@ -1127,12 +1127,15 @@ outside `docs/`, and tool directories (`.aw/`, `.claude/`, `.codex/`,
 
 Instruction patch (`aw-memory instructions propose|apply|status`, and the
 scaffold's proposal): a passage (list item or paragraph, outside code
-fences and the protocol section) is context-loading when it has a read verb,
-a human doc path, and a session-start or before-work cue in its text or
-heading. The patch rewrites only those passages, clause by clause ("check
-the host clock, then read `docs/handoff.md`" becomes "check the host clock,
-then load project context from memory, not the docs (see Project Memory
-Protocol)"), and appends or refreshes the protocol section. `propose` writes
+fences and the protocol section) is context-loading when one sentence names a
+human doc path with a read verb (or is followed by a pronoun read, "Read
+it."), and a session-start or before-work cue is in its text or heading. A
+doc cited in parentheses or after "see" is a reference, not a load target.
+The patch rewrites only those passages, clause by clause ("check the host
+clock, then read `docs/handoff.md`" becomes "check the host clock, then load
+project context from memory, not the docs (see Project Memory Protocol)"),
+drops a later sentence that restates where context comes from ("the docs
+remain authoritative"), and appends or refreshes the protocol section. `propose` writes
 `.aw/memory/proposals/agent-instructions.patch.md` (diffs) and
 `agent-instructions.json` (each file's hash at proposal time and the proposed
 content). `apply --yes` refuses every file when any changed since the

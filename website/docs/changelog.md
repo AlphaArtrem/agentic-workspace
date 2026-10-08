@@ -8,6 +8,16 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-09-28: The instruction patch leaves cited rules alone and replaces a passage whole
+
+Run against a real project's `AGENTS.md`, `aw-memory instructions propose` produced a patch that would have silently deleted a method rule and kept the very sentence it existed to replace.
+
+- **A rule that cites a doc is not a context instruction.** "**Pre-register before reading.** … read once at the count (`docs/analysis-guide.md` §5)" matched because the passage had a read verb, a doc path, and "first" somewhere in it. A passage now matches only when one sentence names the doc *and* asks to read it (or follows it with "Read it."), and a doc cited in parentheses or after "see" never counts. `instructions status` stops reporting such rules as passages still to replace.
+- **The replacement covers the whole passage.** A start-of-session paragraph ending "Also load memory (see Project Memory Protocol); memory is seeded from these docs and the docs remain authoritative until the owner says otherwise" kept that sentence beside the new "load project context from memory". A later sentence in the passage that restates where context comes from now goes with the doc clauses.
+- **A bold rule title is its own sentence**, so "**Check limits first.** The pool is described in `docs/venues.md`" no longer pairs the title's verb with the body's reference.
+
+See [the scaffold template](./catalog/references/workspace/project-memory-scaffold-template.md).
+
 ## 2026-09-28: A correction can be rejected, and memory knows which day a fact is about (Phase 33)
 
 The pilot's owner checked their live memory against the box config and found the corrections themselves were the problem. `review reject` failed on every one of the nine filed candidates, so a false correction could not be cleared — including one labelling a record that was right. All nine were false: each paired two statements that are both true about different subjects or different days. And a value lifted out of a dated analysis section was being answered as the live value, fifteen times off, because the documents mark eras and memory did not.

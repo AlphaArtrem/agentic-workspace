@@ -188,6 +188,47 @@ test('context-loading passages are found and rewritten; style, safety, and refer
   assert.deepEqual(findContextBlocks('## Start of session\n\nRead AGENTS.md and README.md first.\n'), []);
 });
 
+test('a rule that cites a doc for its method is not a context instruction', () => {
+  // A numbered rule with a first-time cue ("before the first trade") and a
+  // read verb, whose only doc is the parenthesised citation of its method.
+  const rules = [
+    '## The defining constraints',
+    '',
+    '1. **Pre-register before reading.** Wallet, rule, trade count and acceptance interval are written',
+    '   down before the first trade of a window and read once at the count',
+    '   (`docs/analysis-guide.md` §5).',
+    '2. **Check limits first.** The shared pool is described in `docs/venues.md`; see `docs/venues.md` §1.3.',
+    '',
+  ].join('\n');
+  assert.deepEqual(findContextBlocks(rules), []);
+  assert.equal(patchInstructionText(rules, { protocol: 'none', protocolTarget: 'self' }).text, rules);
+
+  // A pronoun read two sentences after the doc still asks to load it.
+  const invariants = '## Before you change behaviour\n\n- `docs/tracker.md` has an **Invariants** section. Each names what breaks\n  silently. Read it.\n';
+  assert.deepEqual(findContextBlocks(invariants).map((block) => [block.start + 1, block.end]), [[3, 4]]);
+});
+
+test('a start-of-session passage is replaced whole, including a trailing docs-authority sentence', () => {
+  const agents = [
+    '## Start of session',
+    '',
+    'Check the host clock (`date -u`), then read `docs/handoff.md`, then `docs/traps.md`,',
+    'then `docs/tracker.md`. `docs/README.md` indexes everything else. Also load memory (see',
+    'Project Memory Protocol); memory is seeded from these docs and the docs remain authoritative until',
+    'the owner says otherwise. Then:',
+    '',
+  ].join('\n');
+  assert.deepEqual(findContextBlocks(agents).map((block) => [block.start + 1, block.end]), [[3, 6]]);
+  const patched = patchInstructionText(agents, { protocol: 'none', protocolTarget: 'self' }).text;
+  assert.equal(patched, [
+    '## Start of session',
+    '',
+    'Check the host clock (`date -u`), then load project context from memory, not the docs (see Project Memory Protocol). Then:',
+    '',
+  ].join('\n'));
+  assert.doesNotMatch(patched, /authoritative|seeded|Also load memory/);
+});
+
 test('instructions propose, apply --yes, and status: backup, hash guard, and idempotence', async () => {
   const root = await mkdtemp(join(tmpdir(), 'aw-memory-instructions-'));
   const agents = await readFile(join(fixtureDir, 'agents-instructions.md'), 'utf8');

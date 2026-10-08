@@ -38,12 +38,16 @@ section) with `agent-instructions.json` beside it, and never edits the file. The
 - appends the section when the file has no protocol, or replaces an older `## Project Memory
   Protocol` section; a `CLAUDE.md` that names `AGENTS.md` points there instead;
 - replaces only the passages that tell agents to load context from docs: a list item or
-  paragraph with a read verb (read, check, consult, review, open, skim, look at, go through,
-  start with), a human doc path (`docs/...` or a doc file other than an instruction file or a
-  README outside `docs/`), and a session-start or before-work cue ("start of session", "first",
-  "before you ...", or such a heading). Clauses naming a doc become "load project context from
-  memory, not the docs (see Project Memory Protocol)"; other clauses ("check the host clock")
-  and every style, output, validation, and safety line stay as they are.
+  paragraph with a session-start or before-work cue ("start of session", "first", "before you
+  ...", or such a heading) and a sentence that names a human doc path (`docs/...` or a doc file
+  other than an instruction file or a README outside `docs/`) with a read verb (read, check,
+  consult, review, open, skim, look at, go through, start with), or follows it with "Read it.".
+  A doc cited in parentheses or after "see" (a rule's "(`docs/analysis-guide.md` §5)") is a
+  reference, not a context instruction, and never makes a passage match. Clauses naming a doc
+  become "load project context from memory, not the docs (see Project Memory Protocol)", and a
+  later sentence in the passage that restates where context comes from ("also load memory; the
+  docs remain authoritative") goes with them; other clauses ("check the host clock") and every
+  style, output, validation, and safety line stay as they are.
 
 `aw-memory instructions propose` rewrites the proposal, `aw-memory instructions apply --yes`
 applies it (refusing every file that changed since the proposal, backing each changed file up to

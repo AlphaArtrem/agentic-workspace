@@ -72,6 +72,8 @@ For example:
 +Check the host clock, then load project context from memory, not the docs (see Project Memory Protocol).
 ```
 
+A passage is replaced whole: a later sentence in it that restates where context comes from ("also load memory; the docs remain authoritative") goes too, so the result never says both. A rule that only cites a doc for its method, such as "Pre-register before reading … (`docs/analysis-guide.md` §5)", is a reference rather than an instruction to load context, and is left alone; a doc in parentheses or after "see" never makes a passage match.
+
 `apply` refuses to touch anything if a file changed after the proposal was made; run `propose` again and review the new diff. Backups go to `.aw/memory/proposals/backups/`. The scaffold writes the same proposal for existing instruction files and never applies it by itself.
 
 ## Docs Access In The Hooks
