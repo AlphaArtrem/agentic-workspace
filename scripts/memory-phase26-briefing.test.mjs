@@ -310,7 +310,7 @@ appendFileSync(new URL('./ai-calls.jsonl', import.meta.url), JSON.stringify(inpu
 process.stdout.write(JSON.stringify({ verdict: 'supports', confidence: 0.9, reason: 'The excerpt contains the quoted text.' }));
 `;
 
-const COMMAND_AI = { provider: 'command', command: ['node', 'ai-stub.mjs'] };
+const COMMAND_AI = { provider: 'command', command: ['node', 'ai-stub.mjs'], batch_size: 1 };
 
 const RUNBOOK = Array.from({ length: 60 }, (_, index) => `Runbook fact ${index}: step ${index} writes ${index * 10} rows.`).join('\n');
 

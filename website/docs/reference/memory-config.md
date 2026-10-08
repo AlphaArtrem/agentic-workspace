@@ -302,7 +302,8 @@ The optional AI reviewer, also used by the freshness recheck and semantic confir
 | `command` | argv or null | `null` | Required when `provider` is `command` and allowed only then. 1 to 20 single-line strings, run without a shell. |
 | `timeout_ms` | integer | `30000` | Per-call timeout, 1000 to 300000. |
 | `cli_timeout_ms` | integer | `120000` | Per-call timeout for a headless `claude-cli` or `codex-cli` review, 10000 to 600000. |
-| `max_reviews_per_run` | integer | `10` | Reviewer calls per run, 1 to 500. Upkeep shares one budget between recheck and auto-review. |
+| `max_reviews_per_run` | integer | `10` | Reviewer calls per run, 1 to 500. A batched call counts once. Upkeep shares one budget between recheck and auto-review. |
+| `batch_size` | integer | `25` | Candidates of one doc section that one reviewer call judges together, 1 to 50. `1` reviews one candidate per call. See [Automatic Review](../project-memory/project-memory-maintenance.md#automatic-review). |
 | `max_retries` | integer | `2` | Retries for retryable statuses and network errors, 0 to 5. |
 | `max_response_bytes` | integer | `65536` | Response size cap, 1024 to 1048576; a larger answer escalates. |
 | `max_evidence_chars` | integer | `8000` | Evidence excerpt characters sent after redaction, 500 to 50000. |

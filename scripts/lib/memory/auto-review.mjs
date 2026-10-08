@@ -57,6 +57,18 @@
 // its own time (`reviewed_at` is the run start plus the elapsed time) and its
 // duration (`elapsed_ms`, and `ai_ms` for the reviewer call).
 //
+// Batched review (Phase 35.6, batch-review.mjs): candidates that cite lines of
+// the same doc section (auto_review.ai.batch_size, default 25; 1 turns it off)
+// do not call the reviewer as they are reached. Their machine stages run in
+// queue order as usual and each is parked at the reviewer stage ('needs_ai');
+// after the loop, one call per group reviews up to batch_size of them against
+// the section text, and each candidate is finished with its own verdict, its
+// own tier's threshold, and the same apply-time check as any decision. A
+// candidate the batch gave no valid verdict for is reviewed alone (one call
+// each, from the same budget); an unavailable provider defers the whole batch
+// and every group after it. A candidate whose group is just itself keeps the
+// per-candidate path.
+//
 // After a result or decision is accepted, open questions it may answer are
 // found by similarity and closed only when the AI reviewer (escalation model)
 // confirms with confidence >= semantic.close_min_confidence: a retired
@@ -74,6 +86,7 @@ import { loadPolicy } from './policy.mjs';
 import { ALWAYS_HIGH_RISK_TYPES, compareReviewPriority, isImportedCommitArtifact, isImportedScriptInventory, isLegacyScriptPlaceholder, normalizeAutoReviewConfig } from './auto-review-config.mjs';
 import {
   createGitRunner,
+  fileLines,
   normalizeText,
   parseFileRef,
   readRootFile,
@@ -82,6 +95,7 @@ import {
   verifyRecordEvidence,
 } from './evidence-verify.mjs';
 import { buildReviewRequest, createAiReviewer } from './ai-reviewer.mjs';
+import { reviewBatch, splitIntoBatches } from './batch-review.mjs';
 import { describeProviderSwitch, summarizeProviders, summarizeUnavailable } from './ai-health.mjs';
 import { createReanchorContext, describeMoves, reanchorEvidence } from './reanchor.mjs';
 import { normalizeDocImportConfig } from './doc-import-config.mjs';
@@ -421,7 +435,9 @@ function unavailableStage(unavailable, extra = {}) {
   };
 }
 
-async function aiStage(reviewer, request, { tier, config, deadline, budget, threshold, aiState }) {
+// Why no reviewer call can be made now, as an aiStage result, or null when one
+// can. Shared by the per-candidate and the batched path.
+function aiGate(reviewer, { tier, config, deadline, budget, aiState }) {
   const highRisk = tier === 'high';
   if (reviewer.provider === 'none') {
     return highRisk
@@ -438,23 +454,40 @@ async function aiStage(reviewer, request, { tier, config, deadline, budget, thre
   }
   // The provider already said it is unavailable in this run: no further call.
   if (aiState.unavailable) return unavailableStage(aiState.unavailable);
-  budget.remaining -= 1;
-  const started = Date.now();
-  const answer = await reviewer.review(request, { highRisk, deadline });
-  const aiMs = Date.now() - started;
+  return null;
+}
+
+// True when the run's time box cut a failed call short (not the reviewer's answer).
+function cutShortByDeadline(deadline) {
+  return deadline !== null && Date.now() >= deadline - DEADLINE_SLACK_MS;
+}
+
+// Turns one reviewer answer ({ ok, verdict, model } or a failure) into an
+// aiStage result. `batch` is the batch size when the verdict came from a
+// batched call: only the label differs.
+function judgeAnswer(answer, { highRisk, threshold, deadline, aiMs, batch = null }) {
   if (answer.unavailable) return unavailableStage(answer.unavailable, { model: answer.model, aiMs });
-  if (!answer.ok && deadline !== null && Date.now() >= deadline - DEADLINE_SLACK_MS) {
+  if (!answer.ok && cutShortByDeadline(deadline)) {
     // The run's time box cut the call short: not the reviewer's answer.
     return { defer: true, accept: false, result: stage('ai', 'skip', `the run time box cut the reviewer call short (${answer.error}); deferred to the next run`), model: answer.model, ai: null, aiMs };
   }
   if (!answer.ok) return { accept: false, result: stage('ai', 'escalate', `AI reviewer failed: ${answer.error}`), model: answer.model, ai: null, aiMs };
   const { verdict, confidence } = answer.verdict;
-  const label = `AI reviewer (${answer.model}) says ${verdict} with confidence ${confidence}`;
+  const label = `AI reviewer (${answer.model}) says ${verdict} with confidence ${confidence}${batch ? ` (batch of ${batch})` : ''}`;
   if (verdict !== 'supports') return { accept: false, result: stage('ai', 'escalate', label), model: answer.model, ai: answer.verdict, aiMs };
   if (highRisk && confidence < threshold) {
     return { accept: false, result: stage('ai', 'escalate', `${label}, below ${threshold} for high risk`), model: answer.model, ai: answer.verdict, aiMs };
   }
   return { accept: true, result: stage('ai', 'pass', label), model: answer.model, ai: answer.verdict, aiMs };
+}
+
+async function aiStage(reviewer, request, { tier, config, deadline, budget, threshold, aiState }) {
+  const gated = aiGate(reviewer, { tier, config, deadline, budget, aiState });
+  if (gated) return gated;
+  budget.remaining -= 1;
+  const started = Date.now();
+  const answer = await reviewer.review(request, { highRisk: tier === 'high', deadline });
+  return judgeAnswer(answer, { highRisk: tier === 'high', threshold, deadline, aiMs: Date.now() - started });
 }
 
 // The trusted-section check for a candidate that carries `trusted`: is the
@@ -606,13 +639,37 @@ async function decideCandidate(root, original, context) {
     stages.push(skip);
     return decision('accept', `low risk, machine-verified evidence; ${skip.detail}`, { verification, tier: risk.tier });
   }
-  const request = buildReviewRequest(candidate, verification, duplicates.related, { maxEvidenceChars: config.ai.max_evidence_chars });
-  const ai = await aiStage(reviewer, request, { tier: risk.tier, config, deadline, budget: context.aiBudget, threshold: acceptanceThreshold(config, verification), aiState });
-  stages.push(ai.result);
-  if (ai.defer) return decision('defer', ai.result.detail, { verification, tier: risk.tier, aiMs: ai.aiMs, unavailable: ai.unavailable });
-  const extra = { verification, tier: risk.tier, model: ai.model, ai: ai.ai, aiMs: ai.aiMs };
-  if (!ai.accept) return decision('escalate', ai.result.detail, extra);
-  return decision('accept', `${risk.tier} risk, machine-verified evidence; ${ai.result.detail}`, extra);
+  const threshold = acceptanceThreshold(config, verification);
+  // Everything after the reviewer's answer. `ledger` is given for a candidate
+  // whose reviewer call waited for a batch (see runAutoReviewLocked): a record
+  // accepted meanwhile in this run may now duplicate or conflict with it, which
+  // the sequential path sees because it decides one candidate at a time.
+  const settle = (ai, { ledger: current = null } = {}) => {
+    stages.push(ai.result);
+    if (ai.defer) return decision('defer', ai.result.detail, { verification, tier: risk.tier, aiMs: ai.aiMs, unavailable: ai.unavailable });
+    const extra = { verification, tier: risk.tier, model: ai.model, ai: ai.ai, aiMs: ai.aiMs };
+    if (!ai.accept) return decision('escalate', ai.result.detail, extra);
+    if (current) {
+      const again = duplicateStage(candidate, current);
+      if (again.duplicateOf) {
+        stages.push(stage('duplicates', 'pass', `exact duplicate of ${again.duplicateOf}, accepted earlier in this run`));
+        return decision('merge', `duplicate of accepted ${again.duplicateOf}; merged with its evidence kept on the merged record`, { ...extra, mergedInto: again.duplicateOf });
+      }
+      if (again.result.status === 'escalate') {
+        stages.push(again.result);
+        return decision('escalate', again.result.detail, extra);
+      }
+    }
+    return decision('accept', `${risk.tier} risk, machine-verified evidence; ${ai.result.detail}`, extra);
+  };
+  const buildRequest = () => buildReviewRequest(candidate, verification, duplicates.related, { maxEvidenceChars: config.ai.max_evidence_chars });
+  // Parked: the reviewer call is made later, with the other candidates of the
+  // same doc section in one batch (batch-review.mjs).
+  if (context.parkAi && reviewer.provider !== 'none') {
+    return { ...decision('needs_ai', 'waiting for a batched reviewer call'), pending: { candidate, verification, tier: risk.tier, threshold, buildRequest, settle } };
+  }
+  const ai = await aiStage(reviewer, buildRequest(), { tier: risk.tier, config, deadline, budget: context.aiBudget, threshold, aiState });
+  return settle(ai);
 }
 
 function reviewDetails(result) {
@@ -687,6 +744,44 @@ export function releaseLock(lock) {
 }
 
 // ---------------------------------------------------------------------------
+// Batched review (batch-review.mjs)
+
+// The first file evidence entry of a candidate that cites lines: { path, start,
+// end, quote }. With `verification`, only an entry the machine verified counts
+// (its quote is at the cited lines, so the batch's section text holds it).
+function citedFile(candidate, verification = null) {
+  for (const [index, entry] of (candidate.evidence ?? []).entries()) {
+    if (entry.kind !== 'file') continue;
+    if (verification && verification.evidence[index]?.status !== 'verified') continue;
+    const ref = parseFileRef(entry.ref);
+    if (!ref || ref.start === null) continue;
+    return { path: ref.path, start: ref.start, end: ref.end, quote: entry.quote ?? null };
+  }
+  return null;
+}
+
+// The queued entries whose reviewer call may wait for a batch: those that cite
+// lines of a doc that another queued entry in the same section also cites.
+// Judged from the record alone, before any stage has run, so a candidate that
+// ends up decided without the reviewer simply leaves a smaller group. Empty
+// when batching is off (batch_size 1) or there is no reviewer.
+function batchableEntries(queued, config, provider) {
+  const parkable = new Set();
+  if (provider === 'none' || config.ai.batch_size < 2) return parkable;
+  const byKey = new Map();
+  for (const entry of queued) {
+    const cited = citedFile(entry.candidate);
+    if (!cited) continue;
+    const key = `${cited.path}\0${entry.candidate.section ?? ''}`;
+    byKey.set(key, [...(byKey.get(key) ?? []), entry]);
+  }
+  for (const entries of byKey.values()) {
+    if (entries.length >= 2) for (const entry of entries) parkable.add(entry);
+  }
+  return parkable;
+}
+
+// ---------------------------------------------------------------------------
 // Run
 
 const COUNT_KEYS = Object.freeze({ accept: 'accepted', reject: 'rejected', merge: 'merged', escalate: 'escalated' });
@@ -717,6 +812,9 @@ function renderAutoReview(result) {
   if (result.timing) {
     const { ai_calls: calls, ai_ms: ms, elapsed_ms: elapsed } = result.timing;
     lines.push(`Time: ${elapsed} ms; ${calls} reviewer call(s)${calls > 0 ? `, ${ms} ms in total, ${Math.round(ms / calls)} ms on average` : ''}.`);
+  }
+  if (result.batched?.calls > 0) {
+    lines.push(`Batched review: ${result.batched.candidates} candidates reviewed in ${result.batched.calls} batch call(s).`);
   }
   if (result.ai_switch) lines.push(`${describeProviderSwitch(result.ai_switch)}.`);
   if (result.ai_unavailable) {
@@ -924,24 +1022,13 @@ async function runAutoReviewLocked(root, {
   // it queued: the run allowance still applies, and a summary that counted
   // queued items reported 194 retries where the run reached 25 (defect D5).
   retried = queued.filter((entry) => entry.retry > 0 && !entry.afterFailure).length;
-  for (const [position, { candidate, hash, retry }] of queued.entries()) {
-    if (deadline !== null && Date.now() >= deadline) {
-      counts.deferred += queued.length - position;
-      break;
-    }
-    const decisionStarted = Date.now();
-    const callsBefore = reviewer.calls;
-    const result = await decideCandidate(root, candidate, { ...decisionContext, ledger, hash, retry });
-    result.elapsedMs = Date.now() - decisionStarted;
-    // A call the gate refused (an unavailable provider) is not a reviewer call.
-    if (result.aiMs !== null && reviewer.calls > callsBefore) {
-      timing.ai_calls += 1;
-      timing.ai_ms += result.aiMs;
-    }
+
+  // Records one decision: the summary item, the write, and the counts.
+  const settleDecision = async (candidate, result) => {
     if (result.decision === 'defer') {
       counts.deferred += 1;
       if (result.unavailable) aiState.unavailable ??= result.unavailable;
-      continue;
+      return;
     }
     const item = {
       id: candidate.id,
@@ -1010,7 +1097,136 @@ async function runAutoReviewLocked(root, {
     else if (item.skipped_changed) counts.skipped_changed += 1;
     else counts[COUNT_KEYS[result.decision]] += 1;
     items.push(item);
+  };
+
+  // Candidates of one doc section that reach the reviewer are parked and
+  // reviewed together after the loop (batch-review.mjs); everything else is
+  // decided as it is reached. batch_size 1 parks nothing.
+  const parkable = batchableEntries(queued, config, provider);
+  const parked = [];
+  const batched = { calls: 0, candidates: 0 };
+  for (const [position, entry] of queued.entries()) {
+    const { candidate, hash, retry } = entry;
+    if (deadline !== null && Date.now() >= deadline) {
+      counts.deferred += queued.length - position;
+      break;
+    }
+    const decisionStarted = Date.now();
+    const callsBefore = reviewer.calls;
+    const result = await decideCandidate(root, candidate, { ...decisionContext, ledger, hash, retry, parkAi: parkable.has(entry) });
+    result.elapsedMs = Date.now() - decisionStarted;
+    if (result.decision === 'needs_ai') {
+      parked.push({ candidate, result });
+      continue;
+    }
+    // A call the gate refused (an unavailable provider) is not a reviewer call.
+    if (result.aiMs !== null && reviewer.calls > callsBefore) {
+      timing.ai_calls += 1;
+      timing.ai_ms += result.aiMs;
+    }
+    await settleDecision(candidate, result);
   }
+
+  // The reviewer call of one parked candidate on its own: the ordinary path.
+  const reviewParkedAlone = async ({ candidate, result: waiting }) => {
+    const { pending } = waiting;
+    const callsBefore = reviewer.calls;
+    const ai = await aiStage(reviewer, pending.buildRequest(), { tier: pending.tier, config, deadline, budget, threshold: pending.threshold, aiState });
+    if (ai.aiMs !== null && ai.aiMs !== undefined && reviewer.calls > callsBefore) {
+      timing.ai_calls += 1;
+      timing.ai_ms += ai.aiMs;
+    }
+    await finishParked({ candidate, result: waiting }, ai);
+  };
+
+  // Finishes a parked candidate's decision from its reviewer outcome.
+  const finishParked = async ({ candidate, result: waiting }, ai) => {
+    const result = waiting.pending.settle(ai, { ledger });
+    result.elapsedMs = waiting.elapsedMs + (ai.aiMs ?? 0);
+    await settleDecision(candidate, result);
+  };
+
+  // One batched call for `members` (all cite the same section of `doc`).
+  const reviewParkedBatch = async (doc, section, lines, members) => {
+    const size = members.length;
+    const gated = aiGate(reviewer, { tier: 'low', config, deadline, budget, aiState });
+    if (gated) {
+      for (const member of members) await finishParked(member.parked, gated);
+      return;
+    }
+    budget.remaining -= 1;
+    const started = Date.now();
+    const callsBefore = reviewer.calls;
+    const answer = await reviewBatch(reviewer, {
+      doc,
+      section,
+      lines,
+      candidates: members.map(({ parked: { candidate, result: waiting }, start, end, quote }) => ({
+        id: candidate.id, type: waiting.pending.candidate.type, subject: waiting.pending.candidate.subject, statement: waiting.pending.candidate.statement, quote, start, end,
+      })),
+    }, { maxChars: config.ai.max_evidence_chars, deadline, highRisk: members.some((member) => member.parked.result.pending.tier === 'high') });
+    const aiMs = Date.now() - started;
+    if (reviewer.calls > callsBefore) {
+      timing.ai_calls += 1;
+      timing.ai_ms += aiMs;
+      batched.calls += 1;
+    }
+    const share = Math.round(aiMs / size);
+    // The call itself failed, was cut short by the time box, or the provider
+    // is unavailable: the unavailable and time-box cases defer every member
+    // (judgeAnswer); a malformed or failed answer sends them to the one-by-one path.
+    const unusable = !answer.ok && !answer.unavailable && !cutShortByDeadline(deadline);
+    const alone = [];
+    for (const member of members) {
+      const { candidate, result: waiting } = member.parked;
+      const verdict = answer.ok ? answer.verdicts.get(candidate.id) : undefined;
+      if (unusable || (answer.ok && !verdict)) {
+        alone.push(member.parked);
+        continue;
+      }
+      if (verdict) batched.candidates += 1;
+      const outcome = judgeAnswer(answer.ok ? { ok: true, verdict, model: answer.model } : answer, { highRisk: waiting.pending.tier === 'high', threshold: waiting.pending.threshold, deadline, aiMs: share, batch: size });
+      await finishParked(member.parked, outcome);
+    }
+    for (const entry of alone) await reviewParkedAlone(entry);
+  };
+
+  // Groups of parked candidates by (doc, section), in queue order. A candidate
+  // whose evidence does not name a verified cited range of a readable doc is
+  // reviewed alone.
+  const units = [];
+  const groups = new Map();
+  for (const entry of parked) {
+    const cited = citedFile(entry.result.pending.candidate, entry.result.pending.verification);
+    if (!cited) {
+      units.push({ alone: entry });
+      continue;
+    }
+    const key = `${cited.path}\0${entry.result.pending.candidate.section ?? ''}`;
+    let group = groups.get(key);
+    if (!group) {
+      group = { doc: cited.path, section: entry.result.pending.candidate.section ?? null, members: [] };
+      groups.set(key, group);
+      units.push({ group });
+    }
+    group.members.push({ parked: entry, start: cited.start, end: cited.end, quote: cited.quote });
+  }
+  for (const unit of units) {
+    if (unit.alone) {
+      await reviewParkedAlone(unit.alone);
+      continue;
+    }
+    const { group } = unit;
+    if (!decisionContext.docTexts.has(group.doc)) decisionContext.docTexts.set(group.doc, await readRootFile(root, group.doc));
+    const read = decisionContext.docTexts.get(group.doc);
+    const lines = read.problem ? null : fileLines(read.text);
+    const { batches, singles } = lines
+      ? splitIntoBatches(lines, group.members, { batchSize: config.ai.batch_size, maxChars: config.ai.max_evidence_chars })
+      : { batches: [], singles: group.members };
+    for (const members of batches) await reviewParkedBatch(group.doc, group.section, lines, members);
+    for (const member of singles) await reviewParkedAlone(member.parked);
+  }
+
 
   const reanchored = items.reduce((sum, entry) => sum + (entry.reanchored ?? 0), 0);
   const result = {
@@ -1028,6 +1244,9 @@ async function runAutoReviewLocked(root, {
     timing: { ...timing, elapsed_ms: Date.now() - runStarted },
     // What the provider cost this run, and why it stopped if it did.
     ai_calls: reviewer.calls,
+    // Calls that reviewed several candidates of one doc section at once, and
+    // how many candidates got their verdict from one.
+    batched,
     ai_failures: reviewer.failures,
     ...summarizeProviders(reviewer),
     // After a fallback, the provider that finished the run.

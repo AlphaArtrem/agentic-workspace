@@ -994,7 +994,7 @@ test('upkeep shares one reviewer call budget and defers the rest to the next run
   const dir = await tempDir('cap');
   const claude = await fakeCli(dir, 'claude', 'structured');
   const root = await project({
-    policy: { auto_review: { ai: { provider: 'claude-cli', max_reviews_per_run: 2 } } },
+    policy: { auto_review: { ai: { provider: 'claude-cli', max_reviews_per_run: 2, batch_size: 1 } } },
     inbox: [
       candidate('mem_cap_a', { statement: 'Run npm run build before every release (a).' }),
       candidate('mem_cap_b', { statement: 'Run npm run build before every release (b).' }),
@@ -1043,7 +1043,7 @@ async function cliRun(tool, mode) {
 for (const tool of ['claude', 'codex']) {
   test(`${tool}: a provider out of quota is called once, the rest is deferred, and the next run makes no call until it resets`, async () => {
     const { cli, clock, context, run } = await cliRun(tool, 'quota');
-    const root = await project({ policy: { auto_review: { ai: { provider: `${tool}-cli` } } }, inbox: pendingCandidates('quota') });
+    const root = await project({ policy: { auto_review: { ai: { provider: `${tool}-cli`, batch_size: 1 } } }, inbox: pendingCandidates('quota') });
     const started = clock.at;
 
     const first = await run(root);
@@ -1111,7 +1111,7 @@ for (const tool of ['claude', 'codex']) {
 
 test('a CLI that keeps exiting non-zero is unavailable for 15 minutes after two failing calls', async () => {
   const { cli, clock, context, run } = await cliRun('claude', 'fail');
-  const root = await project({ policy: { auto_review: { ai: { provider: 'claude-cli' } } }, inbox: pendingCandidates('failing', 4) });
+  const root = await project({ policy: { auto_review: { ai: { provider: 'claude-cli', batch_size: 1 } } }, inbox: pendingCandidates('failing', 4) });
   const started = clock.at;
 
   const first = await run(root);
@@ -1220,7 +1220,7 @@ test('a plain HTTP rate limit is still retried before it counts as a failure', a
 
 test('ai reset clears the unavailable note, so ai status shows available and the next run calls the provider', async () => {
   const { cli, clock, context, run } = await cliRun('codex', 'quota');
-  const root = await project({ policy: { auto_review: { ai: { provider: 'codex-cli' } } }, inbox: pendingCandidates('reset', 2) });
+  const root = await project({ policy: { auto_review: { ai: { provider: 'codex-cli', batch_size: 1 } } }, inbox: pendingCandidates('reset', 2) });
   const cliEnv = { ...process.env, AW_MEMORY_CODEX_BIN: cli.path, AW_MEMORY_CLAUDE_BIN: 'none', AW_MEMORY_DISCOVERY: 'off' };
   const ai = (...args) => execFile(process.execPath, [cliPath, 'ai', ...args, '--root', root], { env: cliEnv });
 
@@ -1268,7 +1268,7 @@ async function fallbackRun({ claude: claudeMode, codex: codexMode, provider = 'a
   const codex = await fakeCli(dir, 'codex', codexMode);
   const clock = { at: Math.floor(Date.now() / 1000) * 1000 };
   const context = () => machine({ home, env: { AW_MEMORY_CLAUDE_BIN: claude.path, AW_MEMORY_CODEX_BIN: codex.path, ...env }, now: () => clock.at });
-  const root = await project({ policy: { auto_review: { ai: { provider } } }, inbox });
+  const root = await project({ policy: { auto_review: { ai: { provider, batch_size: 1 } } }, inbox });
   const run = (options = {}) => runAutoReview(root, { now: NOW, context: context(), ...options });
   return { claude, codex, clock, context, root, run, home };
 }

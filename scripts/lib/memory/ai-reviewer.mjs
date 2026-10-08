@@ -103,8 +103,9 @@ function redactShort(value) {
 // semantic judge (semantic.mjs), which builds its own requests.
 export const redactForReview = redactShort;
 
-// Withholds each line that looks like it carries a secret.
-function redactLines(text) {
+// Withholds each line that looks like it carries a secret. Shared with batch
+// review (batch-review.mjs), which sends document lines.
+export function redactLines(text) {
   return String(text ?? '').split('\n').map((line) => (findRedactionIssues(line).length > 0 ? WITHHELD : line)).join('\n');
 }
 

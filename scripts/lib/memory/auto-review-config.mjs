@@ -23,7 +23,7 @@
 //                 ["script", "workflow", "artifact", "supersession"]],
 //       "sources": ["recorded", "docs", "sessions", "commits", "tests", "scripts", "other"]
 //     },
-//     "ai": { "provider": "auto", "max_reviews_per_run": 10 }
+//     "ai": { "provider": "auto", "max_reviews_per_run": 10, "batch_size": 25 }
 //   }
 // }
 //
@@ -44,6 +44,10 @@
 // reviewer-bound candidates. `inventory_without_ai` accepts low-risk imported inventory (script
 // inventory and commit artifacts from the importers, not marked retired) on
 // machine-verified evidence alone, without a reviewer call.
+//
+// `ai.batch_size` (default 25, 1 to 50) is how many candidates of one doc
+// section one reviewer call judges together; `ai.max_reviews_per_run` counts
+// calls, so a batch costs one. 1 reviews one candidate per call.
 //
 // Without the section, auto-review never runs from hooks (trigger []) and the
 // AI reviewer is off (provider "none"); `aw-memory review auto` still runs the
@@ -80,7 +84,7 @@ export const DEFAULT_PRIORITY_TYPES = Object.freeze([
   Object.freeze(['open_question', 'result', 'experiment']),
   Object.freeze(['script', 'workflow', 'artifact', 'supersession']),
 ]);
-const AI_FIELDS = Object.freeze(['provider', 'model', 'escalation_model', 'endpoint', 'command', 'timeout_ms', 'cli_timeout_ms', 'max_reviews_per_run', 'max_retries', 'max_response_bytes', 'max_evidence_chars', 'cooldown_minutes']);
+const AI_FIELDS = Object.freeze(['provider', 'model', 'escalation_model', 'endpoint', 'command', 'timeout_ms', 'cli_timeout_ms', 'max_reviews_per_run', 'batch_size', 'max_retries', 'max_response_bytes', 'max_evidence_chars', 'cooldown_minutes']);
 const MAX_COMMAND_ARGS = 20;
 const MAX_ARG_LENGTH = 300;
 
@@ -138,6 +142,9 @@ export function defaultAutoReviewConfig() {
       // Reviewer calls per run (auto-review and recheck; upkeep shares one
       // budget across both), to keep subscription and API use small.
       max_reviews_per_run: 10,
+      // Candidates of one doc section reviewed per call (batch-review.mjs); a
+      // call counts once against max_reviews_per_run. 1 reviews one at a time.
+      batch_size: 25,
       max_retries: 2,
       max_response_bytes: 65536,
       max_evidence_chars: 8000,
@@ -236,6 +243,7 @@ function validateAi(diagnostics, ai, path) {
   checkInteger(diagnostics, ai.timeout_ms, `${path}.timeout_ms`, 1000, 300000);
   checkInteger(diagnostics, ai.cli_timeout_ms, `${path}.cli_timeout_ms`, 10000, 600000);
   checkInteger(diagnostics, ai.max_reviews_per_run, `${path}.max_reviews_per_run`, 1, 500);
+  checkInteger(diagnostics, ai.batch_size, `${path}.batch_size`, 1, 50);
   checkInteger(diagnostics, ai.max_retries, `${path}.max_retries`, 0, 5);
   checkInteger(diagnostics, ai.max_response_bytes, `${path}.max_response_bytes`, 1024, 1048576);
   checkInteger(diagnostics, ai.max_evidence_chars, `${path}.max_evidence_chars`, 500, 50000);

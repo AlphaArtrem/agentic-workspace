@@ -293,6 +293,7 @@ so the reviewer is whatever the owner's machine offers (see Which AI It Uses).
       "timeout_ms": 30000,
       "cli_timeout_ms": 120000,
       "max_reviews_per_run": 10,
+      "batch_size": 25,
       "max_retries": 2,
       "max_response_bytes": 65536,
       "max_evidence_chars": 8000
@@ -322,6 +323,7 @@ so the reviewer is whatever the owner's machine offers (see Which AI It Uses).
 | `ai.escalation_model` | `claude-opus-5` | Model for high-risk items and confirmations with `claude-cli` and `anthropic`. |
 | `ai.endpoint` | none | `{"base_url", "model", "escalation_model"}` of an OpenAI-compatible chat endpoint (`escalation_model` defaults to `model`). A project-named endpoint gets only its provider's well-known key (for example `DEEPSEEK_API_KEY` for `https://api.deepseek.com`), never the owner's `AW_MEMORY_AI_API_KEY`; put the endpoint in the user config to use that. Credential fields are refused. |
 | `ai.cli_timeout_ms` | `120000` | Per-call timeout (10000 to 600000) for a headless `claude-cli` or `codex-cli` review, which starts a whole agent session. |
+| `ai.batch_size` | `25` | Candidates of one doc section that one reviewer call judges together (1 to 50); `1` reviews one candidate per call. A batch counts as one call against `ai.max_reviews_per_run`. |
 | `ai.max_reviews_per_run` | `10` | Reviewer calls one run may make (1 to 500). Candidates and possibly stale records beyond it are deferred, not escalated, and wait for the next run. `aw-memory upkeep` shares one budget across the recheck and auto-review, which keeps subscription and API use small. |
 | `ai.command` | none | argv run without a shell, required for `command`: it gets `{"version": 1, "kind": "aw-memory.auto-review", "model", "high_risk", "instructions", "input", "request"}` on stdin and must print exactly `{"verdict", "confidence", "reason"}`. |
 | `ai.timeout_ms` | `30000` | Per-call timeout (1000 to 300000). |

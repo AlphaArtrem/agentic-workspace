@@ -81,7 +81,9 @@ const input = JSON.parse(readFileSync(0, 'utf8'));
 appendFileSync(new URL('./ai-requests.jsonl', import.meta.url), JSON.stringify(input) + '\\n');
 process.stdout.write(JSON.stringify({ verdict: 'supports', confidence: 0.95, reason: 'The excerpt states it directly.' }));
 `;
-const COMMAND_AI = { provider: 'command', command: ['node', 'ai-stub.mjs'] };
+// One candidate per call, so the request log shows the review order; batching
+// is covered by memory-phase35-batch.test.mjs.
+const COMMAND_AI = { provider: 'command', command: ['node', 'ai-stub.mjs'], batch_size: 1 };
 
 async function project({ autoReview, events = [], inbox = [] } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'aw-p35-queue-'));

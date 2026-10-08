@@ -89,7 +89,7 @@ async function project({ inbox = [], policy = {}, aiMode = null, files = {} } = 
   await initMemoryProject(root, { now: new Date(T0) });
   const full = { ...defaultPolicy(), ...policy };
   if (aiMode) {
-    full.auto_review = { ...(policy.auto_review ?? {}), ai: { provider: 'command', command: ['node', 'ai-stub.mjs'], ...(policy.auto_review?.ai ?? {}) } };
+    full.auto_review = { ...(policy.auto_review ?? {}), ai: { provider: 'command', command: ['node', 'ai-stub.mjs'], batch_size: 1, ...(policy.auto_review?.ai ?? {}) } };
     await writeFile(join(root, 'ai-stub.mjs'), AI_STUB, 'utf8');
     await writeFile(join(root, 'ai-mode.txt'), aiMode, 'utf8');
   }

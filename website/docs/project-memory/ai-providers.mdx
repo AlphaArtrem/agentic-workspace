@@ -73,12 +73,12 @@ A signed-in `claude -p` review and the Codex CLI reviewer have not been run for 
 ## What Leaves The Machine
 
 :::warning[Redacted evidence goes to the reviewer you use]
-When an AI reviewer runs, it receives the candidate, each evidence entry's machine status and a redacted excerpt (8,000 characters in total by default), and up to five related accepted records. With embeddings from a remote endpoint or Voyage, record text is sent there too. Local providers (LM Studio, Ollama, `local`) keep everything on the machine.
+When an AI reviewer runs, it receives the candidate, each evidence entry's machine status and a redacted excerpt (8,000 characters in total by default), and up to five related accepted records. A batched review sends the redacted text of one doc section (up to the same cap) and each candidate's statement and quote instead. With embeddings from a remote endpoint or Voyage, record text is sent there too. Local providers (LM Studio, Ollama, `local`) keep everything on the machine.
 
 To keep project content on the machine, set `auto_review.ai.provider` to `none` and `retrieval.adapters.embeddings.provider` to `local` (or `lmstudio` / `ollama`) in `.aw/memory/policy.yaml`.
 :::
 
-The model's answer is treated as untrusted. Anything other than exactly one JSON object with a valid verdict, confidence, and reason (refusals, truncated answers, timeouts, errors) escalates the candidate to a person. Evidence is sent as data inside a delimited block, and no answer can override a machine contradiction. A run makes at most `auto_review.ai.max_reviews_per_run` reviewer calls (default 10; upkeep shares one budget across recheck and auto-review); the rest wait for the next run.
+The model's answer is treated as untrusted. Anything other than exactly one JSON object with a valid verdict, confidence, and reason (refusals, truncated answers, timeouts, errors) escalates the candidate to a person. Evidence is sent as data inside a delimited block, and no answer can override a machine contradiction. A run makes at most `auto_review.ai.max_reviews_per_run` reviewer calls (default 10; upkeep shares one budget across recheck and auto-review); the rest wait for the next run. A call reviews up to `auto_review.ai.batch_size` candidates (default 25) that cite the same doc section, so ten calls can review a few hundred candidates; set `batch_size` to `1` for one candidate per call. A batched answer is held to the same rules: one JSON object, unknown ids ignored, the first entry for an id kept, and any candidate without a valid verdict reviewed again on its own.
 
 ## Use An API Instead
 
