@@ -619,10 +619,14 @@ export function buildRetirement(record, result, now) {
   };
 }
 
+// The auto-review run lock (a run-serialising lock; data is protected by
+// memory.lock). Polls until the deadline when `wait` is set. Returns the held
+// lock, or null.
 async function acquireRecheckLock(root, deadline, wait) {
   for (;;) {
-    if (await acquireLock(root)) return true;
-    if (!wait || deadline === null || Date.now() + LOCK_POLL_MS >= deadline) return false;
+    const lock = await acquireLock(root);
+    if (lock) return lock;
+    if (!wait || deadline === null || Date.now() + LOCK_POLL_MS >= deadline) return null;
     await new Promise((resolve) => setTimeout(resolve, LOCK_POLL_MS));
   }
 }
@@ -639,7 +643,7 @@ function renderRecheck(output) {
     '',
     MEMORY_DATA_NOTICE,
     '',
-    `AI reviewer: ${output.provider === 'none' ? 'none (machine checks only; high-risk records escalate)' : output.provider}.`,
+    ...(output.provider ? [`AI reviewer: ${output.provider === 'none' ? 'none (machine checks only; high-risk records escalate)' : output.provider}.`] : []),
   ];
   if (output.skipped) {
     lines.push('', output.skipped, '');
@@ -684,6 +688,21 @@ export async function recheckFreshness(root, {
   if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 500)) {
     return failure([diagnostic('input.invalid', 'limit', 'must be an integer from 1 to 500')]);
   }
+  // A real run holds the review lock before it reads anything, so it decides
+  // on what any earlier run has finished writing.
+  const lock = dryRun ? null : await acquireRecheckLock(root, deadline, waitForLock);
+  if (!dryRun && !lock) {
+    const output = { ok: true, dry_run: dryRun, provider: null, items: [], counts: emptyRecheckCounts(), skipped: 'An auto-review or recheck run holds the review lock; nothing was done.' };
+    return { ...output, text: renderRecheck(output) };
+  }
+  try {
+    return await recheckLocked(root, { dryRun, limit, noAi, deadline, now, env, fetchImpl, sleep, machine, aiBudget });
+  } finally {
+    if (lock) await releaseLock(lock);
+  }
+}
+
+async function recheckLocked(root, { dryRun, limit, noAi, deadline, now, env, fetchImpl, sleep, machine, aiBudget }) {
   const inputs = await loadInputs(root);
   if (!inputs.ok) return inputs;
   const autoConfig = normalizeAutoReviewConfig(inputs.policy.auto_review);
@@ -697,104 +716,95 @@ export async function recheckFreshness(root, {
     return { ...output, text: renderRecheck(output) };
   }
 
-  if (!dryRun && !await acquireRecheckLock(root, deadline, waitForLock)) {
-    const output = { ...base, skipped: 'An auto-review or recheck run holds the review lock; nothing was done.' };
-    return { ...output, text: renderRecheck(output) };
-  }
+  let ledger = inputs.ledger;
+  let events = inputs.events;
+  const states = foldFreshness(ledger, events);
+  const pending = currentAcceptedRecords(ledger).filter((record) => states.get(record.id).state === 'needs_recheck');
+  const max = limit ?? inputs.config.limit;
+  const counts = emptyRecheckCounts();
+  counts.deferred = Math.max(0, pending.length - max);
+  const items = [];
+  // Set by the first record that finds the provider unavailable; later records
+  // that reach the AI stage are deferred without a call.
+  const aiState = { unavailable: null };
+  const context = {
+    policy: inputs.policy,
+    autoConfig,
+    reviewer,
+    provider,
+    git: createGitRunner(root),
+    hookState: await readHookState(root),
+    now,
+    deadline,
+    aiBudget: budget,
+    aiState,
+  };
 
-  try {
-    let ledger = inputs.ledger;
-    let events = inputs.events;
-    const states = foldFreshness(ledger, events);
-    const pending = currentAcceptedRecords(ledger).filter((record) => states.get(record.id).state === 'needs_recheck');
-    const max = limit ?? inputs.config.limit;
-    const counts = emptyRecheckCounts();
-    counts.deferred = Math.max(0, pending.length - max);
-    const items = [];
-    // Set by the first record that finds the provider unavailable; later records
-    // that reach the AI stage are deferred without a call.
-    const aiState = { unavailable: null };
-    const context = {
-      policy: inputs.policy,
-      autoConfig,
-      reviewer,
-      provider,
-      git: createGitRunner(root),
-      hookState: await readHookState(root),
-      now,
-      deadline,
-      aiBudget: budget,
-      aiState,
-    };
-
-    for (const [position, stored] of pending.slice(0, max).entries()) {
-      if (deadline !== null && Date.now() >= deadline) {
-        counts.deferred += Math.min(max, pending.length) - position;
-        break;
-      }
-      const state = states.get(stored.id);
-      const record = effectiveRecord(stored, state);
-      const decision = await decideRecheck(root, record, { ...context, ledger, escalationHash: state.escalation_hash });
-      if (decision.decision === 'unchanged') {
-        counts.unchanged += 1;
-        continue;
-      }
-      if (decision.decision === 'defer') {
-        counts.deferred += 1;
-        if (decision.unavailable) aiState.unavailable ??= decision.unavailable;
-        continue;
-      }
-      const item = { id: record.id, type: record.type, subject: record.subject, decision: decision.decision, tier: decision.tier, reason: decision.reason, stages: decision.stages, model: decision.model, written: false };
-
-      if (!dryRun) {
-        let written;
-        if (decision.decision === 'retire') {
-          const retirement = buildRetirement(record, decision, now);
-          written = await retireAcceptedRecord(projectReviewQueue(root), stored.id, retirement, { now });
-          if (written.ok) item.retired_by = retirement.id;
-        } else {
-          const event = buildFreshnessEvent({
-            recordId: record.id,
-            event: decision.decision,
-            at: isoSeconds(now),
-            head: decision.verification.head,
-            reason: decision.reason,
-            evidence: verificationEntries(record, decision.verification),
-            recheck: recheckDetails(decision),
-          });
-          written = await appendFreshnessEvents(root, ledger, events, [event]);
-          if (written.ok) events = [...events, event];
-        }
-        if (written.ok) {
-          item.written = true;
-          if (decision.decision === 'retire') {
-            const reloaded = await readMemoryLedger(root);
-            if (reloaded.diagnostics.length === 0) ledger = reloaded.records;
-          }
-        } else {
-          item.error = oneLine(written.diagnostics.map((entry) => entry.code).join(', '), 200);
-        }
-      } else if (decision.decision === 'retire') {
-        item.retired_by = buildRetirement(record, decision, now).id;
-      }
-      if (item.error) counts.failed += 1;
-      else counts[RECHECK_COUNT_KEYS[decision.decision]] += 1;
-      items.push(item);
+  for (const [position, stored] of pending.slice(0, max).entries()) {
+    if (deadline !== null && Date.now() >= deadline) {
+      counts.deferred += Math.min(max, pending.length) - position;
+      break;
     }
-    const output = {
-      ...base,
-      items,
-      counts,
-      ai_calls: reviewer.calls,
-      ai_failures: reviewer.failures,
-      ...summarizeProviders(reviewer),
-      provider: reviewer.provider,
-      ...(aiState.unavailable ? { ai_unavailable: summarizeUnavailable(aiState.unavailable) } : {}),
-    };
-    return { ...output, text: renderRecheck(output) };
-  } finally {
-    if (!dryRun) await releaseLock(root);
+    const state = states.get(stored.id);
+    const record = effectiveRecord(stored, state);
+    const decision = await decideRecheck(root, record, { ...context, ledger, escalationHash: state.escalation_hash });
+    if (decision.decision === 'unchanged') {
+      counts.unchanged += 1;
+      continue;
+    }
+    if (decision.decision === 'defer') {
+      counts.deferred += 1;
+      if (decision.unavailable) aiState.unavailable ??= decision.unavailable;
+      continue;
+    }
+    const item = { id: record.id, type: record.type, subject: record.subject, decision: decision.decision, tier: decision.tier, reason: decision.reason, stages: decision.stages, model: decision.model, written: false };
+
+    if (!dryRun) {
+      let written;
+      if (decision.decision === 'retire') {
+        const retirement = buildRetirement(record, decision, now);
+        written = await retireAcceptedRecord(projectReviewQueue(root), stored.id, retirement, { now });
+        if (written.ok) item.retired_by = retirement.id;
+      } else {
+        const event = buildFreshnessEvent({
+          recordId: record.id,
+          event: decision.decision,
+          at: isoSeconds(now),
+          head: decision.verification.head,
+          reason: decision.reason,
+          evidence: verificationEntries(record, decision.verification),
+          recheck: recheckDetails(decision),
+        });
+        written = await appendFreshnessEvents(root, ledger, events, [event]);
+        if (written.ok) events = [...events, event];
+      }
+      if (written.ok) {
+        item.written = true;
+        if (decision.decision === 'retire') {
+          const reloaded = await readMemoryLedger(root);
+          if (reloaded.diagnostics.length === 0) ledger = reloaded.records;
+        }
+      } else {
+        item.error = oneLine(written.diagnostics.map((entry) => entry.code).join(', '), 200);
+      }
+    } else if (decision.decision === 'retire') {
+      item.retired_by = buildRetirement(record, decision, now).id;
+    }
+    if (item.error) counts.failed += 1;
+    else counts[RECHECK_COUNT_KEYS[decision.decision]] += 1;
+    items.push(item);
   }
+  const output = {
+    ...base,
+    items,
+    counts,
+    ai_calls: reviewer.calls,
+    ai_failures: reviewer.failures,
+    ...summarizeProviders(reviewer),
+    provider: reviewer.provider,
+    ...(aiState.unavailable ? { ai_unavailable: summarizeUnavailable(aiState.unavailable) } : {}),
+  };
+  return { ...output, text: renderRecheck(output) };
 }
 
 // ---------------------------------------------------------------------------

@@ -118,7 +118,7 @@ The cited evidence of accepted records changed after review. `aw-memory freshnes
 project memory is busy: could not take <path> within <n> ms; retry, or remove the file if no aw-memory process is running
 ```
 
-Another aw-memory process (a hook, a background review, upkeep, the MCP server) held the memory lock for more than 30 seconds. Retry. If no aw-memory process is running, the lock is stale and the next command replaces it: a lock whose process is gone is replaced at once, one from another host after 30 seconds without a heartbeat. Hooks never wait: a capture that finds memory busy is spooled to `.aw/memory/cache/spool/` and added at the next command.
+Another aw-memory process (a hook, a background review, upkeep, the MCP server) held the memory lock for more than 30 seconds. Retry. If no aw-memory process is running, the lock is stale and the next command replaces it: a lock whose process is gone is replaced at once, one from another host after 30 seconds without a heartbeat. Hooks never wait: a capture that finds memory busy is spooled to `.aw/memory/cache/spool/` and added at the next command. `auto-review.lock` and `upkeep.lock` in the same folder only keep two background runs from overlapping (a second run says it is in progress and skips); a lock left by a dead run is taken over by the next run, so never delete them by hand.
 
 ### Quarantine items reported by `doctor`
 

@@ -6,6 +6,12 @@
 // (`<stateDir>/memory.lock`, lock.mjs). Callers read, validate, and write
 // inside the lock, so a decision is never made on a stale read.
 //
+// memory.lock is the single lock for every ledger and inbox write. The run
+// locks (`auto-review.lock`, `upkeep.lock`, see lock.mjs `acquireRunLock`) only
+// serialise whole background runs and never protect data: a run that holds one
+// still writes through this lock, re-reading state inside it, so a human's
+// `review accept` can interleave with a run at any point.
+//
 // Taking the lock (not re-entering it) first recovers what an earlier writer
 // left behind, in this order:
 //   1. an interrupted journaled operation (journal.mjs): rolled forward or back

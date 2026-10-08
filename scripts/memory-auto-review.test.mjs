@@ -1,6 +1,6 @@
-import { execFile as execFileCallback, spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readdir, readFile, stat, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { execFile as execFileCallback, spawn, spawnSync } from 'node:child_process';
+import { mkdir, mkdtemp, readdir, readFile, stat, symlink, utimes, writeFile } from 'node:fs/promises';
+import { hostname, tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { promisify } from 'node:util';
 import test from 'node:test';
@@ -10,7 +10,8 @@ import { initMemoryProject } from './lib/memory/store.mjs';
 import { defaultPolicy, parsePolicyText } from './lib/memory/policy.mjs';
 import { validateMemoryRecords } from './lib/memory/validate.mjs';
 import { verifyRecordEvidence } from './lib/memory/evidence-verify.mjs';
-import { runAutoReview, reviewDigest, triggerAutoReview } from './lib/memory/auto-review.mjs';
+import { acquireLock, releaseLock, runAutoReview, reviewDigest, triggerAutoReview } from './lib/memory/auto-review.mjs';
+import { acquireFileLock, inspectLock } from './lib/memory/lock.mjs';
 import { guardAction } from './lib/memory/operations.mjs';
 import { runHook } from './lib/memory/hooks.mjs';
 import { callMemoryTool, findTool } from './lib/memory/mcp-tools.mjs';
@@ -291,7 +292,7 @@ test('a fabricated quote is rejected, unverifiable evidence escalates, and low-r
 
   const result = await review(root);
   assert.equal(result.ok, true);
-  assert.deepEqual(result.counts, { accepted: 1, rejected: 1, merged: 0, escalated: 1, unchanged: 0, deferred: 0, failed: 0 });
+  assert.deepEqual(result.counts, { accepted: 1, rejected: 1, merged: 0, escalated: 1, unchanged: 0, deferred: 0, failed: 0, skipped_changed: 0 });
   assert.equal(result.provider, 'none');
 
   const events = await readJsonl(root, 'events.jsonl');
@@ -563,7 +564,7 @@ test('dry run writes nothing and re-runs are idempotent', async () => {
   const root = await project({ inbox });
   const before = await snapshot(root);
   const dry = await review(root, { dryRun: true });
-  assert.deepEqual(dry.counts, { accepted: 1, rejected: 1, merged: 0, escalated: 1, unchanged: 0, deferred: 0, failed: 0 });
+  assert.deepEqual(dry.counts, { accepted: 1, rejected: 1, merged: 0, escalated: 1, unchanged: 0, deferred: 0, failed: 0, skipped_changed: 0 });
   assert.ok(dry.items.every((item) => item.written === false));
   assert.deepEqual(await snapshot(root), before, 'dry run leaves every file byte-identical');
 
@@ -571,7 +572,7 @@ test('dry run writes nothing and re-runs are idempotent', async () => {
   assert.deepEqual(first.counts, dry.counts, 'dry run predicts the real run');
   const afterFirst = await snapshot(join(root, '.aw', 'memory'));
   const second = await review(root, { now: new Date('2026-09-11T12:00:00Z') });
-  assert.deepEqual(second.counts, { accepted: 0, rejected: 0, merged: 0, escalated: 0, unchanged: 1, deferred: 0, failed: 0 });
+  assert.deepEqual(second.counts, { accepted: 0, rejected: 0, merged: 0, escalated: 0, unchanged: 1, deferred: 0, failed: 0, skipped_changed: 0 });
   assert.deepEqual(await snapshot(join(root, '.aw', 'memory')), afterFirst, 'a re-run changes nothing');
 
   // Editing an escalated candidate changes its inputs, so it is reviewed again.
@@ -813,4 +814,167 @@ test('a failed escalation waits for an available provider and is not retried whi
   clock.at += 3 * 3600_000;
   const healthy = await review(root, { context: clockContext(clock) });
   assert.equal(healthy.counts.accepted, 1);
+});
+
+// ---------------------------------------------------------------------------
+// One lock for data; run locks only serialise runs (Phase 34.6)
+
+const RUN_LOCK = (root) => join(root, '.aw', 'memory', 'cache', 'auto-review.lock');
+
+function lockOwner(overrides = {}) {
+  return { schema: 'aw-memory.lock.v1', pid: process.pid, host: hostname(), started_at: new Date().toISOString(), token: 'other-owner-token', purpose: 'test', ...overrides };
+}
+
+function deadPid() {
+  // A pid that just exited: spawnSync returns after the child is gone.
+  return spawnSync(process.execPath, ['-e', '']).pid;
+}
+
+// Starts `aw-memory review auto --json` as a child and resolves its result.
+function startAutoReview(root) {
+  const child = spawn(process.execPath, [cliPath, 'review', 'auto', '--root', root, '--json'], { cwd: root, env: cleanEnv() });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', (chunk) => { stdout += chunk; });
+  child.stderr.on('data', (chunk) => { stderr += chunk; });
+  const done = new Promise((resolve) => child.on('close', (code) => resolve({ code, stdout, stderr })));
+  return { done };
+}
+
+async function askedIds(root) {
+  let text;
+  try {
+    text = await readFile(join(root, 'ai-requests.jsonl'), 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  }
+  return text.split('\n').filter(Boolean).map((line) => /"id":\s*"(mem_[a-z0-9_]+)"/.exec(JSON.parse(line).input)?.[1]);
+}
+
+// Waits until the reviewer has been asked about one candidate (the run is then
+// inside its 2.5 s call) and returns that candidate's id.
+async function waitForFirstAsk(root) {
+  const until = Date.now() + 20000;
+  while (Date.now() < until) {
+    const [first] = await askedIds(root);
+    if (first) return first;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error('the auto-review run never asked the reviewer');
+}
+
+function humanReview(root, args) {
+  const run = spawnSync(process.execPath, [cliPath, 'review', ...args, '--root', root], { env: cleanEnv(), encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+}
+
+async function exists(path) {
+  try {
+    await stat(path);
+    return true;
+  } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+test('a human accepting and rejecting queued candidates mid-run is skipped by auto-review, not failed, and no id is decided twice', { timeout: 60_000 }, async () => {
+  const root = await project({ policy: { auto_review: { ai: COMMAND_AI } }, inbox: lowRisk(3, 'flight'), aiMode: 'sleep' });
+  const run = startAutoReview(root);
+  const inFlight = await waitForFirstAsk(root);
+  const [toAccept, toReject] = lowRisk(3, 'flight').map((item) => item.id).filter((id) => id !== inFlight);
+  humanReview(root, ['accept', toAccept, '--reviewer', 'human']);
+  humanReview(root, ['reject', toReject, '--reviewer', 'human']);
+
+  const finished = await run.done;
+  assert.equal(finished.code, 0, finished.stderr);
+  const body = JSON.parse(finished.stdout);
+  assert.equal(body.counts.skipped_changed, 2);
+  assert.equal(body.counts.failed, 0);
+  assert.equal(body.counts.accepted, 1);
+  assert.ok(body.items.every((item) => !item.error), 'no item reports a write error');
+
+  const events = await readJsonl(root, 'events.jsonl');
+  assert.deepEqual(validateMemoryRecords(events), []);
+  assert.equal(new Set(events.map((item) => item.id)).size, events.length, 'no id is decided twice');
+  const byId = Object.fromEntries(events.map((item) => [item.id, item]));
+  assert.equal(byId[inFlight].review.reviewed_by, 'auto');
+  assert.equal(byId[toAccept].review.reviewed_by, 'human');
+  assert.equal(byId[toAccept].status, 'accepted');
+  assert.equal(byId[toReject].review.reviewed_by, 'human');
+  assert.equal(byId[toReject].status, 'rejected');
+  assert.deepEqual(await readJsonl(root, 'inbox.jsonl'), [], 'every candidate left the inbox once');
+  assert.equal(await exists(RUN_LOCK(root)), false, 'the run lock is released');
+});
+
+test('a candidate edited mid-run is skipped as changed and never decided on its old content', { timeout: 60_000 }, async () => {
+  const root = await project({ policy: { auto_review: { ai: COMMAND_AI } }, inbox: lowRisk(2, 'edit'), aiMode: 'sleep' });
+  const run = startAutoReview(root);
+  const inFlight = await waitForFirstAsk(root);
+  const edited = lowRisk(2, 'edit').map((item) => item.id).find((id) => id !== inFlight);
+  humanReview(root, ['edit', edited, '--statement', 'Run npm run build before every release, then tag it.']);
+
+  const finished = await run.done;
+  assert.equal(finished.code, 0, finished.stderr);
+  const body = JSON.parse(finished.stdout);
+  assert.equal(body.counts.skipped_changed, 1);
+  assert.equal(body.counts.failed, 0);
+  assert.equal(body.counts.accepted, 1);
+
+  const events = await readJsonl(root, 'events.jsonl');
+  assert.deepEqual(events.map((item) => item.id), [inFlight], 'the edited candidate was not decided');
+  const [waiting] = await readJsonl(root, 'inbox.jsonl');
+  assert.equal(waiting.id, edited);
+  assert.equal(waiting.statement, 'Run npm run build before every release, then tag it.');
+  assert.equal(waiting.review.state, 'unreviewed', 'it waits for the next run, which sees the new content');
+});
+
+test('the run summary line reports candidates skipped because they changed', async () => {
+  const root = await project({ inbox: [record('mem_auto_summary_skip', { statement: 'scripts/build.sh runs npm run build.' })] });
+  const result = await review(root);
+  assert.match(result.text, /0 failed, 0 skipped because they changed or were reviewed meanwhile\./);
+});
+
+test('a lock left by a dead process is taken over', async () => {
+  const root = await project({ inbox: [record('mem_auto_takeover', { statement: 'scripts/build.sh runs npm run build.' })] });
+  await mkdir(join(root, '.aw', 'memory', 'cache'), { recursive: true });
+  await writeFile(RUN_LOCK(root), `${JSON.stringify(lockOwner({ pid: deadPid() }))}\n`, 'utf8');
+  const result = await review(root);
+  assert.equal(result.skipped, undefined);
+  assert.equal(result.counts.accepted, 1);
+  assert.equal(await exists(RUN_LOCK(root)), false);
+});
+
+test('a live holder keeps its lock past the old 15 minute limit, and a second run skips', async () => {
+  const root = await project({ policy: { auto_review: { trigger: ['post-commit'] } }, inbox: [record('mem_auto_live_lock', { statement: 'scripts/build.sh runs npm run build.' })] });
+  const held = await acquireFileLock(RUN_LOCK(root), { heartbeatMs: 40, purpose: 'long run' });
+  try {
+    // The heartbeat touches the file, so an old mtime does not outlast it.
+    const old = new Date(Date.now() - 20 * 60 * 1000);
+    await utimes(RUN_LOCK(root), old, old);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const skipped = await review(root);
+    assert.match(skipped.skipped, /Another auto-review run is in progress/);
+    assert.equal((await inspectLock(RUN_LOCK(root))).owner.token, held.owner.token, 'the live holder keeps the lock');
+    const spawned = [];
+    const trigger = await triggerAutoReview(root, 'post-commit', { spawnImpl: (...args) => { spawned.push(args); return { on() {}, unref() {} }; } });
+    assert.equal(trigger.triggered, false);
+    assert.match(trigger.reason, /in progress/);
+    assert.equal(spawned.length, 0);
+  } finally {
+    await held.release();
+  }
+  assert.equal(await exists(RUN_LOCK(root)), false);
+});
+
+test('releasing a run lock never deletes a lock another run now owns', async () => {
+  const root = await project();
+  const first = await acquireLock(root);
+  assert.ok(first, 'the first run takes the lock');
+  assert.equal(await acquireLock(root), null, 'a second run does not wait or break a live lock');
+  // The first run lost its lock (broken as stale) and a second run took it over.
+  await writeFile(RUN_LOCK(root), `${JSON.stringify(lockOwner({ token: 'second-run-token' }))}\n`, 'utf8');
+  assert.equal(await releaseLock(first), false);
+  assert.equal((await inspectLock(RUN_LOCK(root))).owner.token, 'second-run-token', 'the new holder keeps its lock file');
 });

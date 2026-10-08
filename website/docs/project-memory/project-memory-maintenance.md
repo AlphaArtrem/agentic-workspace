@@ -52,6 +52,12 @@ Each run also reports how many citations it re-anchored and what caused its esca
 
 The digest is the one page to read. It lists each escalated candidate with the reason, the same breakdown by cause, automatic rejections, and counts for the window (default 7 days). Decide an escalation with `review accept`, `review reject`, or `review edit` followed by `review auto`. A re-run skips escalations whose content and reviewer settings did not change; `review auto --retry-escalated` re-runs the ones that stopped at the evidence or reviewer stage, which is what to use after docs moved under an existing queue. Escalations waiting on a conflict or a schema problem are never retried automatically. Each escalation is retried once per unchanged input: a retry that reaches the same verdict is marked, and the next run moves on to the escalations behind it instead of re-queueing the same head of the list. Anything that really changes — a re-anchored quote, an edited record, a new confidence floor, a different reviewer — changes the input and brings the candidate back through the ordinary path.
 
+### Running Beside A Person
+
+A background review can run while you review by hand. One lock protects the data: the memory lock (`.aw/memory/cache/memory.lock`) covers every write to `events.jsonl` and `inbox.jsonl`, and a run reads the inbox only after it holds its run lock, so it never starts from a stale copy. The run locks (`.aw/memory/cache/auto-review.lock` for review and recheck, `upkeep.lock` for upkeep) only keep two runs from overlapping; a second run skips, or a recheck waits, and neither lock protects any data. A run lock is held with a heartbeat, so a long run keeps it, and one whose process died is taken over at once. Releasing never removes a lock another run now owns, so there is no lock file to delete by hand.
+
+Each decision is applied only to the candidate the run decided on. If you accept, reject, or edit a candidate while a run is still working through the queue, the run skips it and counts it as `skipped_changed` (`Result: ... 0 failed, 2 skipped because they changed or were reviewed meanwhile.`). That is not an error: nothing was written for that candidate, your decision stands, and an edited candidate is reviewed again on the next run with its new content.
+
 ### A Pending Correction
 
 An accepted record is only as current as the queue behind it. When an unreviewed candidate retires a record, or states something else about the same subject, the record is labelled wherever it appears:
@@ -358,7 +364,7 @@ Behaviour:
 - Routine findings never fail the run: drift, escalations, possibly stale records, a provider that is down, or a step that throws. A failed step is recorded with its error, the later steps still run, and the run status is `degraded`.
 - The time budget bounds freshness, doc import, and auto-review. They stop at the budget minus a reserve (10%, 5 to 60 s) and are skipped once it is spent (`time budget used up`); the reserve is for embeddings, so records accepted in a run are embedded in that run. The local steps after them always run, so projections, the digest, and the report always describe the current ledger.
 - The doc-import step continues docs already imported with `aw-memory import docs`: changed docs and AI extraction that an earlier run's cap stopped. It never starts on a doc nobody imported.
-- A run holds `.aw/memory/cache/upkeep.lock`. An overlapping run skips with exit 0; a lock older than the budget plus 10 minutes is treated as left by a dead run.
+- A run holds `.aw/memory/cache/upkeep.lock`. An overlapping run skips with exit 0. The lock is kept alive by a heartbeat for as long as the run lives (up to the 3600-second budget), and a lock left by a dead run is taken over, so no age limit applies.
 - Every real run writes `.aw/memory/cache/upkeep-last.json` (`aw-memory.upkeep-run.v1`): start and finish times, duration, per-step status, duration, and counts, headline counts, errors, and `needs_review`.
 - `upkeep --background` (what the scheduler and the catch-up run) prints nothing, writes one summary line to `.aw/memory/cache/hook.log`, and always exits 0.
 - `maintain` is unchanged: it shares the validate, freshness check, index, embeddings, projections, and report steps, but never reviews, rechecks, syncs doc blocks, or writes the digest.
@@ -412,7 +418,7 @@ The command never overwrites an existing workflow file; delete it to regenerate.
 
 ## Self-Repair And Quarantine
 
-Hooks, background runs, the MCP server, and CLI calls can write the same project at once. Every write to `events.jsonl`, `inbox.jsonl`, and `freshness.jsonl` takes the memory lock (`.aw/memory/cache/memory.lock`), and writes that touch two files are journaled, so nothing is lost or half-written. The model reference's Concurrency And Recovery section has the full contract. What a maintainer sees:
+Hooks, background runs, the MCP server, and CLI calls can write the same project at once. Every write to `events.jsonl`, `inbox.jsonl`, and `freshness.jsonl` takes the memory lock (`.aw/memory/cache/memory.lock`), the single lock for data (the `auto-review.lock` and `upkeep.lock` run locks only keep runs from overlapping), and writes that touch two files are journaled, so nothing is lost or half-written. The model reference's Concurrency And Recovery section has the full contract. What a maintainer sees:
 
 ```bash
 aw-memory doctor          # repairs, then reports; lists quarantine items

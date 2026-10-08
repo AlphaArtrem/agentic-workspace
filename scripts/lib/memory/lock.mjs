@@ -249,3 +249,24 @@ export async function withFileLock(path, fn, options = {}) {
     await lock.release();
   }
 }
+
+// Run locks (`auto-review.lock`, `upkeep.lock`) only serialise whole runs of a
+// background job; they never protect data (that is memory.lock, write-layer.mjs).
+// A second run does not wait: it skips. The heartbeat keeps a long run (upkeep
+// can take an hour) from ever looking stale, and the longer `staleMs` lets a
+// holder whose event loop stalled for a while keep its lock; a dead pid on this
+// host is still taken over at once.
+export const RUN_LOCK_OPTIONS = Object.freeze({ waitMs: 0, staleMs: 120_000 });
+
+// Takes the run lock at `path` without waiting. Returns the held lock, or null
+// when a live run holds it.
+export function acquireRunLock(path, purpose) {
+  return acquireFileLock(path, { ...RUN_LOCK_OPTIONS, purpose });
+}
+
+// True when a live run holds the lock at `path` (a stale or absent lock is not
+// held). Read-only: used by the checks that decide whether to start a run.
+export async function runLockIsHeld(path) {
+  const lock = await inspectLock(path);
+  return lock !== null && lockStaleReason(lock, RUN_LOCK_OPTIONS) === null;
+}

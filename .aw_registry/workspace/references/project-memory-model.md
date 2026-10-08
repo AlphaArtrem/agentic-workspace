@@ -278,8 +278,13 @@ record's statement and evidence do not change). Escalate leaves the candidate
 in the inbox with review state `needs-human` and reviewer `auto`. Every
 automatic decision is reversible: supersede a wrong accept, record a wrongly
 rejected fact again, or accept or reject an escalation by hand. A run holds
-`.aw/memory/cache/auto-review.lock`, so two runs never overlap; `--dry-run`
-takes no lock and writes nothing.
+`.aw/memory/cache/auto-review.lock` (a heartbeat run lock, `lock.mjs`), so two
+runs never overlap; it serialises runs only and protects no data. A run reads
+the ledger, inbox, and policy after taking it, and each decision is applied
+under the memory lock only if the candidate is still in the inbox, not yet
+reviewed by a human or agent, and has the content hash the run decided on;
+otherwise it is skipped and counted as `skipped_changed`, not `failed`.
+`--dry-run` takes no lock and writes nothing.
 
 `aw-memory review digest [--since <iso|24h|7d>]` (MCP
 `aw_memory_review_digest`, which does not write) lists escalated candidates
@@ -936,7 +941,8 @@ names each repair in its detail; a dry run skips it.
   the local steps after them always run. The `doc-import` step continues docs
   already in `doc-coverage.json` (changed content, unfinished AI sections)
   and never starts on a new doc.
-- A run holds `.aw/memory/cache/upkeep.lock`; an overlapping run skips. Each
+- A run holds `.aw/memory/cache/upkeep.lock` (a heartbeat run lock; a dead
+  run's lock is taken over); an overlapping run skips. Each
   real run writes `.aw/memory/cache/upkeep-last.json`
   (`aw-memory.upkeep-run.v1`: times, per-step status, duration, and counts,
   headline counts, errors, and `needs_review`, the number of escalated
@@ -1191,7 +1197,9 @@ corrupting data.
   broken under a guard file after the owner is re-checked. Waits are bounded
   (30 seconds for the CLI, MCP, and background runs) with backoff; release is
   in `finally` and removes only the owner's own file. Locks are re-entrant in
-  one call chain.
+  one call chain. This is the only lock that protects data: the run locks
+  `auto-review.lock` and `upkeep.lock` use the same lock module but only
+  serialise whole runs (no waiting, a second run skips).
 - **Read, validate, write inside the lock.** Record, import, review, merge,
   supersede, escalate, edit, retire, freshness appends, share proposals, and
   bundle import read the files again after taking the lock, so a decision is

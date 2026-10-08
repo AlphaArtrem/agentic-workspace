@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { relative } from 'node:path';
 import { memoryPaths, writeJsonlRecords } from './store.mjs';
@@ -145,6 +146,38 @@ function missingCandidate(id) {
   return diagnostic('review.missing_candidate', id, 'candidate was not found in inbox');
 }
 
+// JSON with object keys sorted, so equal content always hashes equal.
+function canonicalJson(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value !== null && typeof value === 'object') {
+    return `{${Object.keys(value).filter((key) => value[key] !== undefined).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+// Hash of a candidate's content: everything except its review object. The
+// automatic reviewer records it when it reads a candidate and passes it back as
+// `expect.contentHash`, so a decision is applied only to the content it was made on.
+export function candidateContentHash(candidate) {
+  const { review: _review, ...content } = candidate;
+  return `sha256:${createHash('sha256').update(canonicalJson(content), 'utf8').digest('hex')}`;
+}
+
+// The automatic reviewer's apply-time check, run inside the memory lock on the
+// candidate just read: refuses when a human or agent has reviewed it since, or
+// when its content no longer matches what the decision was made on. No
+// `expect` (every other caller) checks nothing.
+function checkExpectation(candidate, expect) {
+  if (!expect) return null;
+  if (['human', 'agent'].includes(candidate.review?.reviewed_by)) {
+    return diagnostic('review.candidate_changed', candidate.id, `candidate was reviewed by ${candidate.review.reviewed_by} after the automatic reviewer read it`);
+  }
+  if (candidateContentHash(candidate) !== expect.contentHash) {
+    return diagnostic('review.candidate_changed', candidate.id, 'candidate was edited after the automatic reviewer read it');
+  }
+  return null;
+}
+
 function checkReviewer(reviewer) {
   if (REVIEWER_VALUES.has(reviewer)) return [];
   return [diagnostic('review.reviewer', String(reviewer), 'reviewer must be agent or human')];
@@ -231,23 +264,25 @@ export async function reviewQueueCandidate(queue, id, {
 // The automatic reviewer's accept, reject, or supersede (auto-review.mjs).
 // It is the only caller that records reviewer `auto`, and it always passes the
 // verification and decision details that make the outcome auditable.
-export async function applyAutoReview(queue, id, { action, supersedes = [], now = new Date(), details }) {
-  return performReview(queue, id, { action, reviewer: 'auto', supersedes, now, details });
+export async function applyAutoReview(queue, id, { action, supersedes = [], now = new Date(), details, expect }) {
+  return performReview(queue, id, { action, reviewer: 'auto', supersedes, now, details, expect });
 }
 
-async function performReview(queue, id, { action, reviewer, supersedes, now, details = {} }) {
+async function performReview(queue, id, { action, reviewer, supersedes, now, details = {}, expect }) {
   if (!['accept', 'reject', 'supersede'].includes(action)) {
     return failure(diagnostic('review.action', String(action), 'action must be accept, reject, or supersede'));
   }
-  return withQueueLock(queue, () => performLockedReview(queue, id, { action, reviewer, supersedes, now, details }), { purpose: `review ${action}` });
+  return withQueueLock(queue, () => performLockedReview(queue, id, { action, reviewer, supersedes, now, details, expect }), { purpose: `review ${action}` });
 }
 
-async function performLockedReview(queue, id, { action, reviewer, supersedes, now, details }) {
+async function performLockedReview(queue, id, { action, reviewer, supersedes, now, details, expect }) {
   const state = await loadReviewState(queue);
   if (state.diagnostics.length > 0) return failure(...state.diagnostics);
 
   const candidate = findCandidate(state.inbox, id);
   if (!candidate) return failure(missingCandidate(id));
+  const changed = checkExpectation(candidate, expect);
+  if (changed) return failure(changed);
 
   if (action === 'reject') {
     const rejected = reviewedRecord(withoutSupersessionLinks(candidate), { status: 'rejected', reviewer, now, details });
@@ -374,16 +409,18 @@ async function mergeLocked(queue, id, { duplicateIds, reviewer, now }) {
 // `superseded_by` pointing to the kept record, and the kept record gains the
 // candidate id in `supersedes`, the same links `merge` writes between
 // candidates. The kept record's statement and evidence are not changed.
-export async function mergeCandidateIntoRecord(queue, id, targetId, { now = new Date(), details }) {
-  return withQueueLock(queue, () => mergeIntoRecordLocked(queue, id, targetId, { now, details }), { purpose: 'review merge' });
+export async function mergeCandidateIntoRecord(queue, id, targetId, { now = new Date(), details, expect }) {
+  return withQueueLock(queue, () => mergeIntoRecordLocked(queue, id, targetId, { now, details, expect }), { purpose: 'review merge' });
 }
 
-async function mergeIntoRecordLocked(queue, id, targetId, { now, details }) {
+async function mergeIntoRecordLocked(queue, id, targetId, { now, details, expect }) {
   const state = await loadReviewState(queue);
   if (state.diagnostics.length > 0) return failure(...state.diagnostics);
 
   const candidate = findCandidate(state.inbox, id);
   if (!candidate) return failure(missingCandidate(id));
+  const changed = checkExpectation(candidate, expect);
+  if (changed) return failure(changed);
   const target = state.ledger.find((record) => record.id === targetId && record.status === 'accepted');
   if (!target) return failure(diagnostic('review.missing_target', targetId, 'merge target is not an accepted ledger record'));
 
@@ -443,16 +480,18 @@ async function retireLocked(queue, targetId, tombstone, { now }) {
 // Marks an inbox candidate as escalated to a human by the automatic reviewer:
 // review state `needs-human`, reviewer `auto`, and the decision details. The
 // candidate stays in the inbox; nothing is written to events.jsonl.
-export async function escalateCandidate(queue, id, { now = new Date(), details }) {
-  return withQueueLock(queue, () => escalateLocked(queue, id, { now, details }), { purpose: 'escalate' });
+export async function escalateCandidate(queue, id, { now = new Date(), details, expect }) {
+  return withQueueLock(queue, () => escalateLocked(queue, id, { now, details, expect }), { purpose: 'escalate' });
 }
 
-async function escalateLocked(queue, id, { now, details }) {
+async function escalateLocked(queue, id, { now, details, expect }) {
   const state = await loadReviewState(queue);
   if (state.diagnostics.length > 0) return failure(...state.diagnostics);
 
   const candidate = findCandidate(state.inbox, id);
   if (!candidate) return failure(missingCandidate(id));
+  const changed = checkExpectation(candidate, expect);
+  if (changed) return failure(changed);
 
   const escalated = {
     ...candidate,
@@ -471,8 +510,8 @@ async function escalateLocked(queue, id, { now, details }) {
 // entries the caller re-located. Quotes, kinds, order, and count are compared
 // entry by entry and any other difference is refused, so nothing can rewrite a
 // citation under the name of re-anchoring. The review state is not touched.
-export async function reanchorCandidateEvidence(queue, id, { evidence }) {
-  return withQueueLock(queue, () => reanchorLocked(queue, id, evidence), { purpose: 'reanchor' });
+export async function reanchorCandidateEvidence(queue, id, { evidence, expect }) {
+  return withQueueLock(queue, () => reanchorLocked(queue, id, evidence, expect), { purpose: 'reanchor' });
 }
 
 function onlyRefsDiffer(before, after) {
@@ -486,12 +525,14 @@ function onlyRefsDiffer(before, after) {
   });
 }
 
-async function reanchorLocked(queue, id, evidence) {
+async function reanchorLocked(queue, id, evidence, expect) {
   const state = await loadReviewState(queue);
   if (state.diagnostics.length > 0) return failure(...state.diagnostics);
 
   const candidate = findCandidate(state.inbox, id);
   if (!candidate) return failure(missingCandidate(id));
+  const changed = checkExpectation(candidate, expect);
+  if (changed) return failure(changed);
   if (!onlyRefsDiffer(candidate.evidence ?? [], evidence)) {
     return failure(diagnostic('review.reanchor', id, 'a re-anchor may only change evidence refs'));
   }

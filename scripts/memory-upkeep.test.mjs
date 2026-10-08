@@ -2,9 +2,9 @@
 // and the session-start review note. Scheduler tests use a temporary HOME and
 // fake launchctl, crontab, and systemctl binaries; nothing here touches the
 // real user crontab, systemd user units, or LaunchAgents.
-import { execFile as execFileCallback } from 'node:child_process';
+import { execFile as execFileCallback, spawnSync } from 'node:child_process';
 import { chmod, mkdir, mkdtemp, readdir, readFile, stat, utimes, writeFile } from 'node:fs/promises';
-import { homedir, tmpdir } from 'node:os';
+import { homedir, hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import test from 'node:test';
@@ -14,6 +14,7 @@ import { runHook } from './lib/memory/hooks.mjs';
 import { validatePolicy } from './lib/memory/policy.mjs';
 import { UPKEEP_STEPS } from './lib/memory/upkeep-config.mjs';
 import { UPKEEP_RECORD_SCHEMA } from './lib/memory/upkeep.mjs';
+import { acquireFileLock } from './lib/memory/lock.mjs';
 import {
   GITHUB_WORKFLOW_PATH,
   installSchedule,
@@ -277,11 +278,16 @@ test('upkeep --dry-run writes nothing and previews the real run', async () => {
   assert.equal(stepByName(result, 'report').status, 'built');
 });
 
-test('an overlapping upkeep run skips, and a stale lock is replaced', async () => {
+// A lock file as lock.mjs writes it. The default owner is this (live) process.
+function lockFileText(overrides = {}) {
+  return `${JSON.stringify({ schema: 'aw-memory.lock.v1', pid: process.pid, host: hostname(), started_at: new Date().toISOString(), token: 'held-by-another-run', purpose: 'upkeep run', ...overrides })}\n`;
+}
+
+test('an overlapping upkeep run skips, and a lock left by a dead run is taken over', async () => {
   const root = await fixture();
   const lock = join(root, '.aw', 'memory', 'cache', 'upkeep.lock');
   await mkdir(join(root, '.aw', 'memory', 'cache'), { recursive: true });
-  await writeFile(lock, '1 held\n', 'utf8');
+  await writeFile(lock, lockFileText(), 'utf8');
 
   const skipped = await runCli(['upkeep', '--root', root, '--json']);
   assert.equal(skipped.code, 0, skipped.stderr);
@@ -291,12 +297,35 @@ test('an overlapping upkeep run skips, and a stale lock is replaced', async () =
   assert.equal(await exists(join(root, '.aw', 'memory', 'cache', 'upkeep-last.json')), false);
   assert.equal(await exists(lock), true, 'the other run keeps its lock');
 
-  // A lock older than the time budget plus the margin belongs to a dead run.
-  const old = new Date(Date.now() - 3 * 3600 * 1000);
-  await utimes(lock, old, old);
+  // A run that died (its pid is gone) leaves a lock the next run takes over.
+  const dead = spawnSync(process.execPath, ['-e', '']).pid;
+  await writeFile(lock, lockFileText({ pid: dead }), 'utf8');
   const ran = await upkeepJson(root);
   assert.equal(ran.status, 'ok');
   assert.equal(await exists(lock), false);
+});
+
+test('a live upkeep run keeps its lock however long it runs, and release never removes another run\'s lock', async () => {
+  const root = await fixture();
+  const lock = join(root, '.aw', 'memory', 'cache', 'upkeep.lock');
+  // The heartbeat keeps a long run (up to 3600 s) from looking abandoned.
+  const held = await acquireFileLock(lock, { heartbeatMs: 40, purpose: 'upkeep run' });
+  try {
+    const old = new Date(Date.now() - 3 * 3600 * 1000);
+    await utimes(lock, old, old);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const skipped = JSON.parse((await runCli(['upkeep', '--root', root, '--json'])).stdout);
+    assert.equal(skipped.status, 'skipped');
+  } finally {
+    await held.release();
+  }
+  assert.equal(await exists(lock), false);
+
+  // A lock that was broken and re-taken is not deleted by the first holder.
+  const first = await acquireFileLock(lock, { purpose: 'upkeep run' });
+  await writeFile(lock, lockFileText({ token: 'second-run' }), 'utf8');
+  assert.equal(await first.release(), false);
+  assert.equal(await exists(lock), true);
 });
 
 test('routine findings exit 0; broken memory exits 1 and is recorded', async () => {
@@ -689,7 +718,7 @@ test('session-start starts a background catch-up run only when upkeep is overdue
   assert.equal(overdue.calls.length, 1, 'a 37-hour-old run is overdue');
 
   await mkdir(join(root, '.aw', 'memory', 'cache'), { recursive: true });
-  await writeFile(join(root, '.aw', 'memory', 'cache', 'upkeep.lock'), '1\n', 'utf8');
+  await writeFile(join(root, '.aw', 'memory', 'cache', 'upkeep.lock'), lockFileText(), 'utf8');
   const locked = spawnRecorder();
   await runHook('session-start', '{}', { root, env, now, spawnImpl: locked.spawnImpl });
   assert.equal(locked.calls.length, 0, 'a run in progress is not doubled');

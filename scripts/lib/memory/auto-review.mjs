@@ -56,11 +56,12 @@
 // `supersession` tombstone with reviewer `auto` and decision `close`.
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { mkdir, open, readFile, rm, stat } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { atomicWriteFile } from './atomic-file.mjs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { memoryPaths, readMemoryInbox, readMemoryLedger } from './store.mjs';
+import { acquireRunLock, runLockIsHeld } from './lock.mjs';
 import { validateMemoryRecord, validateMemoryRecords } from './validate.mjs';
 import { loadPolicy } from './policy.mjs';
 import { ALWAYS_HIGH_RISK_TYPES, compareReviewPriority, isImportedCommitArtifact, isImportedScriptInventory, isLegacyScriptPlaceholder, normalizeAutoReviewConfig } from './auto-review-config.mjs';
@@ -81,6 +82,7 @@ import { readHookState } from './hook-state.mjs';
 import { foldFreshness, loadFreshnessEvents } from './freshness-state.mjs';
 import {
   applyAutoReview,
+  candidateContentHash,
   escalateCandidate,
   mergeCandidateIntoRecord,
   projectReviewQueue,
@@ -93,7 +95,6 @@ export const REVIEW_DIGEST_FILENAME = 'review-digest.md';
 export const AUTO_REVIEW_LOCK_FILENAME = 'auto-review.lock';
 export const DEFAULT_DIGEST_DAYS = 7;
 
-const LOCK_STALE_MS = 15 * 60 * 1000;
 const RELATED_LIMIT = 5;
 const DETAIL_CHARS = 300;
 const DIGEST_REJECTED_LIMIT = 10;
@@ -577,51 +578,52 @@ function reviewDetails(result) {
 }
 
 // Writes one decision through review.mjs. Returns { ok } or { ok: false, diagnostics }.
-async function commitDecision(root, candidate, result, now) {
+// `expect` ({ contentHash }) is checked by review.mjs under memory.lock: the
+// decision is applied only to the candidate this run decided on.
+async function commitDecision(root, candidate, result, now, expect) {
   const queue = projectReviewQueue(root);
   const details = reviewDetails(result);
-  if (result.decision === 'merge') return mergeCandidateIntoRecord(queue, candidate.id, result.mergedInto, { now, details });
-  if (result.decision === 'escalate') return escalateCandidate(queue, candidate.id, { now, details });
+  if (result.decision === 'merge') return mergeCandidateIntoRecord(queue, candidate.id, result.mergedInto, { now, details, expect });
+  if (result.decision === 'escalate') return escalateCandidate(queue, candidate.id, { now, details, expect });
   const action = result.decision === 'reject' ? 'reject' : (candidate.supersedes?.length > 0 ? 'supersede' : 'accept');
-  return applyAutoReview(queue, candidate.id, { action, supersedes: candidate.supersedes ?? [], now, details });
+  return applyAutoReview(queue, candidate.id, { action, supersedes: candidate.supersedes ?? [], now, details, expect });
+}
+
+// A write refused because a person (or another run) got to the candidate
+// first: it left the inbox, was reviewed by a human or agent, or was edited
+// after this run read it. Not a failure; the next run sees the new state.
+const CHANGED_CODES = new Set(['review.missing_candidate', 'review.candidate_changed']);
+
+function candidateChanged(diagnostics) {
+  return diagnostics.some((entry) => CHANGED_CODES.has(entry.code));
 }
 
 // ---------------------------------------------------------------------------
 // Run lock: one auto-review run per project at a time. The freshness recheck
-// (freshness.mjs) takes the same lock, because both write events.jsonl.
+// (freshness.mjs) takes the same lock, because both decide against the same
+// ledger. It only serialises runs (lock.mjs run lock: heartbeat, owner-checked
+// release, dead-pid takeover); every write to events.jsonl and inbox.jsonl is
+// protected by memory.lock inside review.mjs, never by this file.
 
 function lockPath(root) {
   return join(memoryPaths(root).cache, AUTO_REVIEW_LOCK_FILENAME);
 }
 
-export async function lockIsFresh(root, now = Date.now()) {
-  try {
-    return now - (await stat(lockPath(root))).mtimeMs < LOCK_STALE_MS;
-  } catch (error) {
-    if (error.code === 'ENOENT') return false;
-    throw error;
-  }
+// True when a live run holds the lock (the check before starting a background run).
+export function lockIsHeld(root) {
+  return runLockIsHeld(lockPath(root));
 }
 
-export async function acquireLock(root) {
-  await mkdir(memoryPaths(root).cache, { recursive: true });
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      const handle = await open(lockPath(root), 'wx');
-      await handle.writeFile(`${process.pid} ${new Date().toISOString()}\n`, 'utf8');
-      await handle.close();
-      return true;
-    } catch (error) {
-      if (error.code !== 'EEXIST') throw error;
-      if (await lockIsFresh(root)) return false;
-      await rm(lockPath(root), { force: true });
-    }
-  }
-  return false;
+// Takes the run lock without waiting. Returns the held lock, or null when a
+// live run holds it.
+export function acquireLock(root) {
+  return acquireRunLock(lockPath(root), 'auto-review run');
 }
 
-export async function releaseLock(root) {
-  await rm(lockPath(root), { force: true });
+// Releases a lock from acquireLock. Returns false (and removes nothing) when
+// the lock was broken as stale and another run now owns the file.
+export function releaseLock(lock) {
+  return lock.release();
 }
 
 // ---------------------------------------------------------------------------
@@ -630,7 +632,7 @@ export async function releaseLock(root) {
 const COUNT_KEYS = Object.freeze({ accept: 'accepted', reject: 'rejected', merge: 'merged', escalate: 'escalated' });
 
 function emptyCounts() {
-  return { accepted: 0, rejected: 0, merged: 0, escalated: 0, unchanged: 0, deferred: 0, failed: 0 };
+  return { accepted: 0, rejected: 0, merged: 0, escalated: 0, unchanged: 0, deferred: 0, failed: 0, skipped_changed: 0 };
 }
 
 function renderAutoReview(result) {
@@ -639,7 +641,7 @@ function renderAutoReview(result) {
     '',
     MEMORY_DATA_NOTICE,
     '',
-    `AI reviewer: ${result.provider === 'none' ? 'none (machine checks only; high-risk items escalate)' : result.provider}.`,
+    ...(result.provider ? [`AI reviewer: ${result.provider === 'none' ? 'none (machine checks only; high-risk items escalate)' : result.provider}.`] : []),
   ];
   if (result.skipped) {
     lines.push('', result.skipped, '');
@@ -647,7 +649,7 @@ function renderAutoReview(result) {
   }
   const { counts } = result;
   lines.push(
-    `Result: ${counts.accepted} accepted, ${counts.merged} merged, ${counts.rejected} rejected, ${counts.escalated} escalated to a human, ${counts.unchanged} already escalated and unchanged, ${counts.deferred} deferred, ${counts.failed} failed.`,
+    `Result: ${counts.accepted} accepted, ${counts.merged} merged, ${counts.rejected} rejected, ${counts.escalated} escalated to a human, ${counts.unchanged} already escalated and unchanged, ${counts.deferred} deferred, ${counts.failed} failed, ${counts.skipped_changed} skipped because they changed or were reviewed meanwhile.`,
   );
   if (result.timing) {
     const { ai_calls: calls, ai_ms: ms, elapsed_ms: elapsed } = result.timing;
@@ -677,7 +679,7 @@ function renderAutoReview(result) {
   }
   lines.push('');
   for (const item of result.items) {
-    const note = item.error ? ` (not written: ${item.error})` : '';
+    const note = item.error ? ` (not written: ${item.error})` : item.skipped_changed ? ' (skipped: the candidate changed or was reviewed before this decision could be applied)' : '';
     lines.push(`- ${item.decision} \`${item.id}\` [${item.type}${item.tier ? `, ${item.tier} risk` : ''}] ${oneLine(item.subject, 120)}: ${item.reason}${note}`);
   }
   if (result.items.length === 0) lines.push('No candidates needed review.');
@@ -713,6 +715,33 @@ export async function runAutoReview(root, {
   if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 500)) {
     return failure([diagnostic('input.invalid', 'limit', 'must be an integer from 1 to 500')]);
   }
+  // A real run holds the run lock before it reads anything, so what it decides
+  // on is read after any earlier run has finished writing.
+  const lock = dryRun ? null : await acquireLock(root);
+  if (!dryRun && !lock) {
+    const result = { ok: true, dry_run: dryRun, provider: null, items: [], counts: emptyCounts(), skipped: 'Another auto-review run is in progress; nothing was done.' };
+    return { ...result, text: renderAutoReview(result) };
+  }
+  try {
+    return await runAutoReviewLocked(root, { dryRun, limit, noAi, retryEscalated, deadline, now, env, fetchImpl, sleep, context, aiBudget });
+  } finally {
+    if (lock) await releaseLock(lock);
+  }
+}
+
+async function runAutoReviewLocked(root, {
+  dryRun,
+  limit,
+  noAi,
+  retryEscalated,
+  deadline,
+  now,
+  env,
+  fetchImpl,
+  sleep,
+  context,
+  aiBudget,
+}) {
   const inputs = await loadInputs(root);
   if (!inputs.ok) return inputs;
 
@@ -727,169 +756,168 @@ export async function runAutoReview(root, {
   const semanticHashContext = semantic ? { provider: semantic.provider.key, config: semantic.config } : null;
   base.semantic = semantic ? semantic.provider.description : `off (${opened.off})`;
 
-  if (!dryRun && !await acquireLock(root)) {
-    const result = { ...base, skipped: 'Another auto-review run is in progress; nothing was done.' };
-    return { ...result, text: renderAutoReview(result) };
+  const counts = emptyCounts();
+  const items = [];
+  const pending = [];
+  let retried = 0;
+  let retryPending = 0;
+  for (const candidate of sortMemoryRecords(inputs.inbox)) {
+    const hash = reviewInputHash(candidate, config, provider, semanticHashContext);
+    if (needsReview(candidate, hash)) pending.push({ candidate, hash, retry: 0 });
+    else if (provider !== 'none' && isFailedReviewEscalation(candidate) && isUnchangedEscalation(candidate, hash)) {
+      // An old "AI reviewer failed" escalation: one more review, now that the
+      // provider can be asked, without --retry-escalated.
+      pending.push({ candidate, hash, retry: (candidate.review.auto_review.retry ?? 0) + 1, afterFailure: true });
+    } else if (retryEscalated && isUnchangedEscalation(candidate, hash) && isRetryableEscalation(candidate)) {
+      pending.push({ candidate, hash, retry: (candidate.review.auto_review.retry ?? 0) + 1 });
+      retryPending += 1;
+    } else if (isUnchangedEscalation(candidate, hash)) counts.unchanged += 1;
+  }
+  // Most valuable first (auto_review.priority), so a capped run never
+  // spends itself on inventory while traps and invariants wait. A candidate
+  // that corrects an accepted record comes before all of them.
+  const byPriority = compareReviewPriority(config.priority, correctingCandidateIds([...inputs.ledger, ...inputs.inbox]));
+  pending.sort((left, right) => byPriority(left.candidate, right.candidate));
+  const runStarted = Date.now();
+  const timing = { ai_calls: 0, ai_ms: 0 };
+  // Set by the first AI-stage item that finds the provider unavailable: every
+  // later item that reaches the AI stage is deferred without a call, while
+  // items decided by machine checks alone carry on.
+  const aiState = { unavailable: null };
+  const max = limit ?? config.limit;
+  // The free path first, then the reviewed one, each with its own allowance
+  // of `max`. A candidate that costs no reviewer call must never queue behind
+  // one that does (mayAcceptWithoutAi), and it must not be able to spend the
+  // reviewed path's allowance either, so the two are counted apart. With no
+  // reviewer at all (`--no-ai`, or provider "none") nothing costs a call,
+  // there is nothing to be starved by, and `--limit` means exactly itself.
+  const splitPaths = provider !== 'none';
+  const free = splitPaths ? pending.filter((entry) => mayAcceptWithoutAi(entry.candidate, config)) : [];
+  const reviewed = splitPaths ? pending.filter((entry) => !mayAcceptWithoutAi(entry.candidate, config)) : pending;
+  const queued = [...free.slice(0, max), ...reviewed.slice(0, max)];
+  counts.deferred = pending.length - queued.length;
+
+  let ledger = inputs.ledger;
+  const git = createGitRunner(root);
+  const decisionContext = {
+    policy: inputs.policy,
+    config,
+    reviewer,
+    git,
+    // One reader and one rename map for the whole run, so a doc cited by
+    // hundreds of candidates is read once.
+    reanchor: createReanchorContext(root, { git }),
+    hookState: await readHookState(root),
+    now,
+    deadline,
+    semantic,
+    aiBudget: budget,
+    aiState,
+  };
+  const closed = [];
+  // `retried` counts the escalations this run actually re-ran, not the ones
+  // it queued: the run allowance still applies, and a summary that counted
+  // queued items reported 194 retries where the run reached 25 (defect D5).
+  retried = queued.filter((entry) => entry.retry > 0 && !entry.afterFailure).length;
+  for (const [position, { candidate, hash, retry }] of queued.entries()) {
+    if (deadline !== null && Date.now() >= deadline) {
+      counts.deferred += queued.length - position;
+      break;
+    }
+    const decisionStarted = Date.now();
+    const callsBefore = reviewer.calls;
+    const result = await decideCandidate(root, candidate, { ...decisionContext, ledger, hash, retry });
+    result.elapsedMs = Date.now() - decisionStarted;
+    // A call the gate refused (an unavailable provider) is not a reviewer call.
+    if (result.aiMs !== null && reviewer.calls > callsBefore) {
+      timing.ai_calls += 1;
+      timing.ai_ms += result.aiMs;
+    }
+    if (result.decision === 'defer') {
+      counts.deferred += 1;
+      if (result.unavailable) aiState.unavailable ??= result.unavailable;
+      continue;
+    }
+    const item = {
+      id: candidate.id,
+      type: candidate.type,
+      subject: candidate.subject,
+      decision: result.decision,
+      tier: result.tier,
+      reason: result.reason,
+      stages: result.stages,
+      model: result.model,
+      elapsed_ms: result.elapsedMs,
+      ai_ms: result.aiMs,
+      reanchored: result.moves.length,
+      written: false,
+    };
+    if (result.decision === 'merge') item.merged_into = result.mergedInto;
+
+    // A candidate that fails the schema stage cannot be written in any form.
+    const writable = result.stages.find((entry) => entry.stage === 'schema')?.status === 'pass';
+    // What the inbox must still hold for this decision to apply: the candidate
+    // as this run read it, or as the re-anchor below leaves it.
+    let expect = { contentHash: candidateContentHash(candidate) };
+    // The corrected refs are saved before the decision, so an accepted
+    // record carries them and an escalated one is not re-diagnosed from the
+    // stale offsets on the next run.
+    if (!dryRun && writable && result.moves.length > 0) {
+      const moved = await reanchorCandidateEvidence(projectReviewQueue(root), candidate.id, { evidence: result.record.evidence, expect });
+      if (moved.ok) expect = { contentHash: candidateContentHash(moved.record) };
+      else if (candidateChanged(moved.diagnostics)) item.skipped_changed = true;
+      else item.reanchor_error = oneLine(moved.diagnostics.map((entry) => entry.code).join(', '), 200);
+    }
+    if (!dryRun && writable && !item.skipped_changed) {
+      // The decision's own time, so per-call latency is visible in the ledger.
+      const decidedAt = new Date(now.getTime() + (Date.now() - runStarted));
+      const written = await commitDecision(root, result.record, result, decidedAt, expect);
+      if (written.ok) {
+        item.written = true;
+        const reloaded = await readMemoryLedger(root);
+        if (reloaded.diagnostics.length === 0) ledger = reloaded.records;
+      } else if (candidateChanged(written.diagnostics)) {
+        item.skipped_changed = true;
+      } else {
+        item.error = oneLine(written.diagnostics.map((entry) => entry.code).join(', '), 200);
+      }
+    } else if (dryRun && result.decision === 'accept') {
+      // Later candidates in a dry run see this one as accepted.
+      ledger = [...ledger, asAccepted(result.record)];
+    }
+    if (semantic && result.decision === 'accept' && (item.written || dryRun)) {
+      const closure = await closeAnsweredQuestions(root, semantic, result.record, ledger, { dryRun, now, deadline });
+      closed.push(...closure.closed);
+      if (closure.ledger) ledger = closure.ledger;
+    }
+    if (item.error) counts.failed += 1;
+    else if (item.skipped_changed) counts.skipped_changed += 1;
+    else counts[COUNT_KEYS[result.decision]] += 1;
+    items.push(item);
   }
 
-  try {
-    const counts = emptyCounts();
-    const items = [];
-    const pending = [];
-    let retried = 0;
-    let retryPending = 0;
-    for (const candidate of sortMemoryRecords(inputs.inbox)) {
-      const hash = reviewInputHash(candidate, config, provider, semanticHashContext);
-      if (needsReview(candidate, hash)) pending.push({ candidate, hash, retry: 0 });
-      else if (provider !== 'none' && isFailedReviewEscalation(candidate) && isUnchangedEscalation(candidate, hash)) {
-        // An old "AI reviewer failed" escalation: one more review, now that the
-        // provider can be asked, without --retry-escalated.
-        pending.push({ candidate, hash, retry: (candidate.review.auto_review.retry ?? 0) + 1, afterFailure: true });
-      } else if (retryEscalated && isUnchangedEscalation(candidate, hash) && isRetryableEscalation(candidate)) {
-        pending.push({ candidate, hash, retry: (candidate.review.auto_review.retry ?? 0) + 1 });
-        retryPending += 1;
-      } else if (isUnchangedEscalation(candidate, hash)) counts.unchanged += 1;
-    }
-    // Most valuable first (auto_review.priority), so a capped run never
-    // spends itself on inventory while traps and invariants wait. A candidate
-    // that corrects an accepted record comes before all of them.
-    const byPriority = compareReviewPriority(config.priority, correctingCandidateIds([...inputs.ledger, ...inputs.inbox]));
-    pending.sort((left, right) => byPriority(left.candidate, right.candidate));
-    const runStarted = Date.now();
-    const timing = { ai_calls: 0, ai_ms: 0 };
-    // Set by the first AI-stage item that finds the provider unavailable: every
-    // later item that reaches the AI stage is deferred without a call, while
-    // items decided by machine checks alone carry on.
-    const aiState = { unavailable: null };
-    const max = limit ?? config.limit;
-    // The free path first, then the reviewed one, each with its own allowance
-    // of `max`. A candidate that costs no reviewer call must never queue behind
-    // one that does (mayAcceptWithoutAi), and it must not be able to spend the
-    // reviewed path's allowance either, so the two are counted apart. With no
-    // reviewer at all (`--no-ai`, or provider "none") nothing costs a call,
-    // there is nothing to be starved by, and `--limit` means exactly itself.
-    const splitPaths = provider !== 'none';
-    const free = splitPaths ? pending.filter((entry) => mayAcceptWithoutAi(entry.candidate, config)) : [];
-    const reviewed = splitPaths ? pending.filter((entry) => !mayAcceptWithoutAi(entry.candidate, config)) : pending;
-    const queued = [...free.slice(0, max), ...reviewed.slice(0, max)];
-    counts.deferred = pending.length - queued.length;
-
-    let ledger = inputs.ledger;
-    const git = createGitRunner(root);
-    const context = {
-      policy: inputs.policy,
-      config,
-      reviewer,
-      git,
-      // One reader and one rename map for the whole run, so a doc cited by
-      // hundreds of candidates is read once.
-      reanchor: createReanchorContext(root, { git }),
-      hookState: await readHookState(root),
-      now,
-      deadline,
-      semantic,
-      aiBudget: budget,
-      aiState,
-    };
-    const closed = [];
-    // `retried` counts the escalations this run actually re-ran, not the ones
-    // it queued: the run allowance still applies, and a summary that counted
-    // queued items reported 194 retries where the run reached 25 (defect D5).
-    retried = queued.filter((entry) => entry.retry > 0 && !entry.afterFailure).length;
-    for (const [position, { candidate, hash, retry }] of queued.entries()) {
-      if (deadline !== null && Date.now() >= deadline) {
-        counts.deferred += queued.length - position;
-        break;
-      }
-      const decisionStarted = Date.now();
-      const callsBefore = reviewer.calls;
-      const result = await decideCandidate(root, candidate, { ...context, ledger, hash, retry });
-      result.elapsedMs = Date.now() - decisionStarted;
-      // A call the gate refused (an unavailable provider) is not a reviewer call.
-      if (result.aiMs !== null && reviewer.calls > callsBefore) {
-        timing.ai_calls += 1;
-        timing.ai_ms += result.aiMs;
-      }
-      if (result.decision === 'defer') {
-        counts.deferred += 1;
-        if (result.unavailable) aiState.unavailable ??= result.unavailable;
-        continue;
-      }
-      const item = {
-        id: candidate.id,
-        type: candidate.type,
-        subject: candidate.subject,
-        decision: result.decision,
-        tier: result.tier,
-        reason: result.reason,
-        stages: result.stages,
-        model: result.model,
-        elapsed_ms: result.elapsedMs,
-        ai_ms: result.aiMs,
-        reanchored: result.moves.length,
-        written: false,
-      };
-      if (result.decision === 'merge') item.merged_into = result.mergedInto;
-
-      // A candidate that fails the schema stage cannot be written in any form.
-      const writable = result.stages.find((entry) => entry.stage === 'schema')?.status === 'pass';
-      // The corrected refs are saved before the decision, so an accepted
-      // record carries them and an escalated one is not re-diagnosed from the
-      // stale offsets on the next run.
-      if (!dryRun && writable && result.moves.length > 0) {
-        const moved = await reanchorCandidateEvidence(projectReviewQueue(root), candidate.id, { evidence: result.record.evidence });
-        if (!moved.ok) item.reanchor_error = oneLine(moved.diagnostics.map((entry) => entry.code).join(', '), 200);
-      }
-      if (!dryRun && writable) {
-        // The decision's own time, so per-call latency is visible in the ledger.
-        const decidedAt = new Date(now.getTime() + (Date.now() - runStarted));
-        const written = await commitDecision(root, result.record, result, decidedAt);
-        if (written.ok) {
-          item.written = true;
-          const reloaded = await readMemoryLedger(root);
-          if (reloaded.diagnostics.length === 0) ledger = reloaded.records;
-        } else {
-          item.error = oneLine(written.diagnostics.map((entry) => entry.code).join(', '), 200);
-        }
-      } else if (dryRun && result.decision === 'accept') {
-        // Later candidates in a dry run see this one as accepted.
-        ledger = [...ledger, asAccepted(result.record)];
-      }
-      if (semantic && result.decision === 'accept' && (item.written || dryRun)) {
-        const closure = await closeAnsweredQuestions(root, semantic, result.record, ledger, { dryRun, now, deadline });
-        closed.push(...closure.closed);
-        if (closure.ledger) ledger = closure.ledger;
-      }
-      if (item.error) counts.failed += 1;
-      else counts[COUNT_KEYS[result.decision]] += 1;
-      items.push(item);
-    }
-
-    const reanchored = items.reduce((sum, entry) => sum + (entry.reanchored ?? 0), 0);
-    const result = {
-      ...base,
-      items,
-      counts,
-      closed,
-      reanchored,
-      retried,
-      retried_after_failure: queued.filter((entry) => entry.afterFailure).length,
-      retry_pending: Math.max(0, retryPending - retried),
-      free_path: { queued: Math.min(free.length, max), pending: Math.max(0, free.length - max) },
-      escalation_causes: countEscalationCauses(items.filter((entry) => entry.decision === 'escalate')),
-      timing: { ...timing, elapsed_ms: Date.now() - runStarted },
-      // What the provider cost this run, and why it stopped if it did.
-      ai_calls: reviewer.calls,
-      ai_failures: reviewer.failures,
-      ...summarizeProviders(reviewer),
-      // After a fallback, the provider that finished the run.
-      provider: reviewer.provider,
-      ...(aiState.unavailable ? { ai_unavailable: summarizeUnavailable(aiState.unavailable) } : {}),
-    };
-    return { ...result, text: renderAutoReview(result) };
-  } finally {
-    if (!dryRun) await releaseLock(root);
-  }
+  const reanchored = items.reduce((sum, entry) => sum + (entry.reanchored ?? 0), 0);
+  const result = {
+    ...base,
+    items,
+    counts,
+    closed,
+    reanchored,
+    retried,
+    retried_after_failure: queued.filter((entry) => entry.afterFailure).length,
+    retry_pending: Math.max(0, retryPending - retried),
+    free_path: { queued: Math.min(free.length, max), pending: Math.max(0, free.length - max) },
+    escalation_causes: countEscalationCauses(items.filter((entry) => entry.decision === 'escalate')),
+    timing: { ...timing, elapsed_ms: Date.now() - runStarted },
+    // What the provider cost this run, and why it stopped if it did.
+    ai_calls: reviewer.calls,
+    ai_failures: reviewer.failures,
+    ...summarizeProviders(reviewer),
+    // After a fallback, the provider that finished the run.
+    provider: reviewer.provider,
+    ...(aiState.unavailable ? { ai_unavailable: summarizeUnavailable(aiState.unavailable) } : {}),
+  };
+  return { ...result, text: renderAutoReview(result) };
 }
 
 // Closes the open questions the AI reviewer confirms `answer` answers. Writes
@@ -1132,7 +1160,7 @@ export async function triggerAutoReview(root, event, { spawnImpl = spawn, env = 
     if (error.code !== 'ENOENT') throw error;
   }
   if (!/"state"\s*:\s*"unreviewed"/.test(inboxText)) return { triggered: false, reason: 'no unreviewed candidates' };
-  if (await lockIsFresh(root)) return { triggered: false, reason: 'an auto-review run is in progress' };
+  if (await lockIsHeld(root)) return { triggered: false, reason: 'an auto-review run is in progress' };
 
   const child = spawnImpl(process.execPath, [CLI_PATH, 'review', 'auto', '--root', root, '--background'], {
     cwd: root,
@@ -1164,6 +1192,6 @@ export async function runBackgroundAutoReview(root, { now = new Date(), env = pr
   const tail = `${closedCount > 0 ? `, ${closedCount} question(s) closed` : ''}${digest.ok ? '; digest refreshed' : '; digest not written'}${warm.status === 'used' ? '; embeddings warm' : ''}`;
   return {
     ok: true,
-    summary: `auto-review (${result.provider}): ${counts.accepted} accepted, ${counts.merged} merged, ${counts.rejected} rejected, ${counts.escalated} escalated, ${counts.deferred} deferred, ${counts.failed} failed${tail}`,
+    summary: `auto-review (${result.provider}): ${counts.accepted} accepted, ${counts.merged} merged, ${counts.rejected} rejected, ${counts.escalated} escalated, ${counts.deferred} deferred, ${counts.failed} failed, ${counts.skipped_changed} skipped (changed)${tail}`,
   };
 }

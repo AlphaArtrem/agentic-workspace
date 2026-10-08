@@ -29,20 +29,21 @@
 // `ok: false`, exit 1. A step that throws is recorded as `failed` with its
 // error, and the later steps still run.
 //
-// Each real run holds `.aw/memory/cache/upkeep.lock` (an overlapping run skips)
-// and writes `.aw/memory/cache/upkeep-last.json`: times, per-step durations and
+// Each real run holds `.aw/memory/cache/upkeep.lock` (an overlapping run skips;
+// the lock only serialises runs, memory.lock protects the data) and writes `.aw/memory/cache/upkeep-last.json`: times, per-step durations and
 // counts, errors, and how many items need a human. The session-start hook reads
 // that record for its review note and to start a catch-up run when the last
 // run is older than `upkeep.catch_up_hours`. A dry run takes no lock, writes
 // nothing (not even the embedding cache or the run record), and reports what
 // a real run would do.
 import { spawn } from 'node:child_process';
-import { mkdir, open, readFile, rm, stat } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { atomicWriteFile } from './atomic-file.mjs';
 import { describeRepair, repairMemory } from './self-repair.mjs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { memoryPaths } from './store.mjs';
+import { acquireRunLock, runLockIsHeld } from './lock.mjs';
 import { loadPolicy } from './policy.mjs';
 import { normalizeUpkeepConfig, UPKEEP_STEPS } from './upkeep-config.mjs';
 import { normalizeMaintenanceConfig } from './maintenance-config.mjs';
@@ -93,8 +94,6 @@ export function embeddingsReserveMs(budgetS) {
 // Auto-review runs in passes of this many candidates (its per-call maximum).
 const AUTO_REVIEW_PASS = 500;
 const AUTO_REVIEW_MAX_PASSES = 20;
-// A lock older than the budget plus this margin belongs to a dead run.
-const LOCK_MARGIN_MS = 10 * 60 * 1000;
 const ERROR_CHARS = 300;
 
 function diagnostic(code, path, message) {
@@ -125,43 +124,18 @@ function recordPath(root) {
   return join(memoryPaths(root).cache, UPKEEP_RECORD_FILENAME);
 }
 
-export async function upkeepLockIsFresh(root, { staleMs, now = Date.now() } = {}) {
-  try {
-    return now - (await stat(lockPath(root))).mtimeMs < staleMs;
-  } catch (error) {
-    if (error.code === 'ENOENT') return false;
-    throw error;
-  }
+// True when a live upkeep run holds the lock (the check before starting a
+// catch-up run). A run that died leaves a lock that is not live.
+export function upkeepLockIsHeld(root) {
+  return runLockIsHeld(lockPath(root));
 }
 
-// Takes the lock, replacing one left by a dead run. Returns false when a live
-// run holds it.
-async function acquireUpkeepLock(root, staleMs) {
-  await mkdir(memoryPaths(root).cache, { recursive: true });
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      const handle = await open(lockPath(root), 'wx');
-      try {
-        await handle.writeFile(`${process.pid} ${new Date().toISOString()}\n`, 'utf8');
-      } finally {
-        await handle.close();
-      }
-      return true;
-    } catch (error) {
-      if (error.code !== 'EEXIST') throw error;
-      if (await upkeepLockIsFresh(root, { staleMs })) return false;
-      await rm(lockPath(root), { force: true });
-    }
-  }
-  return false;
-}
-
-async function releaseUpkeepLock(root) {
-  await rm(lockPath(root), { force: true });
-}
-
-function lockStaleMs(budgetS) {
-  return budgetS * 1000 + LOCK_MARGIN_MS;
+// Takes the run lock without waiting. Returns the held lock, or null when a
+// live run holds it. The lock heartbeats while the run lives (up to the 3600 s
+// budget) and a dead run's lock is taken over, so there is no age limit to
+// guess. It only serialises upkeep runs: data is protected by memory.lock.
+function acquireUpkeepLock(root) {
+  return acquireRunLock(lockPath(root), 'upkeep run');
 }
 
 // The last run record, or null when there is none or it cannot be read (a
@@ -241,7 +215,7 @@ async function freshnessUpkeep(ctx) {
 }
 
 async function autoReviewUpkeep(ctx) {
-  const total = { accepted: 0, merged: 0, rejected: 0, escalated: 0, unchanged: 0, deferred: 0, failed: 0 };
+  const total = { accepted: 0, merged: 0, rejected: 0, escalated: 0, unchanged: 0, deferred: 0, failed: 0, skipped_changed: 0 };
   let passes = 0;
   let skipped = null;
   let provider = null;
@@ -264,7 +238,7 @@ async function autoReviewUpkeep(ctx) {
       skipped = result.skipped;
       break;
     }
-    for (const key of ['accepted', 'merged', 'rejected', 'escalated', 'failed']) total[key] += result.counts[key];
+    for (const key of ['accepted', 'merged', 'rejected', 'escalated', 'failed', 'skipped_changed']) total[key] += result.counts[key];
     total.unchanged = result.counts.unchanged;
     total.deferred = result.counts.deferred;
     unavailable = result.ai_unavailable ?? unavailable;
@@ -277,7 +251,7 @@ async function autoReviewUpkeep(ctx) {
   if (skipped) return { status: 'skipped', detail: oneLine(skipped, 160), counts: {} };
   return {
     status: ctx.dryRun ? 'previewed' : 'reviewed',
-    detail: `${provider === 'none' ? 'machine checks only' : provider}: ${total.accepted} accepted, ${total.merged} merged, ${total.rejected} rejected, ${total.escalated} escalated, ${total.deferred} deferred, ${total.failed} failed${switched ? `; ${describeProviderSwitch(switched)}` : ''}${unavailable ? `; AI unavailable until ${unavailable.until} (${unavailable.class})` : ''}`,
+    detail: `${provider === 'none' ? 'machine checks only' : provider}: ${total.accepted} accepted, ${total.merged} merged, ${total.rejected} rejected, ${total.escalated} escalated, ${total.deferred} deferred, ${total.failed} failed${total.skipped_changed > 0 ? `, ${total.skipped_changed} skipped (changed)` : ''}${switched ? `; ${describeProviderSwitch(switched)}` : ''}${unavailable ? `; AI unavailable until ${unavailable.until} (${unavailable.class})` : ''}`,
     counts: total,
     wrote: !ctx.dryRun,
   };
@@ -460,7 +434,8 @@ export async function runUpkeep(root, { dryRun = false, timeBudget, now = new Da
     return { ...result, text: renderUpkeep(result) };
   }
 
-  if (!dryRun && !await acquireUpkeepLock(root, lockStaleMs(budget.seconds))) {
+  const lock = dryRun ? null : await acquireUpkeepLock(root);
+  if (!dryRun && !lock) {
     const result = { ...base, status: 'skipped', skipped: 'Another upkeep run is in progress; nothing was done.' };
     return { ...result, text: renderUpkeep(result) };
   }
@@ -468,7 +443,7 @@ export async function runUpkeep(root, { dryRun = false, timeBudget, now = new Da
   try {
     return await runSteps(root, { dryRun, config, policy, budget: budget.seconds, now, env, fetchImpl, base });
   } finally {
-    if (!dryRun) await releaseUpkeepLock(root);
+    if (lock) await lock.release();
   }
 }
 
@@ -638,7 +613,7 @@ export async function triggerUpkeepCatchUp(root, { spawnImpl = spawn, env = proc
   if (config.catch_up_hours === 0) return { triggered: false, reason: 'upkeep.catch_up_hours is 0 (catch-up off)' };
   const due = await upkeepIsDue(root, config, now);
   if (!due.due) return { triggered: false, reason: due.reason };
-  if (await upkeepLockIsFresh(root, { staleMs: lockStaleMs(config.time_budget_s) })) return { triggered: false, reason: 'an upkeep run is in progress' };
+  if (await upkeepLockIsHeld(root)) return { triggered: false, reason: 'an upkeep run is in progress' };
 
   const child = spawnImpl(process.execPath, [CLI_PATH, 'upkeep', '--root', root, '--background'], {
     cwd: root,
