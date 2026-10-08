@@ -37,6 +37,7 @@
 import { findRedactionIssues } from './redaction.mjs';
 import { AI_VERDICTS } from './schema.mjs';
 import { runJsonCommand } from './retrieval-adapters/command.mjs';
+import { HEADLESS_REVIEWER_ENV } from './headless-guard.mjs';
 import { RETRYABLE_STATUSES, defaultSleep, describeFetchError, readCappedText, readErrorBody, retryDelay } from './http.mjs';
 import { machineContext, resolveEndpointKey } from './ai-config.mjs';
 import { keychainReader } from './keychain.mjs';
@@ -386,7 +387,15 @@ export async function createAiReviewer(baseAi, { root, env = process.env, fetchI
         instructions,
         input: userText,
         request,
-      }, { cwd: root, timeoutMs, maxBytes: ai.max_response_bytes, captureStderr: true });
+      }, {
+        cwd: root,
+        timeoutMs,
+        maxBytes: ai.max_response_bytes,
+        captureStderr: true,
+        // The command inherits the environment, plus the marker that makes
+        // aw-memory refuse writes from a reviewer process (headless-guard.mjs).
+        env: { ...process.env, [HEADLESS_REVIEWER_ENV]: '1' },
+      });
       return { ...parseObject(output), model };
     } catch (error) {
       return { ok: false, error: oneLine(error.message, 200), model, failure: { exitCode: error.exitCode ?? null, stderr: error.stderr ?? '' } };

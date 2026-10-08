@@ -406,7 +406,7 @@ test('a review killed at any step is rolled forward, or back when nothing was co
   const points = ['before-journal', 'after-journal', 'partial-step-1', 'after-step-1', 'after-step-2', 'before-clear'];
   for (const point of points) {
     const { root, pending, other } = await crashProject();
-    await runCrashed(['review', 'accept', pending.id, '--root', root], `review:${point}`);
+    await runCrashed(['review', 'accept', pending.id, '--root', root, '--reviewer', 'human'], `review:${point}`);
 
     const validated = await runCli(['validate', '--root', root]);
     assert.equal(validated.code, 0, `${point}: ${validated.stderr}`);
@@ -428,7 +428,7 @@ test('a review killed at any step is rolled forward, or back when nothing was co
 
 test('a supersede killed after the ledger rewrite is rolled forward with its backlink', { timeout: 60_000 }, async () => {
   const { root, pending } = await crashProject();
-  await runCrashed(['review', 'supersede', pending.id, '--supersedes', 'mem_crash_old', '--root', root], 'review:after-step-1');
+  await runCrashed(['review', 'supersede', pending.id, '--supersedes', 'mem_crash_old', '--root', root, '--reviewer', 'human'], 'review:after-step-1');
   // Any command recovers at startup and says so on stderr.
   const doctor = await runCli(['doctor', '--root', root, '--json']);
   assert.equal(doctor.code, 0, doctor.stderr);
@@ -443,7 +443,7 @@ test('a supersede killed after the ledger rewrite is rolled forward with its bac
 test('a journaled operation whose file changed outside the lock is rolled back and quarantined', { timeout: 60_000 }, async () => {
   const { root, pending } = await crashProject();
   const ledgerBefore = await readFile(memoryFile(root, 'events.jsonl'), 'utf8');
-  await runCrashed(['review', 'accept', pending.id, '--root', root], 'review:after-step-1');
+  await runCrashed(['review', 'accept', pending.id, '--root', root, '--reviewer', 'human'], 'review:after-step-1');
   // Someone edits the inbox by hand before recovery runs.
   const extra = candidate('hand added');
   await writeFile(memoryFile(root, 'inbox.jsonl'), `${await readFile(memoryFile(root, 'inbox.jsonl'), 'utf8')}${JSON.stringify(extra)}\n`, 'utf8');

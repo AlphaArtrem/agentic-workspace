@@ -28,8 +28,10 @@ stays trustworthy.
    and embeddings provider this machine uses and why; an escalation reading "AI reviewer failed"
    or "unavailable" usually means that AI is signed out or unreachable, not that the fact is wrong.
    When the Stop hook asks you (once per session) to review a few such low-risk candidates, read
-   each one's evidence and accept or reject it with `aw_memory_review`; leave anything unsure,
-   and never try to accept a high-risk escalation (it is refused for reviewer `agent`).
+   each one's evidence and accept or reject it with `aw_memory_review`; leave anything unsure
+   (it is not offered to another session, and an agent cannot review it later: a person does,
+   with `--reviewer human`), and never try to accept a high-risk escalation (it is refused for
+   reviewer `agent`).
 3. Resolve possibly stale memory.
    Records whose cited evidence changed after review are labeled `POSSIBLY STALE` and counted by
    the report, `doctor`, and `aw-memory freshness status` (MCP `aw_memory_freshness_status`).
@@ -55,8 +57,9 @@ stays trustworthy.
    - reject: wrong, unverifiable, duplicated, or noise; it stays auditable
 6. Apply it.
    MCP: `aw_memory_review` with `action` and `id` (reviews are attributed to `agent`).
-   CLI: `aw-memory review <accept|reject|edit|merge|supersede> <id>`; use `--reviewer human`
-   when a person made the call.
+   CLI: `aw-memory review <accept|reject|merge|supersede> <id> --reviewer agent|human`; the
+   reviewer is required (it is assumed human only at an interactive terminal), so say `human`
+   when a person made the call and `agent` when you did. `edit` needs no reviewer.
 7. Check memory health.
    Run `aw-memory doctor` for conflicting or stale accepted records, and resolve each with a
    superseding candidate rather than a hand edit. Run `aw-memory validate` to check the ledger

@@ -590,12 +590,13 @@ test('headless Claude runs with no tools in a temp cwd, a stripped env, and stri
   await assert.rejects(stat(call.cwd), { code: 'ENOENT' });
   // A minimal environment: no keys, no project dir, and the recursion guard.
   assert.equal(call.env.AW_MEMORY_HOOKS_DISABLED, '1');
+  assert.equal(call.env.AW_MEMORY_HEADLESS_REVIEWER, '1', 'a headless reviewer may not write memory');
   assert.equal(call.env.CLAUDE_PROJECT_DIR, undefined);
   assert.equal(call.env.ANTHROPIC_API_KEY, undefined);
   assertNoSecrets(call, 'CLI call');
   assertNoSecrets(result, 'auto-review result');
   assertNoSecrets(await allFiles(join(root, '.aw')), '.aw files');
-  assert.deepEqual(Object.keys(headlessEnv({ HOME: '/h', PATH: '/p', OPENAI_API_KEY: 'x', AW_MEMORY_AI_API_KEY: 'y' })).sort(), ['AW_MEMORY_HOOKS_DISABLED', 'HOME', 'PATH']);
+  assert.deepEqual(Object.keys(headlessEnv({ HOME: '/h', PATH: '/p', OPENAI_API_KEY: 'x', AW_MEMORY_AI_API_KEY: 'y' })).sort(), ['AW_MEMORY_HEADLESS_REVIEWER', 'AW_MEMORY_HOOKS_DISABLED', 'HOME', 'PATH']);
 });
 
 test('malformed or failed CLI output escalates, and a fenced JSON answer is accepted', async () => {
@@ -647,12 +648,26 @@ test('headless Codex runs read-only in a temp cwd and reads the last message fil
   assert.ok(call.stdin.startsWith('You review one candidate'), 'instructions lead the prompt');
   assert.match(call.stdin, /<review_data>/);
   assert.equal(call.env.AW_MEMORY_HOOKS_DISABLED, '1');
+  assert.equal(call.env.AW_MEMORY_HEADLESS_REVIEWER, '1', 'a headless reviewer may not write memory');
   assertNoSecrets(call, 'Codex call');
   assert.deepEqual(codexReviewArgs({ model: 'gpt-x', cwd: '/tmp/x', outputFile: '/tmp/x/o' }).slice(-3), ['--model', 'gpt-x', '-']);
 
   await codex.setMode('prose');
   const prose = await project({ policy: { auto_review: { ai: { provider: 'codex-cli' } } }, inbox: [candidate('mem_codex_prose')] });
   assert.equal((await runAutoReview(prose, { now: NOW, env })).items[0].decision, 'escalate');
+});
+
+test('a command reviewer runs with the headless-reviewer guard in its environment', async () => {
+  const root = await project({ policy: { auto_review: { ai: { provider: 'command', command: [process.execPath, 'env-stub.mjs'] } } }, inbox: [candidate('mem_cmd_env')] });
+  await writeFile(join(root, 'env-stub.mjs'), `
+import { appendFileSync, readFileSync } from 'node:fs';
+readFileSync(0, 'utf8');
+appendFileSync(new URL('./env.log', import.meta.url), String(process.env.AW_MEMORY_HEADLESS_REVIEWER) + '\\n');
+process.stdout.write(JSON.stringify(${JSON.stringify(SUPPORTS)}));
+`, 'utf8');
+  const result = await runAutoReview(root, { now: NOW, env: { ...process.env } });
+  assert.equal(result.items[0].decision, 'accept', result.items[0].reason);
+  assert.equal((await readFile(join(root, 'env.log'), 'utf8')).trim(), '1');
 });
 
 test('the recursion guard makes every hook a no-op inside a headless reviewer', async () => {
@@ -873,17 +888,24 @@ test('the Stop hook asks the agent once per session to review low-risk items the
   assert.ok(!answer.reason.includes('mem_insession_high'), 'never high-risk items');
   assert.match(answer.reason, /aw_memory_review/);
 
+  // The asked agent accepts its item before the follow-up Stop; an id it does
+  // not review is "left" at that Stop and is not offered to anyone again.
+  const low = await runReviewAction(root, { action: 'accept', id: 'mem_insession_low_a', reviewer: 'agent', now: NOW });
+  assert.equal(low.ok, true);
+  assert.equal(low.record.review.reviewed_by, 'agent');
+
   // Loop prevention: never while stop_hook_active, and only once per session.
   assert.equal((await runHook('stop', JSON.stringify({ ...input, stop_hook_active: true }), { root })).stdout, '');
   assert.equal((await runHook('stop', JSON.stringify(input), { root })).stdout, '');
-  assert.equal(JSON.parse((await runHook('stop', JSON.stringify({ ...input, session_id: 'sess-other' }), { root })).stdout).decision, 'block', 'a new session may be asked');
+  const other = JSON.parse((await runHook('stop', JSON.stringify({ ...input, session_id: 'sess-other' }), { root })).stdout);
+  assert.equal(other.decision, 'block', 'a new session may be asked');
+  assert.match(other.reason, /mem_insession_low_b/, 'about an id nobody was offered yet');
+  assert.ok(!other.reason.includes('mem_insession_low_a'), 'never an id another session was offered');
+  assert.match(other.reason, /--reviewer agent/, 'the CLI fallback names the reviewer');
   assert.equal((await runHook('session-end', JSON.stringify({ ...input, session_id: 'sess-end' }), { root })).stdout, '', 'SessionEnd never blocks');
   assert.match(await readFile(join(root, '.aw', 'memory', 'cache', 'hook.log'), 'utf8'), /asked the agent to review 1 low-risk candidate\(s\): mem_insession_low_a/);
 
   // The agent may accept a low-risk item but never a high-risk escalation.
-  const low = await runReviewAction(root, { action: 'accept', id: 'mem_insession_low_a', reviewer: 'agent', now: NOW });
-  assert.equal(low.ok, true);
-  assert.equal(low.record.review.reviewed_by, 'agent');
   const high = await runReviewAction(root, { action: 'accept', id: 'mem_insession_high', reviewer: 'agent', now: NOW });
   assert.equal(high.ok, false);
   assert.equal(high.diagnostics[0].code, 'review.human_required');
@@ -894,6 +916,75 @@ test('the Stop hook asks the agent once per session to review low-risk items the
   await runAutoReview(off, { now: NOW, env });
   await writeFile(join(off, 'transcript.jsonl'), '', 'utf8');
   assert.equal((await runHook('stop', JSON.stringify({ ...input, transcript_path: join(off, 'transcript.jsonl'), cwd: off }), { root: off })).stdout, '');
+});
+
+// ---------------------------------------------------------------------------
+// Phase 34.5: only the agent that was asked decides, and "leave it" sticks
+
+const hookLogPath = (root) => join(root, '.aw', 'memory', 'cache', 'hook.log');
+const offeredIds = (reason) => [...reason.matchAll(/^- (mem_\w+) \[/gm)].map((match) => match[1]);
+
+async function stopSession(root, sessionId, extra = {}) {
+  await writeFile(join(root, 'transcript.jsonl'), '', 'utf8');
+  const input = { session_id: sessionId, transcript_path: join(root, 'transcript.jsonl'), cwd: root, hook_event_name: 'Stop', stop_hook_active: false, ...extra };
+  const result = await runHook('stop', JSON.stringify(input), { root, env: process.env });
+  assert.equal(result.exitCode, 0);
+  return result.stdout === '' ? null : JSON.parse(result.stdout);
+}
+
+test('offers are project-wide: an id one agent left for a human is never offered to another or reviewed by an agent', async () => {
+  const dir = await tempDir('offers');
+  const claude = await fakeCli(dir, 'claude', 'garbage');
+  const root = await project({
+    policy: { auto_review: { ai: { provider: 'claude-cli' }, in_session_limit: 5 } },
+    inbox: pendingCandidates('offer', 8),
+  });
+  await runAutoReview(root, { now: NOW, env: { ...process.env, AW_MEMORY_CLAUDE_BIN: claude.path } });
+
+  // Session A is offered five, accepts three, and deliberately leaves two.
+  const asked = await stopSession(root, 'sess-a');
+  const offeredA = offeredIds(asked.reason);
+  assert.equal(offeredA.length, 5);
+  const [accepted, left] = [offeredA.slice(0, 3), offeredA.slice(3)];
+  for (const id of accepted) assert.equal((await runReviewAction(root, { action: 'accept', id, reviewer: 'agent', now: NOW })).ok, true);
+
+  // A's follow-up Stop turns what it did not review into "left", and logs it once.
+  assert.equal(await stopSession(root, 'sess-a', { stop_hook_active: true }), null);
+  const offers = JSON.parse(await readFile(join(root, '.aw', 'memory', 'cache', 'hook-state.json'), 'utf8')).in_session_offers;
+  assert.deepEqual(Object.keys(offers).sort(), [...left].sort(), 'accepted ids are pruned; only the left ones remain');
+  assert.ok(left.every((id) => offers[id].state === 'left' && offers[id].session === 'sess-a'));
+  assert.match(await readFile(hookLogPath(root), 'utf8'), new RegExp(`left 2 candidate\\(s\\) for a human: ${left.join(', ')}`));
+  assert.equal(await stopSession(root, 'sess-a'), null, 'asked once per session');
+
+  // Session B is offered only ids nobody was offered, never A's.
+  const offeredB = offeredIds((await stopSession(root, 'sess-b')).reason);
+  assert.equal(offeredB.length, 3);
+  assert.ok(offeredB.every((id) => !offeredA.includes(id)));
+
+  // An agent cannot decide a left id (CLI and MCP are both the agent); a human can.
+  for (const action of ['accept', 'reject']) {
+    const refused = await runReviewAction(root, { action, id: left[0], reviewer: 'agent', now: NOW });
+    assert.equal(refused.ok, false);
+    assert.equal(refused.diagnostics[0].code, 'review.left_for_human');
+    assert.match(refused.diagnostics[0].message, /--reviewer human/);
+  }
+  const stillCandidates = (await readJsonl(root, 'inbox.jsonl')).map((item) => item.id);
+  assert.ok(left.every((id) => stillCandidates.includes(id)), 'left candidates wait in the inbox');
+
+  // The agent's queue omits left ids and says how many; a human's list shows them.
+  const agentList = await runReviewAction(root, { action: 'list', reviewer: 'agent', omitLeft: true });
+  assert.ok(left.every((id) => !agentList.records.some((item) => item.id === id)));
+  assert.equal(agentList.omitted_left, 2);
+  assert.match(agentList.text, /2 candidate\(s\) left for a human are not listed/);
+  const humanList = await runReviewAction(root, { action: 'list' });
+  assert.ok(left.every((id) => humanList.records.some((item) => item.id === id)));
+  const human = await runReviewAction(root, { action: 'accept', id: left[0], reviewer: 'human', now: NOW });
+  assert.equal(human.ok, true);
+  assert.equal(human.record.review.reviewed_by, 'human');
+
+  // Nothing is attributed to an agent except what an agent explicitly accepted.
+  const records = [...await readJsonl(root, 'events.jsonl'), ...await readJsonl(root, 'inbox.jsonl')];
+  assert.deepEqual(records.filter((item) => item.review?.reviewed_by === 'agent').map((item) => item.id).sort(), [...accepted].sort());
 });
 
 // ---------------------------------------------------------------------------

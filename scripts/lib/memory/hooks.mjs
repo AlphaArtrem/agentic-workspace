@@ -77,7 +77,7 @@ import { staleNote, triggerFreshness } from './freshness.mjs';
 import { loadPolicy } from './policy.mjs';
 import { normalizeFreshnessConfig } from './freshness-config.mjs';
 import { triggerUpkeepCatchUp, upkeepReviewNote } from './upkeep.mjs';
-import { planInSessionReview } from './in-session-review.mjs';
+import { inboxCandidateIds, isFollowUpStop, planInSessionReview, reconcileOffers } from './in-session-review.mjs';
 import { HOOKS_DISABLED_ENV } from './ai-cli.mjs';
 import { memoryCommand } from './hook-install.mjs';
 import { normalizeContextConfig } from './context-config.mjs';
@@ -514,27 +514,56 @@ async function planStopDocUpdate(root, input, entry) {
 // files (doc-update.mjs). Each request is recorded first; when the hook state
 // cannot be saved nothing is asked, so a busy cache can never make the agent
 // loop. Docs named in the update request become edit intents.
+//
+// The review offers are project-wide: the ids offered here are recorded
+// against this session, and on the session's follow-up Stop the ones it did
+// not review become `left` for a human (in-session-review.mjs).
 async function withStopRequests(root, input, key, response, { now }) {
-  const entry = (await readHookState(root)).sessions[key] ?? null;
-  const review = await planInSessionReview(root, input, entry);
+  const state = await readHookState(root);
+  const entry = state.sessions[key] ?? null;
+  const review = await planInSessionReview(root, input, entry, state.in_session_offers);
   const docs = await planStopDocUpdate(root, input, entry);
-  if (!review.ask && !docs.ask) return response;
+
   const at = now.toISOString();
+  const candidateIds = review.ask || Object.keys(state.in_session_offers).length > 0 ? await inboxCandidateIds(root) : null;
+  const offerChange = (offers) => reconcileOffers(offers, {
+    session: key,
+    candidateIds,
+    leave: isFollowUpStop(input, entry),
+    offered: review.ask ? review.ids : [],
+    at,
+  });
+  if (!review.ask && !docs.ask && !(candidateIds && offerChange(state.in_session_offers).changed)) return response;
+
+  let left = [];
   const saved = await updateHookSession(root, key, (current) => {
+    if (!review.ask && !docs.ask) return null;
     let next = { ...(current ?? { captured_at: at, event: 'stop' }) };
     if (review.ask) next.in_session_review_at = at;
     if (docs.ask) next = { ...withSessionDocs(next, { intents: docs.docs }), doc_update_at: at };
     return next;
-  }, { now });
-  if (!saved) return response;
+  }, {
+    now,
+    updateOffers: candidateIds
+      ? (offers) => {
+        const change = offerChange(offers);
+        left = change.left;
+        return change.changed ? change.offers : null;
+      }
+      : null,
+  });
+  if (saved === false) return response;
   const notes = [];
+  if (left.length > 0) notes.push(`left ${left.length} candidate(s) for a human: ${left.join(', ')}`);
   if (review.ask) notes.push(`asked the agent to review ${review.ids.length} low-risk candidate(s): ${review.ids.join(', ')}`);
   if (docs.ask) notes.push(`asked the agent to update ${docs.docs.length} human doc(s): ${docs.docs.join(', ')}`);
+  const log = response.log ? `${response.log}; ${notes.join('; ')}` : notes.join('; ');
+  if (!review.ask && !docs.ask) return notes.length > 0 ? { ...response, log, level: 'info' } : response;
   const reason = [review.ask ? review.reason : null, docs.ask ? docs.reason : null].filter(Boolean).join('\n\n');
   return {
     ...response,
     stdout: `${JSON.stringify({ decision: 'block', reason })}\n`,
-    log: response.log ? `${response.log}; ${notes.join('; ')}` : notes.join('; '),
+    log,
     level: 'info',
   };
 }

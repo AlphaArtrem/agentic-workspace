@@ -94,13 +94,15 @@ The server exposes twelve tools. Each runs the same code as a CLI command:
 | `aw_tool_lookup` | `aw-memory tool find "..."` | Nothing |
 | `aw_memory_guard` | `aw-memory guard --cmd "..." [--path ...]` | Nothing |
 | `aw_memory_record` | `aw-memory record <type> ...` | One candidate in `inbox.jsonl`, never accepted memory |
-| `aw_memory_review` | `aw-memory review <action> ...` | One review, attributed to `agent` |
+| `aw_memory_review` | `aw-memory review <action> ...` | One review, attributed to `agent`. The queue listing omits candidates left for a human and reports `omitted_left`; deciding one is refused (`review.left_for_human`) |
 | `aw_memory_docs_drift` | `aw-memory docs drift [paths...]` | Nothing |
 | `aw_memory_report` | `aw-memory report [--as-of <iso>]` | Nothing (never `report.html`) |
 | `aw_memory_review_digest` | `aw-memory review digest [--since ...]` | Nothing (never `review-digest.md`) |
 | `aw_memory_review_auto_preview` | `aw-memory review auto --dry-run --no-ai` | Nothing, and never calls an AI reviewer |
 | `aw_memory_freshness_status` | `aw-memory freshness status` | Nothing, and never calls an AI reviewer |
 | `aw_session_close` | `aw-memory close-session ...` | Session candidates in `inbox.jsonl` (nothing with `dry_run`) |
+
+A server running inside a headless AI reviewer (`AW_MEMORY_HEADLESS_REVIEWER=1`, set by auto-review) refuses every tool that writes (`aw_memory_record`, `aw_memory_review` decisions, `aw_session_close`) with `review.headless_refused`; reads and the queue listing still work.
 
 Every input field and its schema is on the generated [Memory MCP tools](../reference/generated/memory-mcp-tools.md) page. The session close fields are described in [Session Close](./hooks-and-guard.md#session-close), and guard outcomes in [Pre-Action Guard](./hooks-and-guard.md#pre-action-guard).
 

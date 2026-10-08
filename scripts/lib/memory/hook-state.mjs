@@ -9,6 +9,12 @@
 // warned about; docs-access.mjs), and the Stop hook records when it asked for
 // doc updates (`doc_update_at`, doc-update.mjs). Losing those costs at most
 // one repeated note or request.
+//
+// The state also keeps one project-wide map, `in_session_offers`: which
+// session the in-session review (in-session-review.mjs) offered each candidate
+// to, and whether that session left it for a human. It is not per session
+// because a candidate one agent declined must not be offered to another.
+// Losing it only lets a candidate be offered again.
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { memoryPaths } from './store.mjs';
@@ -18,13 +24,22 @@ import { withCacheLock, WRITE_LIMITS } from './write-layer.mjs';
 export const HOOK_STATE_FILENAME = 'hook-state.json';
 export const HOOK_STATE_SESSIONS = 100;
 
+function emptyState() {
+  return { version: 1, sessions: {}, in_session_offers: {} };
+}
+
+function isObject(value) {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 export async function readHookState(root) {
   try {
     const parsed = JSON.parse(await readFile(join(memoryPaths(root).cache, HOOK_STATE_FILENAME), 'utf8'));
-    return parsed && typeof parsed.sessions === 'object' && parsed.sessions !== null ? parsed : { version: 1, sessions: {} };
+    if (!isObject(parsed) || !isObject(parsed.sessions)) return emptyState();
+    return { ...parsed, in_session_offers: isObject(parsed.in_session_offers) ? parsed.in_session_offers : {} };
   } catch (error) {
     // Missing or corrupt state only costs one extra (idempotent) capture.
-    if (error.code === 'ENOENT' || error instanceof SyntaxError) return { version: 1, sessions: {} };
+    if (error.code === 'ENOENT' || error instanceof SyntaxError) return emptyState();
     throw error;
   }
 }
@@ -35,11 +50,12 @@ function entryTime(entry) {
   return [entry?.updated_at, entry?.captured_at].filter((value) => typeof value === 'string').sort().at(-1) ?? '';
 }
 
-async function saveSessions(root, sessions) {
+async function saveSessions(root, sessions, offers) {
   const kept = Object.entries(sessions)
     .sort((left, right) => entryTime(right[1]).localeCompare(entryTime(left[1])))
     .slice(0, HOOK_STATE_SESSIONS);
-  await atomicWriteFile(join(memoryPaths(root).cache, HOOK_STATE_FILENAME), `${JSON.stringify({ version: 1, sessions: Object.fromEntries(kept) }, null, 2)}\n`, { fsync: false });
+  const state = { version: 1, sessions: Object.fromEntries(kept), in_session_offers: offers };
+  await atomicWriteFile(join(memoryPaths(root).cache, HOOK_STATE_FILENAME), `${JSON.stringify(state, null, 2)}\n`, { fsync: false });
 }
 
 // Saves hook state under the hook-state cache lock, merged with what is on
@@ -57,7 +73,7 @@ export async function writeHookState(root, state, { entries = null, waitMs = WRI
     for (const key of changed) {
       if (Object.hasOwn(state.sessions, key)) sessions[key] = state.sessions[key];
     }
-    await saveSessions(root, sessions);
+    await saveSessions(root, sessions, current.in_session_offers);
     return true;
   }, { waitMs, onBusy: () => false });
 }
@@ -65,18 +81,22 @@ export async function writeHookState(root, state, { entries = null, waitMs = WRI
 // Read-modify-write of one session entry under the hook-state lock, so
 // concurrent hooks (parallel tool calls) never lose each other's fields.
 // `update(entry)` gets the current entry (or null) and returns the new one,
-// or null to leave the state untouched. Returns the saved entry, the current
-// one when nothing changed, or false when the lock stayed busy.
-export async function updateHookSession(root, key, update, { now = new Date(), waitMs = WRITE_LIMITS.hookLockWaitMs } = {}) {
+// or null to leave the state untouched. `updateOffers(offers)` does the same
+// for the project-wide `in_session_offers` map in the same write: it returns
+// the new map, or null to leave it. Returns the saved entry, the current one
+// when nothing changed, or false when the lock stayed busy.
+export async function updateHookSession(root, key, update, { now = new Date(), waitMs = WRITE_LIMITS.hookLockWaitMs, updateOffers = null } = {}) {
   const { cache } = memoryPaths(root);
   await mkdir(cache, { recursive: true });
   return withCacheLock(root, 'hook-state', async () => {
     const current = await readHookState(root);
     const previous = current.sessions[key] ?? null;
     const next = update(previous);
-    if (next === null || next === undefined) return previous;
-    const entry = { ...next, updated_at: now.toISOString() };
-    await saveSessions(root, { ...current.sessions, [key]: entry });
+    const offers = updateOffers ? updateOffers(current.in_session_offers) : null;
+    if ((next === null || next === undefined) && !offers) return previous;
+    const entry = next === null || next === undefined ? previous : { ...next, updated_at: now.toISOString() };
+    const sessions = entry ? { ...current.sessions, [key]: entry } : current.sessions;
+    await saveSessions(root, sessions, offers ?? current.in_session_offers);
     return entry;
   }, { waitMs, onBusy: () => false });
 }

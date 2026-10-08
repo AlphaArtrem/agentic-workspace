@@ -53,6 +53,7 @@ import {
 } from './review.mjs';
 import { candidateRecord, isoNow, stableMemoryId } from './importers/common.mjs';
 import { loadPolicy } from './policy.mjs';
+import { readHookState } from './hook-state.mjs';
 import { normalizeReconcileConfig } from './reconcile-config.mjs';
 import { evaluateGuard, outcomeSeverity, renderGuardResult } from './guard.mjs';
 import { createAiReviewer } from './ai-reviewer.mjs';
@@ -378,10 +379,24 @@ export async function findMemoryTools(root, query, {
   };
 }
 
-export async function listReviewQueue(root) {
+// Ids the in-session review offered to a session that left them for a human
+// (in-session-review.mjs): agents may not review them.
+async function leftForHuman(root) {
+  const { in_session_offers: offers } = await readHookState(root);
+  return new Set(Object.entries(offers).filter(([, offer]) => offer?.state === 'left').map(([id]) => id));
+}
+
+// `omitLeft` is the agent's view of the queue: candidates left for a human
+// are not listed, and the result says how many were left out.
+export async function listReviewQueue(root, { omitLeft = false } = {}) {
   const queue = await listReviewCandidates(root);
   if (queue.diagnostics.length > 0) return failure(queue.diagnostics);
-  return { ok: true, records: queue.records, text: renderReviewList(queue.records) };
+  if (!omitLeft) return { ok: true, records: queue.records, text: renderReviewList(queue.records) };
+  const left = await leftForHuman(root);
+  const records = queue.records.filter((record) => !left.has(record.id));
+  const omitted = queue.records.length - records.length;
+  const note = omitted > 0 ? `${omitted} candidate(s) left for a human are not listed; a person reviews them with --reviewer human.\n` : '';
+  return { ok: true, records, omitted_left: omitted, text: `${renderReviewList(records)}${note ? `\n${note}` : ''}` };
 }
 
 function describeReviewOutcome(action, id, result) {
@@ -394,15 +409,24 @@ function describeReviewOutcome(action, id, result) {
 
 // Dispatches one review action to review.mjs, the only module that writes
 // review outcomes. Callers decide who the reviewer is.
-// An agent may not accept a candidate that auto-review escalated as high risk:
-// those need a human (the in-session review and MCP tool are agent paths).
-async function agentRefusals(root, ids) {
+// An agent may not decide a candidate that an earlier session left for a human
+// (review.left_for_human), and may not accept a candidate that auto-review
+// escalated as high risk: those need a human (the in-session review and MCP
+// tool are agent paths).
+async function agentRefusals(root, ids, { action }) {
   const inbox = await readMemoryInbox(root);
   if (inbox.diagnostics.length > 0) return [];
   const wanted = new Set(ids);
-  return inbox.records
-    .filter((record) => wanted.has(record.id) && record.review?.reviewed_by === 'auto' && record.review?.auto_review?.tier === 'high')
-    .map((record) => diagnostic('review.human_required', record.id, 'auto-review escalated this candidate as high risk; only a human reviewer (--reviewer human) may accept it'));
+  const left = await leftForHuman(root);
+  const candidates = inbox.records.filter((record) => wanted.has(record.id));
+  return [
+    ...candidates
+      .filter((record) => left.has(record.id))
+      .map((record) => diagnostic('review.left_for_human', record.id, 'left for a human by an earlier session; review it with --reviewer human')),
+    ...candidates
+      .filter((record) => action !== 'reject' && record.review?.reviewed_by === 'auto' && record.review?.auto_review?.tier === 'high')
+      .map((record) => diagnostic('review.human_required', record.id, 'auto-review escalated this candidate as high risk; only a human reviewer (--reviewer human) may accept it')),
+  ];
 }
 
 export async function runReviewAction(root, {
@@ -412,9 +436,10 @@ export async function runReviewAction(root, {
   supersedes = [],
   from = [],
   edits = {},
+  omitLeft = false,
   now,
 } = {}) {
-  if (action === 'list') return listReviewQueue(root);
+  if (action === 'list') return listReviewQueue(root, { omitLeft });
   if (!REVIEW_ACTIONS.includes(action)) {
     return failure([diagnostic('review.action', String(action), `action must be one of: ${REVIEW_ACTIONS.join(', ')}`)]);
   }
@@ -422,8 +447,8 @@ export async function runReviewAction(root, {
     return failure([diagnostic('input.required', 'id', `review ${action} requires a candidate id`)]);
   }
 
-  if (reviewer === 'agent' && ['accept', 'supersede', 'merge'].includes(action)) {
-    const refused = await agentRefusals(root, [id, ...(action === 'merge' ? from : [])]);
+  if (reviewer === 'agent' && ['accept', 'reject', 'supersede', 'merge'].includes(action)) {
+    const refused = await agentRefusals(root, [id, ...(action === 'merge' ? from : [])], { action });
     if (refused.length > 0) return failure(refused);
   }
 

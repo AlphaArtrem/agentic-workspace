@@ -171,7 +171,9 @@ An escalation an older version wrote because a reviewer call failed ("AI reviewe
 
 ## In-Session Review
 
-When a low-risk candidate escalates only because the AI reviewer failed or was unavailable (a signed-out CLI, a network error, a timeout), the Stop hook asks the working agent once per session to review up to `auto_review.in_session_limit` (default 5) of them with the `aw_memory_review` MCP tool, recorded with reviewer `agent`. It never offers high-risk items, never fires while Claude Code reports `stop_hook_active`, and an agent cannot accept a candidate auto-review tiered high. Turn it off with `"in_session_review": false` under `auto_review`.
+When a low-risk candidate escalates only because the AI reviewer failed or was unavailable (a signed-out CLI, a network error, a timeout), the Stop hook asks the working agent once per session to review up to `auto_review.in_session_limit` (default 5) of them with the `aw_memory_review` MCP tool, recorded with reviewer `agent`. It never offers high-risk items, never fires while Claude Code reports `stop_hook_active`, and an agent cannot accept a candidate auto-review tiered high. Each candidate is offered to one session only; what that session leaves unreviewed is left for a human and agents can no longer review it (see [Hooks And The Guard](./hooks-and-guard.md)). Turn it off with `"in_session_review": false` under `auto_review`.
+
+A headless reviewer (the Claude Code or Codex CLI run for auto-review, or a command provider) runs with `AW_MEMORY_HEADLESS_REVIEWER=1`. `aw-memory` refuses every write from such a process: `review` decisions, `append`, `record`, `close-session`, and the MCP write tools fail with `review.headless_refused`, and reads still work. This matters for Codex, which has no option to turn off the MCP servers in the user's config (`-c mcp_servers={}` merges instead of replacing); the variable only reaches an aw-memory MCP server if Codex passes its environment to it.
 
 ## Turning Discovery Off
 

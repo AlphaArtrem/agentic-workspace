@@ -160,7 +160,7 @@ test('B2: README.md and docs/README.md facts never conflict by subject', async (
   assert.notEqual(inbox[0].subject, inbox[1].subject);
   // Accept one; the other is not escalated as a same-subject conflict.
   const [first, second] = inbox;
-  const accepted = spawnSync(process.execPath, [cliPath, 'review', 'accept', first.id, '--root', root], { encoding: 'utf8', env: cleanEnv() });
+  const accepted = spawnSync(process.execPath, [cliPath, 'review', 'accept', first.id, '--root', root, '--reviewer', 'human'], { encoding: 'utf8', env: cleanEnv() });
   assert.equal(accepted.status, 0, accepted.stderr);
   const result = await runAutoReview(root, { now: NOW, env: cleanEnv() });
   const item = result.items.find((entry) => entry.id === second.id);

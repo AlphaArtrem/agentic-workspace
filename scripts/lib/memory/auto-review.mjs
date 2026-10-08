@@ -1036,7 +1036,7 @@ export function renderReviewDigest(digest) {
     if (digest.retryable > 0) {
       lines.push(`${digest.retryable} of these escalated on the evidence or reviewer stage; \`aw-memory review auto --retry-escalated\` re-runs those with the citations re-anchored to the current text.`);
     }
-    lines.push('', 'Decide each with `aw-memory review accept <id>`, `review reject <id>`, or `review edit <id>` followed by `review auto`.');
+    lines.push('', 'Decide each with `aw-memory review accept <id> --reviewer human`, `review reject <id> --reviewer human`, or `review edit <id>` followed by `review auto`.');
   }
   lines.push('', `## Rejected Automatically (${digest.rejected.length})`, '');
   if (digest.rejected.length === 0) lines.push('None in this window.');

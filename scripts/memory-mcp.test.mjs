@@ -20,8 +20,8 @@ const researchFixture = fromRepoRoot('.aw_registry', 'evals', 'fixtures', 'proje
 
 // Minimal MCP stdio client: newline-delimited JSON-RPC, responses matched by id.
 class McpClient {
-  constructor(args) {
-    this.child = spawn(process.execPath, [serverPath, ...args], { stdio: ['pipe', 'pipe', 'pipe'] });
+  constructor(args, { env } = {}) {
+    this.child = spawn(process.execPath, [serverPath, ...args], { stdio: ['pipe', 'pipe', 'pipe'], ...(env ? { env } : {}) });
     this.nextId = 1;
     this.pending = new Map();
     this.unmatched = [];
@@ -347,4 +347,28 @@ test('MCP server never creates project memory in an uninitialized root', async (
   });
 
   await assert.rejects(stat(join(root, '.aw')), { code: 'ENOENT' });
+});
+
+test('MCP write tools refuse inside a headless reviewer and reads still work', async () => {
+  const root = await fixtureProject();
+  const ledgerBefore = await readFile(join(root, '.aw', 'memory', 'events.jsonl'), 'utf8');
+  const client = new McpClient(['--root', root], { env: { ...process.env, AW_MEMORY_HEADLESS_REVIEWER: '1' } });
+  try {
+    await client.initialize();
+    for (const [name, args] of [
+      ['aw_memory_record', recordInput],
+      ['aw_memory_review', { action: 'accept', id: 'mem_missing_0001' }],
+      ['aw_session_close', { learned: ['A durable conclusion from a headless run.'] }],
+    ]) {
+      const result = await client.call(name, args);
+      assert.equal(result.isError, true, name);
+      assert.equal(result.structuredContent.diagnostics[0].code, 'review.headless_refused', name);
+    }
+    assert.equal((await client.call('aw_memory_review', { action: 'list' })).isError, undefined, 'listing the queue is a read');
+    assert.equal((await client.call('aw_memory_search', { query: 'wallet' })).isError, undefined);
+  } finally {
+    await client.close();
+  }
+  assert.equal(await readFile(join(root, '.aw', 'memory', 'events.jsonl'), 'utf8'), ledgerBefore);
+  assert.equal(await readFile(join(root, '.aw', 'memory', 'inbox.jsonl'), 'utf8'), '', 'nothing reached the inbox');
 });

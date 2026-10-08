@@ -13,6 +13,7 @@ import {
 } from './schema.mjs';
 import { EDITABLE_CANDIDATE_FIELDS } from './review.mjs';
 import { MEMORY_DATA_NOTICE } from './projections.mjs';
+import { headlessWriteRefusal } from './headless-guard.mjs';
 import {
   GUARD_LIMITS,
   RECORD_LIMITS,
@@ -284,12 +285,14 @@ export const MEMORY_TOOLS = Object.freeze([
         action: args.action,
         id: args.id,
         reviewer: MCP_REVIEWER,
+        // The agent's queue leaves out what an earlier session left for a human.
+        omitLeft: true,
         supersedes: args.supersedes ?? [],
         from: args.from ?? [],
         edits: args.edits ?? {},
       }),
       (result) => (args.action === 'list'
-        ? { action: 'list', records: result.records }
+        ? { action: 'list', records: result.records, omitted_left: result.omitted_left ?? 0 }
         : {
           action: args.action,
           record: result.record,
@@ -484,10 +487,15 @@ export function findTool(name, tools = MEMORY_TOOLS) {
 }
 
 // Validates arguments at the boundary, then runs the handler against the
-// server-bound root. Returns an MCP CallToolResult.
-export async function callMemoryTool(root, tool, rawArguments) {
+// server-bound root. Returns an MCP CallToolResult. A server running inside a
+// headless AI reviewer (headless-guard.mjs) refuses every tool that writes;
+// listing the review queue is a read.
+export async function callMemoryTool(root, tool, rawArguments, { env = process.env } = {}) {
   const args = rawArguments ?? {};
   const diagnostics = validateToolArguments(tool.inputSchema, args);
   if (diagnostics.length > 0) return toolError(diagnostics);
+  const writes = tool.annotations?.readOnlyHint === false && !(tool.name === 'aw_memory_review' && args.action === 'list');
+  const refusal = writes ? headlessWriteRefusal(tool.name, env) : null;
+  if (refusal) return toolError(refusal);
   return tool.handler(root, args);
 }

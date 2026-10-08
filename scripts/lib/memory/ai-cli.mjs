@@ -36,6 +36,7 @@ import { access, constants, mkdtemp, readdir, readFile, realpath, rm, stat } fro
 import { tmpdir } from 'node:os';
 import { delimiter, isAbsolute, join } from 'node:path';
 import { discoveryEnabled } from './ai-config.mjs';
+import { HEADLESS_REVIEWER_ENV } from './headless-guard.mjs';
 
 export const CLI_TOOLS = Object.freeze({
   claude: { env: 'AW_MEMORY_CLAUDE_BIN', binary: 'claude', provider: 'claude-cli', label: 'Claude Code CLI' },
@@ -203,13 +204,15 @@ async function findCli(tool, spec, explicit, context) {
 // Headless runs
 
 // The environment a headless CLI runs with: allowlisted variables only, no
-// API keys, and the recursion guard for aw-memory hooks.
+// API keys, the recursion guard for aw-memory hooks, and the marker that makes
+// aw-memory refuse writes from this process (headless-guard.mjs).
 export function headlessEnv(env) {
   const child = {};
   for (const name of CHILD_ENV_ALLOWLIST) {
     if (typeof env[name] === 'string') child[name] = env[name];
   }
   child[HOOKS_DISABLED_ENV] = '1';
+  child[HEADLESS_REVIEWER_ENV] = '1';
   return child;
 }
 
@@ -234,6 +237,14 @@ export function claudeReviewArgs({ model, instructions, schema }) {
 
 // Arguments for one Codex review in `cwd`; the last message is written to
 // `outputFile` and the prompt is read from stdin (`-`).
+//
+// Unlike Claude's `--strict-mcp-config`, Codex has no flag that turns off the
+// MCP servers in the user's config: `-c mcp_servers={}` is merged into the
+// config rather than replacing it (checked with `codex mcp list`), and a
+// per-server `-c mcp_servers.<name>.enabled=false` needs the server's name.
+// So a user-configured aw-memory MCP server stays reachable here; the
+// AW_MEMORY_HEADLESS_REVIEWER marker in headlessEnv makes aw-memory refuse its
+// writes (headless-guard.mjs), provided Codex passes its environment on.
 export function codexReviewArgs({ model, cwd, outputFile }) {
   return [
     'exec',

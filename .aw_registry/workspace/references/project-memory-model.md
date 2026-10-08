@@ -1068,7 +1068,21 @@ agent to accept or reject each with the `aw_memory_review` MCP tool (reviewer
 `agent`) after reading its evidence. High-risk escalations are never offered,
 and `review accept`, `supersede`, or `merge` by reviewer `agent` is refused
 (`review.human_required`) for any candidate auto-review tiered high.
+Offers are project-wide: `hook-state.json` keeps `in_session_offers`, a map
+from candidate id to the session it was offered to and whether it is `open` or
+`left`. An id with an entry is never offered again, to any session. When the
+asked session hits Stop again, each id it was offered that is still a candidate
+becomes `left` (one `hook.log` line names them), and reviewer `agent` is then
+refused for it (`review.left_for_human`); only `--reviewer human` decides it,
+and the MCP queue listing omits it and counts how many were omitted.
 `session-end` never blocks.
+
+The CLI never assumes the reviewer: `review accept|reject|supersede|merge`
+needs `--reviewer agent|human`, assumed `human` only at an interactive
+terminal, and otherwise refused (`review.reviewer_required`). A headless AI
+reviewer process runs with `AW_MEMORY_HEADLESS_REVIEWER=1`, and the CLI
+(`review` decisions, `append`, `record`, `close-session`) and the MCP write
+tools refuse there (`review.headless_refused`); reads stay allowed.
 
 Doc update request: when `context.docs_access` is not `off`, the `stop` hook
 compares the files the session edited with the doc facts in memory. A human

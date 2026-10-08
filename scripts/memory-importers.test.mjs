@@ -60,6 +60,7 @@ async function runCli(args, options = {}) {
   return execFile(process.execPath, [cliPath, ...args], {
     cwd: options.cwd ?? fromRepoRoot(),
     input: options.input,
+    ...(options.env ? { env: { ...process.env, ...options.env } } : {}),
   });
 }
 
@@ -301,7 +302,7 @@ test('review accept promotes a candidate and preserves original evidence', async
   await runCli(['import', 'docs', 'docs', '--placeholder', '--root', projectRoot]);
 
   const [candidate] = await readJsonl(join(projectRoot, '.aw', 'memory', 'inbox.jsonl'));
-  await runCli(['review', 'accept', candidate.id, '--root', projectRoot]);
+  await runCli(['review', 'accept', candidate.id, '--root', projectRoot, '--reviewer', 'human']);
 
   const events = await readJsonl(join(projectRoot, '.aw', 'memory', 'events.jsonl'));
   const inbox = await readJsonl(join(projectRoot, '.aw', 'memory', 'inbox.jsonl'));
@@ -320,7 +321,7 @@ test('review reject keeps rejected imports auditable but out of default search',
   await runCli(['import', 'docs', 'docs', '--placeholder', '--root', projectRoot]);
 
   const [candidate] = await readJsonl(join(projectRoot, '.aw', 'memory', 'inbox.jsonl'));
-  await runCli(['review', 'reject', candidate.id, '--root', projectRoot]);
+  await runCli(['review', 'reject', candidate.id, '--root', projectRoot, '--reviewer', 'human']);
 
   const events = await readJsonl(join(projectRoot, '.aw', 'memory', 'events.jsonl'));
   assert.equal(events[0].status, 'rejected');
@@ -357,6 +358,8 @@ test('review supersede promotes a candidate with its own type and updates the re
     'mem_review_0001',
     '--root',
     projectRoot,
+    '--reviewer',
+    'human',
   ]);
 
   const events = await readJsonl(join(projectRoot, '.aw', 'memory', 'events.jsonl'));
@@ -410,8 +413,8 @@ test('review accept and reject append to the ledger without rewriting existing l
     'a.md': 'Accepted append marker.\n',
     'b.md': 'Rejected append marker.\n',
   });
-  await runCli(['review', 'accept', first.id, '--root', projectRoot]);
-  await runCli(['review', 'reject', second.id, '--root', projectRoot]);
+  await runCli(['review', 'accept', first.id, '--root', projectRoot, '--reviewer', 'human']);
+  await runCli(['review', 'reject', second.id, '--root', projectRoot, '--reviewer', 'human']);
 
   const contents = await readFile(eventsPath, 'utf8');
   assert.ok(contents.startsWith(`${existingLine}\n`));
@@ -432,7 +435,7 @@ test('review supersede rewrites only the target backlink and keeps other lines b
   await writeFile(eventsPath, `${JSON.stringify(memoryRecord())}\n${untouched}\n`, 'utf8');
 
   const [candidate] = await importDocs(projectRoot, { 'replace.md': 'Replacement decision.\n' });
-  await runCli(['review', 'supersede', candidate.id, '--supersedes', 'mem_review_0001', '--root', projectRoot]);
+  await runCli(['review', 'supersede', candidate.id, '--supersedes', 'mem_review_0001', '--root', projectRoot, '--reviewer', 'human']);
 
   const lines = (await readFile(eventsPath, 'utf8')).trim().split('\n');
   assert.equal(lines.length, 3);
@@ -464,7 +467,7 @@ test('citation lock refuses to promote a candidate without evidence', async () =
   }
 
   await assert.rejects(
-    runCli(['review', 'accept', uncited.id, '--root', projectRoot]),
+    runCli(['review', 'accept', uncited.id, '--root', projectRoot, '--reviewer', 'human']),
     /review\.citation_lock/,
   );
   assert.deepEqual(await readJsonl(join(projectRoot, '.aw', 'memory', 'events.jsonl')), []);
@@ -507,7 +510,7 @@ test('review edit amends candidate fields, preserves evidence, and refuses evide
     /schema\.tag/,
   );
 
-  await runCli(['review', 'accept', candidate.id, '--root', projectRoot]);
+  await runCli(['review', 'accept', candidate.id, '--root', projectRoot, '--reviewer', 'human']);
   const [accepted] = await readJsonl(join(projectRoot, '.aw', 'memory', 'events.jsonl'));
   assert.equal(accepted.statement, 'Imported docs stay candidates until reviewed.');
   assert.deepEqual(accepted.evidence, candidate.evidence);
@@ -524,13 +527,13 @@ test('review merge unions evidence and keeps merged-away candidates auditable', 
   const [one, three, two] = ['one.md', 'three.md', 'two.md']
     .map((name) => inbox.find((record) => record.evidence[0].ref === `docs/${name}`));
 
-  await assert.rejects(runCli(['review', 'merge', one.id, '--root', projectRoot]), /review\.merge_sources/);
+  await assert.rejects(runCli(['review', 'merge', one.id, '--root', projectRoot, '--reviewer', 'human']), /review\.merge_sources/);
   await assert.rejects(
-    runCli(['review', 'merge', one.id, '--from', 'mem_missing_0001', '--root', projectRoot]),
+    runCli(['review', 'merge', one.id, '--from', 'mem_missing_0001', '--root', projectRoot, '--reviewer', 'human']),
     /review\.missing_candidate/,
   );
 
-  const merged = await runCli(['review', 'merge', one.id, '--from', two.id, '--root', projectRoot]);
+  const merged = await runCli(['review', 'merge', one.id, '--from', two.id, '--root', projectRoot, '--reviewer', 'human']);
   assert.match(merged.stdout, /1 candidate record\(s\) remain/);
 
   const events = await readJsonl(join(projectRoot, '.aw', 'memory', 'events.jsonl'));
@@ -551,4 +554,77 @@ test('review merge unions evidence and keeps merged-away candidates auditable', 
   assert.doesNotMatch(current.stdout, new RegExp(two.id));
   const historical = await runCli(['search', 'cache rebuilds lock', '--root', projectRoot, '--historical']);
   assert.match(historical.stdout, new RegExp(two.id));
+});
+
+// ---------------------------------------------------------------------------
+// Phase 34.5: who reviewed is always explicit
+
+async function outcome(args, options) {
+  return runCli(args, options).then((result) => ({ code: 0, ...result }), (error) => error);
+}
+
+test('CLI review decisions need an explicit reviewer unless a person is at the terminal', async () => {
+  const projectRoot = await tempProject();
+  await writeLedger(projectRoot, []);
+  const [first, second, third] = await importDocs(projectRoot, {
+    'one.md': 'Reviewer marker one.\n',
+    'two.md': 'Reviewer marker two.\n',
+    'three.md': 'Reviewer marker three.\n',
+  });
+  const events = () => readJsonl(join(projectRoot, '.aw', 'memory', 'events.jsonl'));
+  const inbox = () => readJsonl(join(projectRoot, '.aw', 'memory', 'inbox.jsonl'));
+
+  // No terminal and no --reviewer: refused with a diagnostic, nothing written.
+  for (const action of ['accept', 'reject']) {
+    const refused = await outcome(['review', action, first.id, '--root', projectRoot]);
+    assert.equal(refused.code, 1);
+    assert.match(refused.stderr, /review\.reviewer_required/);
+    assert.match(refused.stderr, /--reviewer agent\|human/);
+  }
+  const noMerge = await outcome(['review', 'merge', first.id, '--from', second.id, '--root', projectRoot]);
+  assert.match(noMerge.stderr, /review\.reviewer_required/);
+  assert.deepEqual(await events(), []);
+  assert.equal((await inbox()).length, 3);
+
+  // Reading the queue and editing wording need no reviewer.
+  assert.equal((await outcome(['review', 'list', '--root', projectRoot])).code, 0);
+
+  // A terminal (AW_MEMORY_ASSUME_TTY, read only by this check) means a person: human.
+  await runCli(['review', 'accept', first.id, '--root', projectRoot], { env: { AW_MEMORY_ASSUME_TTY: '1' } });
+  // An explicit reviewer is recorded as given.
+  await runCli(['review', 'accept', second.id, '--root', projectRoot, '--reviewer', 'agent']);
+  await runCli(['review', 'reject', third.id, '--root', projectRoot, '--reviewer', 'human']);
+  const reviewers = Object.fromEntries((await events()).map((record) => [record.id, record.review.reviewed_by]));
+  assert.deepEqual(reviewers, { [first.id]: 'human', [second.id]: 'agent', [third.id]: 'human' });
+
+  const unknown = await outcome(['review', 'accept', first.id, '--root', projectRoot, '--reviewer', 'robot']);
+  assert.equal(unknown.code, 1);
+});
+
+test('a headless reviewer cannot write through the CLI, and can still read', async () => {
+  const projectRoot = await tempProject();
+  await writeLedger(projectRoot, []);
+  const [candidate] = await importDocs(projectRoot, { 'headless.md': 'Headless marker.\n' });
+  const env = { AW_MEMORY_HEADLESS_REVIEWER: '1' };
+  const ledger = join(projectRoot, '.aw', 'memory', 'events.jsonl');
+  const inboxPath = join(projectRoot, '.aw', 'memory', 'inbox.jsonl');
+  const before = [await readFile(ledger, 'utf8'), await readFile(inboxPath, 'utf8')];
+
+  for (const args of [
+    ['review', 'accept', candidate.id, '--reviewer', 'agent'],
+    ['review', 'reject', candidate.id, '--reviewer', 'human'],
+    ['review', 'auto'],
+    ['record', 'trap', '--subject', 'headless write', '--statement', 'A headless reviewer wrote this.', '--evidence', 'file:docs/headless.md'],
+    ['append', '--file', join(projectRoot, 'nothing.jsonl')],
+    ['close-session', '--summary', '-'],
+  ]) {
+    const refused = await outcome([...args, '--root', projectRoot], { env });
+    assert.equal(refused.code, 1, args.join(' '));
+    assert.match(refused.stderr, /review\.headless_refused/, args.join(' '));
+  }
+  assert.deepEqual([await readFile(ledger, 'utf8'), await readFile(inboxPath, 'utf8')], before, 'nothing was written');
+
+  for (const args of [['review', 'list'], ['search', 'headless'], ['boot']]) {
+    assert.equal((await outcome([...args, '--root', projectRoot], { env })).code, 0, `${args.join(' ')} is a read`);
+  }
 });

@@ -68,6 +68,7 @@ import { exportSharedLessons, proposeSharedLesson, reviewSharedLesson } from './
 import { scaffoldProject } from './lib/memory/scaffold.mjs';
 import { applyInstructions, instructionsStatus, proposeInstructions } from './lib/memory/instructions.mjs';
 import { runHookCli, writeHookLog } from './lib/memory/hooks.mjs';
+import { headlessWriteRefusal } from './lib/memory/headless-guard.mjs';
 import { runBackgroundAutoReview } from './lib/memory/auto-review.mjs';
 import { runBackgroundFreshness } from './lib/memory/freshness.mjs';
 import { aiStatus, resetAvailability, setKey } from './lib/memory/ai-status.mjs';
@@ -125,10 +126,12 @@ function usage() {
     '                  [--evidence <kind:ref> [--quote <text>]]... [--scope <scope>] [--confidence <level>]',
     '                  [--tags <tag[,tag]>] [--created-by agent|human] [--root <dir>] [--json]',
     '  aw-memory review list [--root <dir>] [--json]',
-    '  aw-memory review accept <id> [--root <dir>] [--reviewer agent|human]',
-    '  aw-memory review reject <id> [--root <dir>] [--reviewer agent|human]',
-    '  aw-memory review supersede <id> --supersedes <id[,id]> [--root <dir>] [--reviewer agent|human]',
-    '  aw-memory review merge <id> --from <id[,id]> [--root <dir>] [--reviewer agent|human]',
+    '  aw-memory review accept <id> [--root <dir>] --reviewer agent|human',
+    '  aw-memory review reject <id> [--root <dir>] --reviewer agent|human',
+    '  aw-memory review supersede <id> --supersedes <id[,id]> [--root <dir>] --reviewer agent|human',
+    '  aw-memory review merge <id> --from <id[,id]> [--root <dir>] --reviewer agent|human',
+    '                 --reviewer is required unless a person is at an interactive terminal (then human); an agent',
+    '                 may not review a candidate an earlier session left for a human (--reviewer human only)',
     '  aw-memory review edit <id> [--statement <text>] [--subject <text>] [--type <type>] [--scope <scope>]',
     '                         [--confidence <level>] [--tags <tag[,tag]>] [--root <dir>]',
     '  aw-memory review auto [--dry-run] [--limit <n>] [--no-ai] [--retry-escalated] [--root <dir>] [--json]',
@@ -1002,6 +1005,29 @@ async function commandReconcile(options) {
   else process.stdout.write(result.text);
 }
 
+// The review actions that record who decided. The reviewer is never assumed
+// to be an agent: anything (a script, a loop, a person) can run this command.
+const REVIEW_DECISIONS = Object.freeze(['accept', 'reject', 'supersede', 'merge']);
+
+// True at an interactive terminal. AW_MEMORY_ASSUME_TTY=1 stands in for one so
+// tests can run the CLI with piped stdio; nothing else reads it.
+function atInteractiveTerminal(env = process.env) {
+  return env.AW_MEMORY_ASSUME_TTY === '1' || process.stdin.isTTY === true;
+}
+
+// --reviewer when given; otherwise human at a terminal; otherwise refused, so a
+// non-interactive caller states who it is and nothing is recorded as an agent
+// by default.
+function reviewerForDecision(options) {
+  if (options.reviewer !== undefined) return options.reviewer;
+  if (atInteractiveTerminal()) return 'human';
+  return printDiagnosticsAndExit([{
+    code: 'review.reviewer_required',
+    path: '--reviewer',
+    message: 'pass --reviewer agent|human; the reviewer is assumed (human) only at an interactive terminal',
+  }]);
+}
+
 async function commandReview(options) {
   const action = options.positional[0];
   if (action === 'auto') return commandReviewAuto(options);
@@ -1012,7 +1038,9 @@ async function commandReview(options) {
   const result = unwrap(await runReviewAction(options.root, {
     action,
     id: options.positional[1],
-    reviewer: options.reviewer ?? 'agent',
+    reviewer: REVIEW_DECISIONS.includes(action) ? reviewerForDecision(options) : options.reviewer,
+    // An agent's view of the queue leaves out candidates left for a human.
+    omitLeft: action === 'list' && options.reviewer === 'agent',
     supersedes: splitList(options.supersedes),
     from: splitList(options.from),
     edits,
@@ -1419,6 +1447,14 @@ async function commandSchedule(options) {
   else process.stdout.write(renderScheduleChanges(result, { heading: `# Project Memory Upkeep Schedule (${action}${result.dry_run ? ', dry run' : ''})` }));
 }
 
+// The write commands a headless reviewer is refused, as the name shown in the
+// diagnostic; null for reads (review list and digest, search, boot, ...).
+function headlessWriteTarget(command, options) {
+  if (['append', 'record', 'close-session'].includes(command)) return command;
+  if (command === 'review' && !['list', 'digest'].includes(options.positional[0])) return `review ${options.positional[0] ?? ''}`.trim();
+  return null;
+}
+
 const STARTUP_RECOVERY_SKIPPED = new Set(['init', 'scaffold', 'schedule', 'hooks', 'ai', 'instructions']);
 
 async function main() {
@@ -1428,6 +1464,12 @@ async function main() {
     process.stdout.write(`${usage()}\n`);
     return;
   }
+
+  // A headless AI reviewer may read memory but never write it
+  // (headless-guard.mjs); checked before anything else touches the store.
+  const writes = headlessWriteTarget(command, options);
+  const refusal = writes ? headlessWriteRefusal(writes) : null;
+  if (refusal) printDiagnosticsAndExit(refusal);
 
   // An interrupted write or spooled hook captures are recovered before any
   // command reads memory (write-layer.mjs). Setup commands skip it.
