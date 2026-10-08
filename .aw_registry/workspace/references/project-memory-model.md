@@ -551,6 +551,15 @@ Docs (`aw-memory import docs [paths] [--ai auto|off] [--placeholder]
   real run would spend and over how many sections. The report also gives a
   run-level drop rate - the share of AI facts the quote check discarded - so a
   provider regression is visible without reading the per-doc lines.
+- `--plan` (also `aw-memory scaffold adopt-existing --plan`) reports the cost of
+  adopting before anything is spent, and writes nothing, calls no model, and
+  uses no network: docs and expected candidates per class, archive chunks,
+  truncated docs, AI extraction calls (chunks, skipping sections coverage has
+  done), AI review calls (candidates that need a reviewer, minus trusted facts
+  and exact duplicates, as `ceil(n / batch_size)` per doc section), runs at the
+  per-run caps, the resolved provider and any cooldown, and an estimated time.
+  `--json` returns `{ docs, candidates, archive_chunks, truncated, ai,
+  estimate, ... }`.
 - `--placeholder` (or `doc_import.mode: placeholder`) keeps the old import:
   one `artifact` per file that only points at it.
 - Placeholder records (from that mode or from imports before typed facts)

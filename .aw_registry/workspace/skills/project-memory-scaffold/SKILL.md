@@ -17,6 +17,10 @@ protocol, without overwriting local work or accepting anything automatically.
    Run `aw-memory scaffold <mode> --dry-run`. It lists agent instruction files, docs with their
    roles (state, handoff, traps, plan), marker blocks, scripts, tests, generated output, and
    existing memory, then prints the file plan. Nothing is written.
+   For a repository with many docs, also run `aw-memory scaffold adopt-existing --plan`: it
+   reports the docs and expected candidates per class, the AI calls, runs, provider, and an
+   estimated time, with no write and no model call. Show the numbers to the user and set doc
+   classes, trusted sections, and batch size before importing.
 2. Choose the scaffold mode.
    `adopt-existing` for a repository with real history. `create-new` only when the user is starting
    a project or asks for a new scaffold; run the `workspace:project-docs-scaffold` workflow first

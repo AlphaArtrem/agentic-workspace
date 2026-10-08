@@ -67,7 +67,8 @@ import { importScriptCandidates } from './lib/memory/importers/scripts.mjs';
 import { importSessionCandidates } from './lib/memory/importers/sessions.mjs';
 import { importTestOutputCandidates } from './lib/memory/importers/tests.mjs';
 import { exportSharedLessons, proposeSharedLesson, reviewSharedLesson } from './lib/memory/federation.mjs';
-import { scaffoldProject } from './lib/memory/scaffold.mjs';
+import { planAdoption, scaffoldProject } from './lib/memory/scaffold.mjs';
+import { docImportPlanPayload, planDocImport, renderDocImportPlan } from './lib/memory/doc-import-plan.mjs';
 import { applyInstructions, instructionsStatus, proposeInstructions } from './lib/memory/instructions.mjs';
 import { runHookCli, writeHookLog } from './lib/memory/hooks.mjs';
 import { headlessWriteRefusal } from './lib/memory/headless-guard.mjs';
@@ -127,6 +128,10 @@ function usage() {
     '                 imported, root project docs) and never enters a nested checkout, tool, build or archive',
     '                 directory; --dry-run lists exactly which files would be imported;',
     '                 resumable: a re-run continues where a capped run stopped (.aw/memory/doc-coverage.json)',
+    '  aw-memory import docs --plan [paths...] [--root <dir>] [--json]',
+    '                 the cost of adopting, before anything is spent: docs and expected candidates per class,',
+    '                 truncation, AI extraction and review calls, runs, provider, estimated time; writes nothing,',
+    '                 calls no model',
     '  aw-memory import scripts [paths...] [--root <dir>]',
     '  aw-memory import git [--root <dir>] [--limit <n>]',
     '  aw-memory import sessions <paths...> [--root <dir>]',
@@ -225,6 +230,8 @@ function usage() {
     '  aw-memory share review list|accept|reject [<id>] [--reviewer agent|human] [--store <dir>] [--root <dir>] [--json]',
     '  aw-memory share export <draft-dir> [--store <dir>] [--root <dir>] [--json]',
     '                 writes reference drafts for accepted shared lessons; never writes .aw_registry/',
+    '  aw-memory scaffold adopt-existing --plan [--root <dir>] [--json]',
+    '                 the same cost report for adopting this project; writes nothing (not even .aw/)',
     '  aw-memory scaffold adopt-existing|create-new [--dry-run] [--import <docs,scripts,git|none>]',
     '                 [--guard-mode warn-only|block-capable] [--human-only <command>]... [--root <dir>] [--json]',
     '                 [--hooks <claude,codex,git,pre-commit|none>] [--schedule <local|none>]',
@@ -474,6 +481,13 @@ function parseArgs(argv) {
 
     if (arg === '--dry-run') {
       options.dryRun = true;
+      continue;
+    }
+
+    // `import docs` and `scaffold adopt-existing`: report the cost of adopting
+    // (docs, candidates, AI calls, provider, time) and write nothing.
+    if (arg === '--plan') {
+      options.plan = true;
       continue;
     }
 
@@ -934,6 +948,13 @@ async function commandImport(options) {
   const subcommand = options.positional[0];
   const paths = options.positional.slice(1);
 
+  if (subcommand === 'docs' && options.plan) {
+    const result = unwrap(await planDocImport(options.root, { paths, include: options.include ?? [], exclude: options.exclude ?? [] }));
+    if (options.json) process.stdout.write(`${JSON.stringify(docImportPlanPayload(result), null, 2)}\n`);
+    else process.stdout.write(renderDocImportPlan(result.plan));
+    return undefined;
+  }
+
   if (subcommand === 'docs') {
     const result = unwrap(await runDocImport(options.root, {
       // Paths are relative to the project root, like the other importers.
@@ -1375,6 +1396,12 @@ async function commandShare(options) {
 // files across the project, which the MCP server never does.
 async function commandScaffold(options) {
   if (options.positional.length !== 1) throw new Error('scaffold requires exactly one mode: adopt-existing or create-new');
+  if (options.plan) {
+    const planned = unwrap(await planAdoption(options.root, { mode: options.positional[0] }));
+    if (options.json) process.stdout.write(`${JSON.stringify(docImportPlanPayload(planned), null, 2)}\n`);
+    else process.stdout.write(planned.text);
+    return;
+  }
   const result = unwrap(await scaffoldProject(options.root, {
     mode: options.positional[0],
     dryRun: Boolean(options.dryRun),
@@ -1547,7 +1574,8 @@ async function main() {
 
   // An interrupted write or spooled hook captures are recovered before any
   // command reads memory (write-layer.mjs). Setup commands skip it.
-  if (!STARTUP_RECOVERY_SKIPPED.has(command)) {
+  // A plan writes nothing at all, so it skips the recovery too.
+  if (!STARTUP_RECOVERY_SKIPPED.has(command) && !options.plan) {
     for (const entry of await recoverPendingWrites(options.root)) process.stderr.write(`self-repair: ${describeRepair(entry)}\n`);
   }
 

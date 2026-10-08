@@ -66,6 +66,7 @@ import { applyHooks, normalizeHookTargets, renderHookChanges } from './hook-inst
 import { scaffoldUpkeepSection } from './upkeep-config.mjs';
 import { installSchedule, renderScheduleChanges, SCHEDULE_MODES } from './schedule.mjs';
 import { scaffoldContextSection } from './context-config.mjs';
+import { planDocImport, renderDocImportPlan } from './doc-import-plan.mjs';
 import { isHumanDoc } from './human-docs.mjs';
 import {
   AGENT_PROTOCOL_HEADING,
@@ -891,6 +892,50 @@ export async function scaffoldProject(root, input, { now = new Date(), env = pro
   };
   result.needs_review = reviewItems(result, inventory, options, policySummary);
   return { ok: true, ...result, text: renderScaffoldReport(result) };
+}
+
+// `scaffold adopt-existing --plan`: what adopting this project would cost,
+// before anything is written or spent (doc-import-plan.mjs). Writes nothing at
+// all, not even `.aw/`: it inspects the project, takes the policy the scaffold
+// would use (the project's own when it has one), and plans the doc import the
+// owner would run next. Options: env, context (a machineContext, tests), now.
+// Returns { ok, plan, text } or { ok: false, diagnostics }.
+export async function planAdoption(root, input, { now = new Date(), env = process.env, context } = {}) {
+  if (input?.mode !== 'adopt-existing') {
+    return failure([diagnostic('scaffold.plan_mode', 'mode', '--plan is for adopt-existing: it reports the cost of adopting a project that already has docs')]);
+  }
+  const normalized = normalizeScaffoldOptions(input);
+  if (!normalized.ok) return normalized;
+  const projectRoot = resolve(root);
+  if (await pathKind(projectRoot) !== 'dir') {
+    return failure([diagnostic('scaffold.root_missing', 'root', 'adopt-existing needs an existing project directory')]);
+  }
+  const inventory = await inspectProject(projectRoot);
+  let policy = { ...normalized.options.policy, context: scaffoldContextSection(rootHumanDocs(inventory)) };
+  if (inventory.memory.policy) {
+    const loaded = await loadPolicy(projectRoot);
+    if (!loaded.ok) return loaded;
+    policy = loaded.policy;
+  }
+  // The docs the scaffold itself imports (README, instruction files, docs/),
+  // minus its own placeholders; with none, a path that selects nothing (an
+  // empty list would mean the tracked doc set).
+  const docsImport = importPlan(inventory, { imports: ['docs'] })[0];
+  const placeholders = [
+    ...inventory.docs.filter((doc) => doc.placeholder).map((doc) => doc.path),
+    ...inventory.instruction_files.filter((file) => file.placeholder).map((file) => file.path),
+  ];
+  const planned = await planDocImport(projectRoot, {
+    paths: docsImport.state === 'planned' ? docsImport.paths : ['docs'],
+    skip: placeholders,
+    policy,
+    env,
+    now,
+    ...(context ? { context } : {}),
+  });
+  if (!planned.ok) return planned;
+  const note = 'The scaffold itself imports by rules only; the AI calls above start with `aw-memory import docs`.';
+  return { ok: true, plan: planned.plan, text: renderDocImportPlan(planned.plan, { proceed: 'Run `aw-memory scaffold adopt-existing` to proceed.', note }) };
 }
 
 // Adds the scaffold's doc coverage entries. An entry already recorded for the

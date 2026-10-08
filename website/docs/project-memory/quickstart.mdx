@@ -36,7 +36,7 @@ cd <project>
 aw-memory scaffold adopt-existing --dry-run
 ```
 
-Nothing is written. The output inventories the repository and prints the file plan:
+Nothing is written. The output inventories the repository and prints the file plan. If the project already has many docs, also run `aw-memory scaffold adopt-existing --plan` first: it reports how many candidates and AI calls adopting would take, with no write and no model call (see [Adopting A Running Project](./project-memory-adoption.md#adopting-a-running-project)). The file plan:
 
 ```text
 # Project Memory Scaffold

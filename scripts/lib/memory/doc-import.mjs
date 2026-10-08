@@ -76,7 +76,7 @@ async function refreshSections(root, docs, { dryRun }) {
 // decides: the named paths, or the project's tracked doc set, never a nested
 // checkout or an archive directory. Returns { ok, files, selection } or
 // { ok: false, diagnostics }.
-async function docFiles(root, paths, coverage, { resumeOnly, skip, include, exclude, globs, classes, maxNewDocs }) {
+export async function docFiles(root, paths, coverage, { resumeOnly, skip, include, exclude, globs, classes, maxNewDocs }) {
   const skipped = new Set(skip.map((path) => path.replace(/\\/g, '/')));
   const clean = (files) => files.map((file) => file.replace(/\\/g, '/')).filter((file) => !skipped.has(file));
 

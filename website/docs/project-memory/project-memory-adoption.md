@@ -13,6 +13,54 @@ If you only want memory running on a project, the [Quickstart](./quickstart.mdx)
 
 `<aw>` is the path of your clone of this workspace. The CLI is `node <aw>/scripts/aw-memory.mjs`, shortened to `aw-memory` below.
 
+## Adopting A Running Project
+
+A project with dozens of docs can produce thousands of candidates and thousands of AI calls. A pilot started an import blind, got 6,610 candidates, and ran out of quota half way. Ask for the plan first. It writes nothing, calls no model, and uses no network:
+
+```bash
+aw-memory import docs --plan            # the project's tracked doc set
+aw-memory import docs --plan docs       # or named paths
+aw-memory scaffold adopt-existing --plan  # before the project has any memory
+```
+
+Example output (the numbers are illustrative):
+
+```text
+# Adoption Plan (estimates: nothing written, no AI call made)
+
+58 doc(s) selected, 58 new to memory, 0 unchanged.
+- default: 41 doc(s), 612 expected candidate(s) from the rules, 9 of them trusted-section facts (1 doc(s))
+- archive: 11 doc(s), 187 dated chunk(s) indexed, no candidates
+- transient: 6 doc(s) skipped
+- truncated: `docs/runbook.md` at line 410 (cap 80); facts after it are not read
+
+AI extraction: 96 chunk(s) = 96 call(s) (20 per run). Candidates it would add are not counted.
+AI review: 603 candidate(s) need it (9 trusted and 0 duplicate(s) are decided without AI) = 71 call(s) at batch_size 25 (10 per run).
+Total: 167 AI call(s) = 13 run(s); with nightly upkeep that is about 13 night(s) unattended.
+Provider: claude-cli (auto), available.
+Time (rough): about 56 min at a typical 20 s per call; at most 5.6 h at the configured timeouts.
+
+Run `aw-memory import docs` to proceed.
+```
+
+Read it like this:
+
+- **Candidates per class** come from the rule pass, which is local and deterministic, so they are what a rules-only import would add. Archive docs add dated chunks and no candidates; transient docs add nothing. If one class holds most of the candidates (dated reports, session notes), move those docs into `doc_import.classes` and plan again.
+- **Truncated** lists every doc the fact cap cut off, with the line it stopped at. Raise `doc_import.max_facts_per_doc` to read the rest.
+- **AI extraction** is one call per chunk that a run would send, skipping sections an earlier run already finished (`doc-coverage.json`). **AI review** counts only the candidates that need a reviewer: trusted live-state facts and exact duplicates of accepted memory are decided without one. Each (doc, section) group costs `ceil(n / batch_size)` calls, a lone candidate costs one, and `auto_review.ai.batch_size: 1` shows the cost of reviewing one at a time. Candidates that AI extraction would add are unknown until it runs and are not counted, and each AI import run also ends with a live-state pass of up to `reconcile.max_checks_per_run + max_gap_extractions` more calls (shown in `--json` as `reconcile_calls_max`).
+- **Runs** divide the calls by the per-run caps (`doc_import.max_ai_calls_per_run` for extraction, `auto_review.ai.max_reviews_per_run` for review). With the nightly upkeep schedule one run happens a night.
+- **Provider** is what `auto_review.ai` resolves to now, including tiers skipped as unavailable, and a recorded cooldown shows as `UNAVAILABLE until <time>` (`aw-memory ai status` has the detail). Nothing is asked of it.
+- **Time** is two estimates: calls times a typical 20 seconds, and calls times the configured per-call timeouts as an upper bound.
+
+Then adopt in this order:
+
+1. Run `--plan` and read the numbers.
+2. Configure what the plan showed you: [doc classes](#doc-classes) for reports and handoff notes, [trusted live-state sections](#trusted-live-state-sections) for stamped state docs, and the batch and per-run caps in [`auto_review.ai`](../reference/memory-config.md#auto_reviewai).
+3. Run `--plan` again until the call count fits your quota.
+4. Run `aw-memory import docs` (or the scaffold) to proceed.
+
+`--json` returns the same numbers as one object: `docs` (by class), `candidates`, `archive_chunks`, `truncated`, `ai` (`extraction_calls`, `review_calls`, `total_calls`, `runs_needed`, `provider`, `available`, `until`, ...), and `estimate` (`typical_seconds`, `max_seconds`). For the scaffold, the plan covers the docs the scaffold itself imports (the README, instruction files, and `docs/`); the scaffold imports them by rules only, and the AI calls start with `aw-memory import docs`.
+
 ## Shortcut: One Scaffold Command
 
 `aw-memory scaffold adopt-existing` runs stages 1 and 2 in one pass and prepares stage 5. Start with a dry run to see the file plan:
