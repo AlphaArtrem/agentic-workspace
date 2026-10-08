@@ -14,8 +14,9 @@ A pilot adopting memory on a running project hit correctness bugs: a valid recor
 
 - **`aw-memory validate --file` and stdin accept JSONL.** Input is one JSON object, a JSON array, or JSONL (blank lines skipped), through one parser shared with `append`. A multi-line JSONL file used to fail with "Unexpected non-whitespace character" and the usage text; a bad line is now reported by line number (`ledger.malformed_jsonl records.jsonl:3`) with a non-zero exit and no usage text. `validate --stdin` checks piped records the same way.
 - **A record file can supersede records already in the ledger.** `validate --file` resolves `supersedes` and `superseded_by` against the file plus the project ledger (read-only, never written) and does not ask the existing record to link back, since the file is not applied yet. A link to an id that exists nowhere still fails with `ledger.supersession_missing`. A file record with the id of a ledger record replaces it, so an edited copy of `events.jsonl` still validates as before; ids repeated inside the file and links between records of the same file must still be consistent.
+- **Memory finds the Claude Code the desktop app installed.** The desktop app keeps Claude Code at `claude-code/<version>/<build-hash>/claude.app/...`, one directory deeper than discovery looked, so `aw-memory ai status` reported Claude as not found and Codex was the only reviewer. Discovery now walks the build-hash level: newest version first, within a version a `.verified` hash before an unverified one, then the newest binary. The older `<version>/claude.app` layout is still tried, and unreadable directories are skipped.
 
-See [Adopting Project Memory](./project-memory/project-memory-adoption.md).
+See [Adopting Project Memory](./project-memory/project-memory-adoption.md), [AI Providers](./project-memory/ai-providers.mdx).
 
 ## 2026-10-08: The skill mirror leaves the desktop app's synced skills alone
 

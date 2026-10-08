@@ -11,8 +11,10 @@
 //    (~/.local/bin, ~/.claude/local, /opt/homebrew/bin, /usr/local/bin).
 // 3. macOS, Claude only: the newest Claude Code build bundled with the
 //    desktop app, ~/Library/Application Support/Claude/claude-code/<version>/
-//    claude.app/Contents/MacOS/claude (highest semver; `claude-code-vm` and
-//    anything that is not a version directory are ignored).
+//    <build-hash>/claude.app/Contents/MacOS/claude (highest semver; within a
+//    version, a hash directory holding a `.verified` file first, then the
+//    newest binary; the older <version>/claude.app/... layout is a fallback;
+//    `claude-code-vm` and anything that is not a version directory are ignored).
 //
 // Every headless call:
 // - runs in a fresh temporary directory (removed afterwards), so the reviewer
@@ -99,8 +101,43 @@ export function desktopClaudeRoot(home) {
   return join(home, 'Library', 'Application Support', 'Claude', 'claude-code');
 }
 
-// The desktop app's bundled Claude Code builds, newest first:
-// [{ version, path }] for version directories whose binary is executable.
+const DESKTOP_BINARY = ['claude.app', 'Contents', 'MacOS', 'claude'];
+
+// The executable binaries of one version directory, best first: each build-hash
+// directory (verified before unverified, then newest binary), then the older
+// one-level <version>/claude.app layout as a fallback.
+async function desktopVersionCandidates(versionDir) {
+  let entries;
+  try {
+    entries = await readdir(versionDir, { withFileTypes: true });
+  } catch {
+    return []; // unreadable or vanished: this version has no candidates
+  }
+  const hashed = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name === 'claude.app') continue;
+    const path = join(versionDir, entry.name, ...DESKTOP_BINARY);
+    if (!(await isExecutableFile(path))) continue;
+    const verified = await pathExists(join(versionDir, entry.name, '.verified'));
+    hashed.push({ path, verified, mtimeMs: (await stat(path)).mtimeMs });
+  }
+  hashed.sort((left, right) => Number(right.verified) - Number(left.verified) || right.mtimeMs - left.mtimeMs);
+  const legacy = join(versionDir, ...DESKTOP_BINARY);
+  return [...hashed.map((item) => item.path), ...(await isExecutableFile(legacy) ? [legacy] : [])];
+}
+
+async function pathExists(path) {
+  try {
+    await stat(path);
+    return true;
+  } catch {
+    return false; // missing or unreadable: not there as far as discovery goes
+  }
+}
+
+// The desktop app's bundled Claude Code builds, newest version first:
+// [{ version, path }], one per version directory, with the best executable
+// binary of that version (see desktopVersionCandidates).
 export async function desktopClaudeBuilds(home) {
   let entries;
   try {
@@ -112,8 +149,8 @@ export async function desktopClaudeBuilds(home) {
   for (const entry of entries) {
     const version = entry.isDirectory() ? parseVersion(entry.name) : null;
     if (!version) continue;
-    const path = join(desktopClaudeRoot(home), entry.name, 'claude.app', 'Contents', 'MacOS', 'claude');
-    if (await isExecutableFile(path)) builds.push({ version: entry.name, parsed: version, path });
+    const [path] = await desktopVersionCandidates(join(desktopClaudeRoot(home), entry.name));
+    if (path) builds.push({ version: entry.name, parsed: version, path });
   }
   return builds.sort((left, right) => compareVersions(right.parsed, left.parsed)).map(({ version, path }) => ({ version, path }));
 }

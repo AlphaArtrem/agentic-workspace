@@ -7,7 +7,7 @@
 // real Keychain (a fake `security`), a temporary HOME, and systemDirs [] so
 // the machine's own install locations are never searched.
 import { execFile as execFileCallback, spawn } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, readFile, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { promisify } from 'node:util';
@@ -454,14 +454,26 @@ test('user config and policy refuse credentials and validate endpoints strictly'
 // ---------------------------------------------------------------------------
 // CLI discovery and headless runs
 
+// The desktop app installs <root>/<version>/<build-hash>/claude.app/...; a
+// `.verified` file beside the app marks a build the app has verified.
+async function desktopBuild(root, version, hash, { verified = false, mtime } = {}) {
+  const dir = join(root, version, hash);
+  const binary = await executable(join(dir, 'claude.app', 'Contents', 'MacOS', 'claude'), '#!/bin/sh\nexit 0\n');
+  if (verified) await writeFile(join(dir, '.verified'), '', 'utf8');
+  if (mtime) await utimes(binary, mtime, mtime);
+  return binary;
+}
+
+function desktopRoot(home) {
+  return join(home, 'Library', 'Application Support', 'Claude', 'claude-code');
+}
+
 test('the Claude desktop app bundle is found when nothing is on PATH, newest version first', async () => {
   const home = await tempDir('desktop');
-  const root = join(home, 'Library', 'Application Support', 'Claude', 'claude-code');
-  for (const version of ['2.1.9', '2.1.10', '2.0.99', '2.1.10-beta.1']) {
-    await executable(join(root, version, 'claude.app', 'Contents', 'MacOS', 'claude'), '#!/bin/sh\nexit 0\n');
-  }
-  await executable(join(root, 'claude-code-vm', 'claude.app', 'Contents', 'MacOS', 'claude'), '#!/bin/sh\nexit 0\n');
-  await mkdir(join(root, '3.0.0'), { recursive: true }); // no binary: ignored
+  const root = desktopRoot(home);
+  for (const version of ['2.1.9', '2.1.10', '2.0.99', '2.1.10-beta.1']) await desktopBuild(root, version, 'f2326db61802', { verified: true });
+  await desktopBuild(root, 'claude-code-vm', 'f2326db61802');
+  await mkdir(join(root, '3.0.0', 'abc123def456'), { recursive: true }); // no binary: ignored
   await writeFile(join(root, 'notes.txt'), 'x', 'utf8');
 
   const builds = await desktopClaudeBuilds(home);
@@ -469,13 +481,72 @@ test('the Claude desktop app bundle is found when nothing is on PATH, newest ver
   assert.ok(!builds.some((build) => build.path.includes('claude-code-vm')));
   const found = await discoverCli('claude', machine({ home }));
   assert.equal(found.source, 'desktop');
-  assert.equal(found.path, join(root, '2.1.10', 'claude.app', 'Contents', 'MacOS', 'claude'));
+  assert.equal(found.path, join(root, '2.1.10', 'f2326db61802', 'claude.app', 'Contents', 'MacOS', 'claude'));
   assert.equal((await discoverCli('claude', machine({ home, platform: 'linux' }))).found, false, 'the desktop bundle is macOS only');
   assert.equal((await discoverCli('codex', machine({ home }))).found, false, 'Codex has no desktop bundle');
 
   // PATH wins over the bundle; ~/.local/bin is searched for launchd jobs.
   await executable(join(home, '.local', 'bin', 'claude'), '#!/bin/sh\nexit 0\n');
   assert.equal((await discoverCli('claude', machine({ home }))).path, join(home, '.local', 'bin', 'claude'));
+});
+
+test('desktop discovery prefers the newest version, then a verified hash, then the newest binary', async () => {
+  const home = await tempDir('desktop-hashes');
+  const root = desktopRoot(home);
+  const old = new Date('2026-01-01T00:00:00Z');
+  const recent = new Date('2026-09-01T00:00:00Z');
+  await desktopBuild(root, '2.1.285', 'aaaaaaaaaaaa', { verified: true, mtime: recent });
+  const verifiedOld = await desktopBuild(root, '2.1.286', 'bbbbbbbbbbbb', { verified: true, mtime: old });
+  await desktopBuild(root, '2.1.286', 'cccccccccccc', { mtime: recent });
+
+  const builds = await desktopClaudeBuilds(home);
+  assert.deepEqual(builds.map((build) => build.version), ['2.1.286', '2.1.285']);
+  assert.equal(builds[0].path, verifiedOld, 'the verified hash beats a newer unverified one');
+  assert.equal((await discoverCli('claude', machine({ home }))).path, verifiedOld);
+
+  // With no `.verified` anywhere in a version, the newest binary wins.
+  const home2 = await tempDir('desktop-mtime');
+  const root2 = desktopRoot(home2);
+  await desktopBuild(root2, '2.1.286', 'bbbbbbbbbbbb', { mtime: old });
+  const newer = await desktopBuild(root2, '2.1.286', 'cccccccccccc', { mtime: recent });
+  assert.equal((await desktopClaudeBuilds(home2))[0].path, newer);
+});
+
+test('desktop discovery skips a hash directory with no usable binary and uses the next candidate', async () => {
+  const home = await tempDir('desktop-skip');
+  const root = desktopRoot(home);
+  // The newest version's verified hash has no binary; its other hash is used.
+  await mkdir(join(root, '2.1.286', 'bbbbbbbbbbbb'), { recursive: true });
+  await writeFile(join(root, '2.1.286', 'bbbbbbbbbbbb', '.verified'), '', 'utf8');
+  const usable = await desktopBuild(root, '2.1.286', 'cccccccccccc');
+  // A non-executable binary does not count either.
+  await desktopBuild(root, '2.1.287', 'dddddddddddd');
+  await chmod(join(root, '2.1.287', 'dddddddddddd', 'claude.app', 'Contents', 'MacOS', 'claude'), 0o644);
+  // A version directory that cannot be read is skipped, not thrown on.
+  await desktopBuild(root, '2.1.288', 'eeeeeeeeeeee');
+  await chmod(join(root, '2.1.288'), 0o000);
+  try {
+    const builds = await desktopClaudeBuilds(home);
+    assert.deepEqual(builds.map((build) => build.version), ['2.1.286']);
+    assert.equal(builds[0].path, usable);
+  } finally {
+    await chmod(join(root, '2.1.288'), 0o755);
+  }
+});
+
+test('the older one-level desktop layout (<version>/claude.app) is still found', async () => {
+  const home = await tempDir('desktop-legacy');
+  const root = desktopRoot(home);
+  const legacy = await executable(join(root, '2.1.100', 'claude.app', 'Contents', 'MacOS', 'claude'), '#!/bin/sh\nexit 0\n');
+  const hashed = await desktopBuild(root, '2.1.99', 'f2326db61802');
+  let builds = await desktopClaudeBuilds(home);
+  assert.deepEqual(builds, [{ version: '2.1.100', path: legacy }, { version: '2.1.99', path: hashed }]);
+  assert.equal((await discoverCli('claude', machine({ home }))).path, legacy);
+
+  // In the same version, a hashed build is preferred over the legacy one.
+  const both = await desktopBuild(root, '2.1.100', 'f2326db61802');
+  builds = await desktopClaudeBuilds(home);
+  assert.equal(builds[0].path, both);
 });
 
 test('headless Claude runs with no tools in a temp cwd, a stripped env, and strict verdict parsing', async () => {
