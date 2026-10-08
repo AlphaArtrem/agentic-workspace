@@ -76,6 +76,13 @@ Required fields:
 | `created_by` | One of `agent`, `human`, or `importer`. |
 | `created_at` | ISO-8601 timestamp. |
 
+Optional record fields (omitted when empty):
+
+| Field | Contract |
+| --- | --- |
+| `as_of` | The day a dated document says the fact is about (`YYYY-MM-DD`, never a timestamp). Read paths print it as `AS OF <date>`. |
+| `section` | The heading path a document fact was read under, joined with ` > ` (`Operations > Service limits`): one line of at most 200 characters, the outermost headings dropped first when longer. Metadata only. It is never part of the `subject`, search indexes it at the lowest field weight, and a doc re-import refreshes it when the heading is renamed (it reports, and does not touch, a heading whose date or stamp changed). |
+
 ## Record Types
 
 | Type | Purpose |

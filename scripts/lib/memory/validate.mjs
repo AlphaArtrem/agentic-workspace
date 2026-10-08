@@ -19,6 +19,7 @@ import {
   RESERVED_RECORD_FIELDS,
   REVIEWERS,
   RISK_TIERS,
+  SECTION_MAX_CHARS,
   VERIFICATION_STATUSES,
 } from './schema.mjs';
 import { findRedactionIssues } from './redaction.mjs';
@@ -368,6 +369,14 @@ export function validateMemoryRecord(record, { path = '$' } = {}) {
   if (Object.hasOwn(record, 'as_of')) {
     if (typeof record.as_of !== 'string' || !AS_OF_PATTERN.test(record.as_of) || Number.isNaN(Date.parse(`${record.as_of}T00:00:00Z`))) {
       errors.push(diagnostic('schema.as_of', fieldPath(path, 'as_of'), 'must be a day like 2026-09-19'));
+    }
+  }
+
+  // `section` is the heading path a document fact was read under: metadata,
+  // one line, bounded (schema.mjs).
+  if (Object.hasOwn(record, 'section')) {
+    if (typeof record.section !== 'string' || record.section === '' || record.section.length > SECTION_MAX_CHARS || /[\r\n\u2028\u2029]/.test(record.section)) {
+      errors.push(diagnostic('schema.section', fieldPath(path, 'section'), `must be one line of 1 to ${SECTION_MAX_CHARS} characters`));
     }
   }
 

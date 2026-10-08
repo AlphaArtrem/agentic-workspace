@@ -83,12 +83,16 @@ export function candidateRecord({
   // The day a dated document says this fact is about (era.mjs). Omitted when
   // nothing dates it, which is what a live-config line looks like.
   asOf = '',
+  // The heading path a document fact was read under (doc-parse.mjs
+  // sectionLabel). Metadata, omitted when empty.
+  section = '',
   now = new Date(),
 }) {
   const timestamp = isoNow(now);
   return {
     ...(retired === null ? {} : { retired }),
     ...(asOf === '' || asOf === null || asOf === undefined ? {} : { as_of: asOf }),
+    ...(section === '' || section === null || section === undefined ? {} : { section }),
     schema_version: MEMORY_SCHEMA_VERSION,
     id,
     type,

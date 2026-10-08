@@ -19,6 +19,7 @@ import { extractChunk, buildChunks, sectionHash, UNSUPPORTED_STATEMENT } from '.
 import { summarizeProviders, summarizeUnavailable } from '../ai-health.mjs';
 import { defaultDocImportConfig } from '../doc-import-config.mjs';
 import { isDocPlaceholder, PLACEHOLDER_STATEMENT_PREFIX } from '../doc-placeholder.mjs';
+import { sectionLabelAt } from './doc-parse.mjs';
 import { extractRuleFacts, phraseType } from './doc-rules.mjs';
 import {
   candidateRecord,
@@ -112,19 +113,22 @@ function evidenceRef(file, draft) {
 //
 // `draft.as_of`, when the lines it cites are dated (see eraFor below), is what
 // keeps a fact lifted out of a change-log row or a dated analysis section from
-// being served as the present state (era.mjs).
+// being served as the present state (era.mjs). `draft.section` is the heading
+// path the fact was read under, stored as metadata (doc-parse.mjs).
 export function docFactRecord(file, draft, now) {
   const tags = ['imported', 'docs', 'doc-fact', draft.method === 'ai' ? 'ai-extract' : 'rule-extract', ...(draft.tags ?? [])];
   return candidateRecord({
     id: stableMemoryId('import_doc', [draft.type, normalizeText(draft.statement).toLowerCase()]),
     type: draft.type,
     scope: COMMAND_TYPES.has(draft.type) ? 'command' : 'project',
-    subject: draft.subject || draft.section?.toLowerCase() || subjectFromQualifiedPath(file),
+    // Never the section heading: that is `section`, metadata (Phase 34.9).
+    subject: draft.subject || subjectFromQualifiedPath(file),
     statement: draft.statement,
     evidence: [{ kind: 'file', ref: evidenceRef(file, draft), quote: draft.quote, observed_at: isoNow(now) }],
     tags: [...new Set(tags)].slice(0, 8),
     confidence: 'medium',
     asOf: draft.as_of ?? '',
+    section: draft.section ?? '',
     now,
   });
 }
@@ -218,7 +222,9 @@ async function extractWithAi(file, parsed, previous, { reviewer, budget, deadlin
     ai.malformed += result.malformed;
     for (const item of result.dropped) ai.drop_reasons[item.reason] = (ai.drop_reasons[item.reason] ?? 0) + 1;
     ai.model = result.model;
-    drafts.push(...result.facts.map((fact) => ({ ...fact, method: 'ai' })));
+    // The heading path the fact's first cited line sits under, so an AI
+    // fact carries `section` exactly as a rule fact does.
+    drafts.push(...result.facts.map((fact) => ({ ...fact, method: 'ai', section: sectionLabelAt(parsed.sections, fact.start) })));
   }
   const complete = allHashes.every((hash) => done.has(hash));
   let state = 'partial';

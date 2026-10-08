@@ -136,6 +136,9 @@ test('every rule-extracted fact passes evidence verification at its cited lines'
   const workflow = records.find((record) => record.type === 'workflow' && record.statement.includes('deploy.sh'));
   assert.equal(workflow.statement, 'Build and ship the bundle: `npm run build`, then `./scripts/deploy.sh --env production`');
   assert.equal(workflow.scope, 'command');
+  // The heading path is the record's `section`; the subject is the statement's lead.
+  assert.equal(workflow.section, 'Operations Runbook > Deploy');
+  assert.equal(workflow.subject, 'npm run build');
   // Console blocks keep prompt lines only (the output line is not a command).
   const status = records.find((record) => record.statement.includes('status.sh'));
   assert.doesNotMatch(status.statement, /worker: running/);
@@ -192,6 +195,8 @@ test('AI facts are kept only when their quote is at the cited lines; drops and m
   const main = inbox.find((record) => record.statement === 'Deploys go out from the main branch only.');
   assert.deepEqual(main.evidence.map((entry) => [entry.ref, entry.quote]), [['docs/runbook.md:7', 'Deploys go out from `main` only.']]);
   assert.ok(main.tags.includes('ai-extract'));
+  // The AI fact stores the heading path of its cited line as metadata (Phase 34.9).
+  assert.equal(main.section, 'Operations Runbook > Deploy');
   // The AI fact replaces the rule fact for the same lines and type.
   const utc = inbox.filter((record) => record.type === 'trap' && record.evidence[0].ref === 'docs/traps.md:7');
   assert.equal(utc.length, 1);

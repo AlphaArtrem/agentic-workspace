@@ -18,6 +18,8 @@ import { readDocCoverage, writeDocCoverage } from './doc-coverage.mjs';
 import { selectDocFiles } from './doc-scan.mjs';
 import { appendImportCandidates } from './operations.mjs';
 import { readMemoryCorpus } from './store.mjs';
+import { planSectionChanges } from './section-reanchor.mjs';
+import { projectReviewQueue, setRecordSections } from './review.mjs';
 import { collectFiles } from './importers/common.mjs';
 import { DOC_EXTENSIONS, extractDocFacts, importDocPlaceholders, isDocPlaceholder } from './importers/docs.mjs';
 import { retireCoveredPlaceholders } from './placeholder-retire.mjs';
@@ -50,6 +52,21 @@ async function extractorFor(root, policy, { ai, env, fetchImpl, context }) {
   });
   if (reviewer.provider === 'none') return { reviewer: null, aiOff: false, reason: 'no AI provider is available (auto_review.ai); rules only' };
   return { reviewer, aiOff: false, reason: `AI extraction through ${reviewer.provider}` };
+}
+
+// After a doc is re-read, the records that cite it get their `section` brought
+// up to date (section-reanchor.mjs). A renamed heading is re-anchored in place;
+// a heading whose date or stamp changed is only reported. A dry run counts what
+// it would change and writes nothing. Returns { ok, reanchored, restamped }.
+async function refreshSections(root, docs, { dryRun }) {
+  if (docs.length === 0) return { ok: true, reanchored: 0, restamped: [] };
+  const corpus = await readMemoryCorpus(root);
+  if (corpus.diagnostics.length > 0) return failure(corpus.diagnostics);
+  const plan = await planSectionChanges(root, docs, corpus.records);
+  if (dryRun || plan.updates.length === 0) return { ok: true, reanchored: plan.updates.length, restamped: plan.restamped };
+  const written = await setRecordSections(projectReviewQueue(root), plan.updates);
+  if (!written.ok) return written;
+  return { ok: true, reanchored: written.applied.length, restamped: plan.restamped };
 }
 
 // Docs to process. With `resumeOnly` it is exactly the docs coverage already
@@ -159,6 +176,8 @@ export async function runDocImport(root, {
     next.docs[path] = { ...next.docs[path], fact_ids: next.docs[path].fact_ids.filter((id) => !invalidIds.has(id)) };
   }
   if (!dryRun && Object.keys(extracted.entries).length > 0) await writeDocCoverage(projectRoot, next);
+  const sections = await refreshSections(projectRoot, extracted.docs.filter((doc) => doc.state === 'extracted').map((doc) => doc.path), { dryRun });
+  if (!sections.ok) return sections;
   // Placeholders whose doc is now fully covered are retired (accepted) or
   // rejected (candidates) with an auditable auto-review record.
   const retirement = await retireCoveredPlaceholders(projectRoot, { now, dryRun });
@@ -194,6 +213,8 @@ export async function runDocImport(root, {
     appended: added.appended,
     duplicates: added.duplicates,
     invalid: added.invalid,
+    sections_reanchored: sections.reanchored,
+    sections_restamped: sections.restamped,
     placeholders: { retired: retirement.retired, rejected: retirement.rejected, failed: retirement.failed },
     reconcile: reconciled.totals,
     legacy_placeholders: await legacyPlaceholders(projectRoot),
@@ -273,6 +294,12 @@ export function renderDocImport(result) {
   const verb = result.dry_run ? 'Would add' : 'Added';
   lines.push(`${verb} ${result.appended} candidate(s); ${result.duplicates} already in memory.`);
   for (const item of result.invalid) lines.push(`Skipped invalid candidate ${item.id}: ${item.codes.join(', ')}.`);
+  if (result.sections_reanchored > 0) {
+    lines.push(`${result.dry_run ? 'Would re-anchor' : 'Re-anchored'} the section of ${result.sections_reanchored} fact(s) whose heading was renamed or never recorded (metadata only; the facts are unchanged).`);
+  }
+  for (const item of result.sections_restamped ?? []) {
+    lines.push(`${item.facts.length} fact(s) cite an older version of ${item.doc} § ${item.to} (the heading's date changed from ${item.from}); review them against the doc.`);
+  }
   if (result.totals.pending > 0 || result.totals.ai_incomplete > 0) lines.push('Run `aw-memory import docs` again (or let upkeep run) to continue where this run stopped.');
   const done = result.placeholders;
   if (done && done.retired.length + done.rejected.length > 0) {

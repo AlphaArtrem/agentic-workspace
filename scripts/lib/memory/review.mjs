@@ -681,6 +681,53 @@ async function reanchorLocked(queue, id, evidence, expect) {
   return { ok: true, record: moved, diagnostics: [] };
 }
 
+// Sets the `section` metadata (the heading path a document fact was read
+// under) on current records after a doc re-import found their heading renamed.
+// `updates` is [{ id, from, to }]: `from` is the section the caller read ('' for
+// none) and the update is skipped when the record holds something else by now,
+// so a concurrent change is never overwritten. Only inbox candidates and
+// current accepted ledger records are touched, and only the `section` field:
+// ids, statements, status, review, and evidence are unchanged, so nothing is
+// re-decided. The ledger and inbox files are rewritten as one journaled
+// operation under the memory lock, like every other queue mutation.
+export async function setRecordSections(queue, updates) {
+  return withQueueLock(queue, () => setSectionsLocked(queue, updates), { purpose: 'section' });
+}
+
+async function setSectionsLocked(queue, updates) {
+  const state = await loadReviewState(queue);
+  if (state.diagnostics.length > 0) return failure(...state.diagnostics);
+
+  const inboxChanges = new Map();
+  const ledgerChanges = new Map();
+  const applied = [];
+  const skipped = [];
+  for (const { id, from = '', to } of updates) {
+    const inboxRecord = findCandidate(state.inbox, id);
+    const ledgerRecord = state.ledger.find((record) => record.id === id && record.status === 'accepted' && (record.superseded_by ?? []).length === 0);
+    const record = inboxRecord ?? ledgerRecord;
+    if (!record) {
+      skipped.push({ id, reason: 'not a candidate or current accepted record' });
+      continue;
+    }
+    if ((record.section ?? '') !== from) {
+      skipped.push({ id, reason: 'section changed since it was read' });
+      continue;
+    }
+    const changed = { ...record, section: to };
+    const validation = validateMemoryRecord(changed, { path: id });
+    if (validation.length > 0) return failure(...validation);
+    (inboxRecord ? inboxChanges : ledgerChanges).set(id, changed);
+    applied.push(id);
+  }
+
+  const steps = [];
+  if (ledgerChanges.size > 0) steps.push({ path: queue.events, contents: replaceJsonlLines(state.ledgerText, ledgerChanges) });
+  if (inboxChanges.size > 0) steps.push({ path: queue.inbox, contents: renderJsonl(state.inbox.map((record) => inboxChanges.get(record.id) ?? record)) });
+  await commitJournaled(writeTargetFor(queue).stateDir, 'section', steps);
+  return { ok: true, applied, skipped, diagnostics: [] };
+}
+
 // Amends a candidate in the inbox before promotion. Only the editable fields may
 // change; evidence is preserved exactly. The candidate stays unreviewed.
 export async function editCandidate(root, id, changes = {}) {

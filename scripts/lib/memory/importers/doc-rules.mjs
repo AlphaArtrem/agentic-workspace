@@ -12,11 +12,12 @@
 // - fenced shell blocks: one command becomes a `script`, several become one
 //   `workflow`, described by the sentence that introduces the block.
 //
-// A draft is { type, statement, subject, start, end, quote }. The quote is
-// always checked against the cited lines here, so a draft that would fail
-// evidence verification is never produced.
+// A draft is { type, statement, subject, section, start, end, quote }. The
+// quote is always checked against the cited lines here, so a draft that would
+// fail evidence verification is never produced. The heading path is `section`,
+// metadata; it is never part of the subject or of a statement (Phase 34.9).
 import { normalizeText } from '../evidence-verify.mjs';
-import { parseMarkdownDoc } from './doc-parse.mjs';
+import { parseMarkdownDoc, sectionLabel } from './doc-parse.mjs';
 
 export const QUOTE_WORDS = 25;
 const MAX_STATEMENT = 400;
@@ -96,11 +97,13 @@ export function splitSentences(text) {
   return parts.filter(Boolean);
 }
 
-// Lowercase subject: `<section>: <first words of the statement>`.
-export function factSubject(section, statement) {
+// Lowercase subject: the first words of the statement. The section heading is
+// deliberately not part of it: a heading is edited and re-dated far more often
+// than the fact under it, and a stale heading in the subject made a wrong
+// number look current (Phase 34.9). The heading path is stored as `section`.
+export function factSubject(statement) {
   const lead = words(String(statement).toLowerCase().replace(/[`*_[\]()"']/g, '')).slice(0, 8).join(' ').replace(/[.,;:!?]+$/, '') || 'doc fact';
-  const heading = String(section ?? '').toLowerCase().replace(/[`*_[\]()"']/g, '').replace(/\s+/g, ' ').trim();
-  return bounded(heading ? `${heading}: ${lead}` : lead, 160);
+  return bounded(lead, 160);
 }
 
 // ---------------------------------------------------------------------------
@@ -206,7 +209,7 @@ function listFacts(block, section, hint) {
   const type = decideType(statement, hint);
   if (!type || type === 'script' || type === 'workflow') return [];
   const cited = quoteFor(block.lines, raw);
-  return cited ? [{ type, statement, subject: factSubject(section.title, statement), ...cited }] : [];
+  return cited ? [{ type, statement, subject: factSubject(statement), ...cited }] : [];
 }
 
 function paragraphFacts(block, section, hint) {
@@ -218,7 +221,7 @@ function paragraphFacts(block, section, hint) {
     const type = decideType(statement, hint, { requirePhrase: true });
     if (!type) continue;
     const cited = quoteFor(block.lines, sentence);
-    if (cited) facts.push({ type, statement, subject: factSubject(section.title, statement), ...cited });
+    if (cited) facts.push({ type, statement, subject: factSubject(statement), ...cited });
   }
   return facts;
 }
@@ -234,9 +237,12 @@ function tableFacts(block, section, hint) {
     const command = commandCell.match(/`([^`]+)`/)?.[1];
     if (command) {
       const others = cells.filter((_, index) => index !== commandColumn).map(cleanInline).filter(Boolean).join(' - ');
-      const statement = bounded(`${others || section.title || 'Command'}: \`${command}\``);
+      // The row's own description, else its command column's header ("Command",
+      // "Usage"): never the section heading.
+      const label = others || cleanInline(block.header[commandColumn] ?? '');
+      const statement = bounded(label ? `${label}: \`${command}\`` : `\`${command}\``);
       const quote = words(command).slice(0, QUOTE_WORDS).join(' ');
-      facts.push({ type: 'script', statement, subject: factSubject(section.title, command), quote, start: row.line, end: row.line });
+      facts.push({ type: 'script', statement, subject: factSubject(command), quote, start: row.line, end: row.line });
       continue;
     }
     const pairs = cells
@@ -247,7 +253,7 @@ function tableFacts(block, section, hint) {
     const type = decideType(pairs.map(([, value]) => value).join(' '), hint);
     if (!type || type === 'script' || type === 'workflow') continue;
     const statement = bounded(text);
-    facts.push({ type, statement, subject: factSubject(section.title, pairs[0]?.[1] ?? statement), quote: words(inner).slice(0, QUOTE_WORDS).join(' '), start: row.line, end: row.line });
+    facts.push({ type, statement, subject: factSubject(pairs[0]?.[1] ?? statement), quote: words(inner).slice(0, QUOTE_WORDS).join(' '), start: row.line, end: row.line });
   }
   return facts;
 }
@@ -298,14 +304,16 @@ function leadIn(section, block) {
 function codeFacts(block, section) {
   const commands = fencedCommands(block);
   if (commands.length === 0) return [];
-  const context = leadIn(section, block) ?? (section.title ? `Command for "${cleanInline(section.title)}"` : 'Documented command');
+  // The sentence that introduces the block, else the commands alone.
+  const context = leadIn(section, block);
+  const described = (text) => (context ? `${context}: ${text}` : text);
   const first = commands[0];
   const quote = words(first.first).slice(0, QUOTE_WORDS).join(' ');
   if (commands.length === 1) {
-    return [{ type: 'script', statement: bounded(`${context}: \`${bounded(first.command, 300)}\``), subject: factSubject(section.title, first.command), quote, start: first.line, end: first.line }];
+    return [{ type: 'script', statement: bounded(described(`\`${bounded(first.command, 300)}\``)), subject: factSubject(first.command), quote, start: first.line, end: first.line }];
   }
   const steps = commands.map((item) => `\`${bounded(item.command, 160)}\``).join(', then ');
-  return [{ type: 'workflow', statement: bounded(`${context}: ${steps}`), subject: factSubject(section.title, first.command), quote, start: first.line, end: commands.at(-1).line }];
+  return [{ type: 'workflow', statement: bounded(described(steps)), subject: factSubject(first.command), quote, start: first.line, end: commands.at(-1).line }];
 }
 
 // Consecutive ordered-list items that name commands in code spans are one
@@ -316,10 +324,13 @@ function orderedWorkflowFacts(section) {
   let run = [];
   const flush = () => {
     if (run.length >= 2 && run.some((block) => /`[^`]+`/.test(block.lines[0].text))) {
-      const steps = run.map((block, position) => `${position + 1}. ${bounded(cleanInline(block.lines.map((entry) => entry.text).join(' ')), 160)}`);
+      const texts = run.map((block) => bounded(cleanInline(block.lines.map((entry) => entry.text).join(' ')), 160));
+      const steps = texts.map((text, position) => `${position + 1}. ${text}`).join(' ');
       const first = run[0];
-      const statement = bounded(`${cleanInline(section.title) || 'Procedure'}: ${steps.join(' ')}`);
-      facts.push({ type: 'workflow', statement, subject: factSubject(section.title, 'procedure'), quote: words(first.lines[0].text).slice(0, QUOTE_WORDS).join(' '), start: first.start, end: run.at(-1).end - 1 < first.start ? first.start : run.at(-1).lines.at(-1).line });
+      // The sentence that introduces the list, else the steps alone.
+      const context = leadIn(section, first);
+      const statement = bounded(context ? `${context}: ${steps}` : steps);
+      facts.push({ type: 'workflow', statement, subject: factSubject(context ?? texts[0]), quote: words(first.lines[0].text).slice(0, QUOTE_WORDS).join(' '), start: first.start, end: run.at(-1).end - 1 < first.start ? first.start : run.at(-1).lines.at(-1).line });
     }
     run = [];
   };
@@ -351,7 +362,7 @@ export function extractRuleFacts(text, { hints = [], maxFacts = 80 } = {}) {
       else if (block.kind === 'procedure') found = [block.fact];
       for (const draft of found) {
         if (drafts.length >= maxFacts) return { drafts, sections: parsed.sections, lines: parsed.lines, truncated: true };
-        drafts.push({ ...draft, section: section.title });
+        drafts.push({ ...draft, section: sectionLabel(section.path) });
       }
     }
   }

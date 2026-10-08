@@ -14,6 +14,8 @@
 // memory back into itself. No regex here backtracks on long input: every
 // pattern is anchored and linear.
 
+import { SECTION_MAX_CHARS } from '../schema.mjs';
+
 const FENCE = /^\s{0,3}(`{3,}|~{3,})\s*([\w+#.-]*)/;
 const ATX_HEADING = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
 const SETEXT_UNDERLINE = /^\s{0,3}(=+|-+)\s*$/;
@@ -169,4 +171,39 @@ export function parseMarkdownDoc(text) {
   }
   current.end = lines.length;
   return { lines, sections: sections.filter((section) => section.level > 0 || section.blocks.length > 0) };
+}
+
+// ---------------------------------------------------------------------------
+// Section paths
+
+const SECTION_SEPARATOR = ' > ';
+const SECTION_ELLIPSIS = '...';
+
+// A heading path as the `section` field stores it: the headings joined with
+// " > ", on one line, at most SECTION_MAX_CHARS long. When the path is too
+// long the left-most (outermost) headings go first, because the nearest
+// heading says the most; a dropped prefix is marked with "...". '' when the
+// path is empty (text before the first heading).
+export function sectionLabel(path) {
+  const parts = (path ?? []).map((part) => String(part).replace(/\s+/g, ' ').trim()).filter(Boolean);
+  if (parts.length === 0) return '';
+  let dropped = false;
+  const render = () => `${dropped ? `${SECTION_ELLIPSIS}${SECTION_SEPARATOR}` : ''}${parts.join(SECTION_SEPARATOR)}`;
+  while (render().length > SECTION_MAX_CHARS && parts.length > 1) {
+    parts.shift();
+    dropped = true;
+  }
+  const label = render();
+  return label.length > SECTION_MAX_CHARS ? `${label.slice(0, SECTION_MAX_CHARS - SECTION_ELLIPSIS.length).trimEnd()}${SECTION_ELLIPSIS}` : label;
+}
+
+// The section label at a 1-based line: the last section that starts at or
+// before it. '' before the first heading.
+export function sectionLabelAt(sections, line) {
+  let found = null;
+  for (const section of sections) {
+    if (section.start > line) break;
+    found = section;
+  }
+  return found ? sectionLabel(found.path) : '';
 }

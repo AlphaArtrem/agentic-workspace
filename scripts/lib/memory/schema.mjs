@@ -100,6 +100,13 @@ export function isRetiredTool(record) {
 // `YYYY-MM-DD`, because an era is a day.
 export const AS_OF_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
+// Optional typed field on a record imported from a document: the heading path
+// the fact sits under, joined with " > " ("Operations > Service limits").
+// Metadata about where the fact was read, never part of its subject: a heading
+// is edited, renumbered, and re-dated far more often than the fact beneath it.
+// One line of at most this many characters.
+export const SECTION_MAX_CHARS = 200;
+
 // A read-time copy back to its stored shape, so code that validates or hashes
 // a loaded record is not tripped by labels the loader attached. Strip every
 // reserved field, not one of them: `report` broke when `pending_correction`
