@@ -12,6 +12,8 @@
 import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { initMemoryProject } from './lib/memory/store.mjs';
@@ -21,6 +23,13 @@ import { queryIntent } from './lib/memory/query-intent.mjs';
 import { applyCurrency, chainHeadsFirst, poolSize, recordMultipliers } from './lib/memory/currency-rank.mjs';
 import { defaultRetrievalConfig, normalizeRetrievalConfig, validateRetrievalConfig } from './lib/memory/retrieval-adapters/config.mjs';
 import { searchFilter } from './lib/memory/search.mjs';
+import { recordEra } from './lib/memory/era.mjs';
+import { supersededSince } from './lib/memory/since-currency.mjs';
+import { currencyPrecedence } from './lib/memory/projections.mjs';
+import { importGitCandidates } from './lib/memory/importers/git.mjs';
+import { validateMemoryRecords } from './lib/memory/validate.mjs';
+
+const execFileAsync = promisify(execFile);
 
 process.env.AW_MEMORY_DISCOVERY = 'off';
 
@@ -450,4 +459,182 @@ test('a 500-clause statement keeps at most 40 parts and scoring stays fast', () 
   // Loose bound (about 170 ms measured, most of it tokenizing the whole field);
   // parts add at most 40 short ones per record.
   assert.ok(elapsed < 600, `ranking 200 records of 500 clauses took ${Math.round(elapsed)} ms`);
+});
+
+// ---------------------------------------------------------------------------
+// Phase 36.3: currency comes from a stamp or from being the newest statement.
+//
+// A pilot served "roster - 29 wallets ... since 2026-09-23" as current after
+// the doc had moved on to "11 wallets since 2026-10-02": "since <date>" reads
+// as a currency marker, and nothing compared it with the newer statement. And
+// imported commit records ("commit af6322cc: Cohort LIVE 2026-09-23: the
+// first pooled book (24 wallets ...)") ranked first for present-tense
+// questions: a commit message is history, true about the day of the commit.
+//
+// So a commit-only record is an era fact on its commit day, and a "since"
+// record is current only while no other record about the same thing states a
+// newer date. The second judgement is made on the ranked pool, never stored.
+
+function commitRecord(id, overrides = {}) {
+  return accepted(id, {
+    type: 'artifact',
+    scope: 'repo',
+    subject: 'commit abc123def456',
+    statement: 'Commit abc123def456: pool LIVE 2026-01-05: how many workers are on the pool now? The first pooled run (24 workers on the pool).',
+    created_by: 'importer',
+    tags: ['imported', 'git'],
+    evidence: [{ kind: 'commit', ref: 'abc123def456', quote: 'pool LIVE 2026-01-05: the first pooled run (24 workers on the pool)', observed_at: '2026-01-06T08:00:00Z' }],
+    ...overrides,
+  });
+}
+
+const CURRENT_POOL = () => accepted('mem_pool_now', {
+  subject: 'worker pool',
+  statement: 'Worker pool: 11 workers since 2026-02-02.',
+});
+
+test('a commit record no longer outranks the accepted current answer to a present question', async () => {
+  const query = 'how many workers are on the pool now';
+  // Both the legacy shape (no as_of: the era is read from the evidence) and the
+  // shape the importer now writes.
+  for (const commit of [commitRecord('mem_commit_pool'), commitRecord('mem_commit_pool', { as_of: '2026-01-05' })]) {
+    const records = [commit, CURRENT_POOL()];
+    assert.equal(lexicalOrder(records, query)[0], 'mem_commit_pool', 'the fixture is a trap');
+    const result = await search(await fixtureProject(records), query, { explain: true });
+    assert.equal(result.records[0].id, 'mem_pool_now', ids(result.records).join(', '));
+    const demoted = result.records.find((record) => record.id === 'mem_commit_pool');
+    assert.ok(demoted.rank_reasons.includes(`commit-era ${commit.as_of ?? '2026-01-06'}`), demoted.rank_reasons.join(' | '));
+    assert.match(demoted.rank_reasons.join(' | '), /currency x0\.6 \(era\)/);
+  }
+});
+
+test('a commit record is still the answer to a question about its day', async () => {
+  const records = [commitRecord('mem_commit_pool', { as_of: '2026-01-05' }), CURRENT_POOL()];
+  const result = await search(await fixtureProject(records), 'how many workers were on the pool in 2026-01');
+  assert.equal(result.records[0].id, 'mem_commit_pool');
+});
+
+test('git import dates a new commit candidate by the commit, not by the import', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'aw-p36-git-'));
+  const git = (...args) => execFileAsync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], {
+    cwd: root,
+    env: { ...process.env, GIT_AUTHOR_DATE: '2026-01-05T23:30:00-05:00', GIT_COMMITTER_DATE: '2026-01-06T09:00:00+00:00' },
+  });
+  await git('init', '-q');
+  await writeFile(join(root, 'notes.txt'), 'x\n', 'utf8');
+  await git('add', 'notes.txt');
+  await git('commit', '-q', '-m', 'pool LIVE: the first pooled run');
+
+  const [candidate] = await importGitCandidates(root, { limit: 1, now: new Date('2026-03-01T12:00:00Z') });
+  // The author's own day; the evidence keeps the import time it always had.
+  assert.equal(candidate.as_of, '2026-01-05');
+  assert.equal(candidate.evidence[0].observed_at, '2026-03-01T12:00:00Z');
+  assert.equal(recordEra(candidate), '2026-01-05');
+  assert.deepEqual(validateMemoryRecords([candidate]).map((item) => item.code), []);
+});
+
+// "Roster - 29 workers since 2026-01-23" against "Roster - 11 workers since 2026-02-02".
+const ROSTER_29 = () => accepted('mem_roster_29', {
+  subject: 'worker roster',
+  statement: 'Roster — 29 workers since 2026-01-23: the worker roster lists every worker on the current roster.',
+});
+const ROSTER_11 = () => accepted('mem_roster_now', {
+  subject: 'worker roster',
+  statement: 'Roster — 11 workers since 2026-02-02.',
+});
+
+test('supersededSince: a "since" record is current only while it is the newest statement', () => {
+  const trusted = (day) => accepted('mem_roster_trusted', {
+    subject: 'worker roster size',
+    statement: 'Roster size: 11',
+    trusted: { ...TRUSTED, verified_at: day },
+  });
+  const verdict = (records) => Object.fromEntries([...supersededSince(records)].map(([id, item]) => [id, `${item.date} by ${item.by} (${item.by_date})`]));
+
+  assert.deepEqual(verdict([ROSTER_29(), ROSTER_11()]), { mem_roster_29: '2026-01-23 by mem_roster_now (2026-02-02)' });
+  assert.deepEqual(verdict([ROSTER_11(), ROSTER_29()]), { mem_roster_29: '2026-01-23 by mem_roster_now (2026-02-02)' });
+  // Alone, or beside an older or equal date, it is current.
+  assert.deepEqual(verdict([ROSTER_29()]), {});
+  assert.deepEqual(verdict([ROSTER_11(), ROSTER_11()].map((record, index) => ({ ...record, id: `mem_same_${index}` }))), {});
+  // Three in a row: only the newest survives.
+  const middle = accepted('mem_roster_20', { subject: 'worker roster', statement: 'Roster — 20 workers since 2026-01-30.' });
+  assert.deepEqual(Object.keys(verdict([ROSTER_29(), middle, ROSTER_11()])).sort(), ['mem_roster_20', 'mem_roster_29']);
+  // A newer trusted stamp supersedes it; an older one does not.
+  assert.deepEqual(Object.keys(verdict([ROSTER_29(), trusted('2026-02-03')])), ['mem_roster_29']);
+  assert.deepEqual(verdict([ROSTER_29(), trusted('2026-01-10')]), {});
+  // A newer era (stored as_of or a dated row) and "as of <date>" count too.
+  assert.deepEqual(Object.keys(verdict([ROSTER_29(), accepted('mem_roster_era', { subject: 'worker roster', as_of: '2026-02-05' })])), ['mem_roster_29']);
+  const row = accepted('mem_roster_row', { subject: 'worker roster', evidence: [{ kind: 'file', ref: 'docs/log.md:4', quote: '| 2026-02-06 | APPLIED | roster 29 -> 11 |', observed_at: T0 }] });
+  assert.deepEqual(Object.keys(verdict([ROSTER_29(), row])), ['mem_roster_29']);
+  const asOf = accepted('mem_roster_as_of', { subject: 'worker roster', statement: 'As of 2026-02-07 the roster is 11 workers.' });
+  assert.deepEqual(Object.keys(verdict([ROSTER_29(), asOf])), ['mem_roster_29']);
+  // About another thing, a newer date says nothing.
+  assert.deepEqual(verdict([ROSTER_29(), accepted('mem_other', { subject: 'queue depth alert', statement: 'Alert at 500 since 2026-03-01.' })]), {});
+  // A superseded record is no longer a statement of anything current.
+  assert.deepEqual(verdict([ROSTER_29(), { ...ROSTER_11(), superseded_by: ['mem_elsewhere'] }]), {});
+  // A commit read from its import time is not a newer statement; one the
+  // ledger dated is.
+  assert.deepEqual(verdict([ROSTER_29(), commitRecord('mem_commit_roster', { subject: 'worker roster' })]), {});
+  assert.deepEqual(Object.keys(verdict([ROSTER_29(), commitRecord('mem_commit_roster', { subject: 'worker roster', as_of: '2026-02-09' })])), ['mem_roster_29']);
+});
+
+test('the newer "since" record leads and the older one takes the era multiplier', async () => {
+  const records = [ROSTER_29(), ROSTER_11()];
+  const query = 'current worker roster';
+  assert.equal(lexicalOrder(records, query)[0], 'mem_roster_29', 'the fixture is a trap');
+  const root = await fixtureProject(records);
+  const result = await search(root, query, { explain: true });
+  assert.deepEqual(ids(result.records), ['mem_roster_now', 'mem_roster_29']);
+  const stale = result.records[1];
+  assert.deepEqual(stale.rank_reasons, ['intent present', 'currency x0.6 (era)', 'since-superseded by mem_roster_now (2026-02-02)']);
+  assert.deepEqual(result.records[0].rank_reasons, ['intent present']);
+  // The stored record is untouched: the judgement lives in the ranking only.
+  assert.equal(stale.as_of, undefined);
+  assert.match(result.text, /x0\.6 for era/);
+
+  // The multiplier is policy: with it off, the precedence swap still puts the
+  // newer statement first.
+  const flat = await fixtureProject(records, { version: 1, retrieval: { currency: { era: 1 } } });
+  assert.deepEqual(ids((await search(flat, query)).records), ['mem_roster_now', 'mem_roster_29']);
+  // A question about the past keeps both, in relevance order, with no penalty.
+  const past = await search(root, 'worker roster in 2026-01', { explain: true });
+  assert.ok(!past.records.some((record) => record.rank_reasons.some((reason) => /since-superseded/.test(reason))));
+});
+
+test('a standalone "since" record is still current', async () => {
+  const root = await fixtureProject([ROSTER_29(), accepted('mem_unrelated', { subject: 'queue depth alert', statement: 'Alert at 500 queued jobs.' })]);
+  const result = await search(root, 'current worker roster', { explain: true });
+  assert.equal(result.records[0].id, 'mem_roster_29');
+  assert.deepEqual(result.records[0].rank_reasons, ['intent present']);
+});
+
+test('a trusted stamp newer than a "since" date outranks it', async () => {
+  const trusted = accepted('mem_roster_trusted', {
+    subject: 'worker roster size',
+    statement: 'Roster size: 11',
+    trusted: { ...TRUSTED, verified_at: '2026-02-03', stamp: 'verified 2026-02-03 against cfg a1b2c3d' },
+    evidence: [{ kind: 'file', ref: 'docs/state.md:5', quote: 'Roster size: 11', observed_at: T0 }],
+  });
+  const records = [ROSTER_29(), trusted];
+  const query = 'current worker roster';
+  assert.equal(lexicalOrder(records, query)[0], 'mem_roster_29', 'the fixture is a trap');
+  const result = await search(await fixtureProject(records), query, { explain: true });
+  assert.equal(result.records[0].id, 'mem_roster_trusted');
+  assert.ok(result.records[1].rank_reasons.includes('since-superseded by mem_roster_trusted (2026-02-03)'));
+
+  // Precedence on its own, with every multiplier off.
+  const flat = await fixtureProject(records, { version: 1, retrieval: { currency: { trusted: 1, era: 1, dated_row_only: 1, archive: 1 } } });
+  assert.equal((await search(flat, query)).records[0].id, 'mem_roster_trusted');
+  // The same stamp, older than the "since" date, does not.
+  const older = { ...trusted, trusted: { ...trusted.trusted, verified_at: '2026-01-10' } };
+  const unchanged = await search(await fixtureProject([ROSTER_29(), older], { version: 1, retrieval: { currency: { trusted: 1, era: 1, dated_row_only: 1, archive: 1 } } }), query);
+  assert.equal(unchanged.records[0].id, 'mem_roster_29');
+});
+
+test('currencyPrecedence prefers the newer of two "since" records', () => {
+  const eras = new Map([['mem_roster_29', '2026-01-23']]);
+  assert.equal(currencyPrecedence(ROSTER_29(), ROSTER_11(), undefined, eras), 1);
+  assert.equal(currencyPrecedence(ROSTER_11(), ROSTER_29(), undefined, eras), -1);
+  // Without the pool's judgement, "since" alone is no era (era.mjs).
+  assert.equal(currencyPrecedence(ROSTER_29(), ROSTER_11()), 0);
 });

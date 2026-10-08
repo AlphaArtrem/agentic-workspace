@@ -203,7 +203,7 @@ export function createRetrievalSession({
         results: fused.map((entry) => ({
           id: entry.record.id,
           fused: round(entry.fused),
-          ...(entry.currency ? { base: round(entry.base), multiplier: entry.currency.multiplier, applied: entry.currency.applied.map((item) => item.name) } : {}),
+          ...(entry.currency ? { base: round(entry.base), multiplier: entry.currency.multiplier, applied: entry.currency.applied.map((item) => item.name), reasons: entry.currency.reasons } : {}),
           contributions: entry.contributions,
         })),
       },
@@ -225,7 +225,7 @@ function describeResult(result) {
   const parts = result.contributions.map((item) => `${item.adapter} #${item.rank} (${item.reason || item.score})`);
   const currency = result.multiplier === undefined || result.multiplier === 1
     ? ''
-    : `; x${result.multiplier} for ${result.applied.join(' and ')} (from ${result.base})`;
+    : `; x${result.multiplier} for ${result.applied.join(' and ')}${(result.reasons ?? []).length > 0 ? ` [${result.reasons.join('; ')}]` : ''} (from ${result.base})`;
   return `- ${result.id}: fused ${result.fused}${currency}; ${parts.join(', ')}`;
 }
 

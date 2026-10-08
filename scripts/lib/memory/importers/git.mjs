@@ -1,5 +1,6 @@
 import { execFile as execFileCallback } from 'node:child_process';
 import { promisify } from 'node:util';
+import { isAsOfDate } from '../era.mjs';
 import { candidateRecord, shortQuote, stableMemoryId } from './common.mjs';
 
 const execFile = promisify(execFileCallback);
@@ -20,6 +21,13 @@ async function gitLog(root, limit) {
     });
 }
 
+// The author's own calendar day, from `--date=iso-strict`
+// ("2026-01-05T23:30:00-05:00"), or '' when git printed something else.
+function commitDayOf(date) {
+  const day = String(date ?? '').slice(0, 10);
+  return isAsOfDate(day) ? day : '';
+}
+
 export async function importGitCandidates(root, { limit = 10, now = new Date() } = {}) {
   const commits = await gitLog(root, limit);
   const timestamp = now.toISOString().replace(/\.\d{3}Z$/, 'Z');
@@ -37,6 +45,9 @@ export async function importGitCandidates(root, { limit = 10, now = new Date() }
       observed_at: timestamp,
     }],
     tags: ['imported', 'git'],
+    // A commit message is history, true about the day of the commit
+    // (era.mjs). `observed_at` below is when it was imported.
+    asOf: commitDayOf(commit.date),
     now,
   }));
 }

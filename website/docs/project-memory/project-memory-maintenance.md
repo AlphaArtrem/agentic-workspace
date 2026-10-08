@@ -222,7 +222,10 @@ A document states two kinds of thing about one setting. "The timeout is 30 secon
 - `mem_...` [decision/project/accepted] AS OF 2026-09-16: batch analysis: the batch size is 0.02 units ...
 ```
 
-The day is stored as `as_of` (a date, never a timestamp) when the doc importer or the reconciliation pass extracts the fact, read from a dated row, a dated heading, or an "as of", "written", "measured", or "recorded" note. Words that mark *currency* rather than an era — "verified", "current", "live since", a bare "since &lt;date&gt;" — are deliberately not era markers, so a live-config section that says it was verified this morning still reads as the present state.
+The day is stored as `as_of` (a date, never a timestamp) when the doc importer or the reconciliation pass extracts the fact, read from a dated row, a dated heading, or an "as of", "written", "measured", or "recorded" note. Words that mark *currency* rather than an era — "verified", "current", "live since", a bare "since &lt;date&gt;" — are deliberately not era markers, so a live-config section that says it was verified this morning still reads as the present state. Two more kinds of record are dated history:
+
+- **A commit.** A record whose only evidence is a commit (what `aw-memory import git` writes) is about the day of the commit: "Cohort LIVE 2026-09-23: the first pooled book (24 wallets)" was true that day, and ranked first for "how many wallets now" on the pilot. New commit candidates store the author's day as `as_of`. Older ones read it from their evidence's `observed_at`, which is the day of the import, so it can be later than the commit but never earlier. A commit beside any other evidence is not dated this way.
+- **A "since" line, once something newer exists.** "Roster — 29 wallets since 2026-09-23" is current while nothing about the same roster says a later day. When another record about the same thing states a newer day — a newer "since" or "as of", a newer trusted `verified_at`, a newer `as_of` or dated row, or a commit the ledger dated — search reads the older line as an era fact on its own date. That judgement is made on the ranked results each time and never stored, and a "since" record with no newer competitor is not penalised.
 
 What the day changes:
 

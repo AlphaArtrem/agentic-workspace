@@ -65,15 +65,17 @@ That is the honest answer, and it is better than the nearest older record: say m
    | Record | Multiplier |
    |---|---|
    | Trusted live-state fact | ×1.3 |
-   | Era fact (has an `as_of`, or its subject or quoted row names a day) | ×0.6 |
+   | Era fact (has an `as_of`, its subject or quoted row names a day, its only evidence is a commit, or it says "since &lt;date&gt;" and another record about the same thing states a newer day) | ×0.6 |
    | Evidence is only dated rows, with no `as_of` | ×0.7 |
    | Archive chunk | ×0.5 |
 
 4. **Pairwise currency.** Where two records in the pool are about one setting, an applied change comes before a pending line and a current fact before an era fact. This step is skipped for a past question, which asked for the older fact.
 
+   Currency comes from a stamp or from being the newest statement. A commit message is history, true about the day of the commit, so a commit-only record is an era fact on that day. A record that says "since 2026-09-23" counts as current only while no other record about the same thing states a newer day (a newer "since", a newer trusted `verified_at`, a newer era); otherwise it is an era fact on its own date, and the newer record is read first. This is judged on the pool at search time and is not stored. See [Facts About One Day](./project-memory-maintenance.md#facts-about-one-day).
+
 A long record that bundles many facts (a table rendered as one line, a multi-sentence summary) is not penalised for its length: its statement scores as the better of the whole text and its best part (a sentence, a `;` clause or a table cell, at most 40 parts of three words or more, weighted 0.9), so one clause that answers a short question can lead the record to the top.
 
-The values are `retrieval.currency` in the policy ([Memory Config](../reference/memory-config.md#retrievalcurrency)). `aw-memory search --explain` shows the intent and the multiplier behind each result, and with `--json` adds `rank_reasons` to each record.
+The values are `retrieval.currency` in the policy ([Memory Config](../reference/memory-config.md#retrievalcurrency)). `aw-memory search --explain` shows the intent and the multiplier behind each result, and with `--json` adds `rank_reasons` to each record, including `commit-era <day>` and `since-superseded by <id> (<date>)` when those moved it.
 
 ## Update The Instruction Files
 

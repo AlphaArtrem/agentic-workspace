@@ -25,7 +25,14 @@
 // since" and a bare "since <date>" are CURRENCY markers: a live-config section
 // that says it was verified this morning is the present state, and reading its
 // facts as era facts would push a project's own live values below undated
-// ones.
+// ones. A "since" statement is only outdated RELATIVE to a newer statement
+// about the same thing; that judgement is made on the ranked pool, never here
+// (since-currency.mjs).
+//
+// A commit message is history too: "Cohort LIVE 2026-09-23: the first pooled
+// book (24 wallets ...)" was true about the day of the commit, and the pilot
+// served it as the present roster. A record whose only evidence is a commit is
+// an era fact on its commit day (recordEra).
 //
 // Records written before this phase carry no `as_of`. Nothing about them
 // changes on disk; where a record's own subject or quoted row names its day,
@@ -119,15 +126,42 @@ export function citedEraDate(lines, ranges = []) {
   return newest;
 }
 
+function isDay(value) {
+  return typeof value === 'string' && isAsOfDate(value.slice(0, 10));
+}
+
+// True when the record cites evidence and every entry is a commit: what the
+// git importer writes. A commit beside a file, a test, or a conversation is a
+// record about something else that happens to name a commit.
+export function isCommitOnly(record) {
+  const evidence = Array.isArray(record?.evidence) ? record.evidence : [];
+  return evidence.length > 0 && evidence.every((entry) => entry?.kind === 'commit');
+}
+
+// The day of a commit-only record, or ''. The git importer stores it as
+// `as_of`; a record imported before that reads it from the evidence's
+// `observed_at`, which is the day of the IMPORT, so it can be later than the
+// commit but never earlier. The earliest such day is used, then the record's
+// own `valid_from` and `created_at`.
+export function commitDay(record) {
+  if (!isCommitOnly(record)) return '';
+  const observed = record.evidence.map((entry) => entry.observed_at).filter(isDay).map((value) => value.slice(0, 10)).sort();
+  if (observed.length > 0) return observed[0];
+  const own = [record.valid_from, record.created_at].find(isDay);
+  return own === undefined ? '' : own.slice(0, 10);
+}
+
 // The era of a record without reading its document: the stored `as_of` first,
-// then the day its own subject names ("... the qualification read
-// 2026-09-15", "written 2026-09-16"), then a quoted row that opens with a
-// date. The statement is deliberately not searched: "as of now the limit is 6
+// then the commit day of a commit-only record, then the day its own subject
+// names ("... the qualification read 2026-09-15", "written 2026-09-16"), then
+// a quoted row that opens with a date. The statement is deliberately not searched: "as of now the limit is 6
 // (raised 2026-09-19)" is a claim about today that mentions a day, and reading
 // it as an era fact would demote the project's own current value.
 export function recordEra(record) {
   const stored = storedAsOf(record);
   if (stored !== '') return stored;
+  const commit = commitDay(record);
+  if (commit !== '') return commit;
   const subject = eraDateInText(String(record?.subject ?? ''));
   if (subject !== '') return subject;
   let newest = '';

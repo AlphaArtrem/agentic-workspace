@@ -16,13 +16,17 @@
 //      query's intent (query-intent.mjs): a trusted live value up, an era fact
 //      down, a record whose only evidence is a dated row down, an archive
 //      chunk down. Present: full strength. Neutral: half. Past: none, so a
-//      question about 2025-11 still finds the 2025-11 record;
+//      question about 2025-11 still finds the 2025-11 record. A commit-only
+//      record is an era fact on its commit day, and a "since <date>" record
+//      is one too once another record about the same thing states a newer day
+//      (since-currency.mjs);
 //   3. the caller's last step (projections.mjs preferCurrentAnswers) swaps
 //      pairs about one setting where the older era still leads.
 //
 // The multipliers are policy (`retrieval.currency`), and they stack: an era
 // fact whose only evidence is a dated row is 0.6 x 0.7 at full strength.
-import { datedRowDate, recordEra, storedAsOf } from './era.mjs';
+import { datedRowDate, isCommitOnly, recordEra, storedAsOf } from './era.mjs';
+import { supersededSince } from './since-currency.mjs';
 
 export const POOL_FACTOR = 5;
 export const POOL_MIN = 25;
@@ -50,12 +54,19 @@ function evidenceIsDatedRowsOnly(record) {
     && evidence.every((entry) => datedRowDate(entry?.quote) !== '');
 }
 
-// The multipliers that apply to a record, as [{ name, factor }], before
-// scaling by intent.
-export function recordMultipliers(record, currency) {
+// The multipliers that apply to a record, as [{ name, factor, reason? }],
+// before scaling by intent. `outdated` is the record's verdict from
+// supersededSince, when the pool has one: a "since" statement a newer record
+// outdates takes the era multiplier. `reason` is the --explain text for an era
+// that comes from a commit or from a "since" verdict rather than a stored date.
+export function recordMultipliers(record, currency, outdated = null) {
   const applied = [];
   if (record.trusted) applied.push({ name: 'trusted', factor: currency.trusted });
-  else if (recordEra(record) !== '') applied.push({ name: 'era', factor: currency.era });
+  else if (recordEra(record) !== '') {
+    applied.push({ name: 'era', factor: currency.era, ...(isCommitOnly(record) ? { reason: `commit-era ${recordEra(record)}` } : {}) });
+  } else if (outdated) {
+    applied.push({ name: 'era', factor: currency.era, reason: `since-superseded by ${outdated.by} (${outdated.by_date})` });
+  }
   if (evidenceIsDatedRowsOnly(record)) applied.push({ name: 'dated_row_only', factor: currency.dated_row_only });
   if (record.kind === 'archive') applied.push({ name: 'archive', factor: currency.archive });
   return applied;
@@ -67,15 +78,19 @@ function scaled(factor, strength) {
 
 // Applies the multipliers to fused entries ({ record, fused, contributions })
 // and returns new entries, best first, each with `currency: { multiplier,
-// applied }`. Ties keep the incoming (fusion) order.
+// applied, reasons }`. Ties keep the incoming (fusion) order.
 export function applyCurrency(entries, intent, currency) {
   const strength = intentStrength(intent);
+  // The "since" judgement compares records with each other, so it is made on
+  // the whole pool; a past question applies no multiplier and skips it.
+  const outdated = strength === 0 ? new Map() : supersededSince(entries.map((entry) => entry.record));
   return entries
     .map((entry, index) => {
-      const applied = strength === 0 ? [] : recordMultipliers(entry.record, currency)
-        .map(({ name, factor }) => ({ name, factor: Number(scaled(factor, strength).toFixed(4)) }));
+      const applied = strength === 0 ? [] : recordMultipliers(entry.record, currency, outdated.get(entry.record.id) ?? null)
+        .map(({ name, factor, reason }) => ({ name, factor: Number(scaled(factor, strength).toFixed(4)), ...(reason ? { reason } : {}) }));
       const multiplier = applied.reduce((product, item) => product * item.factor, 1);
-      return { ...entry, index, base: entry.fused, fused: entry.fused * multiplier, currency: { multiplier: Number(multiplier.toFixed(4)), applied } };
+      const reasons = applied.filter((item) => item.reason).map((item) => item.reason);
+      return { ...entry, index, base: entry.fused, fused: entry.fused * multiplier, currency: { multiplier: Number(multiplier.toFixed(4)), applied, reasons } };
     })
     .sort((left, right) => (right.fused - left.fused) || (left.index - right.index));
 }

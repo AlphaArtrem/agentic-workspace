@@ -36,7 +36,7 @@ import { runReconcile } from './lib/memory/reconcile.mjs';
 import { validateMemoryRecords } from './lib/memory/validate.mjs';
 import { validateReconcileConfig, normalizeReconcileConfig } from './lib/memory/reconcile-config.mjs';
 import { changeState, recordChangeState, appliedOutranksPending, changeLogVocabulary } from './lib/memory/change-log.mjs';
-import { docEraDate, eraDateInText, recordEra } from './lib/memory/era.mjs';
+import { docEraDate, eraDateInText, isEraFact, recordEra } from './lib/memory/era.mjs';
 import {
   currencyPrecedence,
   findDisputedFacts,
@@ -471,6 +471,23 @@ test('d: a fact the document dates is not disputed by a later dated line about t
 
   // The day is visible instead, read from the row the record cites.
   assert.equal(recordEra({ ...fromEraRow, evidence: [{ ...fromEraRow.evidence[0], quote: '| 2026-09-20T17:05:26Z | APPLIED | route d retired' }] }), '2026-09-20');
+});
+
+// Phase 36.3: a commit message is history, true about the day of the commit.
+test('d: a record whose only evidence is a commit is an era fact on the commit day', () => {
+  const commit = { kind: 'commit', ref: 'abc123def456', quote: 'Cohort LIVE: the first pooled run', observed_at: '2026-01-05T10:00:00Z' };
+  const file = { kind: 'file', ref: 'docs/notes.md:3', quote: 'pool is 11 workers', observed_at: '2026-03-01T10:00:00Z' };
+  const base = { subject: 'commit abc123def456', statement: 'Commit abc123def456: Cohort LIVE.', created_at: '2026-03-01T10:00:00Z', valid_from: '2026-03-01T10:00:00Z' };
+
+  assert.equal(recordEra({ ...base, evidence: [commit] }), '2026-01-05');
+  assert.equal(isEraFact({ ...base, evidence: [commit] }), true);
+  // The ledger can carry the day explicitly, and that wins.
+  assert.equal(recordEra({ ...base, as_of: '2026-01-04', evidence: [commit] }), '2026-01-04');
+  // A commit beside any other kind of evidence says nothing about a day.
+  assert.equal(recordEra({ ...base, evidence: [commit, file] }), '');
+  // No evidence, or an unreadable day, is not a commit-only record.
+  assert.equal(recordEra({ ...base, evidence: [] }), '');
+  assert.equal(recordEra({ ...base, evidence: [{ kind: 'commit', ref: 'abc123def456', observed_at: 'yesterday' }], valid_from: 'x', created_at: 'y' }), '');
 });
 
 // ---------------------------------------------------------------------------

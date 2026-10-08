@@ -240,15 +240,16 @@ function currentFirst(changeLog) {
   return (pool, intent) => (intent === 'past' ? pool : preferCurrentAnswers(pool, changeLog));
 }
 
-// `rank_reasons` on each result when --explain asks for it: the query intent
-// and each currency multiplier that moved the record. Never added otherwise,
-// so the default result shape is unchanged.
+// `rank_reasons` on each result when --explain asks for it: the query intent,
+// each currency multiplier that moved the record, and why an era applied when
+// it is not a stored date (`commit-era <day>`, `since-superseded by <id>
+// (<date>)`). Never added otherwise, so the default result shape is unchanged.
 function withRankReasons(records, explain) {
   const byId = new Map(explain.results.map((result) => [result.id, result]));
   return records.map((record) => {
     const result = byId.get(record.id);
     const applied = (result?.applied ?? []).map((name) => `${name} x${result.multiplier}`);
-    return { ...record, rank_reasons: [`intent ${explain.intent}`, ...(applied.length > 0 ? [`currency x${result.multiplier} (${result.applied.join(', ')})`] : [])] };
+    return { ...record, rank_reasons: [`intent ${explain.intent}`, ...(applied.length > 0 ? [`currency x${result.multiplier} (${result.applied.join(', ')})`, ...(result.reasons ?? [])] : [])] };
   });
 }
 

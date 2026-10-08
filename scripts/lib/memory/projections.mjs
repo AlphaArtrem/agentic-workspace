@@ -6,6 +6,7 @@ import { isDocPlaceholder } from './doc-placeholder.mjs';
 import { normalizeText } from './evidence-verify.mjs';
 import { appliedOutranksPending } from './change-log.mjs';
 import { erasDiffer, recordEra } from './era.mjs';
+import { supersededSince } from './since-currency.mjs';
 import {
   CLAIM_LIMITS,
   contentWords,
@@ -417,12 +418,17 @@ export function annotateDisputes(records, disputes = disputedRecords(records)) {
 //   2. a current fact beats an era fact about an older day (era.mjs): a value
 //      lifted out of a dated analysis section is not today's value.
 //
+// `eras` maps a record id to the day to read it as, for records the ranked
+// pool has judged outdated: a "since <date>" statement beside a newer one
+// (since-currency.mjs) is an era fact on that date, though nothing stored says
+// so. A newer trusted stamp is the 'current fact' of rule 2 against it.
+//
 // It answers 0 for every other pair, so the caller's own order stands.
-export function currencyPrecedence(left, right, config) {
+export function currencyPrecedence(left, right, config, eras = null) {
   if (appliedOutranksPending(left, right, config)) return -1;
   if (appliedOutranksPending(right, left, config)) return 1;
-  const here = recordEra(left);
-  const there = recordEra(right);
+  const here = eras?.get(left.id) ?? recordEra(left);
+  const there = eras?.get(right.id) ?? recordEra(right);
   if (here === there) return 0;
   if (here !== '' && (there === '' || there > here)) return 1;
   if (there !== '' && (here === '' || here > there)) return -1;
@@ -432,8 +438,8 @@ export function currencyPrecedence(left, right, config) {
 // Of two disputed records, the one a reader should see first: the current side
 // by the rule above, then the newer, and at equal age the better-evidenced. The
 // conflict is still labelled on both — preferring one never hides the other.
-export function disputePrecedence(left, right, config) {
-  const currency = currencyPrecedence(left, right, config);
+export function disputePrecedence(left, right, config, eras = null) {
+  const currency = currencyPrecedence(left, right, config, eras);
   if (currency !== 0) return currency;
   const age = String(effectiveFrom(right)).localeCompare(String(effectiveFrom(left)));
   if (age !== 0) return age;
@@ -450,8 +456,8 @@ function compareRecordIds(left, right) {
 // it disagrees with when that one is the current, better-evidenced side. Only
 // the two positions swap, so every other rank is untouched and nothing is
 // dropped.
-export function preferCurrentOfDisputed(records) {
-  return swapByPrecedence(records, (record) => (record.disputed ? record.disputed.with : []), disputePrecedence);
+export function preferCurrentOfDisputed(records, eras = null) {
+  return swapByPrecedence(records, (record) => (record.disputed ? record.disputed.with : []), (left, right) => disputePrecedence(left, right, undefined, eras));
 }
 
 // The same swap for a pair nothing labelled: an era fact above the current fact
@@ -466,6 +472,10 @@ const ANSWER_PAIRS = 2000;
 export function preferCurrentAnswers(records, config) {
   let budget = ANSWER_PAIRS;
   const partners = new Map();
+  // A "since" statement a newer record on the pool outdates reads as an era
+  // fact on its own date (since-currency.mjs).
+  const eras = new Map([...supersededSince(records)].map(([id, item]) => [id, item.date]));
+  const precedence = (left, right) => currencyPrecedence(left, right, config, eras);
   for (let index = 0; index < records.length; index += 1) {
     for (let other = 0; other < index && budget > 0; other += 1) {
       budget -= 1;
@@ -474,15 +484,15 @@ export function preferCurrentAnswers(records, config) {
       // `left` ranks above `right` and should not: it is noted as the record
       // whose partner below it outranks it, which is what swapByPrecedence
       // reads.
-      if (currencyPrecedence(left, right, config) <= 0) continue;
+      if (precedence(left, right) <= 0) continue;
       if (!sharedFocus(left, right)) continue;
       const bucket = partners.get(left.id) ?? [];
       bucket.push(right.id);
       partners.set(left.id, bucket);
     }
   }
-  const ordered = swapByPrecedence(records, (record) => partners.get(record.id) ?? [], (left, right) => currencyPrecedence(left, right, config));
-  return preferCurrentOfDisputed(ordered);
+  const ordered = swapByPrecedence(records, (record) => partners.get(record.id) ?? [], precedence);
+  return preferCurrentOfDisputed(ordered, eras);
 }
 
 // One pass of pairwise swaps: for each record, the partners named by `related`
