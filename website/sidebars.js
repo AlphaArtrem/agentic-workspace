@@ -91,7 +91,7 @@ const sidebars = {
     {
       type: 'category',
       label: 'Design History',
-      items: ['project-memory/design/project-memory-system-plan'],
+      items: ['project-memory/design/project-memory-system-plan', 'project-memory/design/adoption-and-ranking'],
     },
   ],
 

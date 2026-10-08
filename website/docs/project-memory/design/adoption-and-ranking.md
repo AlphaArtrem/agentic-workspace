@@ -1,0 +1,155 @@
+---
+title: "Adoption And Ranking Design"
+sidebar_position: 2
+---
+
+# Adoption And Ranking Design
+
+This note fixes the contracts behind Phases 34 to 38. A pilot adopted memory on a project that was already running, with about 60 human docs. The import produced 6,610 candidates. Review was oldest-first, one AI call per candidate, and burned a small plan's quota. Search answered present-tense questions with older eras. On a 35-question switch test, accepted memory scored 21/35. Cleaning the whole backlog in simulation reached only 60%, so the limit was ranking and staleness, not volume.
+
+The design has four parts:
+- Classify docs so history is not reviewed as facts.
+- Trust the sections a team already verifies.
+- Review in batches, in priority order.
+- Rank by era for questions about the present.
+
+## AI Provider Health (Phase 34)
+
+**Classifying failures.** Every AI call goes through one gate in the reviewer (`ai-health.mjs`), which classifies each failure as one of:
+
+| Class | Effect |
+|---|---|
+| `quota` | Unavailable until the reset time the provider names, else `auto_review.ai.cooldown_minutes` (default 60) |
+| `auth` | Unavailable, same rule as `quota` |
+| `failing` | Unavailable for 15 minutes after two failures in a row |
+| `timeout` | Never makes the provider unavailable |
+| `other` | Never makes the provider unavailable |
+
+**When a provider is unavailable:**
+- It is recorded in `.aw/memory/cache/ai-health.json`.
+- It is not called again; callers defer the work.
+- `ai status` shows it, and `ai reset` clears it.
+
+**Fallback.** Under `auto`, an unavailable provider is skipped, and a provider that runs out mid-run is replaced once. A pinned provider never falls back.
+
+## Doc Classes (Phase 35)
+
+`doc_import.classes` in policy maps globs to a class. A doc that matches no glob is `default`.
+
+| Class | Import | Review | Read paths |
+|---|---|---|---|
+| `default` | Extracted into candidate facts (traps, standing rules, decisions, operator actions, live state, results). A table becomes one record. | Yes | As today |
+| `archive` | Indexed as section chunks in `.aw/memory/cache/archive-index.jsonl` (derived, rebuildable, not in the ledger). Each chunk is `{ id, kind: 'archive', doc, section, ref: 'path:start-end', as_of, text }`. | Never | Searchable, labelled `AS OF <date> (archive)` everywhere |
+| `transient` | Skipped and reported as `skipped: transient` | Never | Never |
+
+- **Scaffolded defaults** are commented examples only: `archive: ['reports/**', '**/*-report*.md', '**/history*.md']` and `transient: ['**/handoff*.md']`. Existing policies are never changed.
+- **A directory matched by an `archive` glob** is scanned even when its name is in the built-in skip list.
+- **Archive chunks are never** inbox candidates, review items, reconcile targets, or dispute sides.
+
+## Record Fields
+
+- **`section`** (Phase 34): the heading path a document fact was read under, joined with ` > `, at most 200 characters. It is never part of `subject`.
+  - A renamed heading is re-anchored on re-import.
+  - A heading whose date or stamp changed is reported as `sections_restamped`.
+- **`trusted`** (Phase 35): `{ doc, heading, stamp, verified_at }` on facts read from a trusted section while that section is current. Its `as_of` is empty, which means current.
+
+## Trusted Live-State Sections (Phase 35)
+
+`doc_import.trusted_sections` is a list of `{ doc, heading?, stamp? }`:
+- `doc` is a glob.
+- `heading` is a regex. When absent, any heading in the doc that carries a stamp counts.
+- `stamp` is a regex with named groups `at` and `id`. The default is `verified\s+(?<at>\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?Z?)?)\s+against\s+(?:\w+\s+)?(?<id>[\w.-]+)`, which matches headings like `Service limits — verified 2026-01-10T08:00Z against cfg a1b2c3d`.
+
+**When a section is current.** It is current while its stamp `at` is newer than every dated change row in the same doc:
+- A dated change row is a line that starts with a date (`DATED_ROW`) and says the change took effect: APPLIED, DEPLOYED, DEPLOY, CHANGED, SET or LIVE.
+- Rows that only say PENDING, STAGED or PLANNED never outrank a stamp.
+- An applied row newer than the stamp makes the section stale.
+
+**Effects:**
+- **Current section:** its facts get `trusted`, and auto-review accepts them without an AI call, with reason `trusted_section`.
+- **Stale section:** its facts are imported as ordinary facts with `as_of` set to the stamp's day.
+- **Stamp change on re-import:** every accepted fact that cites the section under the old stamp is retired as a group, and the new section's facts replace them.
+
+## Review Queue And Batches (Phase 35)
+
+**Deterministic decisions come first, with no AI:**
+- A quote that is gone means reject.
+- A current trusted section means accept.
+- An exact duplicate means merge.
+
+**Queue order:**
+1. corrections
+2. trusted and live-state facts
+3. trap, invariant (standing rule) and operator_action
+4. decision
+5. the rest
+
+Within a tier, the newest source doc comes first (doc mtime or last commit), then the newest `created_at`. The queue is never oldest-first across the inbox.
+
+**Batched review.** Candidates are grouped by `(doc, section)`, and one call reviews up to `auto_review.ai.batch_size` of them (default 25) against the cited section text sent once.
+- **Request:** `{ kind: 'batch_review', doc, section, section_text, candidates: [{ id, type, subject, statement, quote, lines }] }`.
+- **Response:** `{ verdicts: [{ id, verdict: 'supports'|'contradicts'|'insufficient', confidence, reason }] }`.
+- **Verdict meaning** is the same as a single review: the same thresholds and the same high-risk rule.
+- **Fallback:** ids missing from a response, or a malformed response, are reviewed one by one, for the missing ids only.
+- **Budget:** `max_reviews_per_run` counts calls, not candidates.
+- **Quota during a batch:** an unavailable provider in the middle of a batch defers the rest.
+
+**`import docs --plan`** writes nothing and makes no AI calls. It reports:
+- candidates per doc class;
+- truncation warnings;
+- expected AI calls (extraction chunks plus `ceil(candidates in a section / batch_size)`);
+- provider availability;
+- an estimated time.
+
+## Ranking (Phase 36)
+
+**Query intent** comes from `queryIntent(query)`:
+- **`present`:** "current", "now", "live", "today", "latest", "still", or a present-tense question with no past date.
+- **`past`:** an explicit past date or version, "was", "used to", "before", "history".
+- **`neutral`:** anything else.
+
+**Present-tense reordering.** Search fuses ranks as today on a pool of `limit × 5`, then reorders before cutting to `limit`, in this order:
+1. Supersede-chain heads only. A superseded version never outranks its head; it is already excluded unless `--historical` is passed.
+2. Score multipliers for `present` (and for `neutral`, at half strength), with the defaults in retrieval config:
+
+   | Record kind | Multiplier |
+   |---|---|
+   | trusted | ×1.3 |
+   | era fact (`as_of` set) | ×0.6 |
+   | evidence only a dated row | ×0.7 |
+   | archive chunk | ×0.5 |
+
+   A `past` query applies no multipliers.
+3. Pairwise currency precedence (`preferCurrentAnswers`) among records with a shared focus.
+
+**Long records.** The lexical statement score blends the whole field with its best sentence, so one long multi-fact record does not lose a short query.
+
+**Currency.** A record is current when:
+- it is trusted, or
+- it has no era, or
+- it is the newest dated statement about its focus.
+
+"since \<date\>" marks currency only for the newest statement on that focus. An older "since" fact is dated `as_of` its date.
+
+**Disputes.** Two facts dispute only if they share a setting key, or the same `section` and subject focus. Shared number words are never enough. These pairs never dispute:
+- a pair with an era fact or an archive chunk;
+- a pair from different eras;
+- two dated reads;
+- two adjacent parts of one rule (the same doc and section, adjacent lines).
+
+## Noise (Phase 37)
+
+- **The guard:**
+  - It needs a specific match: a path with at least 2 segments, a script name, or a policy pattern. Generic tokens never match: redirections, `/dev/null`, bare directory names, and options.
+  - Each record is shown once per session.
+  - Output is capped at 3 findings and 600 characters.
+  - `warn` stays silent when nothing specific matched.
+- **Session failures** become candidates only when they recur or are marked.
+- **Freshness rechecks** look only at changed sections, in batches.
+
+## Migration (Phase 38)
+
+`aw-memory migrate [--apply]` is journaled and safe to repeat. It:
+- strips heading prefixes from subjects into `section`;
+- backfills `as_of`;
+- repairs one-sided supersession links where both sides agree.
