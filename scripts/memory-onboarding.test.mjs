@@ -157,7 +157,7 @@ test('an archive report yields no per-row records and is indexed as dated sectio
 
 // The same report in the default class (no archive glob): its tables are
 // facts to review, so each table becomes one record, not one per row (35.3).
-test('a table in a default doc becomes one record, not one per row', { todo: '35.3' }, async () => {
+test('a table in a default doc becomes one record, not one per row', async () => {
   const { root } = await adopt();
   const rows = await tableDataLines(root, REPORT);
   for (const record of await allRecords(root)) {

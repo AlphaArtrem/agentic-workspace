@@ -7,7 +7,8 @@
 //   list       one list item with its continuation lines
 //   paragraph  consecutive prose lines (block quotes included, markers kept)
 //   code       a fenced block with its info-string language
-//   table      a pipe table: header cells and one row per data line
+//   table      a pipe table: header cells (and the header line) and one row
+//              per data line; `end` is the last row's line
 //
 // Front matter, HTML comments, and the generated `aw-memory:begin/end` blocks
 // are skipped: generated blocks come from memory, so importing them would feed
@@ -127,7 +128,7 @@ export function parseMarkdownDoc(text) {
         rows.push({ cells: tableCells(lines[end]), line: end + 1, raw: lines[end] });
         end += 1;
       }
-      current.blocks.push({ kind: 'table', header, rows, start: lineNumber, end });
+      current.blocks.push({ kind: 'table', header, headerRaw: line, rows, start: lineNumber, end });
       index = end;
       continue;
     }

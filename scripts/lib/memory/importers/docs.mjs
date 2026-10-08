@@ -8,7 +8,10 @@
 // commands with commands), the AI fact (better worded) is kept; it takes the
 // rule's type when the rule's own wording marks that type ("Always",
 // "Never", "only the operator runs"), which the rules detect more reliably. Candidate ids come from type and statement, so a
-// re-run, or the same fact in two docs, never adds a duplicate.
+// re-run, or the same fact in two docs, never adds a duplicate. Within one
+// section of one doc, near-identical statements of one type become a single
+// candidate that cites all of them (mergeNearDuplicates). A doc whose rule
+// facts hit the fact cap is reported as truncated and stays incomplete.
 //
 // `placeholder` mode is the pre-Phase-20 import: one `artifact` per file that
 // only points at the doc. It is kept for projects that want it.
@@ -34,6 +37,9 @@ import {
 
 export const DOC_EXTENSIONS = new Set(['.md', '.mdx', '.txt']);
 const MAX_EVIDENCE = 3;
+// Statements of one type in one section whose word sets overlap this much are
+// the same fact said twice.
+const NEAR_DUPLICATE_JACCARD = 0.85;
 const MAX_DOC_BYTES = 2 * 1024 * 1024;
 const COMMAND_TYPES = new Set(['script', 'workflow']);
 
@@ -103,6 +109,50 @@ function mergeDrafts(aiDrafts, ruleDrafts) {
   return { ai, rules };
 }
 
+function wordSet(statement) {
+  return new Set(normalizeText(statement).toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
+}
+
+function jaccard(left, right) {
+  if (left.size === 0 || right.size === 0) return 0;
+  let shared = 0;
+  for (const word of left) if (right.has(word)) shared += 1;
+  return shared / (left.size + right.size - shared);
+}
+
+const citationOf = (draft) => ({ start: draft.start, end: draft.end, quote: draft.quote });
+
+// Folds near-identical drafts of one doc into one: same type, same section,
+// word sets with Jaccard >= NEAR_DUPLICATE_JACCARD. The longer statement is
+// kept; the others' citations become `also` (so the record cites all of them,
+// up to MAX_EVIDENCE entries in all). Returns { drafts, merged } with `merged`
+// the number of drafts folded away. Drafts keep their order.
+export function mergeNearDuplicates(drafts) {
+  const kept = [];
+  let merged = 0;
+  for (const draft of drafts) {
+    const words = wordSet(draft.statement);
+    const index = kept.findIndex((item) => item.draft.type === draft.type && (item.draft.section ?? '') === (draft.section ?? '') && jaccard(item.words, words) >= NEAR_DUPLICATE_JACCARD);
+    if (index < 0) {
+      kept.push({ draft, words });
+      continue;
+    }
+    merged += 1;
+    const current = kept[index];
+    const winner = draft.statement.length > current.draft.statement.length ? draft : current.draft;
+    const loser = winner === draft ? current.draft : draft;
+    const seen = new Set();
+    const also = [...(winner.also ?? []), citationOf(loser), ...(loser.also ?? [])].filter((item) => {
+      const key = `${item.start}-${item.end}`;
+      if (seen.has(key) || key === `${winner.start}-${winner.end}`) return false;
+      seen.add(key);
+      return true;
+    });
+    kept[index] = { draft: { ...winner, also: also.slice(0, MAX_EVIDENCE - 1) }, words: winner === draft ? words : current.words };
+  }
+  return { drafts: kept.map((item) => item.draft), merged };
+}
+
 function factKey(draft) {
   return `${draft.type}\u0000${normalizeText(draft.statement).toLowerCase()}`;
 }
@@ -120,6 +170,8 @@ function evidenceRef(file, draft) {
 // keeps a fact lifted out of a change-log row or a dated analysis section from
 // being served as the present state (era.mjs). `draft.section` is the heading
 // path the fact was read under, stored as metadata (doc-parse.mjs).
+// `draft.also` lists further citations of the same fact (near-duplicates
+// folded into it, mergeNearDuplicates); the record cites them too.
 export function docFactRecord(file, draft, now) {
   const tags = ['imported', 'docs', 'doc-fact', draft.method === 'ai' ? 'ai-extract' : 'rule-extract', ...(draft.tags ?? [])];
   return candidateRecord({
@@ -129,7 +181,7 @@ export function docFactRecord(file, draft, now) {
     // Never the section heading: that is `section`, metadata (Phase 34.9).
     subject: draft.subject || subjectFromQualifiedPath(file),
     statement: draft.statement,
-    evidence: [{ kind: 'file', ref: evidenceRef(file, draft), quote: draft.quote, observed_at: isoNow(now) }],
+    evidence: [draft, ...(draft.also ?? [])].slice(0, MAX_EVIDENCE).map((item) => ({ kind: 'file', ref: evidenceRef(file, item), quote: item.quote, observed_at: isoNow(now) })),
     tags: [...new Set(tags)].slice(0, 8),
     confidence: 'medium',
     asOf: draft.as_of ?? '',
@@ -301,7 +353,10 @@ export async function extractDocFacts(root, files, { config, reviewer = null, ai
     const hash = sha256Text(text);
     const previous = coverage.docs[file];
     const aiWanted = reviewer !== null;
-    if (previous && previous.sha256 === hash && (previous.complete || (!aiWanted && ['unavailable', 'off'].includes(previous.ai.state)))) {
+    // A doc cut off at the fact cap is read again even when nothing changed
+    // (the cap may have been raised); its candidates have stable ids, so a
+    // read that finds the same facts appends nothing.
+    if (previous && previous.sha256 === hash && !previous.rules?.truncated && (previous.complete || (!aiWanted && ['unavailable', 'off'].includes(previous.ai.state)))) {
       docs.push({ path: file, ...classTag(docClassName), state: 'unchanged', facts: previous.fact_ids.length, ai: previous.ai.state });
       continue;
     }
@@ -316,7 +371,9 @@ export async function extractDocFacts(root, files, { config, reviewer = null, ai
     if (aiWanted) aiResult = await extractWithAi(file, rules, previous, { reviewer, budget, deadline, config, aiState, plan });
     else aiResult = { drafts: [], ai: { state: aiOff ? 'off' : 'unavailable', sections_total: rules.sections.length, sections_done: previous?.ai?.sections_done ?? [], facts: 0, dropped: 0, malformed: 0, calls: 0 } };
 
-    const merged = mergeDrafts(aiResult.drafts, rules.drafts.map((draft) => ({ ...draft, method: 'rules' })));
+    const overlapMerged = mergeDrafts(aiResult.drafts, rules.drafts.map((draft) => ({ ...draft, method: 'rules' })));
+    const folded = mergeNearDuplicates([...overlapMerged.ai, ...overlapMerged.rules]);
+    const merged = { ai: folded.drafts.filter((draft) => draft.method === 'ai'), rules: folded.drafts.filter((draft) => draft.method !== 'ai') };
     // Every draft is dated by the lines it cites before it becomes a record, so
     // a fact from a change-log row or a dated section is stored as a fact about
     // that day rather than about now (era.mjs).
@@ -338,10 +395,11 @@ export async function extractDocFacts(root, files, { config, reviewer = null, ai
     entries[file] = {
       sha256: hash,
       lines: rules.lines.length,
-      rules: { facts: rules.drafts.length, ...(rules.truncated ? { truncated: true } : {}) },
+      rules: { facts: rules.drafts.length, ...(rules.truncated ? { truncated: rules.truncated } : {}) },
       ai: aiResult.ai,
       fact_ids: [],
-      complete: aiResult.ai.state === 'complete' || aiResult.ai.state === 'off',
+      // A truncated doc has facts the rules did not read: not complete.
+      complete: !rules.truncated && (aiResult.ai.state === 'complete' || aiResult.ai.state === 'off'),
       ...(aiResult.ai.state === 'planned' ? { planned: true } : {}),
       updated_at: isoNow(now),
     };
@@ -352,6 +410,8 @@ export async function extractDocFacts(root, files, { config, reviewer = null, ai
       facts: keys.size,
       rule_facts: ruleDrafts.length,
       ai: aiResult.ai,
+      ...(rules.truncated ? { truncated: rules.truncated } : {}),
+      ...(folded.merged > 0 ? { near_duplicates_merged: folded.merged } : {}),
     });
   }
 
@@ -369,6 +429,8 @@ export async function extractDocFacts(root, files, { config, reviewer = null, ai
     ai_incomplete: extracted.filter((doc) => ['partial', 'failed'].includes(entries[doc.path].ai.state)).length,
     facts: records.length,
     rule_facts: extracted.reduce((sum, doc) => sum + doc.rule_facts, 0),
+    truncated_docs: extracted.filter((doc) => doc.truncated).length,
+    near_duplicates_merged: extracted.reduce((sum, doc) => sum + (doc.near_duplicates_merged ?? 0), 0),
     ai_facts: extracted.reduce((sum, doc) => sum + doc.ai.facts, 0),
     ai_calls: extracted.reduce((sum, doc) => sum + doc.ai.calls, 0),
     ai_failed_calls: extracted.reduce((sum, doc) => sum + (doc.ai.failed ?? 0), 0),

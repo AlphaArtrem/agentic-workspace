@@ -264,13 +264,18 @@ function describeDoc(doc) {
   if (doc.state === 'unchanged') return `- \`${doc.path}\`: unchanged since the last import (${doc.facts} fact(s), AI ${doc.ai})`;
   if (doc.state === 'pending' || doc.state === 'skipped') return `- \`${doc.path}\`: ${doc.state}, ${doc.reason}`;
   const ai = doc.ai;
+  // Facts the rules left out (the fact cap) or folded together (near-duplicates).
+  const notes = [];
+  if (doc.truncated) notes.push(`truncated at line ${doc.truncated.at_line} (cap ${doc.truncated.cap})`);
+  if (doc.near_duplicates_merged > 0) notes.push(`${doc.near_duplicates_merged} near-duplicate(s) merged`);
+  const noted = notes.length > 0 ? `; ${notes.join('; ')}` : '';
   if (ai.state === 'planned') {
-    return `- \`${doc.path}\`: ${doc.facts} fact(s) from rules; a real run would make ${ai.planned_calls} AI call(s) over ${ai.sections_total} section(s) through ${ai.provider}`;
+    return `- \`${doc.path}\`: ${doc.facts} fact(s) from rules; a real run would make ${ai.planned_calls} AI call(s) over ${ai.sections_total} section(s) through ${ai.provider}${noted}`;
   }
   let aiText = `AI ${ai.state}`;
   if (ai.calls > 0) aiText += `: ${ai.calls} call(s), ${ai.facts} verified, ${ai.dropped} dropped (quote not at the cited lines)${ai.malformed > 0 ? `, ${ai.malformed} malformed` : ''}${ai.failed > 0 ? `, ${ai.failed} failed call(s)` : ''}`;
   if (ai.stopped) aiText += `; stopped: ${ai.stopped}`;
-  return `- \`${doc.path}\`: ${doc.facts} fact(s) (${doc.rule_facts} from rules); ${aiText}`;
+  return `- \`${doc.path}\`: ${doc.facts} fact(s) (${doc.rule_facts} from rules); ${aiText}${noted}`;
 }
 
 // Which files the run chose and what it left out. A dry run lists every file
@@ -325,6 +330,10 @@ export function renderDocImport(result) {
       lines.push(`Doc classes: ${totals.skipped_transient} transient doc(s) skipped (not imported); ${totals.archive_docs} archive doc(s) (indexed, not reviewed): no candidates from either.`);
     }
     lines.push(...describeArchive(result));
+    if (totals.truncated_docs > 0) {
+      const cut = result.docs.filter((doc) => doc.truncated).map((doc) => `\`${doc.path}\` (line ${doc.truncated.at_line})`);
+      lines.push(`${totals.truncated_docs} doc(s) truncated by the fact cap, so facts after the cut were not read: ${cut.join(', ')}. The cap is \`doc_import.max_facts_per_doc\` (raised automatically to one fact per 25 lines, at most 500); raise it and import again to read the rest.`);
+    }
     if (result.dry_run) {
       lines.push(`Plan only: no model call was made. A real run would spend about ${totals.ai_planned_calls} AI call(s).`);
     }

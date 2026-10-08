@@ -23,8 +23,7 @@
     { "file": "docs/decisions.md", "lines": [5, 7], "types": ["decision"], "fact": "Poll the billing database every fifteen minutes instead of change data capture (no replication access)." },
     { "file": "docs/decisions.md", "lines": [11, 12], "types": ["decision"], "fact": "One warehouse table per currency, because the reporting tool cannot filter large tables fast enough." },
     { "file": "docs/decisions.md", "lines": [16, 17], "types": ["failure", "decision"], "fact": "Streaming invoices through a queue failed: it reordered corrections before their originals." },
-    { "file": "docs/results.md", "lines": [7, 7], "types": ["result"], "fact": "1,000 invoices take 42 s at p95 on the staging warehouse." },
-    { "file": "docs/results.md", "lines": [8, 8], "types": ["result"], "fact": "10,000 invoices take 6 min 10 s at p95; worker memory peaks at 1.4 GB." },
+    { "file": "docs/results.md", "lines": [5, 8], "types": ["result"], "fact": "Batch timing table (one record for the whole table): 1,000 invoices take 42 s at p95 on the staging warehouse; 10,000 invoices take 6 min 10 s at p95 and worker memory peaks at 1.4 GB." },
     { "file": "docs/results.md", "lines": [10, 10], "types": ["result", "decision"], "fact": "Batched warehouse inserts gave a 30% speedup." },
     { "file": "docs/results.md", "lines": [14, 14], "types": ["open_question"], "fact": "Should corrections older than 90 days be replayed automatically?" },
     { "file": "docs/results.md", "lines": [15, 15], "types": ["open_question"], "fact": "Who owns the reporting tool's refresh schedule?" }

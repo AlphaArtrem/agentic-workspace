@@ -4,11 +4,12 @@
 // fact drafts, each citing the exact lines and a verbatim quote of at most 25
 // words:
 //
-// - list items, table rows, and prose sentences whose wording marks a type
+// - list items, tables, and prose sentences whose wording marks a type
 //   ("Never", "MUST", "Always", "the operator runs", "we decided", a trailing
 //   question mark, ...), or that sit under a heading hinting a type
 //   ("Traps", "Invariants", "Decisions", "Open questions", ...; the policy's
-//   doc_import.heading_hints are checked first);
+//   doc_import.heading_hints are checked first). A data table is one fact for
+//   the whole table; a table of commands is one `script` per row;
 // - fenced shell blocks: one command becomes a `script`, several become one
 //   `workflow`, described by the sentence that introduces the block.
 //
@@ -23,6 +24,8 @@ export const QUOTE_WORDS = 25;
 const MAX_STATEMENT = 400;
 const MAX_COMMANDS = 8;
 const MIN_WORDS = 4;
+const MAX_FACTS_CAP = 500;
+const LINES_PER_FACT = 25;
 
 // Built-in heading hints, checked after the policy's own. Each is a word
 // pattern on the lowercased heading.
@@ -226,13 +229,57 @@ function paragraphFacts(block, section, hint) {
   return facts;
 }
 
-function tableFacts(block, section, hint) {
-  const commandColumn = block.header.findIndex((cell) => /\b(command|script|cmd|usage)\b/i.test(cell));
+// One data row as "h1 v1, h2 v2" (empty cells and "-" left out).
+function renderRow(block, row) {
+  return row.cells
+    .map((cell, index) => [cleanInline(block.header[index] ?? ''), cleanInline(cell)])
+    .filter(([, value]) => value !== '' && value !== '-')
+    .map(([label, value]) => (label ? `${label} ${value}` : value))
+    .join(', ');
+}
+
+// A whole data table as one fact. The statement leads with the sentence that
+// introduces the table, else the column headers, then the first rows until
+// MAX_STATEMENT characters, then "… (N more rows)". It cites the full table
+// (header line to last row) and quotes the header row. Text is only ever
+// quoted from the table, never invented. Returns [] when no type applies.
+function wholeTableFacts(block, section, hint) {
+  const headers = block.header.map(cleanInline).filter(Boolean);
+  const lead = leadIn(section, block) ?? headers.join(', ');
+  const prefix = `${bounded(lead, 160)}: `;
+  const rows = block.rows.map((row) => renderRow(block, row)).filter(Boolean);
+  const tail = (omitted) => `; … (${omitted} more rows)`;
+  let body = '';
+  let shown = 0;
+  for (const row of rows) {
+    const next = shown === 0 ? row : `${body}; ${row}`;
+    const remaining = rows.length - shown - 1;
+    // Stop before the statement outgrows its limit (room kept for the tail),
+    // but always take the first row.
+    if (shown > 0 && prefix.length + next.length + (remaining > 0 ? tail(remaining).length : 0) > MAX_STATEMENT) break;
+    body = next;
+    shown += 1;
+  }
+  const omitted = rows.length - shown;
+  const suffix = omitted > 0 ? tail(omitted) : '';
+  // Only the first row can be too long on its own.
+  const statement = `${prefix}${bounded(body, MAX_STATEMENT - prefix.length - suffix.length)}${suffix}`;
+  if (!isUsefulText(statement)) return [];
+  // The headings and lead-in say what the table is; if they say nothing, the
+  // rows' own wording may.
+  const type = decideType(`${lead} ${headers.join(' ')}`, hint) ?? decideType(statement, hint);
+  if (!type || type === 'script' || type === 'workflow') return [];
+  const quote = words(block.headerRaw.trim().replace(/^\|/, '').replace(/\|$/, '').trim()).slice(0, QUOTE_WORDS).join(' ');
+  return [{ type, statement, subject: factSubject(statement), quote, start: block.start, end: block.end }];
+}
+
+// One fact per row: a command table (one `script` per backticked command) and
+// a table with a single data row.
+function tableRowFacts(block, hint, commandColumn) {
   const facts = [];
   for (const row of block.rows) {
     const cells = row.cells;
     const inner = row.raw.trim().replace(/^\|/, '').replace(/\|$/, '').trim();
-    const entries = [{ line: row.line, text: inner }];
     const commandCell = commandColumn >= 0 ? cells[commandColumn] ?? '' : '';
     const command = commandCell.match(/`([^`]+)`/)?.[1];
     if (command) {
@@ -256,6 +303,15 @@ function tableFacts(block, section, hint) {
     facts.push({ type, statement, subject: factSubject(pairs[0]?.[1] ?? statement), quote: words(inner).slice(0, QUOTE_WORDS).join(' '), start: row.line, end: row.line });
   }
   return facts;
+}
+
+// A table is one record (Phase 35.3), unless it is a command table, whose rows
+// are separate commands, or has fewer than two data rows.
+function tableFacts(block, section, hint) {
+  const commandColumn = block.header.findIndex((cell) => /\b(command|script|cmd|usage)\b/i.test(cell));
+  const hasCommands = commandColumn >= 0 && block.rows.some((row) => /`[^`]+`/.test(row.cells[commandColumn] ?? ''));
+  if (hasCommands || block.rows.length < 2) return tableRowFacts(block, hint, commandColumn);
+  return wholeTableFacts(block, section, hint);
 }
 
 // Commands in a fenced block: prompt lines only when the block uses prompts
@@ -345,10 +401,20 @@ function orderedWorkflowFacts(section) {
 // ---------------------------------------------------------------------------
 // Entry point
 
-// Returns { drafts, sections } for one document's text. `hints` are the
-// policy's doc_import.heading_hints; `maxFacts` caps the drafts.
+// The fact cap for a document of `lineCount` lines: the configured cap, raised
+// to one fact per 25 lines so a long doc is not cut off at the same count as a
+// short one, and never above MAX_FACTS_CAP.
+export function effectiveFactCap(maxFacts, lineCount) {
+  return Math.min(MAX_FACTS_CAP, Math.max(maxFacts, Math.ceil(lineCount / LINES_PER_FACT)));
+}
+
+// Returns { drafts, sections, lines, truncated } for one document's text.
+// `hints` are the policy's doc_import.heading_hints; `maxFacts` is the
+// configured cap on drafts (see effectiveFactCap). `truncated` is null, or
+// { at_line, cap }: the line of the first draft left out, and the cap used.
 export function extractRuleFacts(text, { hints = [], maxFacts = 80 } = {}) {
   const parsed = parseMarkdownDoc(text);
+  const cap = effectiveFactCap(maxFacts, parsed.lines.length);
   const drafts = [];
   for (const section of parsed.sections) {
     const hint = headingHintType(section.path, hints);
@@ -361,10 +427,10 @@ export function extractRuleFacts(text, { hints = [], maxFacts = 80 } = {}) {
       else if (block.kind === 'code') found = codeFacts(block, section);
       else if (block.kind === 'procedure') found = [block.fact];
       for (const draft of found) {
-        if (drafts.length >= maxFacts) return { drafts, sections: parsed.sections, lines: parsed.lines, truncated: true };
+        if (drafts.length >= cap) return { drafts, sections: parsed.sections, lines: parsed.lines, truncated: { at_line: draft.start, cap } };
         drafts.push({ ...draft, section: sectionLabel(section.path) });
       }
     }
   }
-  return { drafts, sections: parsed.sections, lines: parsed.lines, truncated: false };
+  return { drafts, sections: parsed.sections, lines: parsed.lines, truncated: null };
 }

@@ -331,7 +331,7 @@ How `aw-memory import docs`, the scaffold, and upkeep turn docs into facts.
 | `mode` | string | `facts` | `facts`: typed facts citing lines with a verbatim quote. `placeholder`: the old one artifact per file. |
 | `ai` | string | `auto` | `auto` adds AI extraction through the `auto_review.ai` provider when one is available; `off` uses the rules only. |
 | `heading_hints` | object[] | `[]` | Up to 50 `{"pattern", "type"}`: facts under a heading containing `pattern` (1 to 60 characters, any case) get `type`. Checked before the built-in hints. |
-| `max_facts_per_doc` | integer | `80` | Rule facts per doc, 1 to 500. |
+| `max_facts_per_doc` | integer | `80` | Rule facts per doc, 1 to 500. The cap actually used scales with the doc: `min(500, max(max_facts_per_doc, ceil(lines / 25)))`, so a long doc keeps one fact per 25 lines. A doc that still has more is reported as `truncated at line L (cap C)` and stays incomplete until the next import. A data table counts as one fact. |
 | `max_docs_per_run` | integer | `100` | Docs extracted per run, 1 to 1000; the rest wait for the next run. |
 | `max_ai_calls_per_run` | integer | `20` | AI extraction calls per run, 1 to 500. |
 | `max_chunk_chars` | integer | `6000` | Characters of doc text per AI call, 1000 to 30000. Sections are packed up to this size. |
