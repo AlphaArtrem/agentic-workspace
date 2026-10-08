@@ -514,7 +514,8 @@ upkeep `doc-import` step turn docs into memory (see
     "max_chunks_per_doc": 40,
     "max_new_docs": 50,
     "ai_timeout_ms": 300000,
-    "classes": { "archive": ["reports/**"], "transient": ["**/handoff*.md"] }
+    "classes": { "archive": ["reports/**"], "transient": ["**/handoff*.md"] },
+    "trusted_sections": [{ "doc": "docs/state.md", "heading": "^Service limits" }]
   }
 }
 ```
@@ -532,6 +533,7 @@ upkeep `doc-import` step turn docs into memory (see
 | `max_new_docs` | `50` | Docs memory has never seen that one run may take on (1 to 2000). Over it the run stops with `docs.too_many_new`, naming the count and the first few paths, instead of filling the review queue from a tree the project did not mean to import. |
 | `ai_timeout_ms` | `300000` | Timeout of one extraction call (10000 to 900000), in place of the reviewer's per-call timeout: an answer lists many facts. A failed call leaves its sections for the next run. |
 | `classes` | none | Only `archive` and `transient`, each up to 100 path globs of 1 to 200 characters. `transient` docs (handoff notes) are skipped and reported `skipped: transient`; `archive` docs (reports, history) are selected, even outside `context.human_docs` or under `archive`/`outputs`, but yield no candidates. Transient wins when both match. Absent means every doc is default. |
+| `trusted_sections` | none | Up to 50 `{"doc", "heading"?, "stamp"?}`. `doc` is a path glob (1 to 200 characters; a leading `**/` also matches the project root). `heading` is a regular expression (1 to 200 characters, case-insensitive) a section's heading must match; absent, any heading of the doc that carries a stamp counts. `stamp` is a regular expression (1 to 400 characters, case-insensitive) with the named groups `(?<at>...)` (an ISO date, optionally with a time) and `(?<id>...)`; the default matches `verified <date or time> against [<word>] <id>`. A regex that does not compile, or a stamp without both groups, is a policy error. While a section is current its `Key: value` lines and table rows are imported as live values that auto-review accepts without an AI call; when its stamp changes, the accepted facts of the old stamp are retired as a group. Absent means no section is trusted. |
 
 An AI-extracted fact is kept only when its quote is found at its cited lines
 by evidence verification; every other one is dropped and counted. Progress is

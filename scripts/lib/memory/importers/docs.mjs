@@ -21,6 +21,7 @@ import { docEraDate } from '../era.mjs';
 import { extractChunk, buildChunks, sectionHash, UNSUPPORTED_STATEMENT } from '../doc-extract-ai.mjs';
 import { summarizeProviders, summarizeUnavailable } from '../ai-health.mjs';
 import { defaultDocImportConfig } from '../doc-import-config.mjs';
+import { trustedEntriesFor } from '../trusted-sections.mjs';
 import { isDocPlaceholder, PLACEHOLDER_STATEMENT_PREFIX } from '../doc-placeholder.mjs';
 import { sectionLabelAt } from './doc-parse.mjs';
 import { extractRuleFacts, phraseType } from './doc-rules.mjs';
@@ -105,8 +106,12 @@ function mergeDrafts(aiDrafts, ruleDrafts) {
     const rule = ruleDrafts.find((item) => explicitRuleType(item) && sameKind(item, fact) && overlaps(item, fact));
     return rule && rule.type !== fact.type ? { ...fact, type: rule.type } : fact;
   });
-  const rules = ruleDrafts.filter((rule) => !ai.some((fact) => sameKind(rule, fact) && overlaps(rule, fact)));
-  return { ai, rules };
+  // A live value read from a trusted section is the rule's: an AI fact that
+  // overlaps one is dropped, so the value keeps its stamp and its short wording.
+  const trusted = ruleDrafts.filter((rule) => rule.trusted_section);
+  const aiKept = ai.filter((fact) => !trusted.some((rule) => overlaps(rule, fact)));
+  const rules = ruleDrafts.filter((rule) => rule.trusted_section || !aiKept.some((fact) => sameKind(rule, fact) && overlaps(rule, fact)));
+  return { ai: aiKept, rules };
 }
 
 function wordSet(statement) {
@@ -132,7 +137,13 @@ export function mergeNearDuplicates(drafts) {
   let merged = 0;
   for (const draft of drafts) {
     const words = wordSet(draft.statement);
-    const index = kept.findIndex((item) => item.draft.type === draft.type && (item.draft.section ?? '') === (draft.section ?? '') && jaccard(item.words, words) >= NEAR_DUPLICATE_JACCARD);
+    // Each row of a trusted section is its own live value: "Limit A: 5" and
+    // "Limit B: 5" are not one fact said twice.
+    if (draft.trusted_section) {
+      kept.push({ draft, words });
+      continue;
+    }
+    const index = kept.findIndex((item) => !item.draft.trusted_section && item.draft.type === draft.type && (item.draft.section ?? '') === (draft.section ?? '') && jaccard(item.words, words) >= NEAR_DUPLICATE_JACCARD);
     if (index < 0) {
       kept.push({ draft, words });
       continue;
@@ -153,8 +164,9 @@ export function mergeNearDuplicates(drafts) {
   return { drafts: kept.map((item) => item.draft), merged };
 }
 
-function factKey(draft) {
-  return `${draft.type}\u0000${normalizeText(draft.statement).toLowerCase()}`;
+function factKey(draft, file) {
+  const stamp = draft.trusted_section?.state === 'current' ? `\u0000${file}\u0000${draft.trusted_section.stamp}\u0000${draft.trusted_section.verified_at}` : '';
+  return `${draft.type}\u0000${normalizeText(draft.statement).toLowerCase()}${stamp}`;
 }
 
 function evidenceRef(file, draft) {
@@ -170,12 +182,19 @@ function evidenceRef(file, draft) {
 // keeps a fact lifted out of a change-log row or a dated analysis section from
 // being served as the present state (era.mjs). `draft.section` is the heading
 // path the fact was read under, stored as metadata (doc-parse.mjs).
+// `draft.trusted_section` (a live value read from a trusted section,
+// doc-rules.mjs) makes the record `trusted` when the section is current.
 // `draft.also` lists further citations of the same fact (near-duplicates
 // folded into it, mergeNearDuplicates); the record cites them too.
 export function docFactRecord(file, draft, now) {
   const tags = ['imported', 'docs', 'doc-fact', draft.method === 'ai' ? 'ai-extract' : 'rule-extract', ...(draft.tags ?? [])];
+  // A fact read from a current trusted section carries its stamp (and the id
+  // does too: the same value under a new stamp is a new record, so a re-stamp
+  // is not swallowed as a duplicate of the record it retires).
+  const live = draft.trusted_section?.state === 'current' ? draft.trusted_section : null;
+  const trusted = live ? { doc: file, heading: live.heading, stamp: live.stamp, verified_at: live.verified_at } : null;
   return candidateRecord({
-    id: stableMemoryId('import_doc', [draft.type, normalizeText(draft.statement).toLowerCase()]),
+    id: stableMemoryId('import_doc', [draft.type, normalizeText(draft.statement).toLowerCase(), ...(trusted ? [file, trusted.stamp, trusted.verified_at] : [])]),
     type: draft.type,
     scope: COMMAND_TYPES.has(draft.type) ? 'command' : 'project',
     // Never the section heading: that is `section`, metadata (Phase 34.9).
@@ -186,6 +205,7 @@ export function docFactRecord(file, draft, now) {
     confidence: 'medium',
     asOf: draft.as_of ?? '',
     section: draft.section ?? '',
+    trusted,
     now,
   });
 }
@@ -366,7 +386,7 @@ export async function extractDocFacts(root, files, { config, reviewer = null, ai
     }
     processed += 1;
 
-    const rules = extractRuleFacts(text, { hints: config.heading_hints, maxFacts: config.max_facts_per_doc });
+    const rules = extractRuleFacts(text, { hints: config.heading_hints, maxFacts: config.max_facts_per_doc, trustedEntries: trustedEntriesFor(file, config.trusted_sections) });
     let aiResult;
     if (aiWanted) aiResult = await extractWithAi(file, rules, previous, { reviewer, budget, deadline, config, aiState, plan });
     else aiResult = { drafts: [], ai: { state: aiOff ? 'off' : 'unavailable', sections_total: rules.sections.length, sections_done: previous?.ai?.sections_done ?? [], facts: 0, dropped: 0, malformed: 0, calls: 0 } };
@@ -382,7 +402,7 @@ export async function extractDocFacts(root, files, { config, reviewer = null, ai
     const ruleDrafts = dated(merged.rules);
     const keys = new Set();
     for (const draft of [...aiDrafts, ...ruleDrafts]) {
-      const key = factKey(draft);
+      const key = factKey(draft, file);
       keys.add(key);
       const existing = byKey.get(key);
       if (!existing) {
@@ -392,6 +412,12 @@ export async function extractDocFacts(root, files, { config, reviewer = null, ai
       }
     }
     docKeys.set(file, keys);
+    const trustedReport = rules.trusted.map((info) => ({
+      heading: info.heading,
+      state: info.state,
+      stamp: info.stamp,
+      facts: [...aiDrafts, ...ruleDrafts].filter((draft) => draft.trusted_section === info).length,
+    }));
     entries[file] = {
       sha256: hash,
       lines: rules.lines.length,
@@ -412,6 +438,7 @@ export async function extractDocFacts(root, files, { config, reviewer = null, ai
       ai: aiResult.ai,
       ...(rules.truncated ? { truncated: rules.truncated } : {}),
       ...(folded.merged > 0 ? { near_duplicates_merged: folded.merged } : {}),
+      ...(trustedReport.length > 0 ? { trusted_sections: trustedReport } : {}),
     });
   }
 

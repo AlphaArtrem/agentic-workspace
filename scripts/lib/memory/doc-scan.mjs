@@ -165,7 +165,7 @@ function matchesAny(globs, path) {
 // Class globs read the way a person writes them: `**/handoff*.md` also names
 // `handoff.md` at the project root. The shared matcher needs a `/` before the
 // name, so the leading `**/` is dropped and the rest tried again.
-function classGlobMatches(globs, path) {
+export function classGlobMatches(globs, path) {
   return globs.some((glob) => {
     const trimmed = normalizeGlob(glob);
     return pathPatternMatches(trimmed, path) || (trimmed.startsWith('**/') && pathPatternMatches(trimmed.slice(3), path));

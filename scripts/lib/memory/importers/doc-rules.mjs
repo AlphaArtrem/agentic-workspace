@@ -13,11 +13,17 @@
 // - fenced shell blocks: one command becomes a `script`, several become one
 //   `workflow`, described by the sentence that introduces the block.
 //
+// - inside a trusted live-state section (policy doc_import.trusted_sections,
+//   trusted-sections.mjs), every "Key: value" list item, line, and table row is
+//   a `result` fact even when it is only a few words long: a live value is
+//   short by nature. Anything else in such a section follows the rules above.
+//
 // A draft is { type, statement, subject, section, start, end, quote }. The
 // quote is always checked against the cited lines here, so a draft that would
 // fail evidence verification is never produced. The heading path is `section`,
 // metadata; it is never part of the subject or of a statement (Phase 34.9).
 import { normalizeText } from '../evidence-verify.mjs';
+import { analyzeTrustedSections } from '../trusted-sections.mjs';
 import { parseMarkdownDoc, sectionLabel } from './doc-parse.mjs';
 
 export const QUOTE_WORDS = 25;
@@ -398,6 +404,79 @@ function orderedWorkflowFacts(section) {
   return facts;
 }
 
+// The drafts the ordinary rules read from one block.
+function ordinaryFacts(block, section, hint) {
+  if (block.kind === 'list') return listFacts(block, section, hint);
+  if (block.kind === 'paragraph') return paragraphFacts(block, section, hint);
+  if (block.kind === 'table') return tableFacts(block, section, hint);
+  if (block.kind === 'code') return codeFacts(block, section);
+  if (block.kind === 'procedure') return [block.fact];
+  return [];
+}
+
+// ---------------------------------------------------------------------------
+// Live values (trusted sections)
+
+// "Worker pool size: 12": a label, a colon and a space, then the value. The
+// space keeps "https://host" and "key:value" out.
+const KEY_VALUE = /^([^:`]{1,100}?):\s+(\S.*)$/;
+
+function keyValue(text) {
+  const match = KEY_VALUE.exec(cleanInline(text));
+  return match && /\p{L}/u.test(match[1]) ? { statement: bounded(`${match[1].trim()}: ${match[2].trim()}`) } : null;
+}
+
+// A live value is the current-state kind of fact: `result` is the type the
+// briefing's Current State group and reconciliation's live-state selection
+// read (projections.mjs CURRENT_STATE_TYPES, reconcile-ai.mjs LIVE_VALUE_TYPES),
+// and the `live` tag is the explicit cue they need, because a bare "Cache TTL:
+// 300" says nothing about time. Only a current section earns the tag. A stale
+// one is dated by its stamp instead (`as_of`), which every read path prints.
+function liveDraft(statement, quote, start, end, live) {
+  const current = live.state === 'current';
+  return { type: 'result', statement, subject: factSubject(statement), quote, start, end, as_of: current ? '' : live.day, tags: current ? ['live'] : [], trusted_section: live };
+}
+
+function liveListFacts(block, live) {
+  const raw = block.lines.map((entry) => entry.text).join(' ');
+  const pair = keyValue(raw);
+  const cited = pair ? quoteFor(block.lines, raw) : null;
+  return cited ? [liveDraft(pair.statement, cited.quote, cited.start, cited.end, live)] : null;
+}
+
+// Consecutive "Key: value" lines without list markers: one fact per line.
+function liveParagraphFacts(block, live) {
+  const facts = block.lines.flatMap((entry) => {
+    const pair = keyValue(entry.text);
+    return pair ? [liveDraft(pair.statement, words(entry.text).slice(0, QUOTE_WORDS).join(' '), entry.line, entry.line, live)] : [];
+  });
+  return facts.length > 0 ? facts : null;
+}
+
+// A table row is a live value too: its first cell is the label and the other
+// cells the value. A table of commands keeps its own rules.
+function liveTableFacts(block, live) {
+  const commandColumn = block.header.findIndex((cell) => /\b(command|script|cmd|usage)\b/i.test(cell));
+  if (commandColumn >= 0 && block.rows.some((row) => /`[^`]+`/.test(row.cells[commandColumn] ?? ''))) return null;
+  const facts = block.rows.flatMap((row) => {
+    const label = cleanInline(row.cells[0] ?? '');
+    const value = row.cells.slice(1).map(cleanInline).filter((cell) => cell !== '' && cell !== '-').join(', ');
+    if (label === '' || value === '') return [];
+    const inner = row.raw.trim().replace(/^\|/, '').replace(/\|$/, '').trim();
+    return [liveDraft(bounded(`${label}: ${value}`), words(inner).slice(0, QUOTE_WORDS).join(' '), row.line, row.line, live)];
+  });
+  return facts.length > 0 ? facts : null;
+}
+
+// The live-value drafts of a block inside a trusted section, or null when the
+// block has none (the ordinary rules then read it).
+function liveFacts(block, live) {
+  if (block.kind === 'list') return liveListFacts(block, live);
+  if (block.kind === 'paragraph') return liveParagraphFacts(block, live);
+  if (block.kind === 'table') return liveTableFacts(block, live);
+  return null;
+}
+
 // ---------------------------------------------------------------------------
 // Entry point
 
@@ -410,27 +489,28 @@ export function effectiveFactCap(maxFacts, lineCount) {
 
 // Returns { drafts, sections, lines, truncated } for one document's text.
 // `hints` are the policy's doc_import.heading_hints; `maxFacts` is the
-// configured cap on drafts (see effectiveFactCap). `truncated` is null, or
-// { at_line, cap }: the line of the first draft left out, and the cap used.
-export function extractRuleFacts(text, { hints = [], maxFacts = 80 } = {}) {
+// configured cap on drafts (see effectiveFactCap). `trustedEntries` are the
+// policy's trusted_sections that apply to this doc; the drafts read from one
+// carry `trusted_section` (its stamp and state) and the sections themselves are
+// returned as `trusted`. `truncated` is null, or { at_line, cap }: the line of
+// the first draft left out, and the cap used.
+export function extractRuleFacts(text, { hints = [], maxFacts = 80, trustedEntries = [] } = {}) {
   const parsed = parseMarkdownDoc(text);
   const cap = effectiveFactCap(maxFacts, parsed.lines.length);
+  const trusted = analyzeTrustedSections(parsed, trustedEntries);
   const drafts = [];
   for (const section of parsed.sections) {
     const hint = headingHintType(section.path, hints);
+    const live = trusted.owner.get(section) ?? null;
     const procedures = orderedWorkflowFacts(section);
     for (const block of [...section.blocks, ...procedures.map((fact) => ({ kind: 'procedure', fact }))]) {
-      let found = [];
-      if (block.kind === 'list') found = listFacts(block, section, hint);
-      else if (block.kind === 'paragraph') found = paragraphFacts(block, section, hint);
-      else if (block.kind === 'table') found = tableFacts(block, section, hint);
-      else if (block.kind === 'code') found = codeFacts(block, section);
-      else if (block.kind === 'procedure') found = [block.fact];
+      // In a trusted section a block with live values is read only as those.
+      const found = (live ? liveFacts(block, live) : null) ?? ordinaryFacts(block, section, hint);
       for (const draft of found) {
-        if (drafts.length >= cap) return { drafts, sections: parsed.sections, lines: parsed.lines, truncated: { at_line: draft.start, cap } };
+        if (drafts.length >= cap) return { drafts, sections: parsed.sections, lines: parsed.lines, trusted: trusted.sections, truncated: { at_line: draft.start, cap } };
         drafts.push({ ...draft, section: sectionLabel(section.path) });
       }
     }
   }
-  return { drafts, sections: parsed.sections, lines: parsed.lines, truncated: null };
+  return { drafts, sections: parsed.sections, lines: parsed.lines, trusted: trusted.sections, truncated: null };
 }

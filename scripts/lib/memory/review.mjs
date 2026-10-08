@@ -515,6 +515,60 @@ async function retireLocked(queue, targetId, tombstone, { now }) {
   return result.ok ? { ...result, record: tombstone, retired: targetId } : result;
 }
 
+// Retires a group of records in one journaled commit under the memory lock:
+// the trusted-section re-stamp (trusted-restamp.mjs) takes back everything a
+// section's old stamp vouched for at once, or none of it. `retire` is
+// [{ id, tombstone }]: current accepted ledger records, each with the `retired`
+// auto tombstone that supersedes it (the same shape retireAcceptedRecord takes).
+// `reject` is [{ id, details }]: inbox candidates, rejected by reviewer `auto`
+// with `details` (a `review.auto_review`). A target that is no longer current
+// (another run got to it first) is skipped, not an error. Returns
+// { ok, retired: [ids], rejected: [ids], skipped: [{ id, reason }] }.
+export async function retireRecordGroup(queue, { retire = [], reject = [] }, { now = new Date() } = {}) {
+  return withQueueLock(queue, () => retireGroupLocked(queue, { retire, reject }, now), { purpose: 'retire group' });
+}
+
+async function retireGroupLocked(queue, { retire, reject }, now) {
+  const state = await loadReviewState(queue);
+  if (state.diagnostics.length > 0) return failure(...state.diagnostics);
+
+  const appended = [];
+  const replacements = new Map();
+  const retired = [];
+  const rejected = [];
+  const skipped = [];
+  for (const { id, tombstone } of retire) {
+    const target = state.ledger.find((record) => record.id === id);
+    if (!target || target.status !== 'accepted' || (target.superseded_by ?? []).length > 0) {
+      skipped.push({ id, reason: 'not a current accepted ledger record' });
+      continue;
+    }
+    if (tombstone?.status !== 'retired' || tombstone.review?.reviewed_by !== 'auto' || !(tombstone.supersedes ?? []).includes(id)) {
+      return failure(diagnostic('review.retire', String(tombstone?.id), 'a retirement record must be retired, reviewed by auto, and supersede its target'));
+    }
+    const lock = citationLock(tombstone);
+    if (lock.length > 0) return failure(...lock);
+    appended.push(tombstone);
+    replacements.set(id, withSupersededBy(target, tombstone.id, now));
+    retired.push(id);
+  }
+  const reviewedIds = new Set();
+  for (const { id, details } of reject) {
+    const candidate = findCandidate(state.inbox, id);
+    if (!candidate) {
+      skipped.push({ id, reason: 'not an inbox candidate' });
+      continue;
+    }
+    appended.push(reviewedRecord(withoutSupersessionLinks(candidate), { status: 'rejected', reviewer: 'auto', now, details }));
+    reviewedIds.add(id);
+    rejected.push(id);
+  }
+  if (appended.length === 0) return { ok: true, retired, rejected, skipped, diagnostics: [] };
+
+  const result = await commitReview(queue, state, { appended, replacements, reviewedIds });
+  return result.ok ? { ...result, retired, rejected, skipped } : result;
+}
+
 // The record that now stands where `record` stood: follows `superseded_by`
 // to the end of the chain. Stops at a missing record or a cycle.
 function currentHead(ledger, record) {
@@ -679,6 +733,75 @@ async function reanchorLocked(queue, id, evidence, expect) {
 
   await writeJsonlRecords(queue.inbox, state.inbox.map((record) => (record.id === id ? moved : record)));
   return { ok: true, record: moved, diagnostics: [] };
+}
+
+// Takes a candidate's `trusted` mark back before the automatic reviewer decides
+// it as an ordinary fact: its section was no longer current when the review
+// came (auto-review.mjs). The candidate is dated by the stamp's day (`as_of`)
+// and loses the `live` tag, as a stale section's facts are at import; nothing
+// else changes. Refused when the candidate changed since the reviewer read it.
+export async function demoteTrustedCandidate(queue, id, { asOf, expect }) {
+  return withQueueLock(queue, () => demoteTrustedLocked(queue, id, asOf, expect), { purpose: 'trusted demote' });
+}
+
+async function demoteTrustedLocked(queue, id, asOf, expect) {
+  const state = await loadReviewState(queue);
+  if (state.diagnostics.length > 0) return failure(...state.diagnostics);
+
+  const candidate = findCandidate(state.inbox, id);
+  if (!candidate) return failure(missingCandidate(id, state.ledger));
+  const changed = checkExpectation(candidate, expect);
+  if (changed) return failure(changed);
+
+  const { trusted: _trusted, ...rest } = candidate;
+  const demoted = { ...rest, as_of: asOf, tags: (candidate.tags ?? []).filter((tag) => tag !== 'live') };
+  const validation = validateMemoryRecord(demoted, { path: id });
+  if (validation.length > 0) return failure(...validation);
+
+  await writeJsonlRecords(queue.inbox, state.inbox.map((record) => (record.id === id ? demoted : record)));
+  return { ok: true, record: demoted, diagnostics: [] };
+}
+
+// Takes the `trusted` mark off records whose trusted section went stale
+// (trusted-restamp.mjs demoteStaleTrusted): inbox candidates and current
+// accepted ledger records alike get `as_of` = the stamp's day and lose `trusted`
+// and the `live` tag, in one journaled write under the memory lock. Metadata
+// only: id, statement, status, and review are untouched. `updates` is
+// [{ id, stamp, as_of }]; one whose record no longer carries that stamp (a
+// concurrent change) is skipped. Returns { ok, applied: [ids], skipped }.
+export async function demoteTrustedRecords(queue, updates) {
+  return withQueueLock(queue, () => demoteRecordsLocked(queue, updates), { purpose: 'trusted demote' });
+}
+
+async function demoteRecordsLocked(queue, updates) {
+  const state = await loadReviewState(queue);
+  if (state.diagnostics.length > 0) return failure(...state.diagnostics);
+
+  const inboxChanges = new Map();
+  const ledgerChanges = new Map();
+  const applied = [];
+  const skipped = [];
+  for (const { id, stamp, as_of: asOf } of updates) {
+    const inboxRecord = findCandidate(state.inbox, id);
+    const ledgerRecord = state.ledger.find((record) => record.id === id && record.status === 'accepted' && (record.superseded_by ?? []).length === 0);
+    const record = inboxRecord ?? ledgerRecord;
+    if (!record || record.trusted?.stamp !== stamp) {
+      skipped.push({ id, reason: 'no longer a current record with that trusted stamp' });
+      continue;
+    }
+    const { trusted: _trusted, ...rest } = record;
+    const changed = { ...rest, as_of: asOf, tags: (record.tags ?? []).filter((tag) => tag !== 'live') };
+    const validation = validateMemoryRecord(changed, { path: id });
+    if (validation.length > 0) return failure(...validation);
+    (inboxRecord ? inboxChanges : ledgerChanges).set(id, changed);
+    applied.push(id);
+  }
+
+  const steps = [];
+  if (ledgerChanges.size > 0) steps.push({ path: queue.events, contents: replaceJsonlLines(state.ledgerText, ledgerChanges) });
+  if (inboxChanges.size > 0) steps.push({ path: queue.inbox, contents: renderJsonl(state.inbox.map((record) => inboxChanges.get(record.id) ?? record)) });
+  if (steps.length > 0) await commitJournaled(writeTargetFor(queue).stateDir, 'trusted-demote', steps);
+  return { ok: true, applied, skipped, diagnostics: [] };
 }
 
 // Sets the `section` metadata (the heading path a document fact was read

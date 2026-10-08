@@ -20,6 +20,8 @@ import {
   REVIEWERS,
   RISK_TIERS,
   SECTION_MAX_CHARS,
+  TRUSTED_FIELDS,
+  TRUSTED_LIMITS,
   VERIFICATION_STATUSES,
 } from './schema.mjs';
 import { findRedactionIssues } from './redaction.mjs';
@@ -256,6 +258,24 @@ function validateAutoReview(errors, autoReview, path, decisions = enumSets.decis
   }
 }
 
+function validateTrusted(errors, trusted, path) {
+  if (!isPlainObject(trusted)) {
+    errors.push(diagnostic('schema.type', path, 'must be an object'));
+    return;
+  }
+  checkKnownFields(errors, trusted, TRUSTED_FIELDS, path);
+  for (const field of TRUSTED_FIELDS) {
+    const value = trusted[field];
+    const limit = TRUSTED_LIMITS[field];
+    if (typeof value !== 'string' || value.trim() === '' || value.length > limit || /[\r\n\u2028\u2029]/.test(value)) {
+      errors.push(diagnostic('schema.trusted', fieldPath(path, field), `must be one line of 1 to ${limit} characters`));
+    }
+  }
+  if (typeof trusted.verified_at === 'string' && !(/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}Z)?$/.test(trusted.verified_at) && !Number.isNaN(Date.parse(trusted.verified_at)))) {
+    errors.push(diagnostic('schema.trusted', fieldPath(path, 'verified_at'), 'must be a day like 2026-01-10 or a UTC timestamp like 2026-01-10T08:00:00Z'));
+  }
+}
+
 function validateReview(errors, review, path, status, evidenceCount) {
   if (!isPlainObject(review)) {
     errors.push(diagnostic('schema.type', path, 'must be an object'));
@@ -379,6 +399,10 @@ export function validateMemoryRecord(record, { path = '$' } = {}) {
       errors.push(diagnostic('schema.section', fieldPath(path, 'section'), `must be one line of 1 to ${SECTION_MAX_CHARS} characters`));
     }
   }
+
+  // `trusted` marks a fact read from a current trusted live-state section
+  // (schema.mjs, trusted-sections.mjs): four bounded one-line strings.
+  if (Object.hasOwn(record, 'trusted')) validateTrusted(errors, record.trusted, fieldPath(path, 'trusted'));
 
   // `retired` is the typed retirement signal for a tool (schema.mjs,
   // isRetiredTool). Nothing else can be retired this way: a decision or a trap

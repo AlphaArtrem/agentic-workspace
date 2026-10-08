@@ -69,6 +69,11 @@ The design has four parts:
 - **Current section:** its facts get `trusted`, and auto-review accepts them without an AI call, with reason `trusted_section`.
 - **Stale section:** its facts are imported as ordinary facts with `as_of` set to the stamp's day.
 - **Stamp change on re-import:** every accepted fact that cites the section under the old stamp is retired as a group, and the new section's facts replace them.
+  - **Detection:** a record is re-stamped when the doc has a section with the same heading, minus its stamp, under a different stamp id or time. It does not depend on locating the old quote, so a value that changed with the stamp is retired too. A heading that was renamed or lost its stamp is not a re-stamp.
+  - **Stale without a re-stamp:** on the next import the accepted records and candidates that carry `trusted` for that doc, heading, and stamp are demoted in place (`trusted` and the `live` tag removed, `as_of` = the stamp's day, nothing else changed). They are not promoted back if the newer row disappears; only a re-stamp trusts a section again.
+  - **Ids:** a trusted fact's id includes the doc and stamp, so an unchanged value under a new stamp is a new record rather than a duplicate of the retired one.
+  - **Scope:** only `Key: value` list items, lines and table rows (and sub-sections under the stamped heading) are live values, typed `result` and tagged `live` so the briefing's Current State group and reconciliation select them. Everything else in the section follows the ordinary rules.
+  - **Review:** auto-review re-reads the doc before accepting. If the section is no longer current, the `trusted` mark is removed, `as_of` is set to the stamp's day, and the candidate is reviewed as an ordinary fact.
 
 ## Review Queue And Batches (Phase 35)
 

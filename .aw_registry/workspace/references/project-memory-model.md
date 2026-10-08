@@ -82,6 +82,7 @@ Optional record fields (omitted when empty):
 | --- | --- |
 | `as_of` | The day a dated document says the fact is about (`YYYY-MM-DD`, never a timestamp). Read paths print it as `AS OF <date>`. |
 | `section` | The heading path a document fact was read under, joined with ` > ` (`Operations > Service limits`): one line of at most 200 characters, the outermost headings dropped first when longer. Metadata only. It is never part of the `subject`, search indexes it at the lowest field weight, and a doc re-import refreshes it when the heading is renamed (it reports, and does not touch, a heading whose date or stamp changed). |
+| `trusted` | `{doc, heading, stamp, verified_at}`: the fact was read from a trusted live-state section (policy `doc_import.trusted_sections`) while that section was current. `doc` is the project-relative path (at most 300 characters), `heading` the section's heading text (at most 200), `stamp` the id the heading was verified against (at most 120), `verified_at` the stamp's time as `YYYY-MM-DD` or a UTC timestamp. All four are required, one line each, and nothing else is allowed in the object. A trusted record has no `as_of`: it is the present state. Auto-review accepts a candidate that carries it without a reviewer call (see Automatic Review), and a re-stamp of the section retires every record that carries the old stamp. |
 
 ## Record Types
 
@@ -234,6 +235,7 @@ decides wins:
 | `reanchor` | move each cited line range to where its quote is now (see Evidence Re-Anchoring) | never decides; recorded when something moved |
 | `evidence` | Evidence Verification above | any `contradicted`: reject; none `verified`: escalate |
 | `duplicates` | current accepted records: same type, scope, and statement; and the `doctor` conflict rule (same type, scope, and subject, different statement); then, with Semantic Judgement on, near-duplicates and semantic conflicts | duplicate: merge; conflict or missing supersession target: escalate; confirmed near-duplicate (also of a same-subject "conflict"): merge; unconfirmed near-duplicate or similar subject with a different claim: escalate |
+| `trusted` | only for a candidate that carries `trusted`: the doc as it is on disk still has that heading with that stamp, and no change row applied after the stamp | still current: accept with reason `trusted_section`, no reviewer call, any risk tier; otherwise recorded as `skip`, the mark is taken off (the candidate gets `as_of` = the stamp's day), and `risk` and `ai` decide as for any fact |
 | `risk` | tier from policy `auto_review` | `low` or `high` |
 | `ai` | optional reviewer: does the evidence support the statement, and does it contradict the related accepted records? | verdict, confidence, and reason |
 
@@ -512,6 +514,21 @@ Docs (`aw-memory import docs [paths] [--ai auto|off] [--placeholder]
   `workflow` (several), and an ordered list of steps with commands becomes a
   `workflow`. Generated `aw-memory` blocks, comments, and front matter are
   skipped.
+- Trusted live-state sections (policy `doc_import.trusted_sections`): under a
+  heading that carries a verification stamp ("Service limits - verified
+  2026-01-10T08:00Z against cfg a1b2c3d"), every `Key: value` list item,
+  line, and table row is a `result` fact tagged `live`, even when it is only a
+  few words, and each table row is its own fact. While the section is current
+  (its stamp is not older than any change row of the doc that says
+  APPLIED, DEPLOYED, DEPLOY, CHANGED, SET, or LIVE; PENDING, STAGED, and
+  PLANNED rows never count, and a row on the stamp's day does not either) the
+  facts carry `trusted`. A stale section's facts carry `as_of` = the stamp's day
+  and are reviewed like any other. When a section's stamp changes on
+  re-import, the accepted records of the old stamp are retired as one journaled
+  group (`retired` tombstones, reviewer `auto`, decision `retire`, reason
+  "trusted section re-stamped <old> -> <new>") and its candidates are rejected
+  by `auto`; the new stamp's facts import as new candidates (the id includes the
+  stamp). A section that goes stale with no new stamp has its accepted records and candidates demoted in place on the next import (`trusted` and the `live` tag removed, `as_of` = the stamp's day; id, statement, status, and review unchanged), and they are not promoted back unless the section is re-stamped. The report lists `trusted_sections` per doc, `trusted_retired`, and `trusted_demoted`.
 - AI (with `doc_import.ai: auto` and a reviewer provider): sections are
   packed into chunks of at most `max_chunk_chars` and sent as numbered,
   redacted lines inside the untrusted-data block, with the extraction task's

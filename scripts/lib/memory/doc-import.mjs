@@ -24,6 +24,7 @@ import { projectReviewQueue, setRecordSections } from './review.mjs';
 import { collectFiles } from './importers/common.mjs';
 import { DOC_EXTENSIONS, extractDocFacts, importDocPlaceholders, isDocPlaceholder } from './importers/docs.mjs';
 import { retireCoveredPlaceholders } from './placeholder-retire.mjs';
+import { demoteStaleTrusted, retireRestampedTrusted } from './trusted-restamp.mjs';
 import { runReconcile } from './reconcile.mjs';
 
 function failure(diagnostics) {
@@ -197,7 +198,17 @@ export async function runDocImport(root, {
     next.docs[path] = { ...next.docs[path], fact_ids: next.docs[path].fact_ids.filter((id) => !invalidIds.has(id)) };
   }
   if (!dryRun && Object.keys(extracted.entries).length > 0) await writeDocCoverage(projectRoot, next);
-  const sections = await refreshSections(projectRoot, extracted.docs.filter((doc) => doc.state === 'extracted').map((doc) => doc.path), { dryRun });
+  const extractedPaths = extracted.docs.filter((doc) => doc.state === 'extracted').map((doc) => doc.path);
+  // A trusted section whose stamp changed takes back everything the old stamp
+  // vouched for, before the section refresh looks at what is left
+  // (trusted-restamp.mjs). The new stamp's facts were appended above.
+  const restamped = await retireRestampedTrusted(projectRoot, extractedPaths, { trustedSections: config.trusted_sections, now, dryRun });
+  if (!restamped.ok) return restamped;
+  // A trusted section made stale by a newer applied change, with no new stamp,
+  // stops vouching for its facts: they are demoted in place, never retired.
+  const demoted = await demoteStaleTrusted(projectRoot, extractedPaths, { trustedSections: config.trusted_sections, dryRun });
+  if (!demoted.ok) return demoted;
+  const sections = await refreshSections(projectRoot, extractedPaths, { dryRun });
   if (!sections.ok) return sections;
   // Placeholders whose doc is now fully covered are retired (accepted) or
   // rejected (candidates) with an auditable auto-review record.
@@ -238,6 +249,8 @@ export async function runDocImport(root, {
     invalid: added.invalid,
     sections_reanchored: sections.reanchored,
     sections_restamped: sections.restamped,
+    trusted_retired: restamped.trusted_retired,
+    trusted_demoted: demoted.trusted_demoted,
     placeholders: { retired: retirement.retired, rejected: retirement.rejected, failed: retirement.failed },
     reconcile: reconciled.totals,
     legacy_placeholders: await legacyPlaceholders(projectRoot),
@@ -269,13 +282,15 @@ function describeDoc(doc) {
   if (doc.truncated) notes.push(`truncated at line ${doc.truncated.at_line} (cap ${doc.truncated.cap})`);
   if (doc.near_duplicates_merged > 0) notes.push(`${doc.near_duplicates_merged} near-duplicate(s) merged`);
   const noted = notes.length > 0 ? `; ${notes.join('; ')}` : '';
+  // One line per trusted live-state section (Phase 35.4).
+  const trusted = (doc.trusted_sections ?? []).map((item) => `\n  - trusted section "${item.heading}": ${item.state}, stamp ${item.stamp}, ${item.facts} fact(s)${item.state === 'stale' ? ' (dated by the stamp; ordinary review)' : ' (accepted without AI review)'}`).join('');
   if (ai.state === 'planned') {
-    return `- \`${doc.path}\`: ${doc.facts} fact(s) from rules; a real run would make ${ai.planned_calls} AI call(s) over ${ai.sections_total} section(s) through ${ai.provider}${noted}`;
+    return `- \`${doc.path}\`: ${doc.facts} fact(s) from rules; a real run would make ${ai.planned_calls} AI call(s) over ${ai.sections_total} section(s) through ${ai.provider}${noted}${trusted}`;
   }
   let aiText = `AI ${ai.state}`;
   if (ai.calls > 0) aiText += `: ${ai.calls} call(s), ${ai.facts} verified, ${ai.dropped} dropped (quote not at the cited lines)${ai.malformed > 0 ? `, ${ai.malformed} malformed` : ''}${ai.failed > 0 ? `, ${ai.failed} failed call(s)` : ''}`;
   if (ai.stopped) aiText += `; stopped: ${ai.stopped}`;
-  return `- \`${doc.path}\`: ${doc.facts} fact(s) (${doc.rule_facts} from rules); ${aiText}${noted}`;
+  return `- \`${doc.path}\`: ${doc.facts} fact(s) (${doc.rule_facts} from rules); ${aiText}${noted}${trusted}`;
 }
 
 // Which files the run chose and what it left out. A dry run lists every file
@@ -355,6 +370,12 @@ export function renderDocImport(result) {
   }
   for (const item of result.sections_restamped ?? []) {
     lines.push(`${item.facts.length} fact(s) cite an older version of ${item.doc} § ${item.to} (the heading's date changed from ${item.from}); review them against the doc.`);
+  }
+  for (const item of result.trusted_retired ?? []) {
+    lines.push(`${result.dry_run ? 'Would retire' : 'Retired'} ${item.retired.length} accepted fact(s) and ${result.dry_run ? 'reject' : 'rejected'} ${item.rejected.length} candidate(s) of the trusted section "${item.heading}" in ${item.doc}: it was re-stamped (${item.from} \u2192 ${item.to}); the new stamp's facts are imported as new candidates.`);
+  }
+  for (const item of result.trusted_demoted ?? []) {
+    lines.push(`${item.facts.length} fact(s) from ${item.doc} \u00a7 ${item.heading} ${result.dry_run ? 'would no longer be' : 'are no longer'} trusted: a change applied on ${item.newest_applied} is newer than the stamp (dated by the stamp now; a new stamp trusts them again).`);
   }
   if (result.totals.pending > 0 || result.totals.ai_incomplete > 0) lines.push('Run `aw-memory import docs` again (or let upkeep run) to continue where this run stopped.');
   const done = result.placeholders;

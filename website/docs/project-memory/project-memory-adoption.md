@@ -67,7 +67,7 @@ Imports only add candidates to `.aw/memory/inbox.jsonl`. Nothing is accepted aut
 - **Near-identical facts merge:** within one section of one doc, facts of the same type whose words overlap by 85% or more (Jaccard) become one candidate. The longer statement is kept and the candidate cites every merged line, up to three citations. Facts in different sections, or of different types, never merge. The per-doc report line says how many were merged (`near_duplicates_merged` in the JSON, with a total).
 - **Dated where the doc dates it:** a fact taken from a change-log row, a dated section heading, or a "written &lt;date&gt;" block carries that day as its `as_of`, and every read path prints `AS OF <date>` before the statement. Facts from a live-config section carry no day and read as the present state. A section that says it was *verified* on a date is a currency marker, not an era, so its facts are not dated. See [Facts about one day](./project-memory-maintenance.md#facts-about-one-day).
 - **The heading is metadata, never the subject:** a fact's subject is the first words of its own statement. The section heading path it was read under (`Operations > Service limits`) is stored separately as the optional `section` field (one line, at most 200 characters). Headings are renamed, renumbered, and re-dated far more often than the fact under them, and a stale heading in the subject once made an outdated number look current. Statements do not borrow the heading either: a command table row falls back to its own column header, and a command block or numbered procedure with no introducing sentence is described by its commands alone. Search indexes `section` at the lowest weight, so a heading word still finds the fact but never outranks a subject match.
-- **Re-import keeps `section` current:** when a doc is read again, each candidate and accepted record that cites it is located by its quote. A renamed heading, or a record with no `section` yet, gets the current path written in place under the memory lock (metadata only: id, statement, status, and review are untouched), and the run reports `sections_reanchored`. If the old and the new heading both carry a date or time stamp and it changed ("verified 2026-01-10T08:00Z" to "verified 2026-02-01T09:30Z"), nothing is rewritten; the run lists `sections_restamped` and prints one line per section ("2 fact(s) cite an older version of docs/ops.md § Operations > Service limits — verified 2026-02-01T09:30Z") so the facts can be checked against the doc. Retiring them is a later step. Stores imported before this change keep their old subjects until a later migration.
+- **Re-import keeps `section` current:** when a doc is read again, each candidate and accepted record that cites it is located by its quote. A renamed heading, or a record with no `section` yet, gets the current path written in place under the memory lock (metadata only: id, statement, status, and review are untouched), and the run reports `sections_reanchored`. If the old and the new heading both carry a date or time stamp and it changed ("verified 2026-01-10T08:00Z" to "verified 2026-02-01T09:30Z"), nothing is rewritten; the run lists `sections_restamped` and prints one line per section ("2 fact(s) cite an older version of docs/ops.md § Operations > Service limits — verified 2026-02-01T09:30Z") so the facts can be checked against the doc. Retiring them is automatic only for a [trusted live-state section](#trusted-live-state-sections). Stores imported before this change keep their old subjects until a later migration.
 - **Reconciled:** each run ends by checking the facts that cite the re-read docs against what those docs say now, so a value that moved to another line is superseded or labelled rather than served as current. See [Document Reconciliation](./project-memory-maintenance.md#document-reconciliation).
 - **Bounded and resumable:** each run is capped (`doc_import.max_ai_calls_per_run`, `max_docs_per_run`). `.aw/memory/doc-coverage.json` records each doc's content hash, its facts, and how far AI extraction got, so the next `import docs` (or the nightly upkeep) continues where one stopped and skips unchanged docs. Re-runs never duplicate a fact.
 - **A cut-off doc says so:** the rules read at most `doc_import.max_facts_per_doc` facts from a doc, raised automatically to one fact per 25 lines (at most 500) so a long doc is not cut at the count that suits a short one. When a doc still has more, the report says `truncated at line L (cap C)` for that doc (`truncated` in the JSON, with `truncated_docs` in the totals) and adds a summary line; the import still succeeds. A truncated doc is not marked complete, so the next import (and the boot coverage note) revisits it. Nothing is added twice, since a fact's id comes from its content. Raise the cap and import again to read the rest.
@@ -116,6 +116,43 @@ A run that would take on more than `doc_import.max_new_docs` (50) docs memory ha
 A dry run costs nothing: the rules still run, the model is never called, and it lists exactly which files it would import, which directories it did not enter, and how many AI calls a real run would spend. Use it to size a large import before you start one. A real run also reports the share of AI facts the quote check dropped, which is the number to watch if a model starts drifting.
 
 The scaffold imports docs with the rules only, so it stays fast; run `import docs` (or let upkeep run) to add the AI pass. Memory imported before this change may hold one `artifact` per doc ("Review imported documentation from ..."); `import docs` lists them. They carry no facts: reject the candidates, and replace accepted ones with one of the doc's facts (`aw-memory review supersede <fact id> --supersedes <old id>`).
+
+### Trusted live-state sections
+
+Some docs keep a short section that someone re-checks against the running system: the worker pool size, a request limit, a cache TTL. If the heading says when and against what it was verified, memory can trust those lines without asking a model, and can tell when they stop being true.
+
+**The stamp convention.** Put the check in the heading, in the form `verified <date or time> against [<word>] <id>`:
+
+```markdown
+## Service limits — verified 2026-01-10T08:00Z against cfg a1b2c3d
+
+- Worker pool size: 12
+- Request limit per minute: 600
+- Cache TTL: 300 seconds
+```
+
+Then name the doc in the policy (a different wording is possible with your own `stamp` regular expression, which needs the groups `at` and `id`):
+
+```json
+"doc_import": {
+  "trusted_sections": [{ "doc": "docs/state.md", "heading": "^Service limits" }]
+}
+```
+
+**What is read.** Under a stamped heading (and any sub-headings below it) every `Key: value` list item, line, and table row becomes its own fact, even a three-word one that the usual rules skip, and a table is not collapsed to one record here. Each fact is a `result` tagged `live`, so the boot briefing lists it under Current State. Anything in the section that is not a `Key: value` line is read by the ordinary rules.
+
+**Current or stale.** A section is *current* while its stamp is not older than the doc's own change log. The importer looks at every dated line of the doc (a table row or list item that starts with a date) that says the change took effect: `APPLIED`, `DEPLOYED`, `DEPLOY`, `CHANGED`, `SET`, or `LIVE`. A row like that dated after the stamp means the live value moved since it was verified, and the section is *stale*. Rows that only say `PENDING`, `STAGED`, or `PLANNED` never count, and a row on the same day as the stamp does not either (the stamp wins).
+
+| Section | The facts get | Review |
+| --- | --- | --- |
+| Current | `trusted` (doc, heading, stamp id, verification time) and no date: they read as the present state | Auto-review accepts them with reason `trusted_section`, without an AI call, at any risk level, and never counts them against the reviewer budget. Their quotes are still checked word for word against the doc. |
+| Stale | no `trusted`, and `as_of` set to the stamp's day, so every read path prints `AS OF <date>` | Ordinary review. |
+
+Auto-review looks at the doc again before it accepts: if the stamp is gone, or a change was applied after it since the import, the candidate is reviewed as an ordinary fact (dated by its stamp) instead.
+
+**When a section goes stale without a new stamp.** If a change is applied after the stamp of a section you already imported, the next `import docs` demotes what the old stamp vouched for, in place and in one write: accepted facts and inbox candidates lose `trusted` and the `live` tag and get `as_of` set to the stamp's day, so they read `AS OF <date>` and no longer count as the present state. Their ids, wording, status, and review are untouched, and they stay searchable. The run reports `trusted_demoted` for each doc and prints a line such as "3 fact(s) from docs/state.md § Service limits … are no longer trusted: a change applied on 2026-02-01 is newer than the stamp". Removing the newer row later does not trust them again; re-stamp the section to do that.
+
+**When the stamp changes.** Verify the section again, edit the stamp (`verified 2026-02-01T09:30Z against cfg f9e8d7c`), and run `import docs`. Everything the old stamp vouched for is taken back as one group: its accepted facts are retired in a single journaled write (reason `trusted section re-stamped a1b2c3d → f9e8d7c`) and its candidates are rejected, both by the automatic reviewer. The values under the new stamp import as new candidates, even if some are unchanged, and are accepted the same way. The report lists `trusted_sections` for each doc (heading, `current` or `stale`, stamp, fact count) and `trusted_retired`, and prints one line for each. A heading that is only renamed is not a re-stamp. A stamped section you did not list in `trusted_sections` keeps the earlier behaviour: its facts are reported as `sections_restamped`, not retired. Reference: [`doc_import.trusted_sections`](../reference/memory-config.md#doc_import).
 
 ### Check A Record File Before Appending
 

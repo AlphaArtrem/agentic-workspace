@@ -178,7 +178,7 @@ test('the transient handoff is skipped', async () => {
   assert.match(imported.text, /docs\/handoff\.md[^\n]*transient/);
 });
 
-test('facts from the stamped live-state section are accepted without AI', { todo: '35.4' }, async () => {
+test('facts from the stamped live-state section are accepted without AI', async () => {
   const { root, reviewed } = await adopt({ docImport: { trusted_sections: [{ doc: 'docs/state.md' }] }, review: true });
   assert.equal(reviewed.ai_calls, 0, 'no model call');
 

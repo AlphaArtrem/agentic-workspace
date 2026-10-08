@@ -63,6 +63,12 @@ export function storedAsOf(record) {
   return isAsOfDate(record?.as_of) ? record.as_of : '';
 }
 
+// The day a line OPENS with (a change-log row, a dated list item or heading),
+// or ''. Narrower than eraDateInText: no "as of" marker anywhere in the line.
+export function datedRowDate(text) {
+  return DATED_ROW.exec(String(text ?? ''))?.[1] ?? '';
+}
+
 // The day one line presents as an era, or ''.
 export function eraDateInText(text) {
   const line = String(text ?? '');

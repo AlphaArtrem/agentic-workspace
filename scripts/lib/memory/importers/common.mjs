@@ -86,6 +86,9 @@ export function candidateRecord({
   // The heading path a document fact was read under (doc-parse.mjs
   // sectionLabel). Metadata, omitted when empty.
   section = '',
+  // { doc, heading, stamp, verified_at } for a fact read from a current trusted
+  // live-state section (trusted-sections.mjs). Omitted when null.
+  trusted = null,
   now = new Date(),
 }) {
   const timestamp = isoNow(now);
@@ -93,6 +96,7 @@ export function candidateRecord({
     ...(retired === null ? {} : { retired }),
     ...(asOf === '' || asOf === null || asOf === undefined ? {} : { as_of: asOf }),
     ...(section === '' || section === null || section === undefined ? {} : { section }),
+    ...(trusted === null ? {} : { trusted }),
     schema_version: MEMORY_SCHEMA_VERSION,
     id,
     type,

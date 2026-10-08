@@ -13,7 +13,8 @@
 //     "max_chunks_per_doc": 40,
 //     "max_new_docs": 50,
 //     "ai_timeout_ms": 300000,
-//     "classes": { "archive": ["reports/**"], "transient": ["**/handoff*.md"] }
+//     "classes": { "archive": ["reports/**"], "transient": ["**/handoff*.md"] },
+//     "trusted_sections": [{ "doc": "docs/state.md", "heading": "^Service limits" }]
 //   }
 // }
 //
@@ -31,6 +32,10 @@
 // class: `archive` docs (dated reports, history) are selected but never
 // extracted into candidates, `transient` docs (session handoff notes) are
 // skipped; a doc matching neither is `default` (doc-scan.mjs docClass).
+// `trusted_sections` names stamped live-state sections ({ doc, heading?,
+// stamp? }: a glob, a heading regex, and a stamp regex with named groups `at`
+// and `id`); facts read from one while it is current are accepted without an AI
+// call (trusted-sections.mjs).
 
 export const DOC_IMPORT_MODES = Object.freeze(['facts', 'placeholder']);
 export const DOC_IMPORT_AI = Object.freeze(['auto', 'off']);
@@ -38,7 +43,7 @@ export const DOC_IMPORT_AI = Object.freeze(['auto', 'off']);
 // are not extracted from prose.
 export const DOC_FACT_TYPES = Object.freeze(['decision', 'trap', 'invariant', 'operator_action', 'script', 'workflow', 'open_question', 'result', 'failure']);
 
-const FIELDS = Object.freeze(['mode', 'ai', 'heading_hints', 'max_facts_per_doc', 'max_docs_per_run', 'max_ai_calls_per_run', 'max_chunk_chars', 'max_chunks_per_doc', 'max_new_docs', 'ai_timeout_ms', 'classes']);
+const FIELDS = Object.freeze(['mode', 'ai', 'heading_hints', 'max_facts_per_doc', 'max_docs_per_run', 'max_ai_calls_per_run', 'max_chunk_chars', 'max_chunks_per_doc', 'max_new_docs', 'ai_timeout_ms', 'classes', 'trusted_sections']);
 const LIMITS = Object.freeze({
   ai_timeout_ms: [10000, 900000],
   max_facts_per_doc: [1, 500],
@@ -52,6 +57,10 @@ const MAX_HINTS = 50;
 export const DOC_CLASSES = Object.freeze(['archive', 'transient']);
 const MAX_CLASS_GLOBS = 100;
 const MAX_CLASS_GLOB_LENGTH = 200;
+const MAX_TRUSTED_SECTIONS = 50;
+const TRUSTED_ENTRY_FIELDS = Object.freeze(['doc', 'heading', 'stamp']);
+const MAX_HEADING_PATTERN = 200;
+const MAX_STAMP_PATTERN = 400;
 
 export function defaultDocImportConfig() {
   return {
@@ -72,6 +81,8 @@ export function defaultDocImportConfig() {
     ai_timeout_ms: 300000,
     // No globs: every doc is `default`, exactly as before Phase 35.
     classes: { archive: [], transient: [] },
+    // None: no section is trusted, exactly as before Phase 35.4.
+    trusted_sections: [],
   };
 }
 
@@ -119,6 +130,55 @@ export function validateDocImportConfig(raw, path) {
     }
   }
   diagnostics.push(...validateClasses(raw.classes, `${path}.classes`));
+  diagnostics.push(...validateTrustedSections(raw.trusted_sections, `${path}.trusted_sections`));
+  return diagnostics;
+}
+
+// Does `source` compile as a regular expression? Returns the compiled pattern
+// or null. Policy patterns are matched case-insensitively against headings.
+function compilesAs(source) {
+  try {
+    return new RegExp(source, 'i');
+  } catch {
+    return null;
+  }
+}
+
+// `trusted_sections` is a bounded list of { doc, heading?, stamp? }. `doc` is a
+// path glob; `heading` and `stamp` are regex sources, bounded in length and
+// matched only against one heading line. A stamp must name the groups `at`
+// (the verification time) and `id` (what it was verified against).
+function validateTrustedSections(raw, path) {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) return [diagnostic('policy.type', path, `must be an array of at most ${MAX_TRUSTED_SECTIONS} {doc, heading?, stamp?} objects`)];
+  if (raw.length > MAX_TRUSTED_SECTIONS) return [diagnostic('policy.too_many', path, `must include at most ${MAX_TRUSTED_SECTIONS} entries`)];
+  const diagnostics = [];
+  raw.forEach((entry, index) => {
+    const entryPath = `${path}[${index}]`;
+    if (!isPlainObject(entry)) {
+      diagnostics.push(diagnostic('policy.type', entryPath, 'must be {"doc": "<path glob>", "heading": "<regex, optional>", "stamp": "<regex with groups at and id, optional>"}'));
+      return;
+    }
+    for (const key of Object.keys(entry)) {
+      if (!TRUSTED_ENTRY_FIELDS.includes(key)) diagnostics.push(diagnostic('policy.unknown_field', `${entryPath}.${key}`, `is not a trusted_sections field; allowed fields: ${TRUSTED_ENTRY_FIELDS.join(', ')}`));
+    }
+    const doc = entry.doc;
+    if (typeof doc !== 'string' || doc.trim() === '' || doc.length > MAX_CLASS_GLOB_LENGTH || /[\r\n]/.test(doc)) {
+      diagnostics.push(diagnostic('policy.type', `${entryPath}.doc`, `must be a non-empty path glob of at most ${MAX_CLASS_GLOB_LENGTH} characters on one line`));
+    }
+    for (const [field, limit] of [['heading', MAX_HEADING_PATTERN], ['stamp', MAX_STAMP_PATTERN]]) {
+      const source = entry[field];
+      if (source === undefined) continue;
+      const fieldPath = `${entryPath}.${field}`;
+      if (typeof source !== 'string' || source === '' || source.length > limit || /[\r\n]/.test(source)) {
+        diagnostics.push(diagnostic('policy.type', fieldPath, `must be a regular expression of 1 to ${limit} characters on one line`));
+      } else if (!compilesAs(source)) {
+        diagnostics.push(diagnostic('policy.regex', fieldPath, 'is not a valid regular expression'));
+      } else if (field === 'stamp' && !(source.includes('(?<at>') && source.includes('(?<id>'))) {
+        diagnostics.push(diagnostic('policy.regex', fieldPath, 'must name the groups (?<at>...) and (?<id>...): the time it was verified and what it was verified against'));
+      }
+    }
+  });
   return diagnostics;
 }
 
@@ -157,5 +217,12 @@ export function normalizeDocImportConfig(raw) {
   }
   if (raw.heading_hints !== undefined) config.heading_hints = raw.heading_hints.map((hint) => ({ pattern: hint.pattern, type: hint.type }));
   for (const name of DOC_CLASSES) config.classes[name] = [...(raw.classes?.[name] ?? [])];
+  if (raw.trusted_sections !== undefined) {
+    config.trusted_sections = raw.trusted_sections.map((entry) => ({
+      doc: entry.doc,
+      ...(entry.heading === undefined ? {} : { heading: entry.heading }),
+      ...(entry.stamp === undefined ? {} : { stamp: entry.stamp }),
+    }));
+  }
   return config;
 }

@@ -1,0 +1,136 @@
+// Trusted live-state sections (Phase 35.4).
+//
+// A project can keep a section of a doc that is re-verified against the live
+// system and says so in its heading ("Service limits - verified 2026-01-10T08:00Z
+// against cfg a1b2c3d"). Policy `doc_import.trusted_sections` names those
+// sections; this module reads a parsed doc and says, for each, what its stamp
+// is and whether it is still the newest word in the doc.
+//
+// A section is `current` while its stamp is not older than every dated change
+// row of the same doc that says the change took effect (APPLIED, DEPLOYED,
+// DEPLOY, CHANGED, SET, LIVE). Such a row dated after the stamp means the
+// section describes a state that has since moved: `stale`. A row that only
+// says PENDING, STAGED or PLANNED never outranks a stamp, and a row on the
+// stamp's own day does not either (the stamp wins a tie; day precision).
+//
+// Pure: it reads text, never the ledger or the disk. The importer
+// (importers/doc-rules.mjs, docs.mjs) uses it to mark facts; auto-review
+// (auto-review.mjs) and the re-stamp retirement (trusted-restamp.mjs) use it
+// to ask the same question again against the doc as it is on disk now.
+import { datedRowDate, isAsOfDate } from './era.mjs';
+import { classGlobMatches } from './doc-scan.mjs';
+import { parseMarkdownDoc } from './importers/doc-parse.mjs';
+import { SECTION_MAX_CHARS } from './schema.mjs';
+
+export const DEFAULT_STAMP = String.raw`verified\s+(?<at>\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?Z?)?)\s+against\s+(?:\w+\s+)?(?<id>[\w.-]+)`;
+
+const APPLIED_WORDS = /\b(?:APPLIED|DEPLOYED|DEPLOY|CHANGED|SET|LIVE)\b/i;
+const PENDING_WORDS = /\b(?:PENDING|STAGED|PLANNED)\b/i;
+// Headings are short; a longer one is never tested, so a policy regex cannot
+// be handed an arbitrarily long line.
+const MAX_TESTED_HEADING = 400;
+export const MAX_STAMP_ID = 120;
+const STAMP_AT = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?/;
+
+const compiled = new Map();
+
+// A policy regex, compiled once. Case-insensitive, like the default stamp.
+export function compilePattern(source) {
+  if (!compiled.has(source)) compiled.set(source, new RegExp(source, 'i'));
+  return compiled.get(source);
+}
+
+// The configured entries whose `doc` glob names `path`.
+export function trustedEntriesFor(path, entries = []) {
+  return entries.filter((entry) => classGlobMatches([entry.doc], path));
+}
+
+// A stamp's `at` as a UTC timestamp and its day, or null when it does not start
+// with an ISO date. A missing time is midnight; a zone suffix is not read (the
+// default stamp prints UTC).
+export function normalizeStampAt(at) {
+  const match = STAMP_AT.exec(String(at ?? '').trim());
+  if (!match || !isAsOfDate(match[1])) return null;
+  const [, day, hour = '00', minute = '00', second = '00'] = match;
+  return { day, verified_at: `${day}T${hour}:${minute}:${second}Z` };
+}
+
+// The days of the doc's change rows that say the change took effect.
+export function appliedChangeDays(lines) {
+  const days = [];
+  for (const line of lines) {
+    const day = datedRowDate(line);
+    if (day !== '' && APPLIED_WORDS.test(line) && !PENDING_WORDS.test(line)) days.push(day);
+  }
+  return days;
+}
+
+// The stamp in a heading under one entry, or null.
+function stampOf(title, entry) {
+  if (title.length > MAX_TESTED_HEADING || title.length > SECTION_MAX_CHARS) return null;
+  if (entry.heading !== undefined && !compilePattern(entry.heading).test(title)) return null;
+  const match = compilePattern(entry.stamp ?? DEFAULT_STAMP).exec(title);
+  const id = match?.groups?.id?.trim();
+  const at = normalizeStampAt(match?.groups?.at);
+  if (!match || !id || id.length > MAX_STAMP_ID || !at) return null;
+  return { id, ...at, matched: match[0] };
+}
+
+// A heading without its stamp, so a re-stamped section is still recognised as
+// the same section: "Service limits - verified 2026-01-10 against cfg a1b2c3d"
+// and the same heading re-verified later both read "Service limits".
+export function headingIdentity(title, entries = []) {
+  for (const entry of entries) {
+    const stamp = stampOf(title, entry);
+    if (stamp) return title.replace(stamp.matched, '').replace(/[\s—–:|,(-]+$/u, '').trim();
+  }
+  return title.trim();
+}
+
+// Reads the trusted sections of a parsed doc (parseMarkdownDoc) under the
+// entries that apply to it. Returns
+//   { sections: [{ heading, identity, stamp, verified_at, day, state, newest_applied }],
+//     owner: Map<parsed section, that info> }
+// `owner` also maps the sub-sections below a trusted heading to it: a
+// "### Pools" under a stamped "## Service limits" is part of the same state.
+export function analyzeTrustedSections(parsed, entries = []) {
+  const result = { sections: [], owner: new Map() };
+  if (entries.length === 0) return result;
+  const applied = appliedChangeDays(parsed.lines).sort();
+  const newest = applied.at(-1) ?? '';
+  let open = null;
+  for (const section of parsed.sections) {
+    let info = null;
+    for (const entry of entries) {
+      const stamp = section.level > 0 ? stampOf(section.title, entry) : null;
+      if (!stamp) continue;
+      info = {
+        heading: section.title,
+        identity: headingIdentity(section.title, [entry]),
+        stamp: stamp.id,
+        verified_at: stamp.verified_at,
+        day: stamp.day,
+        state: newest === '' || stamp.day >= newest ? 'current' : 'stale',
+        newest_applied: newest,
+      };
+      result.sections.push(info);
+      open = { level: section.level, info };
+      break;
+    }
+    if (info) result.owner.set(section, info);
+    else if (open && section.level > open.level) result.owner.set(section, open.info);
+    else open = null;
+  }
+  return result;
+}
+
+// Is the section a record trusted still current in `text`? `trusted` is the
+// record's `trusted` object. Returns { current, reason }.
+export function recheckTrusted(text, entries, trusted) {
+  const parsed = parseMarkdownDoc(text);
+  const found = analyzeTrustedSections(parsed, entries).sections
+    .find((info) => info.heading === trusted.heading && info.stamp === trusted.stamp && info.verified_at === trusted.verified_at);
+  if (!found) return { current: false, reason: `${trusted.doc} no longer carries the stamp "${trusted.stamp}" on "${trusted.heading}"` };
+  if (found.state !== 'current') return { current: false, reason: `${trusted.doc} has a change applied on ${found.newest_applied}, after the ${found.day} stamp` };
+  return { current: true, reason: `stamp ${found.stamp} of ${found.day} is the newest word in ${trusted.doc}` };
+}

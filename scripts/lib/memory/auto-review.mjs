@@ -17,6 +17,10 @@
 //                                                      unconfirmed near-duplicate or
 //                                                      similar subject with a
 //                                                      different claim -> escalate
+//   trusted     only for a record from a trusted       still current -> accept, no
+//               live-state section (trusted-sections)  reviewer call, any risk tier;
+//                                                      otherwise the mark is dropped
+//                                                      and the stages below decide
 //   risk        tier from the policy                   low or high
 //   ai          optional reviewer (untrusted)          see below
 //
@@ -68,6 +72,8 @@ import { ALWAYS_HIGH_RISK_TYPES, compareReviewPriority, isImportedCommitArtifact
 import {
   createGitRunner,
   normalizeText,
+  parseFileRef,
+  readRootFile,
   storedVerification,
   verificationCounts,
   verifyRecordEvidence,
@@ -75,6 +81,8 @@ import {
 import { buildReviewRequest, createAiReviewer } from './ai-reviewer.mjs';
 import { describeProviderSwitch, summarizeProviders, summarizeUnavailable } from './ai-health.mjs';
 import { createReanchorContext, describeMoves, reanchorEvidence } from './reanchor.mjs';
+import { normalizeDocImportConfig } from './doc-import-config.mjs';
+import { recheckTrusted, trustedEntriesFor } from './trusted-sections.mjs';
 import { recordGuardOutcome } from './guard.mjs';
 import { correctingCandidateIds, findMemoryConflicts, MEMORY_DATA_NOTICE } from './projections.mjs';
 import { currentAcceptedRecords, searchMemoryRecords, sortMemoryRecords } from './search.mjs';
@@ -83,6 +91,7 @@ import { foldFreshness, loadFreshnessEvents } from './freshness-state.mjs';
 import {
   applyAutoReview,
   candidateContentHash,
+  demoteTrustedCandidate,
   escalateCandidate,
   mergeCandidateIntoRecord,
   projectReviewQueue,
@@ -378,6 +387,9 @@ function acceptsWithoutAi(candidate, tier, verification, config) {
 // a capped run never reached them and `tool find` kept returning the importer's
 // placeholders for weeks. They cost nothing, so they go first.
 export function mayAcceptWithoutAi(candidate, config) {
+  // A record from a trusted live-state section (Phase 35.4) is accepted on its
+  // stamp and its verified quote, whatever auto_review.inventory_without_ai says.
+  if (candidate.trusted) return true;
   if (!config.inventory_without_ai) return false;
   if (isImportedScriptInventory(candidate)) return config.low_risk_types.includes('script');
   if (!isImportedCommitArtifact(candidate)) return false;
@@ -441,6 +453,25 @@ async function aiStage(reviewer, request, { tier, config, deadline, budget, thre
   return { accept: true, result: stage('ai', 'pass', label), model: answer.model, ai: answer.verdict, aiMs };
 }
 
+// The trusted-section check for a candidate that carries `trusted`: is the
+// section still current in the doc as it is on disk now? The mark was set at
+// import, and the doc may have moved since (a newer applied change, or a new
+// stamp whose retirement has not run). Reads the doc once per run. Returns
+// { current, reason, asOf }; `asOf` is the stamp's day, for a candidate that
+// falls back to ordinary review.
+async function trustedStage(root, candidate, { trustedSections, docTexts }) {
+  const { trusted } = candidate;
+  const day = trusted.verified_at.slice(0, 10);
+  const ref = parseFileRef(trusted.doc);
+  if (!ref || ref.path !== trusted.doc || ref.start !== null) return { current: false, reason: `${oneLine(trusted.doc, 80)} is not a project-relative doc path`, asOf: day };
+  if (!docTexts.has(trusted.doc)) docTexts.set(trusted.doc, await readRootFile(root, trusted.doc));
+  const read = docTexts.get(trusted.doc);
+  if (read.problem) return { current: false, reason: `${trusted.doc}: ${read.problem}`, asOf: day };
+  const entries = trustedEntriesFor(trusted.doc, trustedSections);
+  if (entries.length === 0) return { current: false, reason: `${trusted.doc} is no longer listed in doc_import.trusted_sections`, asOf: day };
+  return { ...recheckTrusted(read.text, entries, trusted), asOf: day };
+}
+
 // Semantic near-duplicate and conflict check. A failure (provider down with no
 // fallback) never blocks review: it is reported and the machine stages decide.
 async function semanticStage(semantic, candidate, ledger, { config, deadline }) {
@@ -467,6 +498,8 @@ async function decideCandidate(root, original, context) {
   let candidate = original;
   const stages = [];
   let moves = [];
+  // The stamp's day, once a trusted mark is found not to hold (below).
+  let demoteTrusted = null;
   const decision = (value, reason, extra = {}) => ({
     decision: value,
     reason: oneLine(reason),
@@ -480,6 +513,7 @@ async function decideCandidate(root, original, context) {
     mergedInto: extra.mergedInto,
     aiMs: extra.aiMs ?? null,
     unavailable: extra.unavailable ?? null,
+    demoteTrusted,
     hash,
     retry,
   });
@@ -522,6 +556,22 @@ async function decideCandidate(root, original, context) {
     return decision('escalate', `${duplicates.result.detail}; ${semantic.detail}`, { verification, model: semantic.model, ai: semantic.ai });
   }
   if (duplicates.result.status === 'escalate') return decision('escalate', duplicates.result.detail, { verification });
+
+  // A record from a trusted live-state section whose section is still current
+  // needs no reviewer: the stamp says a person or a system verified it against
+  // the live state, and the quote is verified word for word. Any risk tier. If
+  // the section is no longer current the mark is dropped and the record is
+  // reviewed like any other, dated by the stamp.
+  if (candidate.trusted) {
+    const trusted = await trustedStage(root, candidate, context);
+    if (trusted.current) {
+      const pass = stage('trusted', 'pass', trusted.reason);
+      stages.push(pass);
+      return decision('accept', `trusted_section: ${pass.detail}`, { verification });
+    }
+    stages.push(stage('trusted', 'skip', `${trusted.reason}; reviewed as an ordinary fact`));
+    demoteTrusted = trusted.asOf;
+  }
 
   if (context.semantic) {
     const semantic = await semanticStage(context.semantic, candidate, ledger, { config, deadline });
@@ -813,6 +863,9 @@ async function runAutoReviewLocked(root, {
     semantic,
     aiBudget: budget,
     aiState,
+    trustedSections: normalizeDocImportConfig(inputs.policy.doc_import).trusted_sections,
+    // Doc texts read for the trusted check, once per path for the whole run.
+    docTexts: new Map(),
   };
   const closed = [];
   // `retried` counts the escalations this run actually re-ran, not the ones
@@ -868,7 +921,15 @@ async function runAutoReviewLocked(root, {
       else if (candidateChanged(moved.diagnostics)) item.skipped_changed = true;
       else item.reanchor_error = oneLine(moved.diagnostics.map((entry) => entry.code).join(', '), 200);
     }
-    if (!dryRun && writable && !item.skipped_changed) {
+    // A trusted mark that no longer holds comes off before the decision, so an
+    // ordinary acceptance never carries a claim that the section is current.
+    if (!dryRun && writable && !item.skipped_changed && result.demoteTrusted) {
+      const demoted = await demoteTrustedCandidate(projectReviewQueue(root), candidate.id, { asOf: result.demoteTrusted, expect });
+      if (demoted.ok) expect = { contentHash: candidateContentHash(demoted.record) };
+      else if (candidateChanged(demoted.diagnostics)) item.skipped_changed = true;
+      else item.error = oneLine(demoted.diagnostics.map((entry) => entry.code).join(', '), 200);
+    }
+    if (!dryRun && writable && !item.skipped_changed && !item.error) {
       // The decision's own time, so per-call latency is visible in the ledger.
       const decidedAt = new Date(now.getTime() + (Date.now() - runStarted));
       const written = await commitDecision(root, result.record, result, decidedAt, expect);

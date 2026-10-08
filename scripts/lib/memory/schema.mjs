@@ -59,8 +59,10 @@ export const VERIFICATION_STATUSES = Object.freeze(['verified', 'unverifiable', 
 export const AUTO_REVIEW_DECISIONS = Object.freeze(['accept', 'reject', 'merge', 'escalate', 'retire', 'close']);
 // `reanchor` runs between schema and evidence: it moves a candidate's cited
 // line numbers to where its quote actually is now (reanchor.mjs) and is
-// recorded only when something moved.
-export const AUTO_REVIEW_STAGES = Object.freeze(['schema', 'reanchor', 'evidence', 'duplicates', 'risk', 'ai']);
+// recorded only when something moved. `trusted` (Phase 35.4) is the check that
+// a record from a trusted live-state section still sits in a current section
+// (trusted-sections.mjs); it replaces risk and ai when it passes.
+export const AUTO_REVIEW_STAGES = Object.freeze(['schema', 'reanchor', 'evidence', 'duplicates', 'trusted', 'risk', 'ai']);
 export const AUTO_REVIEW_STAGE_STATUSES = Object.freeze(['pass', 'fail', 'skip', 'escalate']);
 export const RISK_TIERS = Object.freeze(['low', 'high']);
 export const AI_VERDICTS = Object.freeze(['supports', 'contradicts', 'insufficient']);
@@ -106,6 +108,14 @@ export const AS_OF_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 // is edited, renumbered, and re-dated far more often than the fact beneath it.
 // One line of at most this many characters.
 export const SECTION_MAX_CHARS = 200;
+
+// Optional typed field on a fact read from a trusted live-state section while
+// that section is current (Phase 35.4, trusted-sections.mjs): where it was
+// read and which verification stamp it carried. The record is current: it has
+// no `as_of`. Every value is one line; `verified_at` is the stamp's day or UTC
+// timestamp.
+export const TRUSTED_FIELDS = Object.freeze(['doc', 'heading', 'stamp', 'verified_at']);
+export const TRUSTED_LIMITS = Object.freeze({ doc: 300, heading: SECTION_MAX_CHARS, stamp: 120, verified_at: 40 });
 
 // A read-time copy back to its stored shape, so code that validates or hashes
 // a loaded record is not tripped by labels the loader attached. Strip every
