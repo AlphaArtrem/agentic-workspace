@@ -12,12 +12,13 @@
 //     "verified_evidence_min_confidence": 0.6,
 //     "allow_auto_block": false,
 //     "limit": 25,
+//     "free_limit": 500,
 //     "timeout_ms": 120000,
 //     "in_session_review": true,
 //     "in_session_limit": 5,
 //     "inventory_without_ai": true,
 //     "priority": {
-//       "types": [["operator_action", "trap", "invariant", "decision", "failure"],
+//       "types": [["operator_action", "trap", "invariant"], ["decision"], ["failure"],
 //                 ["open_question", "result", "experiment"],
 //                 ["script", "workflow", "artifact", "supersession"]],
 //       "sources": ["recorded", "docs", "sessions", "commits", "tests", "scripts", "other"]
@@ -26,12 +27,21 @@
 //   }
 // }
 //
-// Review order (`priority`): candidates are reviewed tier by tier (`types`,
-// most valuable first; a type in no tier comes last), then by source within
-// a tier (`sources`: recorded by an agent or human, doc facts, session
-// captures, commits, test output, script inventory), then oldest first, so a
-// large imported inventory can never starve the traps and invariants behind
-// it. `inventory_without_ai` accepts low-risk imported inventory (script
+// Review order (`priority`), most valuable first:
+//   1. corrections (a candidate that retires or corrects an accepted record);
+//   2. trusted and live-state facts (a `trusted` stamp, or the tag `live`);
+//   3. the type tiers (`types`; a type in no tier comes last);
+//   4. the source within a tier (`sources`: recorded by an agent or human, doc
+//      facts, session captures, commits, test output, script inventory);
+//   5. the source doc's recency, newest first (its last commit time, else its
+//      file mtime; created_at for a candidate that cites no file), then
+//      created_at newest first, then id.
+// The queue is never oldest-first, and a large imported inventory can never
+// starve the traps and invariants behind it. A configured `types` table is
+// respected as written; ranks 1 and 5 apply on top of it. `free_limit` caps
+// the deterministic path (quote gone, exact duplicate, trusted section,
+// imported inventory), which is decided before and apart from the `limit` of
+// reviewer-bound candidates. `inventory_without_ai` accepts low-risk imported inventory (script
 // inventory and commit artifacts from the importers, not marked retired) on
 // machine-verified evidence alone, without a reviewer call.
 //
@@ -58,13 +68,15 @@ export const DEFAULT_LOW_RISK_TYPES = Object.freeze(['script', 'workflow', 'resu
 export const DEFAULT_AI_MODEL = 'claude-haiku-4-5-20251001';
 export const DEFAULT_AI_ESCALATION_MODEL = 'claude-opus-5';
 
-const AUTO_REVIEW_FIELDS = Object.freeze(['trigger', 'low_risk_types', 'low_risk_commit_artifacts', 'min_confidence', 'high_risk_min_confidence', 'verified_evidence_min_confidence', 'allow_auto_block', 'limit', 'timeout_ms', 'in_session_review', 'in_session_limit', 'inventory_without_ai', 'priority', 'ai']);
+const AUTO_REVIEW_FIELDS = Object.freeze(['trigger', 'low_risk_types', 'low_risk_commit_artifacts', 'min_confidence', 'high_risk_min_confidence', 'verified_evidence_min_confidence', 'allow_auto_block', 'limit', 'free_limit', 'timeout_ms', 'in_session_review', 'in_session_limit', 'inventory_without_ai', 'priority', 'ai']);
 const PRIORITY_FIELDS = Object.freeze(['types', 'sources']);
 
 // Where a candidate came from, for review order (see candidateSource).
 export const CANDIDATE_SOURCES = Object.freeze(['recorded', 'docs', 'sessions', 'commits', 'tests', 'scripts', 'other']);
 export const DEFAULT_PRIORITY_TYPES = Object.freeze([
-  Object.freeze(['operator_action', 'trap', 'invariant', 'decision', 'failure']),
+  Object.freeze(['operator_action', 'trap', 'invariant']),
+  Object.freeze(['decision']),
+  Object.freeze(['failure']),
   Object.freeze(['open_question', 'result', 'experiment']),
   Object.freeze(['script', 'workflow', 'artifact', 'supersession']),
 ]);
@@ -97,6 +109,10 @@ export function defaultAutoReviewConfig() {
     verified_evidence_min_confidence: 0.6,
     allow_auto_block: false,
     limit: 25,
+    // The most candidates one run decides on the deterministic path: quote
+    // gone, exact duplicate, trusted section, imported inventory. They cost no
+    // reviewer call, so `limit` does not apply to them; this bounds the run.
+    free_limit: 500,
     timeout_ms: 120000,
     // At Stop, ask the working agent (once per session) to review up to
     // in_session_limit low-risk candidates that escalated only because the AI
@@ -273,6 +289,7 @@ export function validateAutoReviewConfig(raw, path) {
     }
   }
   checkInteger(diagnostics, raw.limit, `${path}.limit`, 1, 500);
+  checkInteger(diagnostics, raw.free_limit, `${path}.free_limit`, 1, 5000);
   checkInteger(diagnostics, raw.in_session_limit, `${path}.in_session_limit`, 1, 20);
   checkInteger(diagnostics, raw.timeout_ms, `${path}.timeout_ms`, 1000, 600000);
   validateAi(diagnostics, raw.ai, `${path}.ai`);
@@ -283,7 +300,7 @@ export function validateAutoReviewConfig(raw, path) {
 export function normalizeAutoReviewConfig(raw) {
   const config = defaultAutoReviewConfig();
   if (raw === undefined) return config;
-  for (const field of ['min_confidence', 'high_risk_min_confidence', 'verified_evidence_min_confidence', 'allow_auto_block', 'low_risk_commit_artifacts', 'limit', 'timeout_ms', 'in_session_review', 'in_session_limit', 'inventory_without_ai']) {
+  for (const field of ['min_confidence', 'high_risk_min_confidence', 'verified_evidence_min_confidence', 'allow_auto_block', 'low_risk_commit_artifacts', 'limit', 'free_limit', 'timeout_ms', 'in_session_review', 'in_session_limit', 'inventory_without_ai']) {
     if (raw[field] !== undefined) config[field] = raw[field];
   }
   if (raw.priority !== undefined) {
@@ -344,35 +361,50 @@ export function candidateSource(candidate) {
   return 'other';
 }
 
+// A trusted live-state fact (Phase 35.4) or one tagged `live`: current state
+// that agents read first, so it is reviewed before any type tier.
+export function isLiveStateCandidate(candidate) {
+  return Boolean(candidate.trusted) || (Array.isArray(candidate.tags) && candidate.tags.includes('live'));
+}
+
 // Sort key for review order under `priority` (normalized): [correction rank,
-// type tier, source rank, created_at, id]. Lower sorts first.
+// live-state rank, type tier, source rank, source recency (negated), created_at
+// (negated), id]. Lower sorts first, so newest comes first within a tier.
 //
-// The correction rank comes first and is the only thing above the type tiers:
-// a candidate that retires or corrects an accepted record is the one item the
-// queue must never sit on, because until it is reviewed the record it
-// contradicts is still served to agents as current (pilot defect D3). A
-// caller passes those ids in `correcting`; without them every candidate ranks
-// the same and the order is exactly the type tiers as before.
-export function reviewPriorityKey(candidate, priority, correcting = null) {
+// The correction rank comes first: a candidate that retires or corrects an
+// accepted record is the one item the queue must never sit on, because until
+// it is reviewed the record it contradicts is still served to agents as
+// current (pilot defect D3). A caller passes those ids in `correcting`;
+// without them every candidate ranks the same there.
+//
+// The live-state rank is next, above the type tiers whatever the policy
+// configures: the pilot's imported facts about current state sat at queue
+// positions 1,599-6,536 of 6,591. Within a tier the order is never
+// oldest-first. `recency(candidate)` is the source doc's time in epoch ms
+// (review-recency.mjs); without it, or when it returns null, created_at is used.
+export function reviewPriorityKey(candidate, priority, correcting = null, recency = null) {
   const tier = priority.types.findIndex((types) => types.includes(candidate.type));
   const source = priority.sources.indexOf(candidateSource(candidate));
   const corrects = (candidate.supersedes ?? []).length > 0 || Boolean(correcting?.has(candidate.id));
+  const created = Date.parse(candidate.created_at ?? '') || 0;
   return [
     corrects ? 0 : 1,
+    isLiveStateCandidate(candidate) ? 0 : 1,
     tier === -1 ? priority.types.length : tier,
     source === -1 ? priority.sources.length : source,
-    String(candidate.created_at ?? ''),
+    -(recency?.(candidate) ?? created),
+    -created,
     String(candidate.id ?? ''),
   ];
 }
 
 // `correcting` is an optional Set of candidate ids that correct an accepted
 // record but do not say so through `supersedes` (pendingCorrections in
-// projections.mjs finds them by subject).
-export function compareReviewPriority(priority, correcting = null) {
+// projections.mjs finds them by subject). `recency` is described above.
+export function compareReviewPriority(priority, correcting = null, recency = null) {
   return (left, right) => {
-    const a = reviewPriorityKey(left, priority, correcting);
-    const b = reviewPriorityKey(right, priority, correcting);
+    const a = reviewPriorityKey(left, priority, correcting, recency);
+    const b = reviewPriorityKey(right, priority, correcting, recency);
     for (let index = 0; index < a.length; index += 1) {
       if (a[index] < b[index]) return -1;
       if (a[index] > b[index]) return 1;

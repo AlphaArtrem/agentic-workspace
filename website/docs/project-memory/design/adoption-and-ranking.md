@@ -82,6 +82,8 @@ The design has four parts:
 - A current trusted section means accept.
 - An exact duplicate means merge.
 
+These run before the AI path and are limited by neither the AI budget nor the per-run `limit`: a scan over the whole inbox finds them, bounded by `auto_review.free_limit` (default 500) and the run's time box. The run summary shows how many candidates were decided deterministically, by the AI reviewer, and deferred.
+
 **Queue order:**
 1. corrections
 2. trusted and live-state facts
@@ -89,7 +91,7 @@ The design has four parts:
 4. decision
 5. the rest
 
-Within a tier, the newest source doc comes first (doc mtime or last commit), then the newest `created_at`. The queue is never oldest-first across the inbox.
+Within a tier, the newest source doc comes first (its last git commit, one `git log` for all docs per run; the file mtime when it is not in git; `created_at` for a candidate with no file evidence), then the newest `created_at`. A configured `priority.types` is respected as written; the correction and live-state ranks above it, and newest-first inside it, are fixed. The queue is never oldest-first across the inbox.
 
 **Batched review.** Candidates are grouped by `(doc, section)`, and one call reviews up to `auto_review.ai.batch_size` of them (default 25) against the cited section text sent once.
 - **Request:** `{ kind: 'batch_review', doc, section, section_text, candidates: [{ id, type, subject, statement, quote, lines }] }`.

@@ -33,9 +33,24 @@ aw-memory review digest                  # what needs a human; writes projection
 aw-memory review digest --since 24h --json
 ```
 
-It sweeps the candidates that cost no reviewer call first — imported script inventory and commit artifacts, which are decided on machine-verified evidence alone (`auto_review.inventory_without_ai`). They are free, so they cannot starve anything, and they get their own allowance of `--limit` rather than queueing behind candidates that do cost a call. Without this the fix for `tool find` sat behind a thousand measurements and was never reached. With `--no-ai`, or no reviewer configured, nothing costs a call and `--limit` means exactly itself.
+It decides the candidates that cost no reviewer call first, on a deterministic path:
 
-Everything else it takes most valuable first (`auto_review.priority`): anything that retires or contradicts an accepted record; then operator actions, traps, invariants, decisions, and failures; then open questions and results; then scripts, workflows, and artifacts. Within a tier, facts recorded by an agent or person come first, then doc facts, session captures, commits, and script inventory, oldest first. A large imported inventory therefore never keeps the traps behind it waiting, and a correction never waits behind the record it corrects. For each candidate it:
+- a quote that is gone (reject);
+- an exact duplicate of accepted memory (merge);
+- a fact from a current trusted live-state section (accept);
+- imported script inventory and commit artifacts with machine-verified evidence (`auto_review.inventory_without_ai`).
+
+These are free, so they cannot starve anything. `--limit` and the AI budget do not apply to them; they have their own cap, `auto_review.free_limit` (default 500), and the run's time box. A run with `--limit 25` therefore still clears every quote-gone and exact-duplicate candidate in a 6,000-item inbox, up to that cap. Without this the fix for `tool find` sat behind a thousand measurements and was never reached. With `--no-ai`, or no reviewer configured, the inventory is not split off and `--limit` means exactly itself for everything but the quote-gone, duplicate, and trusted candidates, which cost nothing either way. The run summary says how many candidates were decided deterministically, how many with the AI reviewer, and how many were deferred.
+
+Everything else it takes most valuable first (`auto_review.priority`), never oldest-first:
+
+1. anything that retires or contradicts an accepted record;
+2. trusted and live-state facts (a trusted stamp, or the tag `live`);
+3. traps, invariants, and operator actions;
+4. decisions;
+5. failures, then open questions and results, then scripts, workflows, and artifacts.
+
+Within a tier, facts recorded by an agent or person come first, then doc facts, session captures, commits, and script inventory. Within that, the newest source doc comes first: its last git commit time, or its file mtime when it is not in git (a candidate that cites no file uses its own creation time), then the newest `created_at`. A project that sets its own `priority.types` keeps its tiers as written; only the correction and live-state ranks above them and the newest-first rule inside them are fixed. A large imported inventory therefore never keeps the traps behind it waiting, imported facts about current state are not stuck behind thousands of older rows, and a correction never waits behind the record it corrects. For each candidate it:
 
 1. Validates the schema and scans for secrets.
 2. Moves each citation to where its quote is now. A doc edited after it was imported leaves every fact citing line numbers that have shifted; without this the reviewer is handed whatever moved into those lines and, quite correctly, says the evidence does not support the claim. The quote is looked for exactly, then with whitespace collapsed, then by a bounded word overlap, and a renamed file is followed. This only moves a citation: a quote that is nowhere in the file stays where it is and is still reported as contradicted.

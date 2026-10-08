@@ -43,12 +43,15 @@
 // digest lists. A re-run skips escalated candidates whose inputs have not
 // changed, so repeated runs are idempotent.
 //
-// Order: candidates that need no reviewer call at all (imported script
-// inventory and commit artifacts, see mayAcceptWithoutAi) are swept first and
-// counted apart, because they are free and cannot starve anything; the rest
-// are reviewed by value (auto_review.priority: type tier, then source, then
-// age), so imported inventory never starves the traps and invariants behind
-// it. A reviewer call that the run's time box would cut short is not made, and
+// Order: candidates that need no reviewer call at all are decided first and
+// counted apart, because they are free and cannot starve anything: trusted
+// facts and imported inventory (mayAcceptWithoutAi), and any candidate whose
+// quote is gone or that exactly duplicates accepted memory (found by a
+// deterministic scan, deterministicOnly in decideCandidate). That path has its
+// own cap, auto_review.free_limit, not `limit`. The rest are reviewed by value
+// (auto_review.priority: corrections, trusted and live-state facts, type tier,
+// source, then the newest source doc first), never oldest-first, so imported
+// inventory never starves the traps and invariants behind it. A reviewer call that the run's time box would cut short is not made, and
 // one the time box did cut short defers the candidate to the next run instead
 // of escalating it. Each decision records
 // its own time (`reviewed_at` is the run start plus the elapsed time) and its
@@ -84,6 +87,7 @@ import { createReanchorContext, describeMoves, reanchorEvidence } from './reanch
 import { normalizeDocImportConfig } from './doc-import-config.mjs';
 import { recheckTrusted, trustedEntriesFor } from './trusted-sections.mjs';
 import { recordGuardOutcome } from './guard.mjs';
+import { loadCandidateRecency } from './review-recency.mjs';
 import { correctingCandidateIds, findMemoryConflicts, MEMORY_DATA_NOTICE } from './projections.mjs';
 import { currentAcceptedRecords, searchMemoryRecords, sortMemoryRecords } from './search.mjs';
 import { readHookState } from './hook-state.mjs';
@@ -491,10 +495,14 @@ function semanticDeferral(decision, semantic, stages, aiState, verification) {
 }
 
 // Runs the stages for one candidate and returns the decision. Never writes.
+// With `context.deterministicOnly` it stops at the first stage that needs a
+// judgement (an escalation, semantic merge, risk tier, or reviewer) and returns
+// 'undecided'; the other decisions (reject, exact merge, trusted accept) are
+// the ones it exists to find without spending a reviewer call.
 // `record` on the result is the candidate the decision was made about: the
 // same object, or a copy with re-anchored evidence refs.
 async function decideCandidate(root, original, context) {
-  const { ledger, policy, config, reviewer, git, hookState, now, deadline, hash, retry = 0, aiState } = context;
+  const { ledger, policy, config, reviewer, git, hookState, now, deadline, hash, retry = 0, aiState, deterministicOnly = false } = context;
   let candidate = original;
   const stages = [];
   let moves = [];
@@ -520,7 +528,7 @@ async function decideCandidate(root, original, context) {
 
   const schema = schemaStage(candidate);
   stages.push(schema);
-  if (schema.status === 'fail') return decision('escalate', `schema check: ${schema.detail}`);
+  if (schema.status === 'fail') return deterministicOnly ? decision('undecided', 'schema check failed') : decision('escalate', `schema check: ${schema.detail}`);
 
   // Before anything reads the cited lines: put them back on the quote. A doc
   // edited after import leaves every candidate citing offsets that have since
@@ -536,7 +544,7 @@ async function decideCandidate(root, original, context) {
   const evidence = evidenceStage(verification);
   stages.push(evidence);
   if (evidence.status === 'fail') return decision('reject', `evidence contradicted: ${evidence.detail}`, { verification });
-  if (evidence.status === 'escalate') return decision('escalate', evidence.detail, { verification });
+  if (evidence.status === 'escalate') return deterministicOnly ? decision('undecided', evidence.detail) : decision('escalate', evidence.detail, { verification });
 
   const duplicates = duplicateStage(candidate, ledger);
   stages.push(duplicates.result);
@@ -545,7 +553,7 @@ async function decideCandidate(root, original, context) {
   }
   // A same-subject "conflict" may only be a rewording: when semantic judgement
   // confirms a near-duplicate it merges; anything else still escalates.
-  if (duplicates.result.status === 'escalate' && context.semantic && duplicates.conflicting) {
+  if (duplicates.result.status === 'escalate' && context.semantic && duplicates.conflicting && !deterministicOnly) {
     const semantic = await semanticStage(context.semantic, candidate, ledger, { config, deadline });
     if (semantic.decision === 'defer') return semanticDeferral(decision, semantic, stages, aiState, verification);
     if (semantic.decision === 'merge' && duplicates.conflicting.includes(semantic.mergedInto)) {
@@ -555,7 +563,7 @@ async function decideCandidate(root, original, context) {
     stages[stages.length - 1] = stage('duplicates', 'escalate', `${duplicates.result.detail}; ${semantic.detail}`);
     return decision('escalate', `${duplicates.result.detail}; ${semantic.detail}`, { verification, model: semantic.model, ai: semantic.ai });
   }
-  if (duplicates.result.status === 'escalate') return decision('escalate', duplicates.result.detail, { verification });
+  if (duplicates.result.status === 'escalate') return deterministicOnly ? decision('undecided', duplicates.result.detail) : decision('escalate', duplicates.result.detail, { verification });
 
   // A record from a trusted live-state section whose section is still current
   // needs no reviewer: the stamp says a person or a system verified it against
@@ -572,6 +580,8 @@ async function decideCandidate(root, original, context) {
     stages.push(stage('trusted', 'skip', `${trusted.reason}; reviewed as an ordinary fact`));
     demoteTrusted = trusted.asOf;
   }
+
+  if (deterministicOnly) return decision('undecided', 'needs a judgement');
 
   if (context.semantic) {
     const semantic = await semanticStage(context.semantic, candidate, ledger, { config, deadline });
@@ -701,6 +711,9 @@ function renderAutoReview(result) {
   lines.push(
     `Result: ${counts.accepted} accepted, ${counts.merged} merged, ${counts.rejected} rejected, ${counts.escalated} escalated to a human, ${counts.unchanged} already escalated and unchanged, ${counts.deferred} deferred, ${counts.failed} failed, ${counts.skipped_changed} skipped because they changed or were reviewed meanwhile.`,
   );
+  if (result.decided) {
+    lines.push(`Decided: ${result.decided.deterministic} deterministically (machine checks only), ${result.decided.ai} with the AI reviewer; ${result.decided.deferred} deferred to a later run.`);
+  }
   if (result.timing) {
     const { ai_calls: calls, ai_ms: ms, elapsed_ms: elapsed } = result.timing;
     lines.push(`Time: ${elapsed} ms; ${calls} reviewer call(s)${calls > 0 ? `, ${ms} ms in total, ${Math.round(ms / calls)} ms on average` : ''}.`);
@@ -721,7 +734,7 @@ function renderAutoReview(result) {
     lines.push(`Re-ran ${result.retried_after_failure} candidate(s) an earlier failed reviewer call had escalated.`);
   }
   if (result.free_path && result.free_path.queued > 0) {
-    lines.push(`Swept ${result.free_path.queued} imported inventory candidate(s) first, before any reviewer call; ${result.free_path.pending} still waiting.`);
+    lines.push(`Decided ${result.free_path.queued} candidate(s) first on the deterministic path (quote gone, exact duplicate, trusted section, imported inventory), before any reviewer call; ${result.free_path.pending} still waiting.`);
   }
   const causes = Object.entries(result.escalation_causes ?? {});
   if (causes.length > 0) {
@@ -739,6 +752,33 @@ function renderAutoReview(result) {
   }
   lines.push('', result.dry_run ? 'Dry run: nothing was written.' : 'Escalated items are listed by `aw-memory review digest`.', '');
   return lines.join('\n');
+}
+
+// How many of a run's decisions machine checks alone made, how many a
+// reviewer went into, and how many candidates were deferred to a later run.
+function decidedByPath(items, deferred) {
+  const decided = items.filter((item) => !item.error && !item.skipped_changed);
+  return {
+    deterministic: decided.filter((item) => item.by === 'deterministic').length,
+    ai: decided.filter((item) => item.by === 'ai').length,
+    deferred,
+  };
+}
+
+// The candidates, in review order, that a deterministic pass decides without a
+// reviewer (decideCandidate with deterministicOnly): quote gone, exact
+// duplicate, trusted section. Stops at `cap` finds or the run deadline, so a
+// large inbox bounds the scan by free_limit and the time box. The decision is
+// taken again, in order and against the growing ledger, when the run reaches
+// the candidate; this only chooses who goes on the deterministic path.
+async function findDeterministic(root, entries, context, { cap, deadline }) {
+  const found = new Set();
+  for (const entry of entries) {
+    if (found.size >= cap || (deadline !== null && Date.now() >= deadline)) break;
+    const result = await decideCandidate(root, entry.candidate, { ...context, hash: entry.hash, retry: entry.retry, deterministicOnly: true });
+    if (result.decision !== 'undecided') found.add(entry);
+  }
+  return found;
 }
 
 // Runs auto-review over the inbox. Options: dryRun (write nothing), limit,
@@ -824,9 +864,12 @@ async function runAutoReviewLocked(root, {
     } else if (isUnchangedEscalation(candidate, hash)) counts.unchanged += 1;
   }
   // Most valuable first (auto_review.priority), so a capped run never
-  // spends itself on inventory while traps and invariants wait. A candidate
-  // that corrects an accepted record comes before all of them.
-  const byPriority = compareReviewPriority(config.priority, correctingCandidateIds([...inputs.ledger, ...inputs.inbox]));
+  // spends itself on inventory while traps and invariants wait: corrections,
+  // then trusted and live-state facts, then the type tiers, each with the
+  // newest source doc first. A candidate that cites no file ranks by created_at.
+  const git = createGitRunner(root);
+  const docTimes = await loadCandidateRecency(root, pending.map((entry) => entry.candidate), git);
+  const byPriority = compareReviewPriority(config.priority, correctingCandidateIds([...inputs.ledger, ...inputs.inbox]), (candidate) => docTimes.get(candidate.id) ?? null);
   pending.sort((left, right) => byPriority(left.candidate, right.candidate));
   const runStarted = Date.now();
   const timing = { ai_calls: 0, ai_ms: 0 };
@@ -835,20 +878,8 @@ async function runAutoReviewLocked(root, {
   // items decided by machine checks alone carry on.
   const aiState = { unavailable: null };
   const max = limit ?? config.limit;
-  // The free path first, then the reviewed one, each with its own allowance
-  // of `max`. A candidate that costs no reviewer call must never queue behind
-  // one that does (mayAcceptWithoutAi), and it must not be able to spend the
-  // reviewed path's allowance either, so the two are counted apart. With no
-  // reviewer at all (`--no-ai`, or provider "none") nothing costs a call,
-  // there is nothing to be starved by, and `--limit` means exactly itself.
-  const splitPaths = provider !== 'none';
-  const free = splitPaths ? pending.filter((entry) => mayAcceptWithoutAi(entry.candidate, config)) : [];
-  const reviewed = splitPaths ? pending.filter((entry) => !mayAcceptWithoutAi(entry.candidate, config)) : pending;
-  const queued = [...free.slice(0, max), ...reviewed.slice(0, max)];
-  counts.deferred = pending.length - queued.length;
 
   let ledger = inputs.ledger;
-  const git = createGitRunner(root);
   const decisionContext = {
     policy: inputs.policy,
     config,
@@ -867,6 +898,27 @@ async function runAutoReviewLocked(root, {
     // Doc texts read for the trusted check, once per path for the whole run.
     docTexts: new Map(),
   };
+
+  // The deterministic path first, then the reviewed one. The deterministic
+  // path holds every candidate that costs no reviewer call: trusted facts and
+  // imported inventory (mayAcceptWithoutAi), and any candidate a scan finds
+  // whose quote is gone (reject) or that exactly duplicates accepted memory
+  // (merge). It has its own allowance, `free_limit`, so a run with `--limit 25`
+  // still clears all of them; it must never queue behind a candidate that costs
+  // a call (pilot bug B25-6), nor spend the reviewed path's allowance of `max`.
+  // With no reviewer at all (`--no-ai`, or provider "none") the inventory is not
+  // split off and `--limit` means exactly itself for everything but the scan's
+  // finds, which cost nothing either way.
+  const splitPaths = provider !== 'none';
+  const free = splitPaths ? pending.filter((entry) => mayAcceptWithoutAi(entry.candidate, config)) : [];
+  const reviewed = splitPaths ? pending.filter((entry) => !mayAcceptWithoutAi(entry.candidate, config)) : pending;
+  const found = await findDeterministic(root, reviewed, { ...decisionContext, ledger },{ cap: config.free_limit - free.length, deadline });
+  const freeSet = new Set([...free, ...found]);
+  const freeAll = pending.filter((entry) => freeSet.has(entry));
+  const freeQueued = freeAll.slice(0, config.free_limit);
+  const queued = [...freeQueued, ...reviewed.filter((entry) => !found.has(entry)).slice(0, max)];
+  counts.deferred = pending.length - queued.length;
+
   const closed = [];
   // `retried` counts the escalations this run actually re-ran, not the ones
   // it queued: the run allowance still applies, and a summary that counted
@@ -903,6 +955,9 @@ async function runAutoReviewLocked(root, {
       elapsed_ms: result.elapsedMs,
       ai_ms: result.aiMs,
       reanchored: result.moves.length,
+      // 'ai' when a reviewer call (or a semantic judgement) went into this
+      // decision, 'deterministic' when machine checks alone made it.
+      by: result.aiMs !== null || result.ai !== null ? 'ai' : 'deterministic',
       written: false,
     };
     if (result.decision === 'merge') item.merged_into = result.mergedInto;
@@ -967,7 +1022,8 @@ async function runAutoReviewLocked(root, {
     retried,
     retried_after_failure: queued.filter((entry) => entry.afterFailure).length,
     retry_pending: Math.max(0, retryPending - retried),
-    free_path: { queued: Math.min(free.length, max), pending: Math.max(0, free.length - max) },
+    free_path: { queued: freeQueued.length, pending: freeAll.length - freeQueued.length },
+    decided: decidedByPath(items, counts.deferred),
     escalation_causes: countEscalationCauses(items.filter((entry) => entry.decision === 'escalate')),
     timing: { ...timing, elapsed_ms: Date.now() - runStarted },
     // What the provider cost this run, and why it stopped if it did.

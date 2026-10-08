@@ -582,11 +582,14 @@ test('dry run writes nothing and re-runs are idempotent', async () => {
   assert.equal(third.counts.escalated, 1);
   assert.equal(third.counts.unchanged, 0);
 
-  // --limit defers the rest.
+  // --limit defers the rest, but never a candidate whose quote is gone: the
+  // deterministic path (Phase 35.5) clears it first, outside the limit.
   const limited = await project({ inbox });
   const partial = await review(limited, { limit: 1 });
-  assert.equal(partial.items.length, 1);
-  assert.equal(partial.counts.deferred, 2);
+  assert.equal(partial.items.length, 2);
+  assert.equal(partial.items[0].id, 'mem_auto_idem_reject');
+  assert.equal(partial.counts.rejected, 1);
+  assert.equal(partial.counts.deferred, 1);
 });
 
 test('the digest lists escalations and counts, is deterministic, and MCP returns it without writing', async () => {

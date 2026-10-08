@@ -245,6 +245,9 @@ export async function verifyTestEvidence(root, evidence) {
 
 // Git access for one verification run, cached. Every method fails soft: a
 // missing git binary or a non-repository makes `available` false.
+// Paths per `git log` in lastCommitTimes, to stay under the argv size limit.
+const TIME_CHUNK = 400;
+
 export function createGitRunner(root) {
   const cache = new Map();
   async function run(args) {
@@ -259,14 +262,15 @@ export function createGitRunner(root) {
     if (!cache.has(key)) cache.set(key, compute());
     return cache.get(key);
   }
+  const available = () => cached('available', async () => {
+    try {
+      return (await run(['rev-parse', '--is-inside-work-tree'])).trim() === 'true';
+    } catch {
+      return false;
+    }
+  });
   return {
-    available: () => cached('available', async () => {
-      try {
-        return (await run(['rev-parse', '--is-inside-work-tree'])).trim() === 'true';
-      } catch {
-        return false;
-      }
-    }),
+    available,
     head: () => cached('head', async () => {
       try {
         return (await run(['rev-parse', 'HEAD'])).trim() || null;
@@ -292,6 +296,31 @@ export function createGitRunner(root) {
     }),
     changedPaths: (sha) => cached(`paths:${sha}`, async () => (await run(['show', '--name-only', '--pretty=format:', '-z', sha]))
       .split(/[\0\n]/).filter(Boolean)),
+    // The last commit time (epoch ms) of each path that git knows, in one
+    // `git log` per chunk of paths. A path git does not know, and every path
+    // when git is unavailable or the log fails, is simply absent: callers
+    // fall back to the file mtime.
+    lastCommitTimes: async (paths) => {
+      const times = new Map();
+      if (paths.length === 0 || !await available()) return times;
+      for (let index = 0; index < paths.length; index += TIME_CHUNK) {
+        const wanted = new Set(paths.slice(index, index + TIME_CHUNK));
+        let stdout;
+        try {
+          // Newest commit first, so the first time a path is seen is its last
+          // change. --relative keeps paths relative to the project root.
+          stdout = await run(['--literal-pathspecs', 'log', '--no-renames', '--relative', '--format=%x01%ct', '--name-only', '--', ...wanted]);
+        } catch {
+          continue;
+        }
+        let at = null;
+        for (const line of stdout.split('\n')) {
+          if (line.startsWith('\u0001')) at = Number(line.slice(1)) * 1000;
+          else if (line !== '' && at !== null && wanted.has(line) && !times.has(line)) times.set(line, at);
+        }
+      }
+      return times;
+    },
     message: (sha) => cached(`message:${sha}`, async () => run(['log', '-1', '--format=%B', sha])),
   };
 }

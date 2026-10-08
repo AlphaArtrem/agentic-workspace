@@ -263,7 +263,8 @@ The automatic reviewer (`aw-memory review auto`) and the hooks that start it. Wi
 | `high_risk_min_confidence` | number | `0.7` | Confidence a supporting verdict needs to accept a high-risk item when some of its evidence could not be machine-verified, 0.5 to 1. |
 | `verified_evidence_min_confidence` | number | `0.6` | The same floor when every evidence entry was machine-verified, 0.5 to 1. `contradicts` and `insufficient` still escalate at any confidence. |
 | `allow_auto_block` | boolean | `false` | When false, the guard caps every record accepted by reviewer `auto` at `warn`. |
-| `limit` | integer | `25` | Candidates per run, 1 to 500. |
+| `limit` | integer | `25` | Candidates per run on the reviewed path, 1 to 500. It does not limit the deterministic path (see `free_limit`). |
+| `free_limit` | integer | `500` | Most candidates one run decides on the deterministic path, 1 to 5000: a quote that is gone (reject), an exact duplicate (merge), a trusted live-state section (accept), and imported inventory. They cost no reviewer call, so neither `limit` nor the AI budget applies; this bounds a run on a very large inbox. The run's time box still applies. |
 | `timeout_ms` | integer | `120000` | Time box of a background run, 1000 to 600000. |
 | `in_session_review` | boolean | `true` | At Stop, ask the working agent once per session to review low-risk candidates that escalated only because no AI reviewer answered. |
 | `in_session_limit` | integer | `5` | Most candidates offered in one in-session review, 1 to 20. |
@@ -271,12 +272,22 @@ The automatic reviewer (`aw-memory review auto`) and the hooks that start it. Wi
 
 ### `auto_review.priority`
 
-The order candidates are reviewed in, so a large imported inventory never starves the facts that matter. A candidate that retires or contradicts an accepted record comes before every tier below, because until it is reviewed the record it corrects is still served as current.
+The order candidates are reviewed in, so a large imported inventory never starves the facts that matter. The queue is never oldest-first.
+
+Precedence, highest first:
+
+1. A candidate that retires or contradicts an accepted record, because until it is reviewed the record it corrects is still served as current.
+2. A trusted live-state fact (a `trusted` stamp) or a candidate tagged `live`. This rank applies whatever `types` says.
+3. The `types` tiers.
+4. The `sources` order within a tier.
+5. The source doc's recency, newest first: the last git commit time of the cited file, else its file mtime (a candidate that cites no file uses `created_at`). Then `created_at` newest first, then id.
+
+A configured `types` table is respected as written; ranks 1, 2, and 5 are fixed and apply on top of it.
 
 | Key | Type | Default | Validation and meaning |
 | --- | --- | --- | --- |
-| `types` | string[][] | `[["operator_action", "trap", "invariant", "decision", "failure"], ["open_question", "result", "experiment"], ["script", "workflow", "artifact", "supersession"]]` | Tiers of record types, most valuable first. A type in no tier comes last. Each type at most once. |
-| `sources` | string[] | `["recorded", "docs", "sessions", "commits", "tests", "scripts", "other"]` | Order within a tier by where the candidate came from: recorded by an agent or human, doc facts, session captures, commits, test output, script inventory. Then oldest first. |
+| `types` | string[][] | `[["operator_action", "trap", "invariant"], ["decision"], ["failure"], ["open_question", "result", "experiment"], ["script", "workflow", "artifact", "supersession"]]` | Tiers of record types, most valuable first. A type in no tier comes last. Each type at most once. |
+| `sources` | string[] | `["recorded", "docs", "sessions", "commits", "tests", "scripts", "other"]` | Order within a tier by where the candidate came from: recorded by an agent or human, doc facts, session captures, commits, test output, script inventory. Then the newest source doc first (see above). |
 
 ### `auto_review.ai`
 
