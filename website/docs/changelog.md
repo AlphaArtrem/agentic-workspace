@@ -8,6 +8,14 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-10-08: Adopting a running project costs less and reviews what matters (Phase 35)
+
+A pilot adopted memory on a project that was already running, with about 60 human docs. The first import produced 6,610 candidates, mostly table rows and session handoff notes, and review went oldest-first with one AI call per candidate, which used up a small plan's quota before the facts that mattered were reached. This phase classifies docs, trusts verified live-state sections, reviews in priority order and in batches, and ranks present-tense answers first.
+
+- **An onboarding fixture tests adoption end to end.** `scripts/fixtures/memory-onboarding/` is a small generic project (a stamped live-state doc with a change log, an era doc, a table-heavy benchmark report, a transient handoff, and a traps doc), and `memory-onboarding.test.mjs` adopts it with no model: init, doc import, auto-review, search. One test passes now; the acceptance tests for the report table, the handoff, the trusted section, and present-tense ranking are marked `todo` with the slice that enables each. Test only; no behavior change.
+
+See [Adoption And Ranking Design](./project-memory/design/adoption-and-ranking.md).
+
 ## 2026-10-08: Memory adopts a running project fast and stays trustworthy (Phase 34)
 
 A pilot adopting memory on a running project hit correctness bugs: a valid record file was rejected with usage text, and a proposed record could not be checked against the ledger it would join. This phase fixes what the pilot hit.
