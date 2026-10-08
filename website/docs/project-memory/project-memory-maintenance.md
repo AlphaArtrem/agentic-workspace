@@ -68,6 +68,12 @@ An accepted record is only as current as the queue behind it. When an unreviewed
 
 It is also counted by `doctor` and `report` as a stale accepted record, kept out of session-start context, and the candidate correcting it goes to the front of the review queue. Reviewing that candidate clears the label — `review reject` when the correction is wrong (the rejected record keeps its statement but drops its supersession claim, so the record it named stays current and unlabelled), `review accept` or `review supersede` when it is right (both write the supersession links the ledger requires). Detection is by subject, so a correction worded about a differently named subject is still only found by a person, or by `search --include-candidates`.
 
+Three things hold for every review that changes a supersession link:
+
+- **Two corrections for one record chain.** If a second candidate names a record that is already superseded, accepting it adds its id to that record's `superseded_by` next to the first one; both candidates carry `supersedes` for it, and the ledger stays valid. Rejecting either one leaves the other's link alone.
+- **An id that is not in the inbox is explained.** Reviewing a record that is already decided (accepted, rejected, retired, or superseded) fails with `review.not_in_inbox`, which names its state and what replaced it, and writes nothing. There is no command that undoes a decision yet; `review supersede <candidate-id> --supersedes <id>` replaces the record with a newer candidate. An id found nowhere still reports `review.missing_candidate`.
+- **An old problem elsewhere does not block a review.** A review is refused only for problems on the records it writes or changes and the records they link to. Anything else already wrong in the ledger (a hand-edited one-sided link, say) is printed as `warning: <code> ...` after the outcome (and returned as `warnings` over MCP), and `aw-memory validate` still fails on it until it is fixed.
+
 ### Two Accepted Records That Disagree
 
 Accepting a correction does not always retire what it corrects, and two accepted records can end up giving the same live quantity two different values. Both are labelled wherever they appear:

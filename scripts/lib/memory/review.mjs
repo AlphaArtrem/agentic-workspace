@@ -142,8 +142,21 @@ function findCandidate(inbox, id) {
   return inbox.find((record) => record.id === id && record.status === 'candidate') ?? null;
 }
 
-function missingCandidate(id) {
-  return diagnostic('review.missing_candidate', id, 'candidate was not found in inbox');
+// An id that is not an inbox candidate. When the ledger holds it, it was
+// already decided (accepted, rejected, superseded, retired): say so, and say
+// what is still possible, instead of the bare "not found". An id found
+// nowhere keeps `review.missing_candidate`.
+function missingCandidate(id, ledger = []) {
+  const decided = ledger.find((record) => record.id === id);
+  if (!decided) return diagnostic('review.missing_candidate', id, 'candidate was not found in inbox');
+  const replacedBy = (decided.superseded_by ?? []).length > 0 ? ` by ${decided.superseded_by.join(', ')}` : '';
+  return diagnostic(
+    'review.not_in_inbox',
+    id,
+    `is not in the inbox: it is already decided (${decided.status}${replacedBy}) and lives in events.jsonl. `
+      + 'The inbox holds undecided candidates only. To replace this record with a newer one, review that candidate with '
+      + `"review supersede <candidate-id> --supersedes ${id}"; there is no command that undoes a decision yet.`,
+  );
 }
 
 // JSON with object keys sorted, so equal content always hashes equal.
@@ -183,7 +196,30 @@ function checkReviewer(reviewer) {
   return [diagnostic('review.reviewer', String(reviewer), 'reviewer must be agent or human')];
 }
 
-// Validates the resulting ledger, then writes both files as one journaled
+// The ledger errors a review is answerable for: those on a record it wrote or
+// changed (`touched`) or on a record one of those links to. Anything else is a
+// problem the ledger already had - a hand-edited one-sided link, say - that no
+// review caused and no review can fix, so it is reported as a warning instead
+// of refusing every unrelated accept and reject. `validate` still fails on it.
+function splitLedgerErrors(errors, ledger, touchedIds) {
+  const byId = new Map(ledger.map((record) => [record.id, record]));
+  const strictIds = new Set(touchedIds);
+  for (const id of touchedIds) {
+    const record = byId.get(id);
+    for (const partner of [...(record?.supersedes ?? []), ...(record?.superseded_by ?? [])]) strictIds.add(partner);
+  }
+  const blocking = [];
+  const warnings = [];
+  for (const error of errors) {
+    const index = /^\$\[(\d+)\]/.exec(error.path)?.[1];
+    const recordId = index === undefined ? undefined : ledger[Number(index)]?.id;
+    // An error with no record to attribute it to is never downgraded.
+    (recordId !== undefined && !strictIds.has(recordId) ? warnings : blocking).push(error);
+  }
+  return { blocking, warnings };
+}
+
+// Validates the resulting ledger (see splitLedgerErrors for what blocks), then writes both files as one journaled
 // operation (journal.mjs): appended records go to the end of events.jsonl;
 // supersession backlinks (the only in-place change) replace the ledger file
 // atomically; the inbox is a work queue and is rewritten last. A crash at any
@@ -194,8 +230,9 @@ async function commitReview(queue, state, { appended, replacements = new Map(), 
     ...state.ledger.map((record) => replacements.get(record.id) ?? record),
     ...appended,
   ];
-  const validation = validateMemoryRecords(nextLedger);
-  if (validation.length > 0) return failure(...validation);
+  const touchedIds = [...appended.map((record) => record.id), ...replacements.keys()];
+  const { blocking, warnings } = splitLedgerErrors(validateMemoryRecords(nextLedger), nextLedger, touchedIds);
+  if (blocking.length > 0) return failure(...blocking);
 
   const remainingInbox = state.inbox.filter((record) => !reviewedIds.has(record.id));
   const steps = [replacements.size > 0
@@ -204,7 +241,7 @@ async function commitReview(queue, state, { appended, replacements = new Map(), 
   // Nothing left the inbox (a freshness retirement), so it is not rewritten.
   if (reviewedIds.size > 0) steps.push({ path: queue.inbox, contents: renderJsonl(remainingInbox) });
   await commitJournaled(writeTargetFor(queue).stateDir, 'review', steps);
-  return { ok: true, remaining: remainingInbox.length, diagnostics: [] };
+  return { ok: true, remaining: remainingInbox.length, diagnostics: [], warnings };
 }
 
 export async function listReviewCandidates(root) {
@@ -280,7 +317,7 @@ async function performLockedReview(queue, id, { action, reviewer, supersedes, no
   if (state.diagnostics.length > 0) return failure(...state.diagnostics);
 
   const candidate = findCandidate(state.inbox, id);
-  if (!candidate) return failure(missingCandidate(id));
+  if (!candidate) return failure(missingCandidate(id, state.ledger));
   const changed = checkExpectation(candidate, expect);
   if (changed) return failure(changed);
 
@@ -352,11 +389,11 @@ async function mergeLocked(queue, id, { duplicateIds, reviewer, now }) {
   if (state.diagnostics.length > 0) return failure(...state.diagnostics);
 
   const kept = findCandidate(state.inbox, id);
-  if (!kept) return failure(missingCandidate(id));
+  if (!kept) return failure(missingCandidate(id, state.ledger));
 
   const duplicates = duplicateIds.map((duplicateId) => findCandidate(state.inbox, duplicateId));
   const missing = duplicateIds.filter((_, index) => duplicates[index] === null);
-  if (missing.length > 0) return failure(...missing.map(missingCandidate));
+  if (missing.length > 0) return failure(...missing.map((missingId) => missingCandidate(missingId, state.ledger)));
 
   const evidence = unionEvidence([kept, ...duplicates]);
   const lock = citationLock({ id, evidence });
@@ -418,7 +455,7 @@ async function mergeIntoRecordLocked(queue, id, targetId, { now, details, expect
   if (state.diagnostics.length > 0) return failure(...state.diagnostics);
 
   const candidate = findCandidate(state.inbox, id);
-  if (!candidate) return failure(missingCandidate(id));
+  if (!candidate) return failure(missingCandidate(id, state.ledger));
   const changed = checkExpectation(candidate, expect);
   if (changed) return failure(changed);
   const target = state.ledger.find((record) => record.id === targetId && record.status === 'accepted');
@@ -489,7 +526,7 @@ async function escalateLocked(queue, id, { now, details, expect }) {
   if (state.diagnostics.length > 0) return failure(...state.diagnostics);
 
   const candidate = findCandidate(state.inbox, id);
-  if (!candidate) return failure(missingCandidate(id));
+  if (!candidate) return failure(missingCandidate(id, state.ledger));
   const changed = checkExpectation(candidate, expect);
   if (changed) return failure(changed);
 
@@ -530,7 +567,7 @@ async function reanchorLocked(queue, id, evidence, expect) {
   if (state.diagnostics.length > 0) return failure(...state.diagnostics);
 
   const candidate = findCandidate(state.inbox, id);
-  if (!candidate) return failure(missingCandidate(id));
+  if (!candidate) return failure(missingCandidate(id, state.ledger));
   const changed = checkExpectation(candidate, expect);
   if (changed) return failure(changed);
   if (!onlyRefsDiffer(candidate.evidence ?? [], evidence)) {
@@ -570,7 +607,7 @@ async function editLocked(queue, id, fields, changes) {
   if (state.diagnostics.length > 0) return failure(...state.diagnostics);
 
   const candidate = findCandidate(state.inbox, id);
-  if (!candidate) return failure(missingCandidate(id));
+  if (!candidate) return failure(missingCandidate(id, state.ledger));
 
   const edited = { ...candidate };
   for (const field of fields) edited[field] = changes[field];

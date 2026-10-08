@@ -299,6 +299,7 @@ export const MEMORY_TOOLS = Object.freeze([
           remaining: result.remaining ?? null,
           merged: result.merged ?? [],
           changed: result.changed ?? [],
+          warnings: result.warnings ?? [],
         }),
     ),
   },

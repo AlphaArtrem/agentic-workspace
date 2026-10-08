@@ -592,7 +592,7 @@ async function commitDecision(root, candidate, result, now, expect) {
 // A write refused because a person (or another run) got to the candidate
 // first: it left the inbox, was reviewed by a human or agent, or was edited
 // after this run read it. Not a failure; the next run sees the new state.
-const CHANGED_CODES = new Set(['review.missing_candidate', 'review.candidate_changed']);
+const CHANGED_CODES = new Set(['review.missing_candidate', 'review.not_in_inbox', 'review.candidate_changed']);
 
 function candidateChanged(diagnostics) {
   return diagnostics.some((entry) => CHANGED_CODES.has(entry.code));

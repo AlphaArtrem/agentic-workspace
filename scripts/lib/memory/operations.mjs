@@ -407,6 +407,12 @@ function describeReviewOutcome(action, id, result) {
   return `Reviewed ${result.record.id} as ${result.record.status}; ${result.remaining} candidate record(s) remain in inbox.`;
 }
 
+// Problems the ledger already had that this review did not touch (review.mjs):
+// printed after the outcome so they are seen but do not block it.
+function reviewWarningLines(result) {
+  return (result.warnings ?? []).map((entry) => `warning: ${entry.code} ${entry.path}: ${entry.message} (already in the ledger; run aw-memory validate)\n`).join('');
+}
+
 // Dispatches one review action to review.mjs, the only module that writes
 // review outcomes. Callers decide who the reviewer is.
 // An agent may not decide a candidate that an earlier session left for a human
@@ -458,7 +464,7 @@ export async function runReviewAction(root, {
   else result = await reviewCandidate(root, id, { action, reviewer, supersedes, now });
 
   if (!result.ok) return result;
-  return { ...result, action, text: `${describeReviewOutcome(action, id, result)}\n` };
+  return { ...result, action, text: `${describeReviewOutcome(action, id, result)}\n${reviewWarningLines(result)}` };
 }
 
 function checkRecordInput(input) {
