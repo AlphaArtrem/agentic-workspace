@@ -137,6 +137,7 @@ auditable and a reviewed accepted record can still later be superseded.
 | `reviewed_by` | `human`, `agent`, `auto` (the automatic reviewer), or `null`. |
 | `reviewed_at` | ISO-8601 timestamp or `null`. |
 | `verification` | Optional. The machine evidence check at review time; see Evidence Verification. |
+| `reason` | Optional. One line (at most 500 characters) saying why `aw-memory amend` corrected the record. |
 | `auto_review` | Optional, only with `reviewed_by: auto`. The automatic decision; see Automatic Review, for `retire` Evidence Freshness, and for `close` Semantic Judgement. |
 
 Only `aw-memory review auto` and `aw-memory freshness recheck` write reviewer

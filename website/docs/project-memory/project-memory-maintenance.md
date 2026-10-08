@@ -71,8 +71,32 @@ It is also counted by `doctor` and `report` as a stale accepted record, kept out
 Three things hold for every review that changes a supersession link:
 
 - **Two corrections for one record chain.** If a second candidate names a record that is already superseded, accepting it adds its id to that record's `superseded_by` next to the first one; both candidates carry `supersedes` for it, and the ledger stays valid. Rejecting either one leaves the other's link alone.
-- **An id that is not in the inbox is explained.** Reviewing a record that is already decided (accepted, rejected, retired, or superseded) fails with `review.not_in_inbox`, which names its state and what replaced it, and writes nothing. There is no command that undoes a decision yet; `review supersede <candidate-id> --supersedes <id>` replaces the record with a newer candidate. An id found nowhere still reports `review.missing_candidate`.
+- **An id that is not in the inbox is explained.** Reviewing a record that is already decided (accepted, rejected, retired, or superseded) fails with `review.not_in_inbox`, which names its state and what replaced it, and writes nothing. `review supersede <candidate-id> --supersedes <id>` replaces the record with a newer candidate, and [`aw-memory amend <id>`](#correcting-an-accepted-record) corrects an accepted record directly. An id found nowhere still reports `review.missing_candidate`.
 - **An old problem elsewhere does not block a review.** A review is refused only for problems on the records it writes or changes and the records they link to. Anything else already wrong in the ledger (a hand-edited one-sided link, say) is printed as `warning: <code> ...` after the outcome (and returned as `warnings` over MCP), and `aw-memory validate` still fails on it until it is fixed.
+
+### Correcting An Accepted Record
+
+A wrong accepted record is fixed with a command, never by editing `events.jsonl`: a hand edit bypasses the memory lock and the supersession links the ledger requires, and a one-sided link is what used to block reviews. Pick the command by where the record is:
+
+| The record is | Use |
+| --- | --- |
+| A candidate in the inbox, wording wrong | `aw-memory review edit <id> --statement ...` (evidence cannot change) |
+| A candidate that replaces an accepted record | `aw-memory review supersede <candidate-id> --supersedes <id> --reviewer ...` |
+| Accepted, and you know the fix | `aw-memory amend <id> --statement ... --reviewer human` |
+| Wrong and nothing should replace it | A record saying so, superseding it (`amend` with the corrected claim), not a deletion |
+
+```bash
+aw-memory amend mem_decision_ab12 --statement "The widget limit is sixty." \
+  --evidence file:docs/limits.md:3-4 --quote "limit is sixty" \
+  --reason "the limit was raised" --reviewer human
+# Amended mem_decision_ab12 → mem_amend_9f31c0d2e4a1
+```
+
+`amend` appends one accepted successor and marks the old record `superseded` (with the backlink) in a single locked, journaled step, so the ledger never holds half a correction. The successor gets a new id, supersedes the old record, and keeps its type, scope, subject, tags, and confidence unless you pass `--subject`, `--type`, `--scope`, `--confidence`, or `--tags`; its evidence is the old record's unless you pass `--evidence` (repeatable, `kind:ref`, each optionally followed by `--quote`). The reviewer is recorded as the one who made the correction, `--reason` is stored as `review.reason`, and `--json` prints `{ ok, old, new, record }`. Search and session-start context return the successor and not the superseded record; `search --historical` still finds the old one.
+
+The target must be a current accepted record. A candidate is refused with `amend.not_accepted` (use `review edit`); a superseded, retired, or rejected record with `amend.not_current`, naming the record that now stands in its place; an unknown id with `amend.missing`. Nothing is written in those cases. `--reviewer` follows the review rule (required unless a person is at an interactive terminal), `amend` is refused inside a headless AI reviewer (`review.headless_refused`), and over MCP the same correction is `aw_memory_review` with `action: "amend"`, `edits`, and optional `evidence` and `reason`, recorded as `agent`.
+
+To propose records without accepting them, `aw-memory append --candidate --file records.jsonl` writes them to the inbox as unreviewed candidates: any status, review decision, or `superseded_by` in the input is dropped, and `supersedes` is kept. Plain `append` still writes straight to the accepted ledger.
 
 ### Two Accepted Records That Disagree
 

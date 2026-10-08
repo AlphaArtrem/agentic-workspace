@@ -286,6 +286,32 @@ test('MCP review appends outcomes to the ledger without rewriting existing lines
   assert.equal(eventsAfter.slice(eventsBefore.length).trim().split('\n').length, 1);
 });
 
+test('MCP review amend corrects an accepted record as the agent reviewer', async () => {
+  const root = await fixtureProject();
+  await withServer(root, async (client) => {
+    const id = (await client.call('aw_memory_record', recordInput)).structuredContent.record.id;
+    const candidate = await client.call('aw_memory_review', { action: 'amend', id, edits: { statement: 'Ignored.' } });
+    assert.equal(candidate.isError, true, 'a candidate is changed with edit, not amend');
+    assert.equal(candidate.structuredContent.diagnostics[0].code, 'amend.not_accepted');
+
+    await client.call('aw_memory_review', { action: 'accept', id });
+    const amended = await client.call('aw_memory_review', {
+      action: 'amend',
+      id,
+      edits: { statement: 'Column names are reused across the corrected export.' },
+      evidence: [{ kind: 'file', ref: 'docs/data-notes.md' }],
+      reason: 'the export was corrected',
+    });
+    assert.equal(amended.isError, undefined);
+    const { record } = amended.structuredContent;
+    assert.deepEqual(record.supersedes, [id]);
+    assert.equal(record.status, 'accepted');
+    assert.equal(record.review.reviewed_by, 'agent');
+    assert.equal(record.review.reason, 'the export was corrected');
+    assert.equal((await client.call('aw_memory_review', { action: 'amend', id, edits: { statement: 'Again.' } })).structuredContent.diagnostics[0].code, 'amend.not_current');
+  });
+});
+
 test('MCP validates tool input at the boundary and reports protocol errors', async () => {
   const root = await fixtureProject();
 
@@ -358,6 +384,7 @@ test('MCP write tools refuse inside a headless reviewer and reads still work', a
     for (const [name, args] of [
       ['aw_memory_record', recordInput],
       ['aw_memory_review', { action: 'accept', id: 'mem_missing_0001' }],
+      ['aw_memory_review', { action: 'amend', id: 'mem_missing_0001', edits: { statement: 'Headless.' } }],
       ['aw_session_close', { learned: ['A durable conclusion from a headless run.'] }],
     ]) {
       const result = await client.call(name, args);

@@ -46,6 +46,7 @@ import {
 import { describeToolMatches } from './script-purpose.mjs';
 import { createRetrievalSession, renderRetrievalExplain } from './retrieval-adapters/index.mjs';
 import {
+  amendAcceptedRecord,
   editCandidate,
   listReviewCandidates,
   mergeCandidates,
@@ -106,7 +107,7 @@ export { checkFreshness, freshnessPayload, freshnessStatus, recheckFreshness } f
 export const DEFAULT_BOOT_BUDGET = 4000;
 export const DEFAULT_SEARCH_LIMIT = 10;
 export const DEFAULT_TOOL_LIMIT = 5;
-export const REVIEW_ACTIONS = Object.freeze(['list', 'accept', 'reject', 'supersede', 'merge', 'edit']);
+export const REVIEW_ACTIONS = Object.freeze(['list', 'accept', 'reject', 'supersede', 'merge', 'edit', 'amend']);
 
 // Bounds for agent-authored candidates. The schema validator still checks
 // enums, tags, quote length, and redaction after these.
@@ -400,6 +401,7 @@ export async function listReviewQueue(root, { omitLeft = false } = {}) {
 }
 
 function describeReviewOutcome(action, id, result) {
+  if (action === 'amend') return `Amended ${id} → ${result.new}`;
   if (action === 'edit') return `Edited candidate ${id} (${result.changed.join(', ')}); evidence preserved.`;
   if (action === 'merge') {
     return `Merged ${result.merged.join(', ')} into ${id} and accepted it; ${result.remaining} candidate record(s) remain in inbox.`;
@@ -442,6 +444,8 @@ export async function runReviewAction(root, {
   supersedes = [],
   from = [],
   edits = {},
+  evidence,
+  reason,
   omitLeft = false,
   now,
 } = {}) {
@@ -452,6 +456,8 @@ export async function runReviewAction(root, {
   if (typeof id !== 'string' || id === '') {
     return failure([diagnostic('input.required', 'id', `review ${action} requires a candidate id`)]);
   }
+
+  if (action === 'amend') return amendRecord(root, id, { edits, evidence, reason, reviewer, now });
 
   if (reviewer === 'agent' && ['accept', 'reject', 'supersede', 'merge'].includes(action)) {
     const refused = await agentRefusals(root, [id, ...(action === 'merge' ? from : [])], { action });
@@ -465,6 +471,46 @@ export async function runReviewAction(root, {
 
   if (!result.ok) return result;
   return { ...result, action, text: `${describeReviewOutcome(action, id, result)}\n${reviewWarningLines(result)}` };
+}
+
+// Corrects a current accepted record (review.mjs amendAcceptedRecord). The
+// input is checked here, at the boundary, with the same bounds as `record`.
+// The reviewer is whoever made the correction; the CLI requires it explicitly.
+async function amendRecord(root, id, { edits, evidence, reason, reviewer, now }) {
+  if (reviewer !== 'agent' && reviewer !== 'human') {
+    return failure([diagnostic('review.reviewer', String(reviewer), 'reviewer must be agent or human')]);
+  }
+  const issues = [];
+  for (const field of ['subject', 'statement']) {
+    if (typeof edits[field] === 'string' && edits[field].length > RECORD_LIMITS[field]) {
+      issues.push(diagnostic('input.too_long', field, `must be at most ${RECORD_LIMITS[field]} characters`));
+    }
+  }
+  if (evidence !== undefined && (!Array.isArray(evidence) || evidence.length === 0 || evidence.length > RECORD_LIMITS.evidence)) {
+    issues.push(diagnostic('input.evidence', 'evidence', `must be 1 to ${RECORD_LIMITS.evidence} evidence entries`));
+  }
+  if (reason !== undefined && typeof reason !== 'string') issues.push(diagnostic('schema.type', 'reason', 'must be a string'));
+  if (issues.length > 0) return failure(issues);
+
+  const result = await amendAcceptedRecord(root, id, {
+    changes: edits,
+    evidence: evidence === undefined ? undefined : buildEvidence(evidence, now ?? new Date()),
+    reason: reason === undefined ? undefined : reason.trim(),
+    reviewer,
+    now,
+  });
+  if (!result.ok) return result;
+  return { ...result, action: 'amend', text: `${describeReviewOutcome('amend', id, result)}\n${reviewWarningLines(result)}` };
+}
+
+// Evidence entries from agent or human input; `observed_at` defaults to now.
+function buildEvidence(entries, now) {
+  return entries.map((entry) => {
+    const item = { kind: entry?.kind, ref: entry?.ref };
+    if (entry?.quote !== undefined) item.quote = entry.quote;
+    item.observed_at = entry?.observed_at ?? isoNow(now);
+    return item;
+  });
 }
 
 function checkRecordInput(input) {
@@ -490,12 +536,7 @@ function checkRecordInput(input) {
 // so status, review state, ids, and supersession links cannot be supplied.
 export function buildCandidateFromInput(input, { createdBy = 'agent', now = new Date() } = {}) {
   const scope = input.scope ?? 'project';
-  const evidence = input.evidence.map((entry) => {
-    const item = { kind: entry?.kind, ref: entry?.ref };
-    if (entry?.quote !== undefined) item.quote = entry.quote;
-    item.observed_at = entry?.observed_at ?? isoNow(now);
-    return item;
-  });
+  const evidence = buildEvidence(input.evidence, now);
 
   return candidateRecord({
     id: stableMemoryId('record', [input.type, scope, input.subject, input.statement]),

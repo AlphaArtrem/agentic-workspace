@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { relative, resolve } from 'node:path';
 import { stdin } from 'node:process';
 import {
+  appendInboxRecords,
   appendMemoryRecords,
   initMemoryProject,
   memoryPaths,
@@ -88,7 +89,16 @@ function usage() {
   return [
     'Usage:',
     '  aw-memory init [--root <dir>]',
-    '  aw-memory append [--root <dir>] [--file <json-or-jsonl>]',
+    '  aw-memory append [--candidate] [--root <dir>] [--file <json-or-jsonl>]',
+    '                 writes straight to the accepted ledger (events.jsonl); with --candidate the records go to the',
+    '                 inbox instead, as unreviewed candidates (any status or review decision in them is dropped)',
+    '  aw-memory amend <accepted-id> [--statement <text>] [--subject <text>] [--type <type>] [--scope <scope>]',
+    '                  [--confidence <level>] [--tags <tag[,tag]>] [--evidence <kind:ref> [--quote <text>]]...',
+    '                  [--reason <text>] --reviewer agent|human [--root <dir>] [--json]',
+    '                 corrects a current accepted record: appends an accepted successor that supersedes it and marks',
+    '                 the old one superseded, in one step; at least one change is required; evidence is kept unless --evidence is given. --reviewer',
+    '                 is required unless a person is at an interactive terminal (then human). Never hand-edit',
+    '                 events.jsonl; a candidate in the inbox is changed with review edit instead',
     '  aw-memory validate [--root <dir>] [--file <json-or-jsonl> | --stdin]',
     '                 --file and --stdin check records without writing: one JSON object, a JSON array, or JSONL;',
     '                 supersedes and superseded_by may name records already in the project ledger',
@@ -356,6 +366,17 @@ function parseArgs(argv) {
       continue;
     }
 
+    if (arg === '--candidate') {
+      options.candidate = true;
+      continue;
+    }
+
+    if (arg === '--reason') {
+      options.reason = rest[++index];
+      if (options.reason === undefined) throw new Error('--reason requires text');
+      continue;
+    }
+
     if (arg === '--supersedes') {
       options.supersedes = rest[++index];
       continue;
@@ -615,6 +636,20 @@ async function commandInit(options) {
   process.stdout.write(`Initialized project memory at ${relative(process.cwd(), paths.dir)}.\n`);
 }
 
+// An appended record routed to the inbox is a proposal, whatever it claims to
+// be: its status, review decision, and superseded_by are dropped, and its
+// `supersedes` links are kept. Anything that is not an object is passed on for
+// validation to report.
+function asUnreviewedCandidate(record) {
+  if (record === null || typeof record !== 'object' || Array.isArray(record)) return record;
+  return {
+    ...record,
+    status: 'candidate',
+    superseded_by: [],
+    review: { state: 'unreviewed', reviewed_by: null, reviewed_at: null },
+  };
+}
+
 async function commandAppend(options) {
   let records;
   try {
@@ -622,6 +657,13 @@ async function commandAppend(options) {
   } catch (error) {
     if (error.diagnostics) printDiagnosticsAndExit(error.diagnostics);
     throw error;
+  }
+
+  if (options.candidate) {
+    const result = await appendInboxRecords(options.root, records.map(asUnreviewedCandidate));
+    if (result.diagnostics.length > 0) printDiagnosticsAndExit(result.diagnostics);
+    process.stdout.write(`Appended ${result.appended} candidate record(s) to ${relative(process.cwd(), memoryPaths(options.root).inbox)}.\n`);
+    return;
   }
 
   const result = await appendMemoryRecords(options.root, records);
@@ -1030,6 +1072,7 @@ function reviewerForDecision(options) {
 
 async function commandReview(options) {
   const action = options.positional[0];
+  if (action === 'amend') throw new Error('amend is its own command: aw-memory amend <accepted-id> --statement <text> --reviewer agent|human');
   if (action === 'auto') return commandReviewAuto(options);
   if (action === 'digest') return commandReviewDigest(options);
   const edits = { ...options.fields };
@@ -1051,6 +1094,27 @@ async function commandReview(options) {
     return;
   }
   process.stdout.write(result.text);
+}
+
+// Corrects a current accepted record (review.mjs amendAcceptedRecord).
+async function commandAmend(options) {
+  const id = options.positional[0];
+  if (!id) throw new Error('amend requires an accepted record id');
+  if (options.positional.length > 1) throw new Error('amend takes exactly one record id');
+
+  const edits = { ...options.fields };
+  if (edits.tags !== undefined) edits.tags = splitList(edits.tags);
+  const result = unwrap(await runReviewAction(options.root, {
+    action: 'amend',
+    id,
+    reviewer: reviewerForDecision(options),
+    edits,
+    evidence: options.evidence,
+    reason: options.reason,
+  }));
+
+  if (options.json) process.stdout.write(`${JSON.stringify({ ok: true, old: result.old, new: result.new, record: result.record }, null, 2)}\n`);
+  else process.stdout.write(result.text);
 }
 
 function splitList(value) {
@@ -1450,7 +1514,7 @@ async function commandSchedule(options) {
 // The write commands a headless reviewer is refused, as the name shown in the
 // diagnostic; null for reads (review list and digest, search, boot, ...).
 function headlessWriteTarget(command, options) {
-  if (['append', 'record', 'close-session'].includes(command)) return command;
+  if (['append', 'amend', 'record', 'close-session'].includes(command)) return command;
   if (command === 'review' && !['list', 'digest'].includes(options.positional[0])) return `review ${options.positional[0] ?? ''}`.trim();
   return null;
 }
@@ -1490,6 +1554,7 @@ async function main() {
   if (command === 'import') return commandImport(options);
   if (command === 'record') return commandRecord(options);
   if (command === 'review') return commandReview(options);
+  if (command === 'amend') return commandAmend(options);
   if (command === 'close-session') return commandCloseSession(options);
   if (command === 'freshness') return commandFreshness(options);
   if (command === 'reconcile') return commandReconcile(options);

@@ -255,7 +255,7 @@ export const MEMORY_TOOLS = Object.freeze([
   {
     name: 'aw_memory_review',
     title: 'Project memory review queue',
-    description: 'List the review queue or review one candidate: accept, reject, supersede (with supersedes ids), merge (with from ids), or edit wording. Review outcomes are appended to the ledger; evidence is never edited.',
+    description: 'List the review queue or review one candidate: accept, reject, supersede (with supersedes ids), merge (with from ids), or edit wording; or amend an accepted record (edits and optional evidence and reason: appends an accepted successor that supersedes it). Review outcomes are appended to the ledger; the evidence of a candidate is never edited.',
     annotations: APPEND_ONLY,
     inputSchema: {
       type: 'object',
@@ -264,6 +264,8 @@ export const MEMORY_TOOLS = Object.freeze([
         id: MEMORY_ID_SCHEMA,
         supersedes: { type: 'array', items: MEMORY_ID_SCHEMA, minItems: 1, maxItems: 20 },
         from: { type: 'array', items: MEMORY_ID_SCHEMA, minItems: 1, maxItems: 20 },
+        evidence: { type: 'array', items: EVIDENCE_SCHEMA, minItems: 1, maxItems: RECORD_LIMITS.evidence, description: 'amend only: replaces the record\'s evidence; omit to keep it.' },
+        reason: { type: 'string', minLength: 1, maxLength: 500, description: 'amend only: one line saying why the record is being corrected.' },
         edits: {
           type: 'object',
           properties: {
@@ -290,6 +292,8 @@ export const MEMORY_TOOLS = Object.freeze([
         supersedes: args.supersedes ?? [],
         from: args.from ?? [],
         edits: args.edits ?? {},
+        evidence: args.evidence,
+        reason: args.reason,
       }),
       (result) => (args.action === 'list'
         ? { action: 'list', records: result.records, omitted_left: result.omitted_left ?? 0 }

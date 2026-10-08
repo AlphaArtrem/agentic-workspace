@@ -55,6 +55,9 @@ stays trustworthy.
    - merge: several candidates state the same fact; keep one with `from` / `--from`
    - supersede: it replaces an accepted record; pass `supersedes` / `--supersedes`
    - reject: wrong, unverifiable, duplicated, or noise; it stays auditable
+   - amend: an already accepted record is wrong; `aw-memory amend <id> --statement ... --reviewer agent|human`
+     (MCP `aw_memory_review` with `action: "amend"`) writes an accepted successor and supersedes the
+     old record in one step; use it instead of editing `events.jsonl`
 6. Apply it.
    MCP: `aw_memory_review` with `action` and `id` (reviews are attributed to `agent`).
    CLI: `aw-memory review <accept|reject|merge|supersede> <id> --reviewer agent|human`; the

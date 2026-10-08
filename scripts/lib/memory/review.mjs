@@ -6,6 +6,7 @@ import { appendText, parseJsonl, readJsonlFile, renderJsonl, replaceJsonlLines }
 import { commitJournaled } from './journal.mjs';
 import { withQueueLock, writeTargetFor } from './write-layer.mjs';
 import { validateMemoryRecord, validateMemoryRecords } from './validate.mjs';
+import { stableMemoryId } from './importers/common.mjs';
 
 // Fields a reviewer may amend on a candidate before promotion. Evidence, ids,
 // status, review state, and timestamps are deliberately not editable so the
@@ -155,7 +156,7 @@ function missingCandidate(id, ledger = []) {
     id,
     `is not in the inbox: it is already decided (${decided.status}${replacedBy}) and lives in events.jsonl. `
       + 'The inbox holds undecided candidates only. To replace this record with a newer one, review that candidate with '
-      + `"review supersede <candidate-id> --supersedes ${id}"; there is no command that undoes a decision yet.`,
+      + `"review supersede <candidate-id> --supersedes ${id}"; to correct an accepted record in place, run "aw-memory amend ${id}".`,
   );
 }
 
@@ -512,6 +513,104 @@ async function retireLocked(queue, targetId, tombstone, { now }) {
     reviewedIds: new Set(),
   });
   return result.ok ? { ...result, record: tombstone, retired: targetId } : result;
+}
+
+// The record that now stands where `record` stood: follows `superseded_by`
+// to the end of the chain. Stops at a missing record or a cycle.
+function currentHead(ledger, record) {
+  const byId = new Map(ledger.map((entry) => [entry.id, entry]));
+  const seen = new Set([record.id]);
+  let head = record;
+  while ((head.superseded_by ?? []).length > 0) {
+    const next = byId.get(head.superseded_by[0]);
+    if (!next || seen.has(next.id)) break;
+    seen.add(next.id);
+    head = next;
+  }
+  return head;
+}
+
+// Why `id` cannot be amended, or null when it is a current accepted record.
+function amendRefusal(state, id) {
+  const record = state.ledger.find((entry) => entry.id === id);
+  if (!record) {
+    if (state.inbox.some((entry) => entry.id === id)) {
+      return diagnostic('amend.not_accepted', id, 'is a candidate in the inbox, not an accepted record; use "aw-memory review edit" to change its wording');
+    }
+    return diagnostic('amend.missing', id, 'was not found in the ledger');
+  }
+  if (record.status === 'candidate') {
+    return diagnostic('amend.not_accepted', id, 'is a candidate, not an accepted record; use "aw-memory review edit" to change its wording');
+  }
+  if (record.status === 'accepted' && (record.superseded_by ?? []).length === 0) return null;
+  const head = currentHead(state.ledger, record);
+  const replaced = head.id === record.id
+    ? ''
+    : `; its current head is ${head.id} (${head.status})${head.status === 'accepted' ? ', amend that one instead' : ''}`;
+  return diagnostic('amend.not_current', id, `is ${record.status}, not a current accepted record${replaced}`);
+}
+
+// Corrects a current accepted record without touching the file by hand:
+// appends an accepted successor that supersedes it (new id, the old record's
+// type, scope, subject, tags, and confidence unless `changes` overrides them,
+// the old evidence unless `evidence` is given) and marks the old record
+// `superseded` with the backlink, in one journaled commit under the memory
+// lock. The reviewer is recorded as who made the correction; `reason`, when
+// given, is stored as `review.reason`.
+export async function amendAcceptedRecord(root, id, { changes = {}, evidence, reason, reviewer, now = new Date() } = {}) {
+  const reviewerIssues = checkReviewer(reviewer);
+  if (reviewerIssues.length > 0) return failure(...reviewerIssues);
+
+  const fields = Object.keys(changes).filter((field) => changes[field] !== undefined);
+  const forbidden = fields.filter((field) => !EDITABLE_CANDIDATE_FIELDS.includes(field));
+  if (forbidden.length > 0) {
+    return failure(...forbidden.map((field) => diagnostic('amend.field', field, `only ${EDITABLE_CANDIDATE_FIELDS.join(', ')} and evidence can be amended`)));
+  }
+  if (fields.length === 0 && evidence === undefined) {
+    return failure(diagnostic('amend.empty', id, 'amend requires at least one change: a field or --evidence'));
+  }
+
+  const queue = projectReviewQueue(root);
+  return withQueueLock(queue, () => amendLocked(queue, id, { changes, fields, evidence, reason, reviewer, now }), { purpose: 'amend' });
+}
+
+async function amendLocked(queue, id, { changes, fields, evidence, reason, reviewer, now }) {
+  const state = await loadReviewState(queue);
+  if (state.diagnostics.length > 0) return failure(...state.diagnostics);
+
+  const refusal = amendRefusal(state, id);
+  if (refusal) return failure(refusal);
+  const old = state.ledger.find((record) => record.id === id);
+
+  const timestamp = reviewTimestamp(now);
+  const edited = { ...old };
+  for (const field of fields) edited[field] = changes[field];
+  const nextEvidence = evidence ?? old.evidence;
+  const successor = {
+    ...edited,
+    id: stableMemoryId('amend', [old.id, edited.type, edited.scope, edited.subject, edited.statement, canonicalJson(nextEvidence)]),
+    status: 'accepted',
+    valid_from: timestamp,
+    valid_until: null,
+    supersedes: [old.id],
+    superseded_by: [],
+    evidence: nextEvidence,
+    review: {
+      state: 'reviewed',
+      reviewed_by: reviewer,
+      reviewed_at: timestamp,
+      ...(reason === undefined ? {} : { reason }),
+    },
+    created_by: reviewer,
+    created_at: timestamp,
+  };
+  const validation = validateMemoryRecord(successor, { path: successor.id });
+  if (validation.length > 0) return failure(...validation);
+
+  const { replacements, diagnostics } = supersedeReplacements(state.ledger, [old.id], successor.id, now);
+  if (diagnostics.length > 0) return failure(...diagnostics);
+  const result = await commitReview(queue, state, { appended: [successor], replacements, reviewedIds: new Set() });
+  return result.ok ? { ...result, record: successor, old: old.id, new: successor.id } : result;
 }
 
 // Marks an inbox candidate as escalated to a human by the automatic reviewer:

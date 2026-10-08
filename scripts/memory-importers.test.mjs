@@ -628,3 +628,164 @@ test('a headless reviewer cannot write through the CLI, and can still read', asy
     assert.equal((await outcome([...args, '--root', projectRoot], { env })).code, 0, `${args.join(' ')} is a read`);
   }
 });
+
+// ---------------------------------------------------------------------------
+// Phase 34.8: correcting an accepted record (amend) and append --candidate
+
+async function amendProject(extra = []) {
+  const projectRoot = await tempProject();
+  await writeLedger(projectRoot, [
+    memoryRecord({ id: 'mem_amend_target', subject: 'amend target', statement: 'The widget limit is forty.' }),
+    ...extra,
+  ]);
+  const events = () => readJsonl(join(projectRoot, '.aw', 'memory', 'events.jsonl'));
+  const inbox = () => readJsonl(join(projectRoot, '.aw', 'memory', 'inbox.jsonl'));
+  return { projectRoot, events, inbox };
+}
+
+test('amend replaces an accepted record with a reviewed successor in one step', async () => {
+  const { projectRoot, events } = await amendProject();
+  const result = await runCli([
+    'amend', 'mem_amend_target', '--statement', 'The widget limit is sixty.',
+    '--reason', 'the limit was raised', '--reviewer', 'human', '--root', projectRoot, '--json',
+  ]);
+  const payload = JSON.parse(result.stdout);
+  assert.equal(payload.ok, true);
+  assert.equal(payload.old, 'mem_amend_target');
+
+  const ledger = await events();
+  assert.equal(ledger.length, 2);
+  const [old, successor] = ledger;
+  assert.equal(payload.new, successor.id);
+  assert.deepEqual(payload.record, successor);
+  assert.equal(old.status, 'superseded');
+  assert.deepEqual(old.superseded_by, [successor.id]);
+  assert.equal(successor.status, 'accepted');
+  assert.deepEqual(successor.supersedes, ['mem_amend_target']);
+  assert.equal(successor.statement, 'The widget limit is sixty.');
+  for (const field of ['type', 'scope', 'subject', 'tags', 'confidence']) assert.deepEqual(successor[field], old[field], field);
+  assert.deepEqual(successor.evidence, old.evidence, 'evidence is kept without --evidence');
+  assert.equal(successor.created_by, 'human');
+  assert.equal(successor.review.state, 'reviewed');
+  assert.equal(successor.review.reviewed_by, 'human');
+  assert.equal(successor.review.reason, 'the limit was raised');
+
+  await runCli(['validate', '--root', projectRoot]);
+  const found = await runCli(['search', 'widget limit sixty', '--root', projectRoot]);
+  assert.match(found.stdout, new RegExp(successor.id));
+  assert.doesNotMatch(found.stdout, /mem_amend_target/);
+  const plain = await runCli(['amend', successor.id, '--statement', 'The widget limit is eighty.', '--reviewer', 'agent', '--root', projectRoot]);
+  assert.match(plain.stdout, new RegExp(`^Amended ${successor.id} → mem_amend_`));
+});
+
+test('amend with --evidence replaces the evidence, and chains when the successor is amended', async () => {
+  const { projectRoot, events } = await amendProject();
+  await runCli([
+    'amend', 'mem_amend_target', '--statement', 'The widget limit is sixty.',
+    '--evidence', 'file:docs/limits.md:3-4', '--quote', 'limit is sixty', '--reviewer', 'agent', '--root', projectRoot,
+  ]);
+  const second = JSON.parse((await runCli([
+    'amend', (await events())[1].id, '--subject', 'widget limit',
+    '--reviewer', 'agent', '--root', projectRoot, '--json',
+  ])).stdout);
+
+  const ledger = await events();
+  assert.equal(ledger.length, 3);
+  assert.equal(ledger[1].evidence.length, 1);
+  assert.deepEqual([ledger[1].evidence[0].kind, ledger[1].evidence[0].ref, ledger[1].evidence[0].quote], ['file', 'docs/limits.md:3-4', 'limit is sixty']);
+  assert.deepEqual(ledger[2].evidence, ledger[1].evidence, 'a later amend without --evidence keeps the amended evidence');
+  assert.equal(ledger[2].id, second.new);
+  assert.equal(ledger[2].subject, 'widget limit');
+  assert.deepEqual(ledger.map((record) => record.status), ['superseded', 'superseded', 'accepted']);
+  assert.deepEqual(ledger[0].superseded_by, [ledger[1].id]);
+  assert.deepEqual(ledger[1].superseded_by, [ledger[2].id]);
+  assert.deepEqual(ledger[2].supersedes, [ledger[1].id]);
+  await runCli(['validate', '--root', projectRoot]);
+
+  // The old, superseded record now points at the head of the chain.
+  const stale = await outcome(['amend', 'mem_amend_target', '--statement', 'Nope.', '--reviewer', 'agent', '--root', projectRoot]);
+  assert.equal(stale.code, 1);
+  assert.match(stale.stderr, /amend\.not_current/);
+  assert.ok(stale.stderr.includes(ledger[2].id), 'names the current head');
+});
+
+test('amend refuses a record that is not a current accepted one, and writes nothing', async () => {
+  const { projectRoot, events, inbox } = await amendProject([
+    memoryRecord({ id: 'mem_amend_old', status: 'superseded', valid_until: iso('10'), superseded_by: ['mem_amend_new'] }),
+    memoryRecord({ id: 'mem_amend_new', supersedes: ['mem_amend_old'], statement: 'The newer limit statement.' }),
+    memoryRecord({ id: 'mem_amend_rejected', status: 'rejected', valid_until: iso('10'), review: { state: 'rejected', reviewed_by: 'human', reviewed_at: iso('10') } }),
+  ]);
+  await writeFile(join(projectRoot, '.aw', 'memory', 'inbox.jsonl'), `${JSON.stringify(memoryRecord({
+    id: 'mem_amend_candidate', status: 'candidate', review: { state: 'unreviewed', reviewed_by: null, reviewed_at: null },
+  }))}\n`, 'utf8');
+  const before = [await readFile(join(projectRoot, '.aw', 'memory', 'events.jsonl'), 'utf8'), await readFile(join(projectRoot, '.aw', 'memory', 'inbox.jsonl'), 'utf8')];
+
+  const cases = [
+    ['mem_amend_candidate', /amend\.not_accepted[^\n]*review edit/],
+    ['mem_amend_old', /amend\.not_current[^\n]*mem_amend_new/],
+    ['mem_amend_rejected', /amend\.not_current/],
+    ['mem_amend_nowhere', /amend\.missing/],
+  ];
+  for (const [id, pattern] of cases) {
+    const refused = await outcome(['amend', id, '--statement', 'Replacement.', '--reviewer', 'human', '--root', projectRoot]);
+    assert.equal(refused.code, 1, id);
+    assert.match(refused.stderr, pattern, id);
+  }
+  const empty = await outcome(['amend', 'mem_amend_target', '--reviewer', 'human', '--root', projectRoot]);
+  assert.match(empty.stderr, /amend\.empty/);
+  const longReason = await outcome(['amend', 'mem_amend_target', '--statement', 'x.', '--reason', 'two\nlines', '--reviewer', 'human', '--root', projectRoot]);
+  assert.equal(longReason.code, 1);
+  assert.deepEqual([await readFile(join(projectRoot, '.aw', 'memory', 'events.jsonl'), 'utf8'), await readFile(join(projectRoot, '.aw', 'memory', 'inbox.jsonl'), 'utf8')], before, 'nothing was written');
+  assert.equal((await events()).length, 4);
+  assert.equal((await inbox()).length, 1);
+});
+
+test('amend needs an explicit reviewer off a terminal and is refused in a headless reviewer', async () => {
+  const { projectRoot, events } = await amendProject();
+  const args = ['amend', 'mem_amend_target', '--statement', 'The widget limit is sixty.', '--root', projectRoot];
+
+  const noReviewer = await outcome(args);
+  assert.equal(noReviewer.code, 1);
+  assert.match(noReviewer.stderr, /review\.reviewer_required/);
+
+  const headless = await outcome([...args, '--reviewer', 'agent'], { env: { AW_MEMORY_HEADLESS_REVIEWER: '1' } });
+  assert.equal(headless.code, 1);
+  assert.match(headless.stderr, /review\.headless_refused/);
+  assert.equal((await events()).length, 1, 'nothing was written');
+
+  // A terminal means a person.
+  await runCli(args, { env: { AW_MEMORY_ASSUME_TTY: '1' } });
+  assert.equal((await events())[1].review.reviewed_by, 'human');
+});
+
+test('append --candidate puts records in the inbox as unreviewed candidates', async () => {
+  const { projectRoot, events, inbox } = await amendProject();
+  const proposed = memoryRecord({
+    id: 'mem_proposed_candidate', statement: 'A proposed limit of ninety.',
+    supersedes: ['mem_amend_target'], superseded_by: ['mem_nowhere'],
+    review: { state: 'reviewed', reviewed_by: 'human', reviewed_at: iso('10') },
+  });
+  const file = join(projectRoot, 'proposed.jsonl');
+  await writeFile(file, `${JSON.stringify(proposed)}\n`, 'utf8');
+  const eventsBefore = await readFile(join(projectRoot, '.aw', 'memory', 'events.jsonl'), 'utf8');
+
+  const result = await runCli(['append', '--candidate', '--file', file, '--root', projectRoot]);
+  assert.match(result.stdout, /Appended 1 candidate record\(s\) to .*inbox\.jsonl/);
+  assert.equal(await readFile(join(projectRoot, '.aw', 'memory', 'events.jsonl'), 'utf8'), eventsBefore, 'the ledger is unchanged');
+  const [candidate] = await inbox();
+  assert.equal(candidate.id, 'mem_proposed_candidate');
+  assert.equal(candidate.status, 'candidate', 'a supplied accepted status is downgraded');
+  assert.deepEqual(candidate.review, { state: 'unreviewed', reviewed_by: null, reviewed_at: null });
+  assert.deepEqual(candidate.superseded_by, []);
+  assert.deepEqual(candidate.supersedes, ['mem_amend_target'], 'supersedes is kept');
+  assert.equal((await events()).length, 1);
+
+  // Without --candidate, append still writes the accepted ledger.
+  const plain = join(projectRoot, 'plain.jsonl');
+  await writeFile(plain, `${JSON.stringify(memoryRecord({ id: 'mem_plain_append', subject: 'plain append', statement: 'A plain append is accepted.' }))}\n`, 'utf8');
+  await runCli(['append', '--file', plain, '--root', projectRoot]);
+  assert.equal((await events()).at(-1).id, 'mem_plain_append');
+
+  const headless = await outcome(['append', '--candidate', '--file', file, '--root', projectRoot], { env: { AW_MEMORY_HEADLESS_REVIEWER: '1' } });
+  assert.match(headless.stderr, /review\.headless_refused/);
+});

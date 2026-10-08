@@ -43,7 +43,7 @@ const enumSets = Object.freeze({
   recheckDecisions: new Set(RECHECK_DECISIONS),
 });
 
-const REVIEW_FIELDS = Object.freeze(['state', 'reviewed_by', 'reviewed_at', 'verification', 'auto_review']);
+const REVIEW_FIELDS = Object.freeze(['state', 'reviewed_by', 'reviewed_at', 'verification', 'auto_review', 'reason']);
 const VERIFICATION_FIELDS = Object.freeze(['verified_at', 'head', 'evidence']);
 const VERIFICATION_ENTRY_FIELDS = Object.freeze(['index', 'kind', 'status', 'reason', 'fingerprint']);
 const AUTO_REVIEW_FIELDS = Object.freeze(['decision', 'tier', 'reason', 'stages', 'model', 'ai', 'input_hash', 'merged_into', 'retry', 'elapsed_ms', 'ai_ms']);
@@ -262,6 +262,8 @@ function validateReview(errors, review, path, status, evidenceCount) {
   }
 
   checkKnownFields(errors, review, REVIEW_FIELDS, path);
+  // Why a person or agent amended the record (aw-memory amend); optional.
+  if (review.reason !== undefined) assertReviewText(errors, review.reason, fieldPath(path, 'reason'));
   if (review.verification !== undefined) validateVerification(errors, review.verification, fieldPath(path, 'verification'), evidenceCount);
   if (review.auto_review !== undefined) {
     if (review.reviewed_by !== 'auto') {
