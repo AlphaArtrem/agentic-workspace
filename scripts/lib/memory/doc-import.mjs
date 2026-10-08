@@ -15,7 +15,7 @@ import { describeProviderSwitch } from './ai-health.mjs';
 import { normalizeDocImportConfig } from './doc-import-config.mjs';
 import { normalizeContextConfig } from './context-config.mjs';
 import { readDocCoverage, writeDocCoverage } from './doc-coverage.mjs';
-import { selectDocFiles } from './doc-scan.mjs';
+import { docClass, selectDocFiles } from './doc-scan.mjs';
 import { appendImportCandidates } from './operations.mjs';
 import { readMemoryCorpus } from './store.mjs';
 import { planSectionChanges } from './section-reanchor.mjs';
@@ -74,14 +74,15 @@ async function refreshSections(root, docs, { dryRun }) {
 // decides: the named paths, or the project's tracked doc set, never a nested
 // checkout or an archive directory. Returns { ok, files, selection } or
 // { ok: false, diagnostics }.
-async function docFiles(root, paths, coverage, { resumeOnly, skip, include, exclude, globs, maxNewDocs }) {
+async function docFiles(root, paths, coverage, { resumeOnly, skip, include, exclude, globs, classes, maxNewDocs }) {
   const skipped = new Set(skip.map((path) => path.replace(/\\/g, '/')));
   const clean = (files) => files.map((file) => file.replace(/\\/g, '/')).filter((file) => !skipped.has(file));
 
   if (resumeOnly) {
     const known = Object.keys(coverage.docs);
     const files = (await collectFiles(root, known, DOC_EXTENSIONS)).filter((file) => known.includes(file));
-    return { ok: true, files: clean(files), selection: { source: 'coverage', excluded: {}, skipped_dirs: [], new_docs: 0 } };
+    const kept = clean(files);
+    return { ok: true, files: kept, classes: Object.fromEntries(kept.map((file) => [file, docClass(file, classes)])), selection: { source: 'coverage', excluded: {}, skipped_dirs: [], new_docs: 0 } };
   }
 
   const covered = new Set(Object.keys(coverage.docs));
@@ -92,12 +93,15 @@ async function docFiles(root, paths, coverage, { resumeOnly, skip, include, excl
     exclude,
     globs,
     covered,
+    classes,
     maxNewDocs,
   });
   if (!selection.ok) return selection;
+  const kept = clean(selection.files);
   return {
     ok: true,
-    files: clean(selection.files),
+    files: kept,
+    classes: Object.fromEntries(kept.map((file) => [file, selection.classes[file]])),
     selection: {
       source: paths.length > 0 ? 'paths' : 'tracked-docs',
       excluded: selection.excluded,
@@ -139,16 +143,23 @@ export async function runDocImport(root, {
     include,
     exclude,
     globs: normalizeContextConfig(policy.policy.context).human_docs,
+    classes: config.classes,
     maxNewDocs: config.max_new_docs,
   });
   if (!chosen.ok) return chosen;
   const { files, selection } = chosen;
+  // Doc classes are reported only when the policy configures some, so a
+  // project without them sees the same report as before Phase 35.
+  const classesConfigured = config.classes.archive.length + config.classes.transient.length > 0;
+  const classes = classesConfigured ? chosen.classes : null;
 
   if (placeholder || config.mode === 'placeholder') {
-    const records = await importDocPlaceholders(projectRoot, files, { now });
+    // Only default docs get a placeholder: archive and transient docs are not reviewed.
+    const importable = files.filter((file) => (chosen.classes[file] ?? 'default') === 'default');
+    const records = await importDocPlaceholders(projectRoot, importable, { now });
     const added = await appendImportCandidates(projectRoot, records, { dryRun });
     if (!added.ok) return added;
-    const result = { ok: true, mode: 'placeholder', dry_run: dryRun, provider: 'none', selection, docs: files.map((path) => ({ path, state: 'placeholder' })), totals: { docs: files.length, facts: records.length }, appended: added.appended, duplicates: added.duplicates, invalid: added.invalid, legacy_placeholders: { accepted: [], candidates: [] } };
+    const result = { ok: true, mode: 'placeholder', dry_run: dryRun, provider: 'none', selection, docs: importable.map((path) => ({ path, state: 'placeholder' })), totals: { docs: importable.length, facts: records.length }, appended: added.appended, duplicates: added.duplicates, invalid: added.invalid, legacy_placeholders: { accepted: [], candidates: [] } };
     return { ...result, text: renderDocImport(result) };
   }
 
@@ -164,6 +175,7 @@ export async function runDocImport(root, {
     // output is what a real run would add from rules), the model is never
     // called, and the report says how many calls a real run would spend.
     plan: dryRun,
+    classes,
     now,
   });
   const added = await appendImportCandidates(projectRoot, extracted.records, { dryRun });
@@ -209,6 +221,7 @@ export async function runDocImport(root, {
     ai: extractor.reason,
     selection,
     docs: extracted.docs,
+    ...(classes ? { archive_docs: extracted.archive_docs } : {}),
     totals: extracted.totals,
     appended: added.appended,
     duplicates: added.duplicates,
@@ -228,6 +241,8 @@ export async function runDocImport(root, {
 }
 
 function describeDoc(doc) {
+  if (doc.class === 'transient') return `- \`${doc.path}\`: ${doc.reason}`;
+  if (doc.class === 'archive') return `- \`${doc.path}\`: ${doc.reason}`;
   if (doc.state === 'placeholder') return `- \`${doc.path}\`: one placeholder artifact`;
   if (doc.state === 'unchanged') return `- \`${doc.path}\`: unchanged since the last import (${doc.facts} fact(s), AI ${doc.ai})`;
   if (doc.state === 'pending' || doc.state === 'skipped') return `- \`${doc.path}\`: ${doc.state}, ${doc.reason}`;
@@ -259,7 +274,7 @@ function describeSelection(result) {
     const shown = selection.skipped_dirs.slice(0, 10);
     lines.push(`Directories not entered (nested checkout, tool, build, or archive): ${shown.map((path) => `\`${path}\``).join(', ')}${selection.skipped_dirs.length > shown.length ? `, and ${selection.skipped_dirs.length - shown.length} more` : ''}.`);
   }
-  if (result.dry_run) lines.push('', 'Would import:', ...result.docs.map((doc) => `- \`${doc.path}\``));
+  if (result.dry_run) lines.push('', 'Would import:', ...result.docs.map((doc) => `- \`${doc.path}\`${doc.class && doc.class !== 'default' ? ` (${doc.class})` : ''}`));
   return lines;
 }
 
@@ -278,6 +293,9 @@ export function renderDocImport(result) {
       `${result.ai}.`,
       `${totals.docs} doc(s): ${totals.extracted} extracted, ${totals.unchanged} unchanged, ${totals.pending} pending. ${totals.facts} fact(s): ${totals.rule_facts} from rules, ${totals.ai_facts} from AI (${totals.ai_calls} call(s), ${totals.ai_dropped} dropped by quote verification, ${totals.ai_malformed} malformed).${dropRate} ${totals.elapsed_ms} ms.`,
     );
+    if (totals.skipped_transient > 0 || totals.archive_docs > 0) {
+      lines.push(`Doc classes: ${totals.skipped_transient} transient doc(s) skipped (not imported); ${totals.archive_docs} archive doc(s) (indexed, not reviewed): no candidates from either.`);
+    }
     if (result.dry_run) {
       lines.push(`Plan only: no model call was made. A real run would spend about ${totals.ai_planned_calls} AI call(s).`);
     }

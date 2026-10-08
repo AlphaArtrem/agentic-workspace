@@ -155,7 +155,7 @@ test('a report table becomes one record, not one per row', { todo: '35.2/35.3' }
   }
 });
 
-test('the transient handoff is skipped', { todo: '35.1' }, async () => {
+test('the transient handoff is skipped', async () => {
   const { root, imported } = await adopt({ docImport: { classes: { transient: ['docs/handoff.md'] } } });
   for (const record of await allRecords(root)) {
     assert.ok(!citedDocs(record).includes('docs/handoff.md'), `record cites the handoff: ${record.id}`);

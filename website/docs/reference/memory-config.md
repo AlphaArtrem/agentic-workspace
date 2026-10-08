@@ -338,6 +338,7 @@ How `aw-memory import docs`, the scaffold, and upkeep turn docs into facts.
 | `max_chunks_per_doc` | integer | `40` | AI calls per doc per run, 1 to 500. |
 | `max_new_docs` | integer | `50` | Docs memory has never seen that one run may take on, 1 to 2000. Over it the run stops with an error naming the count and the first few paths, instead of filling the review queue from a tree the project did not mean to import. |
 | `ai_timeout_ms` | integer | `300000` | Timeout of one AI extraction call, 10000 to 900000. An extraction answer lists many facts, so it gets longer than a review. |
+| `classes` | object | `{"archive": [], "transient": []}` | Only the keys `archive` and `transient`, each up to 100 path globs of 1 to 200 characters (same syntax as `context.human_docs`; a leading `**/` also matches the project root). A doc matching `transient` is skipped and reported (`skipped: transient`). A doc matching `archive` is selected, even outside `human_docs` or under a directory such as `archive` or `outputs`, but yields no candidates (`archive (indexed, not reviewed)`). A doc in both is transient. Empty by default: every doc is imported as before. |
 
 ## `reconcile`
 

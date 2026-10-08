@@ -164,6 +164,10 @@ test('create-new scaffolds a small generic project that passes the memory comman
   assert.match(await readFile(join(root, 'CLAUDE.md'), 'utf8'), /AGENTS\.md/);
   assert.match(await readFile(join(root, 'docs', 'state.md'), 'utf8'), /<!-- aw-memory:begin current-state -->\n_Generated/);
   assert.equal(await readFile(join(root, '.gitignore'), 'utf8'), '.aw/memory/cache/\n.aw/bin/\n');
+  // The policy carries the doc class example as a comment only (Phase 35.1).
+  const createdPolicy = await readFile(join(root, '.aw', 'memory', 'policy.yaml'), 'utf8');
+  assert.match(createdPolicy, /^#.*"classes".*"archive".*"transient"/m);
+  assert.doesNotMatch(createdPolicy.split('\n').filter((line) => !line.trimStart().startsWith('#')).join('\n'), /classes/);
 
   // Nothing accepted; the only candidate is the unanswered human-only question.
   assert.deepEqual(await readJsonl(join(root, '.aw', 'memory', 'events.jsonl')), []);

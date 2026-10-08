@@ -12,7 +12,8 @@
 //     "max_chunk_chars": 6000,
 //     "max_chunks_per_doc": 40,
 //     "max_new_docs": 50,
-//     "ai_timeout_ms": 300000
+//     "ai_timeout_ms": 300000,
+//     "classes": { "archive": ["reports/**"], "transient": ["**/handoff*.md"] }
 //   }
 // }
 //
@@ -26,7 +27,10 @@
 // stopped (doc-coverage.mjs). `max_new_docs` is the safety cap on how many
 // docs memory has never seen one run may take on: a run over it stops with an
 // error naming the docs, rather than filling the review queue from a tree the
-// project did not mean to import (doc-scan.mjs).
+// project did not mean to import (doc-scan.mjs). `classes` maps doc globs to a
+// class: `archive` docs (dated reports, history) are selected but never
+// extracted into candidates, `transient` docs (session handoff notes) are
+// skipped; a doc matching neither is `default` (doc-scan.mjs docClass).
 
 export const DOC_IMPORT_MODES = Object.freeze(['facts', 'placeholder']);
 export const DOC_IMPORT_AI = Object.freeze(['auto', 'off']);
@@ -34,7 +38,7 @@ export const DOC_IMPORT_AI = Object.freeze(['auto', 'off']);
 // are not extracted from prose.
 export const DOC_FACT_TYPES = Object.freeze(['decision', 'trap', 'invariant', 'operator_action', 'script', 'workflow', 'open_question', 'result', 'failure']);
 
-const FIELDS = Object.freeze(['mode', 'ai', 'heading_hints', 'max_facts_per_doc', 'max_docs_per_run', 'max_ai_calls_per_run', 'max_chunk_chars', 'max_chunks_per_doc', 'max_new_docs', 'ai_timeout_ms']);
+const FIELDS = Object.freeze(['mode', 'ai', 'heading_hints', 'max_facts_per_doc', 'max_docs_per_run', 'max_ai_calls_per_run', 'max_chunk_chars', 'max_chunks_per_doc', 'max_new_docs', 'ai_timeout_ms', 'classes']);
 const LIMITS = Object.freeze({
   ai_timeout_ms: [10000, 900000],
   max_facts_per_doc: [1, 500],
@@ -45,6 +49,9 @@ const LIMITS = Object.freeze({
   max_new_docs: [1, 2000],
 });
 const MAX_HINTS = 50;
+export const DOC_CLASSES = Object.freeze(['archive', 'transient']);
+const MAX_CLASS_GLOBS = 100;
+const MAX_CLASS_GLOB_LENGTH = 200;
 
 export function defaultDocImportConfig() {
   return {
@@ -63,6 +70,8 @@ export function defaultDocImportConfig() {
     // One extraction answer lists many facts; a headless CLI call took about
     // two minutes in the first live run, past the reviewer's 120 s default.
     ai_timeout_ms: 300000,
+    // No globs: every doc is `default`, exactly as before Phase 35.
+    classes: { archive: [], transient: [] },
   };
 }
 
@@ -109,6 +118,33 @@ export function validateDocImportConfig(raw, path) {
       });
     }
   }
+  diagnostics.push(...validateClasses(raw.classes, `${path}.classes`));
+  return diagnostics;
+}
+
+// `classes` is an object of at most the two class names, each a bounded list
+// of non-empty glob strings. The globs only ever match relative doc paths, so
+// they need no further sanitising.
+function validateClasses(raw, path) {
+  if (raw === undefined) return [];
+  if (!isPlainObject(raw)) return [diagnostic('policy.type', path, `must be an object with any of: ${DOC_CLASSES.join(', ')}, each a list of path globs`)];
+  const diagnostics = [];
+  for (const [name, globs] of Object.entries(raw)) {
+    const classPath = `${path}.${name}`;
+    if (!DOC_CLASSES.includes(name)) {
+      diagnostics.push(diagnostic('policy.unknown_field', classPath, `is not a doc class; allowed classes: ${DOC_CLASSES.join(', ')}`));
+    } else if (!Array.isArray(globs)) {
+      diagnostics.push(diagnostic('policy.type', classPath, `must be an array of at most ${MAX_CLASS_GLOBS} path globs`));
+    } else if (globs.length > MAX_CLASS_GLOBS) {
+      diagnostics.push(diagnostic('policy.too_many', classPath, `must include at most ${MAX_CLASS_GLOBS} globs`));
+    } else {
+      globs.forEach((glob, index) => {
+        if (typeof glob !== 'string' || glob.trim() === '' || glob.length > MAX_CLASS_GLOB_LENGTH || /[\r\n]/.test(glob)) {
+          diagnostics.push(diagnostic('policy.type', `${classPath}[${index}]`, `must be a non-empty path glob of at most ${MAX_CLASS_GLOB_LENGTH} characters on one line`));
+        }
+      });
+    }
+  }
   return diagnostics;
 }
 
@@ -120,5 +156,6 @@ export function normalizeDocImportConfig(raw) {
     if (raw[field] !== undefined) config[field] = raw[field];
   }
   if (raw.heading_hints !== undefined) config.heading_hints = raw.heading_hints.map((hint) => ({ pattern: hint.pattern, type: hint.type }));
+  for (const name of DOC_CLASSES) config.classes[name] = [...(raw.classes?.[name] ?? [])];
   return config;
 }

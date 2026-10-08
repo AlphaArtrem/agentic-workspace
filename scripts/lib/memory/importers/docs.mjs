@@ -69,6 +69,11 @@ export async function importDocPlaceholders(root, files, { now = new Date() } = 
 // ---------------------------------------------------------------------------
 // Fact mode
 
+// The report field naming a doc's class; absent when no class is configured.
+function classTag(className) {
+  return className ? { class: className } : {};
+}
+
 function overlaps(left, right) {
   return left.start <= right.end && right.start <= left.end;
 }
@@ -256,11 +261,16 @@ async function extractWithAi(file, parsed, previous, { reviewer, budget, deadlin
 // config (normalized doc_import), reviewer (from createAiReviewer, or null
 // for rules only), aiOff (AI turned off on purpose: state `off`), coverage
 // (from readDocCoverage), budget ({ remaining } AI calls), deadline, plan
-// (count the AI calls a real run would make without making any), now.
-// Returns { records, docs, coverage, totals }: `records` deduplicated across
-// docs, `docs` one report per file, `coverage` the updated entries (fact_ids
-// filled), `totals` the counts for the run.
-export async function extractDocFacts(root, files, { config, reviewer = null, aiOff = false, coverage = { docs: {} }, budget = { remaining: 0 }, deadline = null, plan = false, now = new Date() }) {
+// (count the AI calls a real run would make without making any), classes (a
+// path -> 'default' | 'archive' | 'transient' map from doc-scan.mjs; absent
+// means no class is configured), now.
+// Returns { records, docs, coverage, totals, archive_docs }: `records`
+// deduplicated across docs, `docs` one report per file, `coverage` the updated
+// entries (fact_ids filled), `totals` the counts for the run, `archive_docs`
+// the archive-class paths (selected, never extracted: the hook for the archive
+// chunk index). Transient and archive docs add no candidates and no coverage
+// entry; what earlier runs recorded for them is left alone.
+export async function extractDocFacts(root, files, { config, reviewer = null, aiOff = false, coverage = { docs: {} }, budget = { remaining: 0 }, deadline = null, plan = false, classes = null, now = new Date() }) {
   const started = Date.now();
   const byKey = new Map();
   const docs = [];
@@ -269,23 +279,34 @@ export async function extractDocFacts(root, files, { config, reviewer = null, ai
   // Shared by every doc of the run: set by the first call that finds the
   // provider unavailable, so no later chunk is sent.
   const aiState = { unavailable: null };
+  const archiveDocs = [];
   let processed = 0;
 
   for (const file of files) {
+    const docClassName = classes?.[file];
+    if (docClassName === 'transient') {
+      docs.push({ path: file, class: 'transient', state: 'skipped', reason: 'skipped: transient' });
+      continue;
+    }
+    if (docClassName === 'archive') {
+      archiveDocs.push(file);
+      docs.push({ path: file, class: 'archive', state: 'skipped', reason: 'archive (indexed, not reviewed)' });
+      continue;
+    }
     const text = await readProjectFile(root, file);
     if (Buffer.byteLength(text) > MAX_DOC_BYTES) {
-      docs.push({ path: file, state: 'skipped', reason: `larger than ${MAX_DOC_BYTES} bytes` });
+      docs.push({ path: file, ...classTag(docClassName), state: 'skipped', reason: `larger than ${MAX_DOC_BYTES} bytes` });
       continue;
     }
     const hash = sha256Text(text);
     const previous = coverage.docs[file];
     const aiWanted = reviewer !== null;
     if (previous && previous.sha256 === hash && (previous.complete || (!aiWanted && ['unavailable', 'off'].includes(previous.ai.state)))) {
-      docs.push({ path: file, state: 'unchanged', facts: previous.fact_ids.length, ai: previous.ai.state });
+      docs.push({ path: file, ...classTag(docClassName), state: 'unchanged', facts: previous.fact_ids.length, ai: previous.ai.state });
       continue;
     }
     if (processed >= config.max_docs_per_run) {
-      docs.push({ path: file, state: 'pending', reason: `doc_import.max_docs_per_run (${config.max_docs_per_run}) reached` });
+      docs.push({ path: file, ...classTag(docClassName), state: 'pending', reason: `doc_import.max_docs_per_run (${config.max_docs_per_run}) reached` });
       continue;
     }
     processed += 1;
@@ -326,6 +347,7 @@ export async function extractDocFacts(root, files, { config, reviewer = null, ai
     };
     docs.push({
       path: file,
+      ...classTag(docClassName),
       state: 'extracted',
       facts: keys.size,
       rule_facts: ruleDrafts.length,
@@ -340,6 +362,7 @@ export async function extractDocFacts(root, files, { config, reviewer = null, ai
   const extracted = docs.filter((doc) => doc.state === 'extracted');
   const totals = {
     docs: files.length,
+    ...(classes ? { skipped_transient: docs.filter((doc) => doc.class === 'transient').length, archive_docs: archiveDocs.length } : {}),
     extracted: extracted.length,
     unchanged: docs.filter((doc) => doc.state === 'unchanged').length,
     pending: docs.filter((doc) => doc.state === 'pending').length,
@@ -363,7 +386,7 @@ export async function extractDocFacts(root, files, { config, reviewer = null, ai
     ...(aiState.unavailable ? { ai_unavailable: aiState.unavailable } : {}),
     elapsed_ms: Date.now() - started,
   };
-  return { records, docs, coverage: { docs: { ...coverage.docs, ...entries } }, entries, totals };
+  return { records, docs, coverage: { docs: { ...coverage.docs, ...entries } }, entries, totals, archive_docs: archiveDocs };
 }
 
 // Rules-only records for `paths` (compatibility entry point for callers that

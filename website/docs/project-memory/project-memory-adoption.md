@@ -81,6 +81,27 @@ aw-memory import docs docs --dry-run          # plan only: no model call, no wri
 
 **What a run with no paths reads.** The project's tracked doc set: every `context.human_docs` glob (`docs/**` by default), every doc already in `doc-coverage.json`, and the root project docs (`README.md`, `AGENTS.md`, `CLAUDE.md`). The walk never enters a nested checkout — any directory with its own `.git` directory, which is what another agent session's worktree and a vendored clone look like — nor a tool, dependency, build, archive, or output directory, and it drops anything the version control system reports as ignored. `--include` and `--exclude` take path globs and can be repeated. Naming a path on the command line starts the walk there instead, with the same rules below it; naming a single file always reads that file.
 
+### Doc classes
+
+A project with many docs usually has some nobody should review: dated benchmark reports, history, and session handoff notes. `doc_import.classes` names them by path glob:
+
+```json
+"doc_import": {
+  "classes": {
+    "archive": ["reports/**", "**/*-report*.md", "**/history*.md"],
+    "transient": ["**/handoff*.md"]
+  }
+}
+```
+
+| Class | What the import does |
+| --- | --- |
+| default (matches no glob) | Extracts facts as above. |
+| `archive` | Selects the doc, even when it is outside `context.human_docs` or inside a directory named `archive`, `outputs`, or `snapshots`, but extracts no candidates. The report marks it `archive (indexed, not reviewed)` and counts `archive_docs`. Searchable archive chunks arrive in a later step. |
+| `transient` | Skips the doc and reports `skipped: transient`; no candidates. A doc that matches both classes is transient. |
+
+Candidates and coverage that earlier runs recorded from a doc later made transient are left alone. With classes configured, `import docs --dry-run` shows the class beside each doc. The scaffold writes this example as a comment only, and an existing policy is never changed. Worktrees, tool and build directories, nested checkouts, and git-ignored files stay out whatever the globs say. Reference: [`doc_import`](../reference/memory-config.md#doc_import).
+
 A run that would take on more than `doc_import.max_new_docs` (50) docs memory has never seen stops with an error naming the count and the first few paths, rather than filling the review queue from a tree you did not mean to import.
 
 A dry run costs nothing: the rules still run, the model is never called, and it lists exactly which files it would import, which directories it did not enter, and how many AI calls a real run would spend. Use it to size a large import before you start one. A real run also reports the share of AI facts the quote check dropped, which is the number to watch if a model starts drifting.

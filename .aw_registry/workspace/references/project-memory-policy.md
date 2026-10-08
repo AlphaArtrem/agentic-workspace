@@ -65,7 +65,7 @@ existing one.
 | `freshness` | no | Evidence freshness checks, the post-commit trigger, and automatic recheck. See Freshness. |
 | `semantic` | no | Thresholds and AI confirmation for meaning-based judgement. See Semantic. |
 | `upkeep` | no | The nightly upkeep job: enabled, time, time budget, steps, and session-start catch-up. See Upkeep. |
-| `doc_import` | no | Doc fact extraction: mode, AI extraction, heading hints, per-run caps. See Doc Import. |
+| `doc_import` | no | Doc fact extraction: mode, AI extraction, heading hints, per-run caps, doc classes. See Doc Import. |
 | `context` | no | What the hooks do when an agent reads a human doc the user did not ask for. Off without the section. See Context. |
 
 Each domain has:
@@ -513,7 +513,8 @@ upkeep `doc-import` step turn docs into memory (see
     "max_chunk_chars": 6000,
     "max_chunks_per_doc": 40,
     "max_new_docs": 50,
-    "ai_timeout_ms": 300000
+    "ai_timeout_ms": 300000,
+    "classes": { "archive": ["reports/**"], "transient": ["**/handoff*.md"] }
   }
 }
 ```
@@ -530,6 +531,7 @@ upkeep `doc-import` step turn docs into memory (see
 | `max_chunks_per_doc` | `40` | AI calls per doc per run (1 to 500). |
 | `max_new_docs` | `50` | Docs memory has never seen that one run may take on (1 to 2000). Over it the run stops with `docs.too_many_new`, naming the count and the first few paths, instead of filling the review queue from a tree the project did not mean to import. |
 | `ai_timeout_ms` | `300000` | Timeout of one extraction call (10000 to 900000), in place of the reviewer's per-call timeout: an answer lists many facts. A failed call leaves its sections for the next run. |
+| `classes` | none | Only `archive` and `transient`, each up to 100 path globs of 1 to 200 characters. `transient` docs (handoff notes) are skipped and reported `skipped: transient`; `archive` docs (reports, history) are selected, even outside `context.human_docs` or under `archive`/`outputs`, but yield no candidates. Transient wins when both match. Absent means every doc is default. |
 
 An AI-extracted fact is kept only when its quote is found at its cited lines
 by evidence verification; every other one is dropped and counted. Progress is

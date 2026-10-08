@@ -23,6 +23,14 @@
 //      of the root files the project-docs layout defines. `--include` and
 //      `--exclude` globs narrow or widen that within the same safety rules.
 //
+// Phase 35 doc classes (`doc_import.classes`) adjust rules 1 and 3 for one
+// kind of doc: a doc matching an `archive` glob is in the doc set even when it
+// is not tracked and even inside an archive or output directory (the names a
+// frozen copy of docs lives under, ARCHIVE_ENTERABLE_DIRS). Worktrees, tool and
+// build directories, nested checkouts, and git-ignored files still apply. Each
+// selected doc is tagged with its class (docClass); `transient` docs stay in
+// the set so the import can report them as skipped.
+//
 // A run that would import an unusual number of docs memory has never seen
 // stops with a clear error rather than filling the review queue.
 import { execFile as execFileCallback } from 'node:child_process';
@@ -44,6 +52,12 @@ export const SKIPPED_DOC_DIRS = Object.freeze([
   'outputs', 'output', 'archive', 'archives', 'snapshots',
 ]);
 const SKIPPED = new Set(SKIPPED_DOC_DIRS);
+// The skipped names an `archive` glob may enter: directories that hold
+// reports, snapshots, or earlier copies of docs, which is where a project
+// keeps the history it wants indexed. Worktrees, tool and build directories
+// stay closed whatever the policy says.
+export const ARCHIVE_ENTERABLE_DIRS = Object.freeze(['outputs', 'output', 'archive', 'archives', 'snapshots']);
+const ARCHIVE_ENTERABLE = new Set(ARCHIVE_ENTERABLE_DIRS);
 
 // Root-level docs the project-docs layout defines, imported by default even
 // when no `context.human_docs` glob covers them.
@@ -76,7 +90,28 @@ async function isNestedCheckout(directory) {
   return (await statOrNull(join(directory, '.git'))) !== null;
 }
 
-async function walk(root, directory, extensions, found, depth, skipped) {
+// Could `glob` match a file somewhere under the directory `directory`? Compared
+// segment by segment, so a glob like `reports/**` opens only `reports`, while a
+// leading `**` opens every directory. A glob shorter than the directory also
+// matches everything under it (pathPatternMatches).
+function globMayMatchUnder(glob, directory) {
+  const globSegments = normalizeGlob(glob).split('/');
+  const dirSegments = directory.split('/');
+  for (let index = 0; index < dirSegments.length; index += 1) {
+    const segment = globSegments[index];
+    if (segment === undefined || segment.includes('**')) return true;
+    if (!pathPatternMatches(segment, dirSegments[index])) return false;
+  }
+  return true;
+}
+
+function normalizeGlob(glob) {
+  return glob.trim().replace(/\\/g, '/').replace(/^(\.\/)+/, '');
+}
+
+// `ctx.archive` holds the archive globs; `ctx.only` is set inside an archive
+// directory a glob opened, where only archive-class files are kept.
+async function walk(root, directory, extensions, found, depth, skipped, ctx = { archive: [], only: null }) {
   if (found.length >= DOC_SCAN_LIMITS.files || depth > DOC_SCAN_LIMITS.depth) return;
   const entries = (await readdir(directory, { withFileTypes: true })).sort((left, right) => left.name.localeCompare(right.name));
   for (const entry of entries) {
@@ -84,13 +119,17 @@ async function walk(root, directory, extensions, found, depth, skipped) {
     if (entry.isSymbolicLink()) continue;
     const absolute = join(directory, entry.name);
     if (entry.isDirectory()) {
-      if (SKIPPED.has(entry.name) || await isNestedCheckout(absolute)) {
-        skipped.push(toPosix(relative(root, absolute)));
+      const directoryPath = toPosix(relative(root, absolute));
+      const opened = ARCHIVE_ENTERABLE.has(entry.name) && ctx.archive.some((glob) => globMayMatchUnder(glob, directoryPath));
+      if ((SKIPPED.has(entry.name) && !opened) || await isNestedCheckout(absolute)) {
+        skipped.push(directoryPath);
         continue;
       }
-      await walk(root, absolute, extensions, found, depth + 1, skipped);
+      await walk(root, absolute, extensions, found, depth + 1, skipped, SKIPPED.has(entry.name) ? { ...ctx, only: ctx.archive } : ctx);
     } else if (entry.isFile() && extensions.has(extname(entry.name).toLowerCase())) {
-      found.push(toPosix(relative(root, absolute)));
+      const filePath = toPosix(relative(root, absolute));
+      if (ctx.only && !classGlobMatches(ctx.only, filePath)) continue;
+      found.push(filePath);
       if (found.length >= DOC_SCAN_LIMITS.files) return;
     }
   }
@@ -123,14 +162,38 @@ function matchesAny(globs, path) {
   return globs.some((glob) => pathPatternMatches(glob, path));
 }
 
+// Class globs read the way a person writes them: `**/handoff*.md` also names
+// `handoff.md` at the project root. The shared matcher needs a `/` before the
+// name, so the leading `**/` is dropped and the rest tried again.
+function classGlobMatches(globs, path) {
+  return globs.some((glob) => {
+    const trimmed = normalizeGlob(glob);
+    return pathPatternMatches(trimmed, path) || (trimmed.startsWith('**/') && pathPatternMatches(trimmed.slice(3), path));
+  });
+}
+
+// The class of one doc path under `doc_import.classes` (a normalized
+// { archive, transient } of globs): 'transient' (skipped by the import),
+// 'archive' (selected, indexed, never reviewed), or 'default'. Transient wins
+// when both match. Pure; paths are project-relative with forward slashes.
+export function docClass(path, classes) {
+  if (classGlobMatches(classes?.transient ?? [], path)) return 'transient';
+  if (classGlobMatches(classes?.archive ?? [], path)) return 'archive';
+  return 'default';
+}
+
 // Resolves the doc files one import run should read.
 //
 // Options: `paths` (explicit files or directories), `extensions` (a Set),
 // `include` / `exclude` globs, `globs` (context.human_docs), `covered` (paths
-// already in doc coverage), `maxNewDocs` (the safety cap; null disables it).
+// already in doc coverage), `classes` (doc_import.classes: { archive,
+// transient } globs), `maxNewDocs` (the safety cap; null disables it).
 //
-// Returns { ok: true, files, excluded } or { ok: false, diagnostics }.
-// `excluded` counts what each rule dropped, so a dry run can say why.
+// Returns { ok: true, files, excluded, classes } or { ok: false, diagnostics }.
+// `excluded` counts what each rule dropped, so a dry run can say why;
+// `classes` maps every selected path to 'default', 'archive', or 'transient'.
+// Only default docs count toward `maxNewDocs`: the cap protects the review
+// queue, and neither class reaches it.
 export async function selectDocFiles(root, {
   paths = [],
   extensions,
@@ -138,6 +201,7 @@ export async function selectDocFiles(root, {
   exclude = [],
   globs = [],
   covered = new Set(),
+  classes = { archive: [], transient: [] },
   maxNewDocs = null,
 } = {}) {
   const projectRoot = resolve(root);
@@ -146,8 +210,9 @@ export async function selectDocFiles(root, {
   const walked = [];
   const skippedDirs = [];
 
+  const walkContext = { archive: classes.archive ?? [], only: null };
   if (paths.length === 0) {
-    await walk(projectRoot, projectRoot, extensions, walked, 0, skippedDirs);
+    await walk(projectRoot, projectRoot, extensions, walked, 0, skippedDirs, walkContext);
   } else {
     for (const input of paths) {
       const absolute = resolve(projectRoot, input);
@@ -160,14 +225,14 @@ export async function selectDocFiles(root, {
       // An explicitly named file is read even inside a skipped directory: the
       // caller said exactly which file they mean.
       if (info.isFile()) explicitFiles.push(relativePath);
-      else if (info.isDirectory()) await walk(projectRoot, absolute, extensions, walked, 0, skippedDirs);
+      else if (info.isDirectory()) await walk(projectRoot, absolute, extensions, walked, 0, skippedDirs, walkContext);
     }
   }
 
   const before = walked.length;
   let files = walked;
   if (paths.length === 0) {
-    files = files.filter((path) => isTrackedDoc(path, { globs, covered }));
+    files = files.filter((path) => isTrackedDoc(path, { globs, covered }) || docClass(path, classes) === 'archive');
     excluded.not_tracked = before - files.length;
   }
   if (include.length > 0) {
@@ -190,7 +255,8 @@ export async function selectDocFiles(root, {
   }
 
   files.sort();
-  const fresh = files.filter((path) => !covered.has(path));
+  const docClasses = Object.fromEntries(files.map((path) => [path, docClass(path, classes)]));
+  const fresh = files.filter((path) => !covered.has(path) && docClasses[path] === 'default');
   if (maxNewDocs !== null && fresh.length > maxNewDocs) {
     return {
       ok: false,
@@ -204,5 +270,5 @@ export async function selectDocFiles(root, {
     };
   }
 
-  return { ok: true, files, excluded, skipped_dirs: skippedDirs.sort(), new_docs: fresh.length };
+  return { ok: true, files, excluded, classes: docClasses, skipped_dirs: skippedDirs.sort(), new_docs: fresh.length };
 }
