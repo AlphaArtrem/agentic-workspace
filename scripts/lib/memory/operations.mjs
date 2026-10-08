@@ -44,6 +44,7 @@ import {
   parseAdapterSelection,
 } from './retrieval-adapters/config.mjs';
 import { describeToolMatches } from './script-purpose.mjs';
+import { archiveSearchRecord, readArchiveIndex } from './archive-index.mjs';
 import { createRetrievalSession, renderRetrievalExplain } from './retrieval-adapters/index.mjs';
 import {
   amendAcceptedRecord,
@@ -215,6 +216,17 @@ async function changeLogConfig(root) {
   return normalizeReconcileConfig(policy.ok ? policy.policy.reconcile : undefined);
 }
 
+// Archive chunks as search candidates, read once per operation. A damaged
+// line is skipped and counted, never thrown (archive-index.mjs).
+async function archiveCandidates(root) {
+  const { chunks, diagnostics } = await readArchiveIndex(root);
+  return { records: chunks.map(archiveSearchRecord), skipped: diagnostics.length };
+}
+
+function archiveSkipNote(skipped) {
+  return skipped > 0 ? `${skipped} unreadable line(s) in the archive index were skipped; \`aw-memory import docs\` rebuilds it.` : '';
+}
+
 // The explain text is appended only on request; `retrieval` is always returned
 // so callers can decide what to show.
 function withExplain(text, sections, explain) {
@@ -237,9 +249,12 @@ export async function bootMemory(root, {
     const retrievalConfig = await loadRetrievalConfig(root, { adapters });
     if (!retrievalConfig.ok) return retrievalConfig;
     // Boot reads the ledger only, so it does not rebuild the corpus index.
+    // A task is a question, so archive chunks (dated report text, never
+    // reviewed) may answer it; a briefing without a task never lists them.
     const session = createRetrievalSession({ root, corpus: ledger.records, config: retrievalConfig.config, useIndex: false });
-    const ranked = await session.rank(task, ledger.records, {
-      filter: searchFilter({ includeCandidates: Boolean(includeCandidates) }),
+    const archive = await archiveCandidates(root);
+    const ranked = await session.rank(task, [...ledger.records, ...archive.records], {
+      filter: searchFilter({ includeCandidates: Boolean(includeCandidates), includeArchive: true }),
       limit: BOOT_TASK_LIMIT,
     });
     // A task is a question, so the same ordering search uses applies: the
@@ -299,6 +314,7 @@ export async function searchMemory(root, query, {
   explain = false,
   federated = false,
   sharedStore,
+  includeArchive = true,
 } = {}) {
   if (typeof query !== 'string' || query.trim() === '') {
     return failure([diagnostic('input.required', 'query', 'search requires a non-empty query')]);
@@ -310,10 +326,14 @@ export async function searchMemory(root, query, {
   const retrievalConfig = await loadRetrievalConfig(root, { adapters });
   if (!retrievalConfig.ok) return retrievalConfig;
 
+  // The archive index is read once here, not by each adapter. The session's
+  // corpus (what the FTS5 index is built from) stays the ledger and inbox.
+  const archive = includeArchive ? await archiveCandidates(root) : { records: [], skipped: 0 };
   const session = createRetrievalSession({ root, corpus: corpus.records, config: retrievalConfig.config, useIndex });
-  const ranked = await searchRecordsFused(session, corpus.records, query, {
+  const ranked = await searchRecordsFused(session, [...corpus.records, ...archive.records], query, {
     includeCandidates: Boolean(includeCandidates),
     includeHistorical: Boolean(historical),
+    includeArchive: archive.records.length > 0,
     limit: positiveInteger(limit, DEFAULT_SEARCH_LIMIT),
   });
   // Where two records about one setting both make the cut, the one that is
@@ -325,7 +345,8 @@ export async function searchMemory(root, query, {
   const records = preferCurrentAnswers(ranked.records, await changeLogConfig(root));
   const gap = await memoryGapNote(root, query);
   const matched = renderSearchMatches(query, records);
-  const text = withExplain(gap ? `${matched}\n${gap}\n` : matched, { Search: ranked.explain }, explain);
+  const notes = [gap, archiveSkipNote(archive.skipped)].filter(Boolean).join('\n');
+  const text = withExplain(notes ? `${matched}\n${notes}\n` : matched, { Search: ranked.explain }, explain);
   const result = { ok: true, query, notice: MEMORY_DATA_NOTICE, records, retrieval: ranked.explain, coverage_gap: gap, text };
   if (!federated) return result;
 

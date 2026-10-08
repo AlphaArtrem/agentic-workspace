@@ -90,7 +90,7 @@ The server exposes twelve tools. Each runs the same code as a CLI command:
 | MCP tool | CLI equivalent | Writes |
 | --- | --- | --- |
 | `aw_memory_boot` | `aw-memory boot --task "..."` | Nothing |
-| `aw_memory_search` | `aw-memory search "..." [--federated]` | Nothing |
+| `aw_memory_search` | `aw-memory search "..." [--federated] [--no-archive]` | Nothing |
 | `aw_tool_lookup` | `aw-memory tool find "..."` | Nothing |
 | `aw_memory_guard` | `aw-memory guard --cmd "..." [--path ...]` | Nothing |
 | `aw_memory_record` | `aw-memory record <type> ...` | One candidate in `inbox.jsonl`, never accepted memory |
@@ -105,6 +105,8 @@ The server exposes twelve tools. Each runs the same code as a CLI command:
 A server running inside a headless AI reviewer (`AW_MEMORY_HEADLESS_REVIEWER=1`, set by auto-review) refuses every tool that writes (`aw_memory_record`, `aw_memory_review` decisions, `aw_session_close`) with `review.headless_refused`; reads and the queue listing still work.
 
 Every input field and its schema is on the generated [Memory MCP tools](../reference/generated/memory-mcp-tools.md) page. The session close fields are described in [Session Close](./hooks-and-guard.md#session-close), and guard outcomes in [Pre-Action Guard](./hooks-and-guard.md#pre-action-guard).
+
+`aw_memory_search` (and `aw_memory_boot` with a task) can return archive chunks: dated text from `archive`-class docs, with `kind: "archive"`, `status: "archive"`, and `as_of`, ranked below records and never a reviewed fact. Pass `no_archive: true` to `aw_memory_search` to leave them out. See [Doc classes](./project-memory-adoption.md#doc-classes).
 
 `aw_memory_boot`, `aw_memory_search`, and `aw_tool_lookup` also take `adapters` (for example `["embeddings", "code-graph"]` or `["none"]`) to override the project's optional retrieval adapters for one call, and `explain` to add a report of which adapters ran and how each result ranked (`structuredContent.retrieval`). The CLI flags are `--adapters embeddings,code-graph` and `--explain`. Adapters are configured in the `retrieval` section of `policy.yaml`, described under [`retrieval`](../reference/memory-config.md#retrieval) in Memory configuration. Status and currency filters run before any adapter, so no adapter can surface a superseded, rejected, or unrequested candidate record.
 

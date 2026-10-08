@@ -63,6 +63,7 @@ function evidenceSummary(record) {
 // recordLine: boot, search, tool lookup, guard output, projections, and doc
 // blocks.
 export function recordLine(record) {
+  if (record.kind === 'archive') return archiveLine(record);
   const evidence = evidenceSummary(record);
   const suffix = evidence ? ` Evidence: ${evidence}.` : '';
   // A fact taken from a dated row, a dated section, or a "written <date>"
@@ -80,6 +81,20 @@ export function recordLine(record) {
     ? ` DISPUTED (two current records disagree: ${record.disputed.with.slice(0, 3).join(', ')} ${record.disputed.reason}; check which is current before acting):`
     : '';
   return `- \`${record.id}\` [${record.type}/${record.scope}/${record.status}]${asOf}${stale}${correction}${disputed} ${record.subject}: ${record.statement}${suffix}`;
+}
+
+// An archive chunk (archive-index.mjs) is text from a dated report or history
+// doc, not a reviewed fact. It says so before its text, with the day it is
+// about, and its text is cut for display (the full chunk is in --json and
+// `show`).
+const ARCHIVE_LINE_CHARS = 400;
+
+function archiveLine(chunk) {
+  const evidence = evidenceSummary(chunk);
+  const text = String(chunk.statement ?? '');
+  const shown = text.length > ARCHIVE_LINE_CHARS ? `${text.slice(0, ARCHIVE_LINE_CHARS - 3).trimEnd()}...` : text;
+  const label = chunk.as_of ? `AS OF ${chunk.as_of} (archive):` : 'ARCHIVE:';
+  return `- \`${chunk.id}\` [archive] ${label} ${chunk.section || chunk.subject}: ${shown}${evidence ? ` Evidence: ${evidence}.` : ''}`;
 }
 
 function renderRecordSection(title, records, emptyText) {

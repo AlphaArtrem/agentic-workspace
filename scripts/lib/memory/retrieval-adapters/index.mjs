@@ -87,6 +87,12 @@ function round(value) {
   return Number(value.toFixed(6));
 }
 
+// An archive chunk is history, not a claim about now: its fused score is
+// multiplied by this, so it ranks below a record of similar relevance and
+// still answers when nothing else does. The general era-aware ranking is a
+// later phase (design/adoption-and-ranking.md, Ranking).
+export const ARCHIVE_WEIGHT = 0.5;
+
 // Weighted reciprocal rank fusion over sanitized adapter results.
 export function fuseRankings(runs, candidates, { rrfK }) {
   const byId = new Map(candidates.map((record) => [record.id, { record, fused: 0, contributions: [] }]));
@@ -99,6 +105,7 @@ export function fuseRankings(runs, candidates, { rrfK }) {
   }
   return [...byId.values()]
     .filter((entry) => entry.contributions.length > 0)
+    .map((entry) => (entry.record.kind === 'archive' ? { ...entry, fused: entry.fused * ARCHIVE_WEIGHT } : entry))
     .sort((left, right) => (right.fused - left.fused) || compareRecords(left.record, right.record));
 }
 
@@ -140,8 +147,11 @@ export function createRetrievalSession({
     if (!state.ok) return { report: { ...report, status: 'unavailable', detail: state.reason }, hits: [] };
     try {
       // Each adapter gets its own copy, so it cannot change a record's status
-      // or links for the fusion step or for other adapters.
-      const output = await adapter.search(query, structuredClone(candidates), { context, limit });
+      // or links for the fusion step or for other adapters. Archive chunks go
+      // to the lexical adapter only: embedding or graph-matching every chunk
+      // of every report would cost far more than the ranking is worth.
+      const eligible = adapter.kind === 'lexical' ? candidates : candidates.filter((record) => record.kind !== 'archive');
+      const output = await adapter.search(query, structuredClone(eligible), { context, limit });
       const { hits, ignored } = sanitizeHits(output?.hits, candidateIndex);
       const notes = (Array.isArray(output?.notes) ? output.notes : []).filter((note) => typeof note === 'string').map((note) => note.slice(0, 300));
       return { report: { ...report, status: 'used', detail: state.detail, hits: hits.length, ignored, notes }, hits };

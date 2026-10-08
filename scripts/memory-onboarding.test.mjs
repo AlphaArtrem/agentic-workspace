@@ -132,12 +132,12 @@ test('the onboarding fixture imports with AI off, produces candidates, and the l
 // ---------------------------------------------------------------------------
 // Acceptance: written against the contracts in adoption-and-ranking.md
 
-test('a report table becomes one record, not one per row', { todo: '35.2/35.3' }, async () => {
+test('an archive report yields no per-row records and is indexed as dated section chunks', async () => {
   const { root } = await adopt({ docImport: { classes: { archive: ['reports/**'] } } });
   const rows = await tableDataLines(root, REPORT);
   assert.ok(rows.length >= 24, `the fixture report has 8+ rows in each of three tables: ${rows.length}`);
 
-  // No record is one row of the report.
+  // The report is archive-class: no record cites it at all, let alone one row.
   for (const record of await allRecords(root)) {
     const lines = citedLines(record, REPORT);
     assert.ok(lines.length !== 1 || !rows.includes(lines[0]), `${record.id} cites the single data row at line ${lines[0]}`);
@@ -152,6 +152,17 @@ test('a report table becomes one record, not one per row', { todo: '35.2/35.3' }
     assert.equal(chunk.kind, 'archive');
     assert.equal(chunk.as_of, '2025-12-14');
     assert.match(chunk.ref, /^reports\/2025-12-benchmark\.md:\d+-\d+$/);
+  }
+});
+
+// The same report in the default class (no archive glob): its tables are
+// facts to review, so each table becomes one record, not one per row (35.3).
+test('a table in a default doc becomes one record, not one per row', { todo: '35.3' }, async () => {
+  const { root } = await adopt();
+  const rows = await tableDataLines(root, REPORT);
+  for (const record of await allRecords(root)) {
+    const lines = citedLines(record, REPORT);
+    assert.ok(lines.length !== 1 || !rows.includes(lines[0]), `${record.id} cites the single data row at line ${lines[0]}`);
   }
 });
 

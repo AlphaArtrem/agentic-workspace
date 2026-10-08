@@ -39,7 +39,7 @@ The design has four parts:
 | Class | Import | Review | Read paths |
 |---|---|---|---|
 | `default` | Extracted into candidate facts (traps, standing rules, decisions, operator actions, live state, results). A table becomes one record. | Yes | As today |
-| `archive` | Indexed as section chunks in `.aw/memory/cache/archive-index.jsonl` (derived, rebuildable, not in the ledger). Each chunk is `{ id, kind: 'archive', doc, section, ref: 'path:start-end', as_of, text }`. | Never | Searchable, labelled `AS OF <date> (archive)` everywhere |
+| `archive` | Indexed as section chunks in `.aw/memory/cache/archive-index.jsonl` (derived, rebuildable, not in the ledger). One chunk per section, split at paragraph and table-row boundaries over 1,200 characters, at most 200 per doc. Each chunk is `{ id, kind: 'archive', doc, section, subject, statement, as_of, ref: 'path:start-end', evidence, doc_sha }`. | Never | Searchable by default (`--no-archive` excludes), labelled `AS OF <date> (archive)` everywhere |
 | `transient` | Skipped and reported as `skipped: transient` | Never | Never |
 
 - **Scaffolded defaults** are commented examples only: `archive: ['reports/**', '**/*-report*.md', '**/history*.md']` and `transient: ['**/handoff*.md']`. Existing policies are never changed.

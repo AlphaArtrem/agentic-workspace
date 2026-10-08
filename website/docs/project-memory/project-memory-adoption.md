@@ -97,8 +97,14 @@ A project with many docs usually has some nobody should review: dated benchmark 
 | Class | What the import does |
 | --- | --- |
 | default (matches no glob) | Extracts facts as above. |
-| `archive` | Selects the doc, even when it is outside `context.human_docs` or inside a directory named `archive`, `outputs`, or `snapshots`, but extracts no candidates. The report marks it `archive (indexed, not reviewed)` and counts `archive_docs`. Searchable archive chunks arrive in a later step. |
+| `archive` | Selects the doc, even when it is outside `context.human_docs` or inside a directory named `archive`, `outputs`, or `snapshots`, but extracts no candidates and never queues it for review. The doc is indexed instead as dated, searchable chunks (below). The report marks it `archive (indexed, not reviewed)`, counts `archive_docs`, and says how many chunks it indexed. |
 | `transient` | Skips the doc and reports `skipped: transient`; no candidates. A doc that matches both classes is transient. |
+
+**Archive chunks.** An archive doc is split into one chunk per section; a section over 1,200 characters splits at paragraph and table-row boundaries, and a doc is capped at 200 chunks. Each chunk carries the doc, the heading path, the cited lines (`reports/x.md:5-10`), and a day, `as_of`. The day is the newest date the chunk's own lines or its heading state, else the newest date stated anywhere in the doc, so a `Measured 2025-12-14` line dates every table below it. The chunks live in `.aw/memory/cache/archive-index.jsonl`, which is derived: an import rewrites only the docs whose content changed, drops docs that are no longer archive-class or no longer exist, and a damaged line is skipped and rebuilt, so the file can be deleted at any time. A chunk is never written to the ledger or the inbox, never reviewed, never reconciled, never one side of a dispute, and never a guard finding.
+
+- **Search and boot with a task return chunks** beside records as results with `kind: "archive"`, `status: "archive"`, and `as_of`. The text output labels each one `AS OF <date> (archive):`, or `ARCHIVE:` when no day could be read. They rank below records of similar relevance, because a chunk is history and not a claim about now. A briefing without a task never lists them.
+- **`aw-memory search <query> --no-archive`** (MCP `aw_memory_search` with `no_archive: true`) leaves them out.
+- **`aw-memory show mem_archive_<id>`** prints one chunk in full; list output cuts its text to 400 characters.
 
 Candidates and coverage that earlier runs recorded from a doc later made transient are left alone. With classes configured, `import docs --dry-run` shows the class beside each doc. The scaffold writes this example as a comment only, and an existing policy is never changed. Worktrees, tool and build directories, nested checkouts, and git-ignored files stay out whatever the globs say. Reference: [`doc_import`](../reference/memory-config.md#doc_import).
 

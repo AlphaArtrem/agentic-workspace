@@ -14,6 +14,7 @@ import { createAiReviewer } from './ai-reviewer.mjs';
 import { describeProviderSwitch } from './ai-health.mjs';
 import { normalizeDocImportConfig } from './doc-import-config.mjs';
 import { normalizeContextConfig } from './context-config.mjs';
+import { refreshArchiveIndex } from './archive-index.mjs';
 import { readDocCoverage, writeDocCoverage } from './doc-coverage.mjs';
 import { docClass, selectDocFiles } from './doc-scan.mjs';
 import { appendImportCandidates } from './operations.mjs';
@@ -157,9 +158,11 @@ export async function runDocImport(root, {
     // Only default docs get a placeholder: archive and transient docs are not reviewed.
     const importable = files.filter((file) => (chosen.classes[file] ?? 'default') === 'default');
     const records = await importDocPlaceholders(projectRoot, importable, { now });
+    const archive = await refreshArchiveIndex(projectRoot, files.filter((file) => chosen.classes[file] === 'archive'), { classes: config.classes, dryRun });
+    if (!archive.ok) return archive;
     const added = await appendImportCandidates(projectRoot, records, { dryRun });
     if (!added.ok) return added;
-    const result = { ok: true, mode: 'placeholder', dry_run: dryRun, provider: 'none', selection, docs: importable.map((path) => ({ path, state: 'placeholder' })), totals: { docs: importable.length, facts: records.length }, appended: added.appended, duplicates: added.duplicates, invalid: added.invalid, legacy_placeholders: { accepted: [], candidates: [] } };
+    const result = { ok: true, mode: 'placeholder', dry_run: dryRun, provider: 'none', selection, docs: importable.map((path) => ({ path, state: 'placeholder' })), totals: { docs: importable.length, facts: records.length }, ...archiveReport(archive), appended: added.appended, duplicates: added.duplicates, invalid: added.invalid, legacy_placeholders: { accepted: [], candidates: [] } };
     return { ...result, text: renderDocImport(result) };
   }
 
@@ -178,6 +181,12 @@ export async function runDocImport(root, {
     classes,
     now,
   });
+  // Archive docs are indexed as dated chunks, never extracted or reviewed
+  // (archive-index.mjs). Done before anything is appended, so a failure leaves
+  // the inbox as it was. The index also drops chunks of docs that are no longer
+  // archive-class, so it runs when the policy names no archive docs too.
+  const archive = await refreshArchiveIndex(projectRoot, extracted.archive_docs, { classes: config.classes, dryRun });
+  if (!archive.ok) return archive;
   const added = await appendImportCandidates(projectRoot, extracted.records, { dryRun });
   if (!added.ok) return added;
   // A fact that fails schema or redaction checks is not a candidate, so it
@@ -222,6 +231,7 @@ export async function runDocImport(root, {
     selection,
     docs: extracted.docs,
     ...(classes ? { archive_docs: extracted.archive_docs } : {}),
+    ...archiveReport(archive),
     totals: extracted.totals,
     appended: added.appended,
     duplicates: added.duplicates,
@@ -238,6 +248,13 @@ export async function runDocImport(root, {
     ...(extracted.totals.ai_unavailable ? { ai_unavailable: extracted.totals.ai_unavailable } : {}),
   };
   return { ...result, text: renderDocImport(result) };
+}
+
+// The report fields for the archive index refresh; absent when the run had no
+// archive docs to index, drop, or skip.
+function archiveReport(archive) {
+  if (archive.docs === 0 && archive.dropped.length === 0 && archive.skipped.length === 0) return {};
+  return { archive_chunks: archive.chunks, archive_index: { docs: archive.docs, chunks: archive.chunks, dropped: archive.dropped, skipped: archive.skipped } };
 }
 
 function describeDoc(doc) {
@@ -278,10 +295,21 @@ function describeSelection(result) {
   return lines;
 }
 
+function describeArchive(result) {
+  if (!result.archive_index) return [];
+  const { docs, chunks, dropped, skipped } = result.archive_index;
+  const lines = [];
+  if (docs > 0) lines.push(`Archive: ${docs} doc(s) indexed as ${chunks} dated chunk(s) (not reviewed). \`aw-memory search\` returns them as \`AS OF <date> (archive)\`; \`--no-archive\` leaves them out.`);
+  for (const item of skipped) lines.push(`Archive doc \`${item.doc}\` not indexed: ${item.reason}.`);
+  if (dropped.length > 0) lines.push(`${result.dry_run ? 'Would drop' : 'Dropped'} the archive chunks of ${dropped.length} doc(s) no longer in the archive class or no longer on disk.`);
+  return lines;
+}
+
 export function renderDocImport(result) {
   const lines = [`# Doc Import${result.dry_run ? ' (dry run)' : ''}`, ''];
   if (result.mode === 'placeholder') {
     lines.push(`Placeholder mode: ${result.totals.docs} doc(s), one artifact each.`);
+    lines.push(...describeArchive(result));
   } else {
     const totals = result.totals;
     const offered = totals.ai_facts + totals.ai_dropped;
@@ -296,6 +324,7 @@ export function renderDocImport(result) {
     if (totals.skipped_transient > 0 || totals.archive_docs > 0) {
       lines.push(`Doc classes: ${totals.skipped_transient} transient doc(s) skipped (not imported); ${totals.archive_docs} archive doc(s) (indexed, not reviewed): no candidates from either.`);
     }
+    lines.push(...describeArchive(result));
     if (result.dry_run) {
       lines.push(`Plan only: no model call was made. A real run would spend about ${totals.ai_planned_calls} AI call(s).`);
     }

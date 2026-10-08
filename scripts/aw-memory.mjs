@@ -12,6 +12,7 @@ import {
   readMemoryLedger,
 } from './lib/memory/store.mjs';
 import { rebuildMemoryIndex } from './lib/memory/indexer.mjs';
+import { findArchiveChunk } from './lib/memory/archive-index.mjs';
 import { recoverPendingWrites } from './lib/memory/write-layer.mjs';
 import { describeRepair, repairMemory } from './lib/memory/self-repair.mjs';
 import { formatDiagnostics, validateFreshnessEvents, validateMemoryRecords } from './lib/memory/validate.mjs';
@@ -103,11 +104,13 @@ function usage() {
     '                 --file and --stdin check records without writing: one JSON object, a JSON array, or JSONL;',
     '                 supersedes and superseded_by may name records already in the project ledger',
     '  aw-memory list [--root <dir>] [--status <status[,status]>] [--all] [--json]',
-    '  aw-memory show <id> [--root <dir>]',
+    '  aw-memory show <id> [--root <dir>]       (also an archive chunk id, mem_archive_...)',
     '  aw-memory boot [--root <dir>] [--task <text>] [--include-candidates] [--budget <chars>] [--explain] [--json]',
     '                 --explain without a task reports why each briefing section chose what it did',
-    '  aw-memory search <query> [--root <dir>] [--include-candidates] [--historical] [--limit <n>] [--federated [--store <dir>]] [--json]',
+    '  aw-memory search <query> [--root <dir>] [--include-candidates] [--historical] [--no-archive] [--limit <n>] [--federated [--store <dir>]] [--json]',
     '                 --federated also searches the shared store and sharing.federated_projects (off by default)',
+    '                 archive docs (doc_import.classes) are searchable as dated chunks, labelled AS OF <date> (archive);',
+    '                 --no-archive leaves them out',
     '  aw-memory tool find <query> [--root <dir>] [--include-candidates] [--limit <n>] [--json]',
     '                 boot, search, and tool find also take [--adapters <embeddings,code-graph|none>] [--explain]',
     '                 [--no-index]; --adapters overrides policy.yaml retrieval adapters for one call',
@@ -297,6 +300,11 @@ function parseArgs(argv) {
 
     if (arg === '--no-index') {
       options.noIndex = true;
+      continue;
+    }
+
+    if (arg === '--no-archive') {
+      options.noArchive = true;
       continue;
     }
 
@@ -755,7 +763,8 @@ async function commandShow(options) {
   const ledger = await readMemoryLedger(options.root);
   if (ledger.diagnostics.length > 0) printDiagnosticsAndExit(ledger.diagnostics);
 
-  const record = ledger.records.find((candidate) => candidate.id === id);
+  // An archive chunk (derived from an archive-class doc) is not in the ledger.
+  const record = ledger.records.find((candidate) => candidate.id === id) ?? await findArchiveChunk(options.root, id);
   if (!record) {
     process.stderr.write(`Memory record not found: ${id}\n`);
     process.exit(1);
@@ -793,6 +802,7 @@ async function commandSearch(options) {
     historical: options.historical,
     limit: options.limit,
     useIndex: !options.noIndex,
+    includeArchive: !options.noArchive,
     adapters: options.adapters,
     explain: options.explain,
     federated: Boolean(options.federated),

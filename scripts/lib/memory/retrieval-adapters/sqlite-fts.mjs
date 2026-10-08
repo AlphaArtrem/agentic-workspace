@@ -60,7 +60,11 @@ export function createSqliteFtsAdapter({ useIndex = true } = {}) {
     },
     async search(query, candidates, { context, limit }) {
       const ranked = rankLexical(candidates, query);
-      const source = await verifyWithIndex(context, query, candidates, ranked, limit);
+      // The FTS5 index holds the corpus, not archive chunks (archive-index.mjs),
+      // so the cross-check compares the corpus records alone.
+      const corpusOnly = candidates.filter((record) => record.kind !== 'archive');
+      const checked = corpusOnly.length === candidates.length ? ranked : rankLexical(corpusOnly, query);
+      const source = await verifyWithIndex(context, query, corpusOnly, checked, limit);
       return {
         hits: ranked.map(({ record, score }) => ({ id: record.id, score, reason: `lexical score ${score}` })),
         // FTS5 requires every query term, so it often agrees on fewer

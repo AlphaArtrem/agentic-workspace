@@ -149,7 +149,7 @@ export const MEMORY_TOOLS = Object.freeze([
   {
     name: 'aw_memory_search',
     title: 'Project memory search',
-    description: 'Search project memory by subject, statement, tags, and evidence. Status and currency filters apply before any ranking, so candidates and superseded records appear only when requested. Ranking fuses lexical search with the optional embeddings and code-graph adapters the project enables. Every match carries its record id and evidence. With federated, accepted lessons from the shared store and from projects the policy lists are returned separately, labeled by source. Read-only.',
+    description: 'Search project memory by subject, statement, tags, and evidence. Status and currency filters apply before any ranking, so candidates and superseded records appear only when requested. Ranking fuses lexical search with the optional embeddings and code-graph adapters the project enables. Every match carries its record id and evidence. Results can include archive chunks (kind archive, with as_of), dated text from report and history docs that is searchable but never a reviewed fact. With federated, accepted lessons from the shared store and from projects the policy lists are returned separately, labeled by source. Read-only.',
     annotations: READ_ONLY,
     inputSchema: {
       type: 'object',
@@ -157,6 +157,7 @@ export const MEMORY_TOOLS = Object.freeze([
         query: QUERY_SCHEMA,
         include_candidates: { type: 'boolean' },
         historical: { type: 'boolean', description: 'Include superseded records.' },
+        no_archive: { type: 'boolean', description: 'Leave out archive chunks: dated text from report and history docs, returned by default with kind "archive", status "archive", and as_of, ranked below records. They are never reviewed facts.' },
         limit: { type: 'integer', minimum: 1, maximum: 50 },
         federated: { type: 'boolean', description: 'Also search the shared memory store and the projects listed in sharing.federated_projects. Off by default; results come back per source, labeled with provenance.' },
         ...RETRIEVAL_PROPERTIES,
@@ -168,6 +169,7 @@ export const MEMORY_TOOLS = Object.freeze([
       await searchMemory(root, args.query, {
         includeCandidates: args.include_candidates,
         historical: args.historical,
+        includeArchive: !args.no_archive,
         limit: args.limit,
         adapters: args.adapters,
         explain: args.explain,

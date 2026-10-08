@@ -38,11 +38,14 @@ export function projectionEligibleRecords(records, { includeCandidates = false, 
 
 // Search eligibility: accepted and retired records, plus candidates on request.
 // Superseded and expired records only with `includeHistorical`. Rejected
-// records never.
-export function searchFilter({ includeCandidates = false, includeHistorical = false } = {}) {
+// records never. Archive chunks (archive-index.mjs) are human-doc results, not
+// claims, and join the pool whenever the caller passes them in
+// (`includeArchive`).
+export function searchFilter({ includeCandidates = false, includeHistorical = false, includeArchive = false } = {}) {
   const statuses = new Set(['accepted', 'retired']);
   if (includeCandidates) statuses.add('candidate');
   if (includeHistorical) statuses.add('superseded');
+  if (includeArchive) statuses.add('archive');
   return (record) => statuses.has(record.status)
     && (includeHistorical || (hasNoSupersession(record) && isStillValid(record)));
 }
@@ -134,13 +137,16 @@ export function findToolRecords(records, query, {
   };
 }
 
-// Fused search. Returns { records, explain }.
+// Fused search. Returns { records, explain }. `records` may carry archive
+// chunks (status `archive`) beside the corpus; with `includeArchive` they are
+// eligible and ranked below records of similar relevance (fuseRankings).
 export async function searchRecordsFused(session, records, query, {
   includeCandidates = false,
   includeHistorical = false,
+  includeArchive = false,
   limit = 10,
 } = {}) {
-  return session.rank(query, records, { filter: searchFilter({ includeCandidates, includeHistorical }), limit });
+  return session.rank(query, records, { filter: searchFilter({ includeCandidates, includeHistorical, includeArchive }), limit });
 }
 
 // Fused tool lookup. Returns { matches: { current, candidates, retiredWarnings }, explain }
