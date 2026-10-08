@@ -206,6 +206,18 @@ export function summarizeUnavailable({ provider, class: failureClass, until }) {
   return { provider, class: failureClass, until };
 }
 
+// { ai_providers, ai_switch? } for a run summary: the providers a reviewer used
+// in order, and, when an `auto` choice moved on from an exhausted one, who
+// stopped and who took over ({ from, to, class, until }).
+export function summarizeProviders(reviewer) {
+  const switched = reviewer.switched;
+  return { ai_providers: reviewer.providersUsed, ...(switched ? { ai_switch: switched } : {}) };
+}
+
+export function describeProviderSwitch({ from, to, until }) {
+  return `AI: ${from} unavailable until ${until}; continued on ${to}`;
+}
+
 // An error body or message that says the account is out of quota or credit,
 // not just momentarily rate limited. Retrying such a call only costs more.
 const EXHAUSTED = /quota|usage[ _-]?limit|limit reached|credit[ _-]?balance|billing/i;

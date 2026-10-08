@@ -72,7 +72,7 @@ import {
   verifyRecordEvidence,
 } from './evidence-verify.mjs';
 import { buildReviewRequest, createAiReviewer } from './ai-reviewer.mjs';
-import { summarizeUnavailable } from './ai-health.mjs';
+import { describeProviderSwitch, summarizeProviders, summarizeUnavailable } from './ai-health.mjs';
 import { createReanchorContext, describeMoves, reanchorEvidence } from './reanchor.mjs';
 import { recordGuardOutcome } from './guard.mjs';
 import { correctingCandidateIds, findMemoryConflicts, MEMORY_DATA_NOTICE } from './projections.mjs';
@@ -653,6 +653,7 @@ function renderAutoReview(result) {
     const { ai_calls: calls, ai_ms: ms, elapsed_ms: elapsed } = result.timing;
     lines.push(`Time: ${elapsed} ms; ${calls} reviewer call(s)${calls > 0 ? `, ${ms} ms in total, ${Math.round(ms / calls)} ms on average` : ''}.`);
   }
+  if (result.ai_switch) lines.push(`${describeProviderSwitch(result.ai_switch)}.`);
   if (result.ai_unavailable) {
     const { provider, class: failureClass, until } = result.ai_unavailable;
     lines.push(`AI reviewer unavailable: ${provider} until ${until} (${failureClass}); ${counts.deferred} candidate(s) deferred to a later run, ${result.ai_calls} provider call(s) made. See \`aw-memory ai status\`.`);
@@ -880,6 +881,9 @@ export async function runAutoReview(root, {
       // What the provider cost this run, and why it stopped if it did.
       ai_calls: reviewer.calls,
       ai_failures: reviewer.failures,
+      ...summarizeProviders(reviewer),
+      // After a fallback, the provider that finished the run.
+      provider: reviewer.provider,
       ...(aiState.unavailable ? { ai_unavailable: summarizeUnavailable(aiState.unavailable) } : {}),
     };
     return { ...result, text: renderAutoReview(result) };

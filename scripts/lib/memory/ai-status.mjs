@@ -49,7 +49,7 @@ async function availabilityStatus(root, provider, context) {
 
 async function reviewerStatus(root, policy, context, userConfig) {
   const config = normalizeAutoReviewConfig(policy.auto_review);
-  const resolved = await resolveAiReviewer(config.ai, { context, userConfig });
+  const resolved = await resolveAiReviewer(config.ai, { context, userConfig, root });
   const { availability, others } = await availabilityStatus(root, resolved.provider, context);
   return {
     availability,
@@ -66,6 +66,8 @@ async function reviewerStatus(root, policy, context, userConfig) {
     key: resolved.key ?? null,
     bin: resolved.bin ?? null,
     tiers: resolved.tiers,
+    skipped: resolved.skipped,
+    exhausted: resolved.exhausted,
     notes: resolved.notes,
     max_reviews_per_run: config.ai.max_reviews_per_run,
     in_session_review: config.in_session_review,
@@ -123,6 +125,14 @@ function describeAvailability(item) {
   return item.available ? 'available.' : `unavailable until ${item.until} (${item.class}): ${item.reason} (aw-memory ai reset ${item.provider} to ask again now).`;
 }
 
+// "auto → codex-cli (claude-cli unavailable until <iso> (quota))": the provider
+// `auto` picks right now, and why it is not an earlier one.
+function describeAutoChoice(reviewer) {
+  const down = reviewer.skipped.map((item) => `${item.provider} ${reviewer.exhausted ? 'until' : 'unavailable until'} ${item.until} (${item.class})`);
+  if (down.length === 0) return `auto → ${reviewer.provider}`;
+  return `auto → ${reviewer.provider} (${reviewer.exhausted ? `every provider is unavailable: ${down.join(', ')}` : down.join('; ')})`;
+}
+
 export function renderAiStatus(status) {
   const { reviewer, embeddings } = status;
   const lines = [
@@ -136,6 +146,7 @@ export function renderAiStatus(status) {
     `Provider: ${reviewer.provider} (${reviewer.reason}).`,
     `Policy: auto_review.ai.provider ${reviewer.policy_provider}${reviewer.configured ? '' : ' (no auto_review section: hooks do not trigger auto-review)'}.`,
   ];
+  if (reviewer.via === 'auto') lines.push(`Choice: ${describeAutoChoice(reviewer)}.`);
   if (reviewer.models) lines.push(`Models: ${reviewer.models.model ?? 'CLI default'} (low risk), ${reviewer.models.escalation_model ?? 'CLI default'} (high risk and confirmations).`);
   if (reviewer.endpoint) lines.push(`Endpoint: ${reviewer.endpoint.base_url} from ${reviewer.endpoint.source}.`);
   if (reviewer.key) lines.push(`Key: ${reviewer.key.set ? `${reviewer.key.name} from ${reviewer.key.from}` : `none (${reviewer.key.reason})`}.`);

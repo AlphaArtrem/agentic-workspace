@@ -16,7 +16,7 @@ import { createHash } from 'node:crypto';
 import { normalizeText } from '../evidence-verify.mjs';
 import { docEraDate } from '../era.mjs';
 import { extractChunk, buildChunks, sectionHash, UNSUPPORTED_STATEMENT } from '../doc-extract-ai.mjs';
-import { summarizeUnavailable } from '../ai-health.mjs';
+import { summarizeProviders, summarizeUnavailable } from '../ai-health.mjs';
 import { defaultDocImportConfig } from '../doc-import-config.mjs';
 import { isDocPlaceholder, PLACEHOLDER_STATEMENT_PREFIX } from '../doc-placeholder.mjs';
 import { extractRuleFacts, phraseType } from './doc-rules.mjs';
@@ -352,6 +352,7 @@ export async function extractDocFacts(root, files, { config, reviewer = null, ai
     // The provider calls that failed this run, by class, and the chunks left
     // undone because it stopped being asked (ai-health.mjs).
     ai_failures: reviewer?.failures ?? {},
+    ...(reviewer ? summarizeProviders(reviewer) : {}),
     ai_skipped_chunks: extracted.reduce((sum, doc) => sum + (doc.ai.skipped_chunks ?? 0), 0),
     ...(aiState.unavailable ? { ai_unavailable: aiState.unavailable } : {}),
     elapsed_ms: Date.now() - started,

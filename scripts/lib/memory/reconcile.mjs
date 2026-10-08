@@ -70,6 +70,7 @@
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { createAiReviewer } from './ai-reviewer.mjs';
+import { describeProviderSwitch } from './ai-health.mjs';
 import { normalizeAutoReviewConfig } from './auto-review-config.mjs';
 import { loadPolicy } from './policy.mjs';
 import { normalizeReconcileConfig } from './reconcile-config.mjs';
@@ -597,6 +598,7 @@ function renderLiveState(live) {
     lines.push(`- ${item.action} \`${item.record_id}\`: ${item.reason}`);
   }
   if (live.items.some((item) => item.action !== 'confirm')) lines.push('');
+  if (live.ai_switch) lines.push(`${describeProviderSwitch(live.ai_switch)}.`, '');
   if (live.ai_unavailable) {
     const { provider, class: failureClass, until } = live.ai_unavailable;
     lines.push(`AI reviewer unavailable: ${provider} until ${until} (${failureClass}); ${live.deferred} check(s) or extraction(s) deferred to a later run.`, '');

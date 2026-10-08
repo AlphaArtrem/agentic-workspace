@@ -73,7 +73,7 @@ import { locateQuote, normalizeText, parseFileRef } from './evidence-verify.mjs'
 import { isAutoRetirable } from './freshness.mjs';
 import { QUOTE_WORDS } from './importers/doc-rules.mjs';
 import { docFactRecord, eraFor } from './importers/docs.mjs';
-import { summarizeUnavailable } from './ai-health.mjs';
+import { summarizeProviders, summarizeUnavailable } from './ai-health.mjs';
 import { isoNow } from './importers/common.mjs';
 import { parseMarkdownDoc } from './importers/doc-parse.mjs';
 import { prepareCorpus, queryTerms, scoreDocument } from './lexical.mjs';
@@ -1051,6 +1051,7 @@ export async function runLiveStatePass(root, {
 
   totals.ai_calls = reviewer.calls;
   totals.ai_failures = reviewer.failures;
+  Object.assign(totals, summarizeProviders(reviewer), { provider: reviewer.provider });
   if (unavailable) totals.ai_unavailable = unavailable;
 
   // Candidates first, then the retirements that point at them.

@@ -48,7 +48,7 @@ import {
   verifyTestEvidence,
 } from './evidence-verify.mjs';
 import { buildReviewRequest, createAiReviewer } from './ai-reviewer.mjs';
-import { summarizeUnavailable } from './ai-health.mjs';
+import { describeProviderSwitch, summarizeProviders, summarizeUnavailable } from './ai-health.mjs';
 import { buildRef, createRenameFinder, headChangedPaths, parseNameStatus, refStyle } from './reanchor.mjs';
 import { acquireLock, oneLine, releaseLock, reviewDigest, riskTier, stage } from './auto-review.mjs';
 import { readHookState } from './hook-state.mjs';
@@ -646,6 +646,7 @@ function renderRecheck(output) {
     return lines.join('\n');
   }
   const { counts } = output;
+  if (output.ai_switch) lines.push(`${describeProviderSwitch(output.ai_switch)}.`);
   if (output.ai_unavailable) {
     const { provider, class: failureClass, until } = output.ai_unavailable;
     lines.push(`AI reviewer unavailable: ${provider} until ${until} (${failureClass}); ${counts.deferred} record(s) deferred to a later run, ${output.ai_calls} provider call(s) made. See \`aw-memory ai status\`.`);
@@ -786,6 +787,8 @@ export async function recheckFreshness(root, {
       counts,
       ai_calls: reviewer.calls,
       ai_failures: reviewer.failures,
+      ...summarizeProviders(reviewer),
+      provider: reviewer.provider,
       ...(aiState.unavailable ? { ai_unavailable: summarizeUnavailable(aiState.unavailable) } : {}),
     };
     return { ...output, text: renderRecheck(output) };

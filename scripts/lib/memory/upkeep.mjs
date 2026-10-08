@@ -52,6 +52,7 @@ import { REPORT_HTML_FILENAME } from './report.mjs';
 import { createAiBudget, REVIEW_DIGEST_FILENAME } from './auto-review.mjs';
 import { normalizeAutoReviewConfig } from './auto-review-config.mjs';
 import { runDocImport } from './doc-import.mjs';
+import { describeProviderSwitch } from './ai-health.mjs';
 import {
   checkDocsDrift,
   compactMemory,
@@ -234,7 +235,7 @@ async function freshnessUpkeep(ctx) {
       retired: recheck.counts.retired,
       escalated: recheck.counts.escalated,
     });
-    detail += `; recheck: ${recheck.counts.reconfirmed} reconfirmed, ${recheck.counts.retired} retired, ${recheck.counts.escalated} escalated, ${recheck.counts.deferred} deferred${recheck.ai_unavailable ? `; AI unavailable until ${recheck.ai_unavailable.until} (${recheck.ai_unavailable.class})` : ''}`;
+    detail += `; recheck: ${recheck.counts.reconfirmed} reconfirmed, ${recheck.counts.retired} retired, ${recheck.counts.escalated} escalated, ${recheck.counts.deferred} deferred${recheck.ai_switch ? `; ${describeProviderSwitch(recheck.ai_switch)}` : ''}${recheck.ai_unavailable ? `; AI unavailable until ${recheck.ai_unavailable.until} (${recheck.ai_unavailable.class})` : ''}`;
   }
   return { status: ctx.dryRun ? 'checked' : 'checked and recorded', detail, counts, wrote: !ctx.dryRun };
 }
@@ -245,6 +246,7 @@ async function autoReviewUpkeep(ctx) {
   let skipped = null;
   let provider = null;
   let unavailable = null;
+  let switched = null;
   for (;;) {
     const result = await runAutoReview(ctx.root, {
       dryRun: ctx.dryRun,
@@ -266,6 +268,7 @@ async function autoReviewUpkeep(ctx) {
     total.unchanged = result.counts.unchanged;
     total.deferred = result.counts.deferred;
     unavailable = result.ai_unavailable ?? unavailable;
+    switched = result.ai_switch ?? switched;
     const progressed = result.items.length > 0;
     // A dry run writes nothing, so a second pass would repeat the first.
     if (ctx.dryRun || total.deferred === 0 || !progressed || passes >= AUTO_REVIEW_MAX_PASSES) break;
@@ -274,7 +277,7 @@ async function autoReviewUpkeep(ctx) {
   if (skipped) return { status: 'skipped', detail: oneLine(skipped, 160), counts: {} };
   return {
     status: ctx.dryRun ? 'previewed' : 'reviewed',
-    detail: `${provider === 'none' ? 'machine checks only' : provider}: ${total.accepted} accepted, ${total.merged} merged, ${total.rejected} rejected, ${total.escalated} escalated, ${total.deferred} deferred, ${total.failed} failed${unavailable ? `; AI unavailable until ${unavailable.until} (${unavailable.class})` : ''}`,
+    detail: `${provider === 'none' ? 'machine checks only' : provider}: ${total.accepted} accepted, ${total.merged} merged, ${total.rejected} rejected, ${total.escalated} escalated, ${total.deferred} deferred, ${total.failed} failed${switched ? `; ${describeProviderSwitch(switched)}` : ''}${unavailable ? `; AI unavailable until ${unavailable.until} (${unavailable.class})` : ''}`,
     counts: total,
     wrote: !ctx.dryRun,
   };

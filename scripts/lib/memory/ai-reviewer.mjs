@@ -28,6 +28,12 @@
 // unavailable until a time, and from then on review() answers at once with an
 // `unavailable` field and makes no call, in this run and in later ones. Callers
 // defer on it; they never decide a candidate because the provider is down.
+//
+// Fallback: when the provider choice is `auto` (no policy or user pin), a
+// provider that becomes unavailable mid-run is left once: the reviewer
+// re-resolves, skipping unavailable providers, switches to the next, and retries
+// the same request there. It does this at most once per reviewer. A pinned
+// provider never falls back.
 import { findRedactionIssues } from './redaction.mjs';
 import { AI_VERDICTS } from './schema.mjs';
 import { runJsonCommand } from './retrieval-adapters/command.mjs';
@@ -303,7 +309,8 @@ async function callOpenAiCompatible({ endpoint, apiKey, model, userText, instruc
 // ---------------------------------------------------------------------------
 // Reviewer factory
 
-// Returns { provider, resolution, calls, failures, review(request, { highRisk,
+// Returns { provider, resolution, providersUsed, switched, calls, failures,
+// review(request, { highRisk,
 // deadline, instructions, kind, schema, parseObject }) }. The provider is
 // resolved once, here (see ai-resolve.mjs for the order). review resolves to
 // { ok: true, verdict, model } or { ok: false, error, model }; it never throws
@@ -317,14 +324,21 @@ async function callOpenAiCompatible({ endpoint, apiKey, model, userText, instruc
 // by an earlier call or run, or marked by this one) review makes no call and
 // answers { ok: false, unavailable: { provider, class, until, reason }, error,
 // model }. `calls` counts the real provider calls this reviewer made and
-// `failures` the failed ones by class, for run summaries.
+// `failures` the failed ones by class, for run summaries. After a fallback,
+// `provider` and `resolution` are the provider now in use, `providersUsed` lists
+// every provider in order, and `switched` is { from, to, class, until } (else
+// null); the new provider uses its own models.
 //
 // Options: root, env, fetchImpl, sleep, context (a machineContext; built from
 // env and fetchImpl when absent, and its `now` is the clock for health), resolution (reuse one).
 export async function createAiReviewer(baseAi, { root, env = process.env, fetchImpl = globalThis.fetch, sleep = defaultSleep, context = null, resolution = null } = {}) {
   const machine = context ?? machineContext({ env, fetchImpl });
-  const resolved = resolution ?? await resolveAiReviewer(baseAi, { context: machine });
-  const provider = resolved.provider;
+  let resolved = resolution ?? await resolveAiReviewer(baseAi, { context: machine, root });
+  let provider = resolved.provider;
+  const providersUsed = provider === 'none' ? [] : [provider];
+  // Set when the one fallback switched providers, and the one attempt itself.
+  let switched = null;
+  let fallback = null;
   const fetcher = machine.fetchImpl;
   const env_ = machine.env;
   const cooldownMinutes = baseAi.cooldown_minutes ?? DEFAULT_COOLDOWN_MINUTES;
@@ -450,9 +464,68 @@ export async function createAiReviewer(baseAi, { root, env = process.env, fetchI
     return unavailableAnswer(info, answer.model);
   }
 
+  // The one fallback: re-resolves with the unavailable provider (and whatever the
+  // health file says) skipped. Returns true when it switched to another provider.
+  // Concurrent callers share the single attempt.
+  async function fallBack(info) {
+    fallback ??= (async () => {
+      const health = (root ? await bestEffort(() => readAiHealth(root)) : null) ?? { version: 1, providers: {} };
+      const providers = { ...health.providers, [info.provider]: { state: 'unavailable', class: info.class, until: info.until, reason: info.reason } };
+      const next = await resolveAiReviewer(baseAi, { context: machine, userConfig: resolved.userConfig, root, health: { ...health, providers } });
+      if (next.provider === 'none' || next.provider === info.provider || next.exhausted) return false;
+      switched = { from: info.provider, to: next.provider, class: info.class, until: info.until };
+      resolved = next;
+      provider = next.provider;
+      providersUsed.push(provider);
+      // The old provider's mark and failure streak say nothing about the new one.
+      marked = null;
+      failingStreak = 0;
+      return true;
+    })();
+    return fallback;
+  }
+
+  async function reviewOnce(request, options) {
+    const { highRisk, deadline, instructions, kind, schema, parseObject, timeoutMs } = options;
+    if (provider === 'none') return { ok: false, error: 'no AI reviewer configured', model: null };
+    const blocked = await currentlyUnavailable();
+    if (blocked) {
+      const configuredModel = resolved.models ? (highRisk ? resolved.models.escalation_model : resolved.models.model) : null;
+      return unavailableAnswer(blocked, modelLabel(provider, configuredModel));
+    }
+    let called = false;
+    const track = () => {
+      called = true;
+      stats.calls += 1;
+    };
+    const result = await callProvider(request, { highRisk, deadline, instructions, kind, schema, parseObject, timeoutMs, track });
+    if (result.ok) {
+      failingStreak = 0;
+      if (called && root) await bestEffort(() => clearAiProvider(root, provider, { now: clock() }));
+      return result;
+    }
+    // A refusal before any call (no key, no binary, the run time box) says
+    // nothing about the provider's health.
+    if (!called) {
+      const { failure: _failure, ...refusal } = result;
+      return refusal;
+    }
+    return settleFailure(result);
+  }
+
   return {
-    provider,
-    resolution: resolved,
+    get provider() {
+      return provider;
+    },
+    get resolution() {
+      return resolved;
+    },
+    get providersUsed() {
+      return [...providersUsed];
+    },
+    get switched() {
+      return switched ? { ...switched } : null;
+    },
     get calls() {
       return stats.calls;
     },
@@ -462,30 +535,13 @@ export async function createAiReviewer(baseAi, { root, env = process.env, fetchI
     // `timeoutMs` replaces the per-call timeout for this call (doc extraction
     // answers with many facts and needs longer than a verdict).
     async review(request, { highRisk = false, deadline = null, instructions = AI_REVIEW_INSTRUCTIONS, kind = AI_REVIEW_KIND, schema = AI_VERDICT_SCHEMA, parseObject = parseVerdictObject, timeoutMs = null } = {}) {
-      if (provider === 'none') return { ok: false, error: 'no AI reviewer configured', model: null };
-      const blocked = await currentlyUnavailable();
-      if (blocked) {
-        const configuredModel = resolved.models ? (highRisk ? resolved.models.escalation_model : resolved.models.model) : null;
-        return unavailableAnswer(blocked, modelLabel(provider, configuredModel));
-      }
-      let called = false;
-      const track = () => {
-        called = true;
-        stats.calls += 1;
-      };
-      const result = await callProvider(request, { highRisk, deadline, instructions, kind, schema, parseObject, timeoutMs, track });
-      if (result.ok) {
-        failingStreak = 0;
-        if (called && root) await bestEffort(() => clearAiProvider(root, provider, { now: clock() }));
-        return result;
-      }
-      // A refusal before any call (no key, no binary, the run time box) says
-      // nothing about the provider's health.
-      if (!called) {
-        const { failure: _failure, ...refusal } = result;
-        return refusal;
-      }
-      return settleFailure(result);
+      const options = { highRisk, deadline, instructions, kind, schema, parseObject, timeoutMs };
+      const answer = await reviewOnce(request, options);
+      // Only an `auto` choice falls back; a pinned provider defers and stops.
+      if (!answer.unavailable || resolved.via !== 'auto' || baseAi.provider !== 'auto') return answer;
+      const gone = answer.unavailable.provider;
+      await fallBack(answer.unavailable);
+      return provider === gone ? answer : reviewOnce(request, options);
     },
   };
 }

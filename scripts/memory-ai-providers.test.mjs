@@ -1164,3 +1164,155 @@ test('ai reset clears the unavailable note, so ai status shows available and the
   const all = JSON.parse((await ai('reset', '--json')).stdout);
   assert.deepEqual(all.cleared.map((item) => [item.provider, item.class]), [['codex-cli', 'quota']]);
 });
+
+// ---------------------------------------------------------------------------
+// Phase 34.4: `auto` falls back across providers when one is exhausted
+
+// Both fake CLIs on one machine, with an injectable clock. `auto` is the
+// policy's provider unless `provider` or `env` pin one.
+async function fallbackRun({ claude: claudeMode, codex: codexMode, provider = 'auto', env = {}, inbox = pendingCandidates('fb') }) {
+  const dir = await tempDir('fallback');
+  const home = await tempDir('fallback-home');
+  const claude = await fakeCli(dir, 'claude', claudeMode);
+  const codex = await fakeCli(dir, 'codex', codexMode);
+  const clock = { at: Math.floor(Date.now() / 1000) * 1000 };
+  const context = () => machine({ home, env: { AW_MEMORY_CLAUDE_BIN: claude.path, AW_MEMORY_CODEX_BIN: codex.path, ...env }, now: () => clock.at });
+  const root = await project({ policy: { auto_review: { ai: { provider } } }, inbox });
+  const run = (options = {}) => runAutoReview(root, { now: NOW, context: context(), ...options });
+  return { claude, codex, clock, context, root, run, home };
+}
+
+test('auto: a provider that runs out mid-run is left after one call and the rest is reviewed on the next', async () => {
+  const { claude, codex, clock, context, root, run } = await fallbackRun({ claude: 'quota', codex: 'structured' });
+  const started = clock.at;
+
+  const first = await run();
+  assert.equal((await claude.calls()).length, 1, 'exactly one call on the exhausted provider');
+  assert.equal((await codex.calls()).length, 3, 'the retried request and the rest are reviewed on codex');
+  assert.equal(first.counts.accepted, 3, first.items.map((item) => item.reason).join('; '));
+  assert.deepEqual([first.counts.deferred, first.counts.escalated], [0, 0]);
+  assert.deepEqual(first.ai_providers, ['claude-cli', 'codex-cli']);
+  assert.equal(first.provider, 'codex-cli', 'the summary names the provider that finished the run');
+  assert.equal(first.ai_unavailable, undefined, 'the run was not stopped');
+  assert.equal(first.ai_switch.from, 'claude-cli');
+  assert.equal(first.ai_switch.to, 'codex-cli');
+  assert.equal(first.ai_switch.class, 'quota');
+  assert.match(first.text, /AI: claude-cli unavailable until \S+; continued on codex-cli/);
+  assert.equal(first.ai_calls, 4);
+
+  // The switched-to provider uses its own model, never the old provider's.
+  const claudeModel = (await claude.calls())[0].argv[(await claude.calls())[0].argv.indexOf('--model') + 1];
+  assert.ok(claudeModel, 'the Claude call names a model');
+  assert.ok(!(await codex.calls()).some((call) => call.argv.includes(claudeModel)), 'no Codex call carries the Claude model');
+  assert.ok((await codex.calls()).every((call) => call.argv.includes('--output-last-message')));
+
+  const entry = (await readAiHealth(root)).providers['claude-cli'];
+  assert.equal(entry.class, 'quota');
+  assert.equal(entry.until, new Date(started + 2 * HOUR + 5 * MINUTE).toISOString().replace(/\.\d{3}Z$/, 'Z'));
+  assert.equal((await readAiHealth(root)).providers['codex-cli'], undefined);
+
+  // ai status shows the choice auto actually makes now.
+  const status = await aiStatus(root, { context: context() });
+  assert.equal(status.reviewer.provider, 'codex-cli');
+  assert.match(status.text, /auto → codex-cli \(claude-cli unavailable until \S+ \(quota\)\)/);
+  assertNoSecrets(status, 'status');
+  assertNoSecrets(first, 'first run');
+});
+
+test('auto: the next run skips the exhausted provider without calling it', async () => {
+  const { claude, codex, clock, context, root, run } = await fallbackRun({ claude: 'quota', codex: 'structured' });
+  const started = clock.at;
+  await run();
+  assert.equal((await claude.calls()).length, 1);
+
+  await writeFile(join(root, '.aw', 'memory', 'inbox.jsonl'), toJsonl(pendingCandidates('again')), 'utf8');
+  clock.at = started + 10 * MINUTE;
+  const resolved = await resolveAiReviewer(autoAi(), { context: context(), root });
+  assert.equal(resolved.provider, 'codex-cli');
+  const skipped = resolved.tiers.find((item) => item.tier === 'claude-cli');
+  assert.equal(skipped.status, 'skipped');
+  assert.match(skipped.detail, /^unavailable until \S+ \(quota\)/);
+  assert.equal(resolved.tiers.find((item) => item.tier === 'codex-cli').status, 'used');
+
+  const second = await run();
+  assert.equal((await claude.calls()).length, 1, 'claude is not called while unavailable');
+  assert.equal((await codex.calls()).length, 6);
+  assert.equal(second.counts.accepted, 3);
+  assert.deepEqual(second.ai_providers, ['codex-cli'], 'no switch happened in this run');
+  assert.equal(second.ai_switch, undefined);
+  assert.doesNotMatch(second.text, /continued on/);
+
+  // After the reset time claude is tried again.
+  await writeFile(join(root, '.aw', 'memory', 'inbox.jsonl'), toJsonl(pendingCandidates('later')), 'utf8');
+  await claude.setMode('structured');
+  clock.at = started + 3 * HOUR;
+  const third = await run();
+  assert.equal((await claude.calls()).length, 4);
+  assert.deepEqual(third.ai_providers, ['claude-cli']);
+});
+
+test('auto: with every provider exhausted the run defers, escalates nothing, and calls each at most once', async () => {
+  const { claude, codex, clock, context, root, run } = await fallbackRun({ claude: 'quota', codex: 'quota' });
+  const started = clock.at;
+
+  const first = await run();
+  assert.equal((await claude.calls()).length, 1);
+  assert.equal((await codex.calls()).length, 1);
+  assert.deepEqual([first.counts.deferred, first.counts.escalated, first.counts.accepted], [3, 0, 0]);
+  assert.equal(first.items.length, 0);
+  assert.deepEqual(first.ai_providers, ['claude-cli', 'codex-cli']);
+  assert.equal(first.ai_unavailable.provider, 'codex-cli');
+  assert.ok((await readAiHealth(root)).providers['claude-cli'] && (await readAiHealth(root)).providers['codex-cli']);
+
+  // Later: resolves to the first usable provider anyway (never to none) and calls nothing.
+  clock.at = started + 10 * MINUTE;
+  const resolved = await resolveAiReviewer(autoAi(), { context: context(), root });
+  assert.equal(resolved.provider, 'claude-cli');
+  assert.equal(resolved.tiers.find((item) => item.tier === 'claude-cli').status, 'used');
+  assert.match(resolved.tiers.find((item) => item.tier === 'claude-cli').detail, /unavailable until \S+ \(quota\)/);
+  const second = await run();
+  assert.equal((await claude.calls()).length, 1);
+  assert.equal((await codex.calls()).length, 1);
+  assert.equal(second.counts.deferred, 3);
+  assert.equal(second.counts.escalated, 0);
+  assert.equal(second.ai_calls, 0);
+  assert.equal(second.ai_unavailable.provider, 'claude-cli');
+});
+
+test('a provider pinned in the policy never falls back', async () => {
+  const { claude, codex, root, run } = await fallbackRun({ claude: 'quota', codex: 'structured', provider: 'claude-cli' });
+  const first = await run();
+  assert.equal((await claude.calls()).length, 1);
+  assert.equal((await codex.calls()).length, 0, 'codex is not asked');
+  assert.deepEqual([first.counts.deferred, first.counts.escalated], [3, 0]);
+  assert.equal(first.ai_unavailable.provider, 'claude-cli');
+  assert.deepEqual(first.ai_providers, ['claude-cli']);
+  assert.equal(first.ai_switch, undefined);
+  assert.ok((await readAiHealth(root)).providers['claude-cli']);
+});
+
+test('a provider pinned by AW_MEMORY_AI_PROVIDER never falls back', async () => {
+  const { claude, codex, run, context, root } = await fallbackRun({ claude: 'quota', codex: 'structured', env: { AW_MEMORY_AI_PROVIDER: 'claude-cli' } });
+  const first = await run();
+  assert.equal((await claude.calls()).length, 1);
+  assert.equal((await codex.calls()).length, 0);
+  assert.deepEqual([first.counts.deferred, first.counts.escalated], [3, 0]);
+  assert.deepEqual(first.ai_providers, ['claude-cli']);
+  const status = await aiStatus(root, { context: context() });
+  assert.equal(status.reviewer.provider, 'claude-cli');
+  assert.doesNotMatch(status.text, /auto →/, 'a pinned provider is not an auto choice');
+});
+
+test('ai status shows the auto choice with nothing skipped, and with every provider unavailable', async () => {
+  const { context, root, run } = await fallbackRun({ claude: 'quota', codex: 'quota' });
+  const healthy = await aiStatus(root, { context: context() });
+  assert.match(healthy.text, /auto → claude-cli\./);
+  assert.doesNotMatch(healthy.text, /auto → claude-cli \(/);
+  assert.deepEqual(healthy.reviewer.skipped, []);
+
+  await run();
+  const exhausted = await aiStatus(root, { context: context() });
+  assert.equal(exhausted.reviewer.provider, 'claude-cli', 'the first usable provider, so callers defer rather than decide');
+  assert.deepEqual(exhausted.reviewer.skipped.map((item) => item.provider), ['claude-cli', 'codex-cli']);
+  assert.match(exhausted.text, /auto → claude-cli \(every provider is unavailable: claude-cli until \S+ \(quota\), codex-cli until \S+ \(quota\)\)/);
+});

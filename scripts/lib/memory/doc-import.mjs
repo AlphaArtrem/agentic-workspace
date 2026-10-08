@@ -11,6 +11,7 @@ import { resolve } from 'node:path';
 import { loadPolicy } from './policy.mjs';
 import { normalizeAutoReviewConfig } from './auto-review-config.mjs';
 import { createAiReviewer } from './ai-reviewer.mjs';
+import { describeProviderSwitch } from './ai-health.mjs';
 import { normalizeDocImportConfig } from './doc-import-config.mjs';
 import { normalizeContextConfig } from './context-config.mjs';
 import { readDocCoverage, writeDocCoverage } from './doc-coverage.mjs';
@@ -198,6 +199,8 @@ export async function runDocImport(root, {
     legacy_placeholders: await legacyPlaceholders(projectRoot),
     ai_calls: extracted.totals.ai_calls,
     ai_failures: extracted.totals.ai_failures,
+    ...(extracted.totals.ai_providers ? { ai_providers: extracted.totals.ai_providers } : {}),
+    ...(extracted.totals.ai_switch ? { ai_switch: extracted.totals.ai_switch } : {}),
     ...(extracted.totals.ai_unavailable ? { ai_unavailable: extracted.totals.ai_unavailable } : {}),
   };
   return { ...result, text: renderDocImport(result) };
@@ -257,6 +260,7 @@ export function renderDocImport(result) {
     if (result.dry_run) {
       lines.push(`Plan only: no model call was made. A real run would spend about ${totals.ai_planned_calls} AI call(s).`);
     }
+    if (result.ai_switch) lines.push(`${describeProviderSwitch(result.ai_switch)}.`);
     if (result.ai_unavailable) {
       const { provider, class: failureClass, until } = result.ai_unavailable;
       lines.push(`AI extraction stopped: ${provider} unavailable until ${until} (${failureClass}). ${totals.ai_skipped_chunks} chunk(s) skipped; they stay undone and are retried by a later run once the provider is available (\`aw-memory ai status\`).`);
