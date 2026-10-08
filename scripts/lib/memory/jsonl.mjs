@@ -36,6 +36,30 @@ export function parseJsonl(contents, { source = 'events.jsonl' } = {}) {
   return { records, diagnostics };
 }
 
+// Parses record input given by the user (a --file or stdin): one JSON object,
+// one JSON array, or JSONL. Text that is exactly one JSON value is read as
+// such; anything else is read line by line, so a bad line is reported by line
+// number. Throws an error carrying `diagnostics` when a line does not parse.
+export function parseMemoryInput(contents, { source = 'input' } = {}) {
+  const trimmed = contents.trim();
+  if (trimmed === '') return [];
+
+  try {
+    const value = JSON.parse(trimmed);
+    return Array.isArray(value) ? value : [value];
+  } catch {
+    // Not one JSON value: read it as JSONL below, which names the bad line.
+  }
+
+  const parsed = parseJsonl(contents, { source });
+  if (parsed.diagnostics.length > 0) {
+    const error = new Error(parsed.diagnostics.map(({ code, path, message }) => `${code} ${path}: ${message}`).join('\n'));
+    error.diagnostics = parsed.diagnostics;
+    throw error;
+  }
+  return parsed.records;
+}
+
 // A live file may end with an unterminated line that does not parse: an
 // append in progress in another process, or one a crash cut short. Readers
 // outside the memory lock skip it; the next lock holder (and validate, doctor,

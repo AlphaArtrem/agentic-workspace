@@ -8,6 +8,15 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-10-08: Memory adopts a running project fast and stays trustworthy (Phase 34)
+
+A pilot adopting memory on a running project hit correctness bugs: a valid record file was rejected with usage text, and a proposed record could not be checked against the ledger it would join. This phase fixes what the pilot hit.
+
+- **`aw-memory validate --file` and stdin accept JSONL.** Input is one JSON object, a JSON array, or JSONL (blank lines skipped), through one parser shared with `append`. A multi-line JSONL file used to fail with "Unexpected non-whitespace character" and the usage text; a bad line is now reported by line number (`ledger.malformed_jsonl records.jsonl:3`) with a non-zero exit and no usage text. `validate --stdin` checks piped records the same way.
+- **A record file can supersede records already in the ledger.** `validate --file` resolves `supersedes` and `superseded_by` against the file plus the project ledger (read-only, never written) and does not ask the existing record to link back, since the file is not applied yet. A link to an id that exists nowhere still fails with `ledger.supersession_missing`. A file record with the id of a ledger record replaces it, so an edited copy of `events.jsonl` still validates as before; ids repeated inside the file and links between records of the same file must still be consistent.
+
+See [Adopting Project Memory](./project-memory/project-memory-adoption.md).
+
 ## 2026-10-08: The skill mirror leaves the desktop app's synced skills alone
 
 The Claude desktop app syncs organization skills into `.agents/skills/synced/`. `sync-skills --check`, the generic-workspace test and the pre-commit hook all counted those files as mirror drift, so every commit in a checkout opened by the desktop app failed. `sync-skills` would also have deleted the folder when it regenerated the mirror.

@@ -6,7 +6,7 @@ import {
   appendMemoryRecords,
   initMemoryProject,
   memoryPaths,
-  parseJsonl,
+  parseMemoryInput,
   readMemoryInput,
   readMemoryLedger,
 } from './lib/memory/store.mjs';
@@ -88,7 +88,9 @@ function usage() {
     'Usage:',
     '  aw-memory init [--root <dir>]',
     '  aw-memory append [--root <dir>] [--file <json-or-jsonl>]',
-    '  aw-memory validate [--root <dir>] [--file <json-or-jsonl>]',
+    '  aw-memory validate [--root <dir>] [--file <json-or-jsonl> | --stdin]',
+    '                 --file and --stdin check records without writing: one JSON object, a JSON array, or JSONL;',
+    '                 supersedes and superseded_by may name records already in the project ledger',
     '  aw-memory list [--root <dir>] [--status <status[,status]>] [--all] [--json]',
     '  aw-memory show <id> [--root <dir>]',
     '  aw-memory boot [--root <dir>] [--task <text>] [--include-candidates] [--budget <chars>] [--explain] [--json]',
@@ -244,6 +246,11 @@ function parseArgs(argv) {
 
     if (arg === '--file') {
       options.file = resolve(rest[++index]);
+      continue;
+    }
+
+    if (arg === '--stdin') {
+      options.stdin = true;
       continue;
     }
 
@@ -574,18 +581,8 @@ async function readRecordsFromInput(options) {
   if (options.file) return readMemoryInput(options.file);
 
   const contents = await readStdin();
-  const trimmed = contents.trim();
-  if (trimmed === '') throw new Error('No input records provided. Pass --file or pipe JSON/JSONL to stdin.');
-  if (trimmed.startsWith('{')) return [JSON.parse(trimmed)];
-  if (trimmed.startsWith('[')) return JSON.parse(trimmed);
-
-  const parsed = parseJsonl(contents, { source: 'stdin' });
-  if (parsed.diagnostics.length > 0) {
-    const error = new Error(formatDiagnostics(parsed.diagnostics));
-    error.diagnostics = parsed.diagnostics;
-    throw error;
-  }
-  return parsed.records;
+  if (contents.trim() === '') throw new Error('No input records provided. Pass --file or pipe JSON/JSONL to stdin.');
+  return parseMemoryInput(contents, { source: 'stdin' });
 }
 
 function printDiagnosticsAndExit(diagnostics) {
@@ -638,12 +635,18 @@ async function runSelfRepair(root) {
 
 async function commandValidate(options) {
   let records;
+  let existingRecords = [];
   let parseDiagnostics = [];
-  if (!options.file) await runSelfRepair(options.root);
+  const checksInput = Boolean(options.file) || options.stdin === true;
+  if (!checksInput) await runSelfRepair(options.root);
 
   try {
-    if (options.file) {
-      records = await readMemoryInput(options.file);
+    if (checksInput) {
+      records = await readRecordsFromInput(options);
+      // The input is a proposal: it is checked against the ledger it would
+      // join, read-only. A missing or damaged ledger is reported by plain
+      // `validate`, not here.
+      existingRecords = (await readJsonlFile(memoryPaths(options.root).events)).records;
     } else {
       const ledger = await readMemoryLedger(options.root);
       records = ledger.records;
@@ -656,16 +659,16 @@ async function commandValidate(options) {
 
   if (parseDiagnostics.length > 0) printDiagnosticsAndExit(parseDiagnostics);
 
-  const diagnostics = validateMemoryRecords(records);
+  const diagnostics = validateMemoryRecords(records, { existingRecords });
 
   // The freshness log is validated against the ledger it annotates.
-  if (!options.file) {
+  if (!checksInput) {
     const log = await readJsonlFile(memoryPaths(options.root).freshness);
     diagnostics.push(...log.diagnostics, ...validateFreshnessEvents(log.records, records));
   }
 
-  // The project policy is validated with the ledger; --file checks records only.
-  const policy = options.file ? null : await loadPolicy(options.root);
+  // The project policy is validated with the ledger; --file and --stdin check records only.
+  const policy = checksInput ? null : await loadPolicy(options.root);
   if (policy && !policy.ok) diagnostics.push(...policy.diagnostics);
   if (diagnostics.length > 0) printDiagnosticsAndExit(diagnostics);
 

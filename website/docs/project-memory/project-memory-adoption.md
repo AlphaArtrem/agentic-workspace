@@ -85,6 +85,12 @@ A dry run costs nothing: the rules still run, the model is never called, and it 
 
 The scaffold imports docs with the rules only, so it stays fast; run `import docs` (or let upkeep run) to add the AI pass. Memory imported before this change may hold one `artifact` per doc ("Review imported documentation from ..."); `import docs` lists them. They carry no facts: reject the candidates, and replace accepted ones with one of the doc's facts (`aw-memory review supersede <fact id> --supersedes <old id>`).
 
+### Check A Record File Before Appending
+
+`aw-memory validate --file <path>` (or `--stdin` with the records piped in) checks records you wrote by hand or generated, and writes nothing. The input can be one JSON object, a JSON array, or JSONL (one record per line, blank lines skipped); `append` takes the same three forms. A line that does not parse is reported by line number, for example `ledger.malformed_jsonl records.jsonl:3`.
+
+The records are checked against the project ledger as well: `supersedes` and `superseded_by` may name records already in `.aw/memory/events.jsonl`, and the existing record does not have to link back, because the file is a proposal that is not applied yet. An id that exists nowhere fails with `ledger.supersession_missing`. A file record with the id of a ledger record replaces it for the check, so an edited copy of `events.jsonl` validates as a whole; an id repeated inside the file fails with `ledger.duplicate_id`. Records that link to each other inside the file must still link both ways.
+
 ## Stage 3: Put Generated Blocks In The Docs
 
 Where a doc lists facts that now live in memory, replace the hand-kept list with a marker block:

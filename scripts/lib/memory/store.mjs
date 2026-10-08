@@ -5,10 +5,10 @@ import { validateAppendRecords, validateMemoryRecords } from './validate.mjs';
 import { renderDefaultPolicyFile } from './policy.mjs';
 import { appendDurably, atomicWriteFile } from './atomic-file.mjs';
 import { commitJournaled, JOURNAL_FILENAME } from './journal.mjs';
-import { appendText, parseJsonl, pathExists, readJsonlFile, renderJsonl } from './jsonl.mjs';
+import { appendText, parseJsonl, parseMemoryInput, pathExists, readJsonlFile, renderJsonl } from './jsonl.mjs';
 import { projectWriteTarget, recoverPendingWrites, spoolInboxRecords, withMemoryLock, WRITE_LIMITS } from './write-layer.mjs';
 
-export { parseJsonl, readJsonlFile } from './jsonl.mjs';
+export { parseJsonl, parseMemoryInput, readJsonlFile } from './jsonl.mjs';
 
 function layoutPath(root, key) {
   return join(root, ...MEMORY_LAYOUT[key]);
@@ -135,21 +135,7 @@ export async function readMemoryCorpus(root = process.cwd()) {
 }
 
 export async function readMemoryInput(filePath) {
-  const contents = await readFile(filePath, 'utf8');
-  const trimmed = contents.trim();
-
-  if (trimmed === '') return [];
-
-  if (trimmed.startsWith('{')) return [JSON.parse(trimmed)];
-  if (trimmed.startsWith('[')) return JSON.parse(trimmed);
-
-  const parsed = parseJsonl(contents, { source: filePath });
-  if (parsed.diagnostics.length > 0) {
-    const error = new Error(parsed.diagnostics.map((item) => item.message).join('\n'));
-    error.diagnostics = parsed.diagnostics;
-    throw error;
-  }
-  return parsed.records;
+  return parseMemoryInput(await readFile(filePath, 'utf8'), { source: filePath });
 }
 
 // Replaces a JSONL file atomically. The caller holds the memory lock.

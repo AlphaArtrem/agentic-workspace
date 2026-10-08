@@ -397,6 +397,7 @@ export function validateMemoryRecords(records, {
   path = '$',
   requireSupersessionBacklinks = true,
   requireSupersededStatus = true,
+  existingRecords = [],
 } = {}) {
   const errors = [];
 
@@ -404,6 +405,12 @@ export function validateMemoryRecords(records, {
     return [diagnostic('schema.type', path, 'must be an array of memory records')];
   }
 
+  // `existingRecords` are already in a ledger and are not checked here: a link
+  // may point at one (the proposal is not applied yet, so it needs no link
+  // back). A record here with the same id replaces the existing one, so an
+  // edited copy of a ledger validates as a whole.
+  const replacedIds = new Set(records.map((record) => record?.id));
+  const existingIds = new Set(existingRecords.map((record) => record?.id).filter((id) => !replacedIds.has(id)));
   const byId = new Map();
 
   records.forEach((record, index) => {
@@ -436,6 +443,7 @@ export function validateMemoryRecords(records, {
         }
 
         const target = byId.get(targetId);
+        if (!target && existingIds.has(targetId)) return;
         if (!target) {
           errors.push(diagnostic('ledger.supersession_missing', targetPath, `references missing record ${targetId}`));
           return;
