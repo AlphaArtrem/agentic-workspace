@@ -8,6 +8,14 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-10-08: The skill mirror leaves the desktop app's synced skills alone
+
+The Claude desktop app syncs organization skills into `.agents/skills/synced/`. `sync-skills --check`, the generic-workspace test and the pre-commit hook all counted those files as mirror drift, so every commit in a checkout opened by the desktop app failed. `sync-skills` would also have deleted the folder when it regenerated the mirror.
+
+- **`synced/` is outside the mirror.** The check and the test skip it, and regenerating the mirror keeps it.
+
+See [generated outputs](./reference/generated-outputs.md).
+
 ## 2026-09-28: The instruction patch leaves cited rules alone and replaces a passage whole
 
 Run against a real project's `AGENTS.md`, `aw-memory instructions propose` produced a patch that would have silently deleted a method rule and kept the very sentence it existed to replace.

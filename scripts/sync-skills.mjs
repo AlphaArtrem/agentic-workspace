@@ -1,6 +1,7 @@
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import {
+  externalSkillDirs,
   generatedReferencesDir,
   generatedSkillsDir as generatedRoot,
 } from './lib/paths.mjs';
@@ -20,6 +21,10 @@ async function collectSkillFiles(dir) {
 
   for (const entry of entries) {
     const fullPath = join(dir, entry.name);
+
+    if (entry.isDirectory() && dir === generatedRoot && externalSkillDirs.includes(entry.name)) {
+      continue;
+    }
 
     if (entry.isDirectory()) {
       files.push(...await collectSkillFiles(fullPath));
@@ -111,8 +116,12 @@ async function ensureMirrorMatches() {
 }
 
 async function syncSkills() {
-  await mkdir(dirname(generatedRoot), { recursive: true });
-  await rm(generatedRoot, { recursive: true, force: true });
+  await mkdir(generatedRoot, { recursive: true });
+  // Clear the mirror but keep directories another tool owns.
+  for (const entry of await readdir(generatedRoot, { withFileTypes: true })) {
+    if (entry.isDirectory() && externalSkillDirs.includes(entry.name)) continue;
+    await rm(join(generatedRoot, entry.name), { recursive: true, force: true });
+  }
   await rm(generatedReferencesDir, { recursive: true, force: true });
   const registeredSkills = await loadRegisteredSkills();
   const registeredReferences = await loadRegisteredReferences();

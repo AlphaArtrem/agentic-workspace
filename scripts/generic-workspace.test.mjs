@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  externalSkillDirs,
   generatedSkillsDir,
   registryPath,
   registryRoot,
@@ -116,6 +117,10 @@ async function collectSkillFiles(dir) {
 
   for (const entry of entries) {
     const fullPath = join(dir, entry.name);
+
+    if (entry.isDirectory() && dir === generatedSkillsDir && externalSkillDirs.includes(entry.name)) {
+      continue;
+    }
 
     if (entry.isDirectory()) {
       files.push(...await collectSkillFiles(fullPath));
