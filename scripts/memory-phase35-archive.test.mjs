@@ -24,6 +24,8 @@ import { runAutoReview } from './lib/memory/auto-review.mjs';
 import { bootMemory, searchMemory } from './lib/memory/operations.mjs';
 import { defaultPolicy } from './lib/memory/policy.mjs';
 import { fuseRankings } from './lib/memory/retrieval-adapters/index.mjs';
+import { defaultRetrievalConfig } from './lib/memory/retrieval-adapters/config.mjs';
+import { applyCurrency } from './lib/memory/currency-rank.mjs';
 import { ARCHIVE_LIMITS, buildArchiveChunks, readArchiveIndex, refreshArchiveIndex } from './lib/memory/archive-index.mjs';
 import { fromRepoRoot } from './lib/paths.mjs';
 
@@ -413,15 +415,23 @@ test('search: an accepted record of similar relevance outranks the archive chunk
   assert.ok(result.records.some((record) => record.kind === 'archive'), 'the chunk is still returned');
 });
 
-test('search: the archive handicap is applied at fusion, and a lone chunk is still returned', () => {
+test('search: the archive handicap is a currency multiplier, and a lone chunk is still returned', () => {
   const record = { id: 'mem_a', created_at: '2026-01-01T00:00:00Z', status: 'accepted' };
   const chunk = { id: 'mem_archive_aaaaaaaaaaaa', kind: 'archive', status: 'archive' };
   const hits = (...ids) => ids.map((id, index) => ({ id, score: 10 - index, rank: index + 1 }));
-  const archiveFirst = fuseRankings([{ name: 'lexical', weight: 1, hits: hits(chunk.id, record.id) }], [record, chunk], { rrfK: 60 });
-  assert.deepEqual(archiveFirst.map((entry) => entry.record.id), [record.id, chunk.id], 'rank 1 chunk falls below rank 2 record');
-  assert.equal(archiveFirst[1].fused, 0.5 / 61);
-  const alone = fuseRankings([{ name: 'lexical', weight: 1, hits: hits(chunk.id) }], [record, chunk], { rrfK: 60 });
-  assert.deepEqual(alone.map((entry) => entry.record.id), [chunk.id]);
+  const currency = defaultRetrievalConfig().currency;
+  const rank = (intent, ...ids) => applyCurrency(
+    fuseRankings([{ name: 'lexical', weight: 1, hits: hits(...ids) }], [record, chunk], { rrfK: 60 }),
+    intent,
+    currency,
+  );
+  const present = rank('present', chunk.id, record.id);
+  assert.deepEqual(present.map((entry) => entry.record.id), [record.id, chunk.id], 'rank 1 chunk falls below rank 2 record');
+  assert.equal(present[1].fused, 0.5 / 61);
+  // Half strength for a question with no time in it; none for a question about the past.
+  assert.equal(rank('neutral', chunk.id, record.id)[1].fused, 0.75 / 61);
+  assert.equal(rank('past', chunk.id, record.id)[0].record.id, chunk.id, 'a question about the past leaves the chunk at rank 1');
+  assert.deepEqual(rank('present', chunk.id).map((entry) => entry.record.id), [chunk.id]);
 });
 
 test('search: chunks never take part in disputes', async () => {

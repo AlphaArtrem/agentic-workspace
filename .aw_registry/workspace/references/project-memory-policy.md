@@ -156,6 +156,7 @@ unknown records. See Retrieval in [project-memory-model](project-memory-model.md
   "version": 1,
   "retrieval": {
     "rrf_k": 60,
+    "currency": { "trusted": 1.3, "era": 0.6, "dated_row_only": 0.7, "archive": 0.5 },
     "adapters": {
       "embeddings": { "enabled": true, "provider": "auto", "weight": 0.5, "min_score": 0.2 },
       "code-graph": { "enabled": true, "files": "git", "weight": 0.5 }
@@ -167,6 +168,7 @@ unknown records. See Retrieval in [project-memory-model](project-memory-model.md
 | Field | Default | Contract |
 | --- | --- | --- |
 | `rrf_k` | `60` | Reciprocal rank fusion constant, integer 1 to 1000. |
+| `currency.trusted` / `.era` / `.dated_row_only` / `.archive` | `1.3` / `0.6` / `0.7` / `0.5` | Score multipliers (0.1 to 3) that order search and task-boot answers by what is true now, on a pool of limit x 5 before the limit. Full strength for a present question, half for a neutral one, none for a past one; they stack. |
 | `adapters.embeddings.enabled` | `false` | Turns on semantic ranking. |
 | `adapters.embeddings.provider` | `local` | `local` is a built-in hashed-token model with no network or dependency. `command` runs `command`. `openai` calls an OpenAI-compatible `POST <base_url>/embeddings` (`base_url` and `model` here, or the owner's user config or environment). `lmstudio` calls a local LM Studio server (`base_url` default `http://127.0.0.1:1234/v1`; without `model` it picks a loaded Qwen3-Embedding, then nomic-embed-text, then any model id containing `embed`). `ollama` calls a local Ollama server (`OLLAMA_HOST`, default `http://127.0.0.1:11434`). `voyage` calls the Voyage AI API with the key from `VOYAGE_API_KEY` (environment or macOS Keychain). `auto` picks, at run time: the owner's OpenAI-compatible endpoint, then LM Studio, then ollama, then voyage, then local (see Retrieval in the model reference and Which AI It Uses below). |
 | `adapters.embeddings.command` | none | Required for `provider: command`. An argv array run without a shell in the project root. It reads `{"model", "texts"}` as JSON on stdin and writes `{"vectors": [[...], ...]}`. |

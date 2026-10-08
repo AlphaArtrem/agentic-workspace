@@ -162,7 +162,8 @@ test('superseded records never outrank current ones unless historical search is 
   assert.deepEqual(ids(current.records), [CURRENT_CACHE]);
 
   const historical = await searchRecordsFused(session, records, 'cache invalidation strategy', { includeHistorical: true });
-  assert.deepEqual(ids(historical.records), [SUPERSEDED_CACHE, CURRENT_CACHE]);
+  // Both stay, but the head leads even though the adapter ranked the old version first.
+  assert.deepEqual(ids(historical.records), [CURRENT_CACHE, SUPERSEDED_CACHE]);
 
   const root = await fixtureProject();
   for (const adapters of ['none', 'embeddings,code-graph']) {

@@ -233,6 +233,25 @@ function withExplain(text, sections, explain) {
   return explain ? `${text}\n${renderRetrievalExplain(sections)}` : text;
 }
 
+// The last reordering of a ranked pool: pairs about one setting where the
+// older era still leads change places. A question about a past time asked for
+// the older fact, so it keeps the pool's order.
+function currentFirst(changeLog) {
+  return (pool, intent) => (intent === 'past' ? pool : preferCurrentAnswers(pool, changeLog));
+}
+
+// `rank_reasons` on each result when --explain asks for it: the query intent
+// and each currency multiplier that moved the record. Never added otherwise,
+// so the default result shape is unchanged.
+function withRankReasons(records, explain) {
+  const byId = new Map(explain.results.map((result) => [result.id, result]));
+  return records.map((record) => {
+    const result = byId.get(record.id);
+    const applied = (result?.applied ?? []).map((name) => `${name} x${result.multiplier}`);
+    return { ...record, rank_reasons: [`intent ${explain.intent}`, ...(applied.length > 0 ? [`currency x${result.multiplier} (${result.applied.join(', ')})`] : [])] };
+  });
+}
+
 export async function bootMemory(root, {
   task = '',
   includeCandidates = false,
@@ -253,14 +272,19 @@ export async function bootMemory(root, {
     // reviewed) may answer it; a briefing without a task never lists them.
     const session = createRetrievalSession({ root, corpus: ledger.records, config: retrievalConfig.config, useIndex: false });
     const archive = await archiveCandidates(root);
+    // A task is a question, so the same ordering search uses applies, on a
+    // pool before the limit: trusted live state before dated history, the
+    // applied change before the pending line, today's fact before the fact
+    // about a dated day (currency-rank.mjs, projections.mjs
+    // preferCurrentAnswers).
+    const changeLog = await changeLogConfig(root);
     const ranked = await session.rank(task, [...ledger.records, ...archive.records], {
       filter: searchFilter({ includeCandidates: Boolean(includeCandidates), includeArchive: true }),
       limit: BOOT_TASK_LIMIT,
+      currency: true,
+      refine: currentFirst(changeLog),
     });
-    // A task is a question, so the same ordering search uses applies: the
-    // applied change before the pending line, today's fact before the fact
-    // about a dated day (projections.mjs preferCurrentAnswers).
-    matches = preferCurrentAnswers(ranked.records, await changeLogConfig(root));
+    matches = ranked.records;
     retrieval = ranked.explain;
   }
 
@@ -330,19 +354,22 @@ export async function searchMemory(root, query, {
   // corpus (what the FTS5 index is built from) stays the ledger and inbox.
   const archive = includeArchive ? await archiveCandidates(root) : { records: [], skipped: 0 };
   const session = createRetrievalSession({ root, corpus: corpus.records, config: retrievalConfig.config, useIndex });
+  // Where two records about one setting both make the pool, the one that is
+  // about now is read first: the applied change before the pending line, the
+  // current fact before the fact about a dated day, and the newer of two
+  // disputed records. This runs on the pool, before the limit, so relevance
+  // alone cannot decide which of two values an agent sees (defect D3, and
+  // Phase 33's era and precedence rules). A question about a past time keeps
+  // the pool's order: it asked for the older fact.
+  const changeLog = await changeLogConfig(root);
   const ranked = await searchRecordsFused(session, [...corpus.records, ...archive.records], query, {
     includeCandidates: Boolean(includeCandidates),
     includeHistorical: Boolean(historical),
     includeArchive: archive.records.length > 0,
     limit: positiveInteger(limit, DEFAULT_SEARCH_LIMIT),
+    refine: currentFirst(changeLog),
   });
-  // Where two records about one setting both make the cut, the one that is
-  // about now is read first: the applied change before the pending line, the
-  // current fact before the fact about a dated day, and the newer of two
-  // disputed records. Every record stays and keeps its label: relevance must
-  // not be what decides which of two values an agent sees (defect D3, and
-  // Phase 33's era and precedence rules).
-  const records = preferCurrentAnswers(ranked.records, await changeLogConfig(root));
+  const records = explain ? withRankReasons(ranked.records, ranked.explain) : ranked.records;
   const gap = await memoryGapNote(root, query);
   const matched = renderSearchMatches(query, records);
   const notes = [gap, archiveSkipNote(archive.skipped)].filter(Boolean).join('\n');

@@ -5,7 +5,9 @@
 //   2. lexical ranking (sqlite-fts adapter, always on)
 //   3. optional semantic ranking (embeddings adapter)
 //   4. optional code-reference ranking (code-graph adapter)
-//   5. weighted reciprocal rank fusion, then the limit
+//   5. weighted reciprocal rank fusion
+//   6. for answers about the project (search, boot task): a bounded pool of
+//      limit x 5 is reordered by currency (currency-rank.mjs), then the limit
 //
 // The filter runs here, before any adapter sees a record, and adapters only
 // receive the filtered candidates. A hit whose id is not a candidate (a
@@ -31,6 +33,8 @@ import { LEXICAL_ADAPTER, OPTIONAL_ADAPTERS, defaultRetrievalConfig } from './co
 import { createCodeGraphAdapter } from './code-graph.mjs';
 import { createEmbeddingsAdapter } from './embeddings.mjs';
 import { createSqliteFtsAdapter } from './sqlite-fts.mjs';
+import { applyCurrency, chainHeadsFirst, poolSize, poolWithHeads } from '../currency-rank.mjs';
+import { queryIntent } from '../query-intent.mjs';
 
 // Registry of optional adapter factories, keyed by the name used in config and
 // on the command line.
@@ -87,12 +91,6 @@ function round(value) {
   return Number(value.toFixed(6));
 }
 
-// An archive chunk is history, not a claim about now: its fused score is
-// multiplied by this, so it ranks below a record of similar relevance and
-// still answers when nothing else does. The general era-aware ranking is a
-// later phase (design/adoption-and-ranking.md, Ranking).
-export const ARCHIVE_WEIGHT = 0.5;
-
 // Weighted reciprocal rank fusion over sanitized adapter results.
 export function fuseRankings(runs, candidates, { rrfK }) {
   const byId = new Map(candidates.map((record) => [record.id, { record, fused: 0, contributions: [] }]));
@@ -105,7 +103,6 @@ export function fuseRankings(runs, candidates, { rrfK }) {
   }
   return [...byId.values()]
     .filter((entry) => entry.contributions.length > 0)
-    .map((entry) => (entry.record.kind === 'archive' ? { ...entry, fused: entry.fused * ARCHIVE_WEIGHT } : entry))
     .sort((left, right) => (right.fused - left.fused) || compareRecords(left.record, right.record));
 }
 
@@ -162,7 +159,13 @@ export function createRetrievalSession({
 
   // Filters, ranks, and fuses. `filter` is the exact eligibility predicate;
   // it is applied before any adapter runs.
-  async function rank(query, records, { filter = () => true, limit = 10 } = {}) {
+  //
+  // With `currency`, the answer is ordered by what is true now before the
+  // limit: fuse, keep a pool of limit x 5, apply the query intent's score
+  // multipliers and chain order, let `refine` (a pure reorder of records, such
+  // as preferCurrentAnswers) have the last word, then cut. `keepSuperseded`
+  // is for --historical: both versions stay, the head first.
+  async function rank(query, records, { filter = () => true, limit = 10, currency = false, keepSuperseded = false, refine = null } = {}) {
     const candidates = sortMemoryRecords(records.filter(filter));
     const candidateIndex = new Map(candidates.map((record, index) => [record.id, index]));
 
@@ -174,14 +177,35 @@ export function createRetrievalSession({
       if (hits.length > 0) runs.push({ name: adapter.name, weight: adapter.weight, hits });
     }
 
-    const fused = fuseRankings(runs, candidates, { rrfK: config.rrf_k }).slice(0, limit);
+    const fusedAll = fuseRankings(runs, candidates, { rrfK: config.rrf_k });
+    let intent = null;
+    let ordered;
+    if (currency) {
+      intent = queryIntent(query);
+      const byId = new Map(fusedAll.map((entry) => [entry.record.id, entry]));
+      const pool = poolWithHeads(fusedAll.slice(0, poolSize(limit)), byId);
+      ordered = chainHeadsFirst(applyCurrency(pool, intent, { ...defaultRetrievalConfig().currency, ...config.currency }), { keepSuperseded });
+      if (refine) {
+        const entries = new Map(ordered.map((entry) => [entry.record.id, entry]));
+        ordered = refine(ordered.map((entry) => entry.record), intent).map((record) => entries.get(record.id));
+      }
+    } else {
+      ordered = fusedAll;
+    }
+    const fused = ordered.slice(0, limit);
     return {
       records: fused.map((entry) => entry.record),
       explain: {
         rrf_k: config.rrf_k,
         candidates: candidates.length,
+        ...(currency ? { intent, pool: ordered.length } : {}),
         adapters: [...reports, ...disabled.map((name) => ({ name, status: 'disabled' }))],
-        results: fused.map((entry) => ({ id: entry.record.id, fused: round(entry.fused), contributions: entry.contributions })),
+        results: fused.map((entry) => ({
+          id: entry.record.id,
+          fused: round(entry.fused),
+          ...(entry.currency ? { base: round(entry.base), multiplier: entry.currency.multiplier, applied: entry.currency.applied.map((item) => item.name) } : {}),
+          contributions: entry.contributions,
+        })),
       },
     };
   }
@@ -199,7 +223,10 @@ function describeAdapter(report) {
 
 function describeResult(result) {
   const parts = result.contributions.map((item) => `${item.adapter} #${item.rank} (${item.reason || item.score})`);
-  return `- ${result.id}: fused ${result.fused}; ${parts.join(', ')}`;
+  const currency = result.multiplier === undefined || result.multiplier === 1
+    ? ''
+    : `; x${result.multiplier} for ${result.applied.join(' and ')} (from ${result.base})`;
+  return `- ${result.id}: fused ${result.fused}${currency}; ${parts.join(', ')}`;
 }
 
 // Text for --explain / explain: which adapters ran and why each result ranks
@@ -209,6 +236,7 @@ export function renderRetrievalExplain(sections) {
   for (const [heading, explain] of Object.entries(sections)) {
     if (!explain) continue;
     lines.push(`### ${heading}`, '', `Eligible records after filters: ${explain.candidates}. Fusion: reciprocal rank, k=${explain.rrf_k}.`, '');
+    if (explain.intent) lines.push(`Query intent: ${explain.intent}. Currency multipliers apply ${{ present: 'in full', neutral: 'at half strength', past: 'not at all' }[explain.intent]} to a pool of ${explain.pool}.`, '');
     lines.push(...explain.adapters.map(describeAdapter), '');
     if (explain.results.length > 0) lines.push(...explain.results.map(describeResult), '');
   }

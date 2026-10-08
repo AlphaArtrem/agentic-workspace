@@ -6,6 +6,7 @@
 // {
 //   "retrieval": {
 //     "rrf_k": 60,
+//     "currency": { "trusted": 1.3, "era": 0.6, "dated_row_only": 0.7, "archive": 0.5 },
 //     "adapters": {
 //       "embeddings": { "enabled": true, "provider": "auto", "weight": 0.5, "min_score": 0.2 },
 //       "code-graph": { "enabled": true, "files": "git", "weight": 0.5 }
@@ -28,7 +29,10 @@ export const OPTIONAL_ADAPTERS = Object.freeze(['embeddings', 'code-graph']);
 export const EMBEDDING_PROVIDERS = Object.freeze(['auto', 'local', 'command', 'openai', 'lmstudio', 'ollama', 'voyage']);
 export const CODE_GRAPH_FILE_SOURCES = Object.freeze(['records', 'git']);
 
-const RETRIEVAL_FIELDS = Object.freeze(['rrf_k', 'adapters']);
+const RETRIEVAL_FIELDS = Object.freeze(['rrf_k', 'currency', 'adapters']);
+// Score multipliers that order answers by currency (currency-rank.mjs).
+export const CURRENCY_FIELDS = Object.freeze(['trusted', 'era', 'dated_row_only', 'archive']);
+const CURRENCY_RANGE = Object.freeze({ min: 0.1, max: 3 });
 const ADAPTER_FIELDS = Object.freeze({
   embeddings: Object.freeze(['enabled', 'provider', 'command', 'model', 'base_url', 'timeout_ms', 'batch_size', 'max_retries', 'weight', 'min_score']),
   'code-graph': Object.freeze(['enabled', 'files', 'command', 'timeout_ms', 'weight']),
@@ -39,6 +43,7 @@ const MAX_ARG_LENGTH = 300;
 export function defaultRetrievalConfig() {
   return {
     rrf_k: 60,
+    currency: { trusted: 1.3, era: 0.6, dated_row_only: 0.7, archive: 0.5 },
     adapters: {
       embeddings: {
         enabled: false,
@@ -157,15 +162,25 @@ function validateCodeGraph(diagnostics, value, path) {
   checkNumber(diagnostics, value.weight, `${path}.weight`, { min: 0, max: 1, exclusiveMin: true });
 }
 
+function validateCurrency(diagnostics, value, path) {
+  if (!isPlainObject(value)) {
+    diagnostics.push(diagnostic('policy.type', path, `must be an object with: ${CURRENCY_FIELDS.join(', ')}`));
+    return;
+  }
+  checkKnownFields(diagnostics, value, CURRENCY_FIELDS, path);
+  for (const field of CURRENCY_FIELDS) checkNumber(diagnostics, value[field], `${path}.${field}`, CURRENCY_RANGE);
+}
+
 // Returns policy-style diagnostics for the `retrieval` section. `path` is the
 // JSON path of the section, for example `policy.yaml:$.retrieval`.
 export function validateRetrievalConfig(raw, path) {
   if (raw === undefined) return [];
-  if (!isPlainObject(raw)) return [diagnostic('policy.type', path, 'must be an object with rrf_k and adapters')];
+  if (!isPlainObject(raw)) return [diagnostic('policy.type', path, 'must be an object with rrf_k, currency, and adapters')];
 
   const diagnostics = [];
   checkKnownFields(diagnostics, raw, RETRIEVAL_FIELDS, path);
   checkNumber(diagnostics, raw.rrf_k, `${path}.rrf_k`, { min: 1, max: 1000, integer: true });
+  if (raw.currency !== undefined) validateCurrency(diagnostics, raw.currency, `${path}.currency`);
 
   if (raw.adapters !== undefined) {
     if (!isPlainObject(raw.adapters)) {
@@ -194,6 +209,7 @@ export function normalizeRetrievalConfig(raw) {
   const config = defaultRetrievalConfig();
   if (raw === undefined) return config;
   if (raw.rrf_k !== undefined) config.rrf_k = raw.rrf_k;
+  if (raw.currency !== undefined) config.currency = { ...config.currency, ...raw.currency };
   for (const name of OPTIONAL_ADAPTERS) {
     const value = raw.adapters?.[name];
     if (!value) continue;

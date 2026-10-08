@@ -177,6 +177,17 @@ The lexical adapter scores with BM25F and has no settings. A term is worth its r
 | --- | --- | --- | --- |
 | `rrf_k` | integer | `60` | Reciprocal rank fusion constant, 1 to 1000. |
 
+### `retrieval.currency`
+
+Score multipliers that order search and task-boot answers by what is true now, applied to the fused score of a pool of five times the limit before the limit is cut ([How Search Orders Answers](../project-memory/memory-and-docs.md#how-search-orders-answers)). Each is a number from 0.1 to 3. They apply in full to a question about the present, at half strength (`1 + (m − 1) / 2`) to a question with no time in it, and not at all to a question about the past. They stack.
+
+| Key | Type | Default | Validation and meaning |
+| --- | --- | --- | --- |
+| `trusted` | number | `1.3` | A fact read from a current trusted live-state section. |
+| `era` | number | `0.6` | An era fact: it has an `as_of`, or its subject or a quoted row names a day. Not applied to a trusted fact. |
+| `dated_row_only` | number | `0.7` | Every evidence quote opens with a date and the record has no `as_of`. |
+| `archive` | number | `0.5` | An archive chunk. |
+
 ### `retrieval.adapters.embeddings`
 
 The semantic ranking adapter. Its provider also serves `semantic`.

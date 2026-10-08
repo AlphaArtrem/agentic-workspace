@@ -459,7 +459,9 @@ export function preferCurrentOfDisputed(records) {
 // ranks by relevance, and relevance has no idea which of two records is about
 // today (Phase 33 findings d and the precedence rule). Bounded: each record is
 // compared with the records ranked above it, up to ANSWER_PAIRS comparisons.
-const ANSWER_PAIRS = 400;
+// Search runs this on a pool of limit x 5 before the cut (currency-rank.mjs),
+// so the budget covers the first ~60 pool positions in full.
+const ANSWER_PAIRS = 2000;
 
 export function preferCurrentAnswers(records, config) {
   let budget = ANSWER_PAIRS;

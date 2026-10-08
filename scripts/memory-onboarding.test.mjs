@@ -216,7 +216,7 @@ test('a stale heading is never in a subject', async () => {
   }
 });
 
-test('a search for the current value returns the stamped value first', { todo: '36.1' }, async () => {
+test('a search for the current value returns the stamped value first', async () => {
   const { root } = await adopt({ docImport: { trusted_sections: [{ doc: 'docs/state.md' }] }, review: true });
   // What the pool size was before today, as an import of the era docs holds
   // it: the November snapshot (4) and the change-log row (8), both older than

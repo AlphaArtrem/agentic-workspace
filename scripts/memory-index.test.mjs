@@ -95,7 +95,16 @@ test('index-backed search and tool lookup preserve in-memory ranking parity', as
   const searchOptions = { includeCandidates: true, includeHistorical: true, limit: 10 };
   const indexedSearch = await searchMemoryRecordsWithIndex(projectRoot, records, 'wallet qualification', searchOptions);
   const memorySearch = searchMemoryRecords(records, 'wallet qualification', searchOptions);
-  assert.deepEqual(indexedSearch.map((record) => record.id), memorySearch.map((record) => record.id));
+  // The fused search puts a head before the record it superseded (Phase 36);
+  // the in-memory ranking is relevance alone. Same records, head moved first.
+  assert.deepEqual([...indexedSearch.map((record) => record.id)].sort(), memorySearch.map((record) => record.id).sort());
+  const indexedIds = indexedSearch.map((record) => record.id);
+  assert.ok(indexedIds.indexOf('mem_research_0007') < indexedIds.indexOf('mem_research_0001'));
+  const currentOptions = { includeCandidates: true, limit: 10 };
+  assert.deepEqual(
+    (await searchMemoryRecordsWithIndex(projectRoot, records, 'wallet qualification', currentOptions)).map((record) => record.id),
+    searchMemoryRecords(records, 'wallet qualification', currentOptions).map((record) => record.id),
+  );
 
   const toolOptions = { includeCandidates: true, limit: 5 };
   const indexedTools = await findToolRecordsWithIndex(projectRoot, records, 'legacy wallet', toolOptions);

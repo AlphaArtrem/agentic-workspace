@@ -54,6 +54,25 @@ Coverage gap for this topic: memory holds no accepted fact from `docs/live.md` "
 
 That is the honest answer, and it is better than the nearest older record: say memory has nothing, and ask whether to read the document.
 
+## How Search Orders Answers
+
+`aw-memory search` and a boot with a task answer a question, so they order records by what is true now, not by word overlap alone. A project that has gone through many versions of a strategy can have a dozen records that share more of a question's words with the old versions than with the current one; relevance alone filled the limit with history. Search now takes a pool of five times the limit (at least 25, at most 200), reorders it, and only then cuts to the limit.
+
+1. **Query intent.** The question is read as *present* ("current", "now", "still", "latest", or a present-tense question), *past* (an explicit date such as `2025-11`, or "was", "before", "used to", "history"), or *neutral*. A date beats a present word; otherwise a present word wins. "In v12" counts as past only beside a past word.
+2. **Supersede chains.** A superseded record never ranks above the record that replaced it. `--historical` shows both, with the newer one first.
+3. **Score multipliers** on the fused relevance score. They apply in full to a present question, at half strength to a neutral one, and not at all to a past one, so "worker pool size in 2025-11" still returns the dated record first. They stack:
+
+   | Record | Multiplier |
+   |---|---|
+   | Trusted live-state fact | ×1.3 |
+   | Era fact (has an `as_of`, or its subject or quoted row names a day) | ×0.6 |
+   | Evidence is only dated rows, with no `as_of` | ×0.7 |
+   | Archive chunk | ×0.5 |
+
+4. **Pairwise currency.** Where two records in the pool are about one setting, an applied change comes before a pending line and a current fact before an era fact. This step is skipped for a past question, which asked for the older fact.
+
+The values are `retrieval.currency` in the policy ([Memory Config](../reference/memory-config.md#retrievalcurrency)). `aw-memory search --explain` shows the intent and the multiplier behind each result, and with `--json` adds `rank_reasons` to each record.
+
 ## Update The Instruction Files
 
 Many `AGENTS.md` and `CLAUDE.md` files tell agents to read docs first ("at the start of a session, read `docs/handoff.md`, then `docs/traps.md`"). The instruction patch replaces only those passages with a pointer to memory and adds the Project Memory Protocol section. Every other line stays as it was.

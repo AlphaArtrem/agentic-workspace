@@ -139,14 +139,23 @@ export function findToolRecords(records, query, {
 
 // Fused search. Returns { records, explain }. `records` may carry archive
 // chunks (status `archive`) beside the corpus; with `includeArchive` they are
-// eligible and ranked below records of similar relevance (fuseRankings).
+// eligible and ranked below records of similar relevance (currency-rank.mjs).
+// The answer is ordered by currency on a pool before the limit; `refine` is
+// the caller's last reordering of that pool (preferCurrentAnswers).
 export async function searchRecordsFused(session, records, query, {
   includeCandidates = false,
   includeHistorical = false,
   includeArchive = false,
   limit = 10,
+  refine = null,
 } = {}) {
-  return session.rank(query, records, { filter: searchFilter({ includeCandidates, includeHistorical, includeArchive }), limit });
+  return session.rank(query, records, {
+    filter: searchFilter({ includeCandidates, includeHistorical, includeArchive }),
+    limit,
+    currency: true,
+    keepSuperseded: includeHistorical,
+    refine,
+  });
 }
 
 // Fused tool lookup. Returns { matches: { current, candidates, retiredWarnings }, explain }
