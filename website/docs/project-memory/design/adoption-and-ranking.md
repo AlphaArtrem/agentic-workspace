@@ -138,11 +138,12 @@ Within a tier, the newest source doc comes first (its last git commit, one `git 
 
 "since \<date\>" marks currency only for the newest statement on that focus. An older "since" fact is dated `as_of` its date.
 
-**Disputes.** Two facts dispute only if they share a setting key, or the same `section` and subject focus. Shared number words are never enough. These pairs never dispute:
-- a pair with an era fact or an archive chunk;
+**Disputes.** Two facts dispute only if they share a setting key, or the same `section` and subject focus (or, with no section on either, three shared subject words). Shared number words are never enough. These pairs never dispute:
+- a pair with an era fact (a stored day, a commit-only record, a dated quoted row) or an archive chunk;
 - a pair from different eras;
-- two dated reads;
-- two adjacent parts of one rule (the same doc and section, adjacent lines).
+- two dated reads, whether or not an `as_of` is stored;
+- two adjacent parts of one rule (the same doc and section, lines up to two apart);
+- a trusted fact beside one that is no longer current, which is precedence.
 
 ## Noise (Phase 37)
 

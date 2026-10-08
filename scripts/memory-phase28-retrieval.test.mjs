@@ -224,7 +224,8 @@ test('D2: a record tagged retired-tool by hand still counts as retired', () => {
 // D3: accepted records that disagree
 
 const DISPUTED_NEW = accepted('mem_alloc_new', {
-  subject: 'collector alpha allocation',
+  // Phase 36.4: records with no section need three shared subject words.
+  subject: 'collector alpha allocation configuration',
   statement: 'Collector alpha runs with a 0.30 batch size, a 0.90 host cap, and follow-on reads only.',
   valid_from: DAY(20),
   created_at: DAY(20),

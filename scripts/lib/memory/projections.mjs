@@ -5,8 +5,9 @@ import { memoryPaths } from './store.mjs';
 import { isDocPlaceholder } from './doc-placeholder.mjs';
 import { normalizeText } from './evidence-verify.mjs';
 import { appliedOutranksPending } from './change-log.mjs';
-import { erasDiffer, recordEra } from './era.mjs';
-import { supersededSince } from './since-currency.mjs';
+import { isDatedRead, recordEra } from './era.mjs';
+import { sinceDate, supersededSince } from './since-currency.mjs';
+import { adjacentCitations, disputeFocus, emptySkipCounts } from './dispute-gate.mjs';
 import {
   CLAIM_LIMITS,
   contentWords,
@@ -224,18 +225,27 @@ export function correctingCandidateIds(records) {
 //      describes the change ("promoted from 0.02 to 0.30") disputes neither
 //      side of it.
 //   4. they are about the same thing rather than two members of one family:
-//      the same configuration key written as code, or subjects whose shared
-//      words cover most of the shorter one (value-claims.mjs sharedFocus).
-//      Shared number words never count.
-//   5. they are about the same day (era.mjs). Two dated reads of one thing,
-//      and a dated diagnosis beside a current setting, are both true.
-//   6. they are not two different tools: two `script` records citing two
+//      the same configuration key written as code, the same `section` and
+//      subject, or - with no section on either - three shared subject words
+//      (dispute-gate.mjs disputeFocus). Shared number words never count.
+//   5. neither is history (Phase 36.4). An era fact (era.mjs: a stored day, a
+//      commit, a dated subject, a dated quoted row), an archive chunk, and a
+//      "since" statement a newer one replaced (since-currency.mjs) were true
+//      on their day and never contradict a current fact; two dated reads of
+//      one thing, stored with an `as_of` or not, are both true; and a trusted
+//      fact beside one of these is precedence, not a dispute.
+//   6. they are not two halves of one statement: records citing the same
+//      document and section at adjacent or overlapping lines say one thing in
+//      two clauses.
+//   7. they are not two different tools: two `script` records citing two
 //      different files state what each file does.
 //
-// Conditions 4 to 6 are Phase 33's, from the pilot's nine false disputes: a
-// crash-loop rule against a table of bucket values, a verdict rule at 600
-// closed positions against the checkpoint rule at 300, two dated reads of one
-// wallet, and the deploy scripts of two different wallets.
+// Conditions 4, 5 (the era part), and 7 are Phase 33's, from the pilot's nine
+// false disputes: a crash-loop rule against a table of bucket values, a
+// verdict rule at 600 closed positions against the checkpoint rule at 300, two
+// dated reads of one wallet, and the deploy scripts of two different wallets.
+// Phase 36.4 closed the rest of the same pilot: records with no stored era,
+// records whose only date is in a quote, and records from adjacent lines.
 //
 // What this does not catch is a disagreement with no numbers in it ("counts
 // all wallets" against "counts only the buying wallet"). That needs meaning,
@@ -273,18 +283,46 @@ export function disputeTermCeiling(count) {
   return Math.max(DISPUTE_TERM_MIN_RECORDS, DISPUTE_TERM_FLOOR, Math.floor(count * DISPUTE_TERM_MAX_SHARE));
 }
 
-// Two prepared entries that disagree: the clashes, or null.
-function disputeBetween(left, right) {
+// The reason a pair is history rather than two current claims, or null.
+// `trusted` is the era or "since" case where exactly one side is trusted
+// (35.4) and the other is the outdated one: precedence, not a dispute.
+function historyReason(left, right) {
+  if (left.record.kind === 'archive' || right.record.kind === 'archive') return 'archive';
+  const outdated = (entry, other) => (entry.era !== '' ? 'era' : (entry.since && supersededSince([entry.record, other.record]).has(entry.id) ? 'since' : null));
+  const leftOutdated = outdated(left, right);
+  const rightOutdated = outdated(right, left);
+  if (leftOutdated === null && rightOutdated === null) return null;
+  // Either side being history is enough; `trusted` names the case where the
+  // history side stands beside a trusted fact.
+  const trustedLeft = Boolean(left.record.trusted);
+  const trustedRight = Boolean(right.record.trusted);
+  if (trustedLeft !== trustedRight && (trustedLeft ? rightOutdated : leftOutdated) !== null) return 'trusted';
+  return leftOutdated ?? rightOutdated;
+}
+
+// Two prepared entries that disagree: the clashes, or null. A pair skipped for
+// one of the Phase 36.4 reasons adds one to `skipped[reason]`.
+function disputeBetween(left, right, skipped) {
   // One word in common is a coincidence, not a shared subject.
   const shared = sharedWords(left.terms, right.terms);
   if (shared.length < CLAIM_LIMITS.minSharedSubjectTerms) return null;
   if (sharedHeadingLength(left.heading, right.heading) >= SIBLING_HEADING_WORDS) return null;
   if (!sameLeadSubject(left.heading, right.heading)) return null;
-  // The same subject or the same configuration key, never shared number words
-  // (value-claims.mjs sharedFocus); two records about two eras are both true;
-  // two tools are two tools.
-  if (!sharedFocus(left.record, right.record)) return null;
-  if (erasDiffer(left.record, right.record)) return null;
+  const skip = (reason) => {
+    skipped[reason] += 1;
+    return null;
+  };
+  // History never disputes: era facts, archive chunks, replaced "since"
+  // statements, and trusted precedence (historyReason); two dated reads, even
+  // with no stored day.
+  const history = historyReason(left, right);
+  if (history !== null) return skip(history);
+  if (left.dated && right.dated) return skip('dated_reads');
+  // Two halves of one statement are not two claims.
+  if (adjacentCitations(left.record, right.record)) return skip('adjacent');
+  // The same setting key or the same section and subject, never shared number
+  // words (dispute-gate.mjs); two tools are two tools.
+  if (!disputeFocus(left, right)) return skip('no_focus');
   if (differentTools(left.record, right.record)) return null;
   if (statementOverlap(left.words, right.words) < CLAIM_LIMITS.minStatementOverlap) return null;
   const clashes = numericDisagreements(left.claims, right.claims);
@@ -300,8 +338,14 @@ function describeClashes(clashes, left, right) {
 // Disputes between current accepted records: [{ term, label, records, detail }],
 // ordered by record id so the list is stable as memory grows. Complete within
 // DISPUTE_SCAN_BUDGET comparisons; `findDisputedFacts.truncated` is set on the
-// returned array when that budget stopped the scan.
-export function findDisputedFacts(records) {
+// returned array when that budget stopped the scan. A caller that wants to know
+// why pairs were left out passes `stats`, and gets `stats.skipped`: how many
+// pairs sharing subject words were skipped for each Phase 36.4 reason
+// (`era`, `since`, `archive`, `trusted`, `dated_reads`, `adjacent`,
+// `no_focus`), a debugging aid that never changes the result.
+export function findDisputedFacts(records, stats = {}) {
+  const skipped = emptySkipCounts();
+  stats.skipped = skipped;
   const current = currentAcceptedRecords(records);
   if (current.length < 2) return [];
 
@@ -323,7 +367,17 @@ export function findDisputedFacts(records) {
   const ceiling = disputeTermCeiling(current.length);
   const prepared = current
     .filter((record) => /\d/.test(String(record.statement ?? '')) && !isDocMetaFact(record))
-    .map((record) => ({ record, id: record.id, terms: subjectTerms(record), heading: subjectWords(record), claims: null, words: null }));
+    .map((record) => ({
+      record,
+      id: record.id,
+      terms: subjectTerms(record),
+      heading: subjectWords(record),
+      era: recordEra(record),
+      since: sinceDate(record) !== '',
+      dated: isDatedRead(record),
+      claims: null,
+      words: null,
+    }));
   for (const entry of prepared) {
     for (const term of entry.terms) {
       if ((frequency.get(term) ?? 0) > ceiling) continue;
@@ -356,7 +410,7 @@ export function findDisputedFacts(records) {
           continue;
         }
         budget -= 1;
-        const clashes = disputeBetween(left, right);
+        const clashes = disputeBetween(left, right, skipped);
         if (!clashes) continue;
         disputes.push({
           term,

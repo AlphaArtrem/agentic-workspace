@@ -416,8 +416,8 @@ test('D2: the pair survives a project accumulating records about that subject', 
 
 test('D2: the report is complete, ordered by record id, and independent of scan order', () => {
   const second = [
-    accepted('mem_zeta_a', { subject: 'zeta queue depth', statement: 'The zeta queue holds 40 jobs before it spills.' }),
-    accepted('mem_zeta_b', { subject: 'zeta queue limit', statement: 'The zeta queue holds 12 jobs before it spills.' }),
+    accepted('mem_zeta_a', { subject: 'zeta queue depth spill', statement: 'The zeta queue holds 40 jobs before it spills.' }),
+    accepted('mem_zeta_b', { subject: 'zeta queue limit spill', statement: 'The zeta queue holds 12 jobs before it spills.' }),
   ];
   const all = [TICKET_OLD, TICKET_NEW, ...second];
   const forward = findDisputedFacts(all);

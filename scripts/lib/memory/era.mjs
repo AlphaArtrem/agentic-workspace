@@ -172,6 +172,20 @@ export function recordEra(record) {
   return newest;
 }
 
+// A day written anywhere in a statement or a quote. ERA_MARKER needs a date
+// after its marker word, so this one test also covers every marked read
+// ("read 2026-01-05", "measured 2026-01-05").
+const ANY_DAY = /\d{4}-\d{2}-\d{2}/;
+
+// Does the record present itself as a dated read: its statement or a quote
+// names a day, though nothing stored (`as_of`, a dated subject or row) says
+// which day it is about? Two dated reads of one metric are two true facts, not
+// a dispute (dispute-gate.mjs), whether or not the importer stored their day.
+export function isDatedRead(record) {
+  const texts = [record?.statement, ...(record?.evidence ?? []).map((entry) => entry?.quote)];
+  return texts.some((text) => typeof text === 'string' && ANY_DAY.test(text));
+}
+
 export function isEraFact(record) {
   return recordEra(record) !== '';
 }
