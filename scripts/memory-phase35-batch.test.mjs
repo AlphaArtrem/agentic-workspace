@@ -1,6 +1,9 @@
 // Phase 35.6: batched AI review. One call reviews the candidates of one doc
-// section together against that section's text, sent once; ids a batch answer
+// together against the cited ranges of that doc, sent once; ids a batch answer
 // misses are reviewed one by one; an unavailable provider defers the rest.
+// Phase 36.5: a doc's candidates are packed in line order (not one group per
+// leaf section) up to batch_size and ai.batch_max_chars, each range of the
+// text led by the heading path of the candidates in it.
 //
 // Hermetic: discovery off, temp projects and git repositories only, no
 // network, no real model (the command provider is a local stub that logs every
@@ -148,11 +151,12 @@ process.stdout.write(JSON.stringify({ verdicts }));
 
 const COMMAND_AI = { provider: 'command', command: ['node', 'ai-stub.mjs'], max_reviews_per_run: 100 };
 
-async function project({ ai = {}, autoReview = {}, inbox = [], mode = 'batch', doc = opsDoc() } = {}) {
+async function project({ ai = {}, autoReview = {}, inbox = [], mode = 'batch', doc = opsDoc(), docs = {} } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'aw-p35-batch-'));
   await git(root, ['init', '-q']);
   await mkdir(join(root, 'docs'), { recursive: true });
   await writeFile(join(root, 'docs', 'ops.md'), doc, 'utf8');
+  for (const [name, text] of Object.entries(docs)) await writeFile(join(root, 'docs', name), text, 'utf8');
   await git(root, ['add', '-A']);
   await git(root, ['commit', '-q', '-m', 'Add ops doc']);
   await initMemoryProject(root, { now: new Date(T0) });
@@ -188,7 +192,7 @@ async function readJsonl(root, name) {
 // ---------------------------------------------------------------------------
 // Batched review end to end
 
-test('30 candidates in two sections of one doc are reviewed in two calls, each with its section text sent once', async () => {
+test('30 candidates in two sections of one doc are packed by line into two calls, each with its text sent once', async () => {
   const root = await project({ inbox: [...alpha(), ...beta()] });
   const result = await review(root);
 
@@ -203,19 +207,25 @@ test('30 candidates in two sections of one doc are reviewed in two calls, each w
   assert.equal(all.length, 2);
   assert.ok(all.every((entry) => entry.request.kind === 'batch_review'));
   const [first, second] = all.map((entry) => entry.request);
-  assert.deepEqual([first.candidates.length, second.candidates.length], [20, 10]);
+  // The doc's 30 candidates by line: 25 (20 Alpha steps and the first 5 Beta
+  // steps), then the other 5 Beta steps.
+  assert.deepEqual([first.candidates.length, second.candidates.length], [25, 5]);
   assert.equal(first.doc, 'docs/ops.md');
   assert.equal(first.section, 'Operations > Alpha');
+  assert.deepEqual(first.sections, ['Operations > Alpha', 'Operations > Beta']);
   assert.equal(second.section, 'Operations > Beta');
+  assert.deepEqual(second.sections, ['Operations > Beta']);
   assert.deepEqual(Object.keys(first.candidates[0]), ['id', 'type', 'subject', 'statement', 'quote', 'lines']);
   assert.equal(first.candidates[0].lines, '4');
   assert.equal(first.candidates[0].quote, 'Alpha step 00');
 
-  // The text is the cited lines plus three either side, numbered, once.
-  assert.match(first.section_text, /^1\| # Operations\n/);
+  // The text is the cited lines plus three either side, numbered, once, the
+  // range led by the heading paths of the candidates in it.
+  assert.match(first.section_text, /^\[section: Operations > Alpha; Operations > Beta\]\n1\| # Operations\n/);
   assert.equal(first.section_text.match(/Alpha step 07 runs/g).length, 1);
-  assert.doesNotMatch(first.section_text, /Beta step 05/);
-  assert.match(second.section_text, /^23\| Alpha step 19 /);
+  assert.equal(second.section_text.split('\n')[0], '[section: Operations > Beta]');
+  assert.match(second.section_text, /^\[section: Operations > Beta\]\n28\| Beta step 02 /);
+  assert.doesNotMatch(second.section_text, /Alpha step/);
   assert.match(second.section_text, /35\| Beta step 09 /);
 
   // The stored decisions are ordinary auto-review decisions.
@@ -225,16 +235,100 @@ test('30 candidates in two sections of one doc are reviewed in two calls, each w
   assert.equal(sample.status, 'accepted');
   assert.equal(sample.review.reviewed_by, 'auto');
   assert.equal(sample.review.auto_review.ai.verdict, 'supports');
-  assert.match(sample.review.auto_review.stages.at(-1).detail, /says supports with confidence 0.9 \(batch of 20\)/);
+  assert.match(sample.review.auto_review.stages.at(-1).detail, /says supports with confidence 0.9 \(batch of 25\)/);
   assert.deepEqual(await readJsonl(root, 'inbox.jsonl'), []);
+});
+
+// A doc with one small section per item, the shape of a traps doc: 40 headings,
+// one line of text under each.
+const ITEMS = 40;
+function itemsDoc() {
+  return ['# Traps', '', ...Array.from({ length: ITEMS }, (_, index) => [`## Item ${pad(index)}`, `Item ${pad(index)} breaks when the item ${pad(index)} runs twice.`, ''].join('\n'))].join('\n');
+}
+// Item `index`'s text is on line 4 + 3 * index.
+const item = (index, overrides = {}) => candidate(`mem_item_${pad(index)}`, {
+  statement: `Item ${pad(index)} breaks when run twice.`,
+  evidence: [{ kind: 'file', ref: `docs/ops.md:${4 + 3 * index}`, quote: `Item ${pad(index)} breaks`, observed_at: T0 }],
+  section: `Traps > Item ${pad(index)}`,
+  ...overrides,
+});
+const items = (count = ITEMS) => Array.from({ length: count }, (_, index) => item(index));
+
+test('40 candidates in 40 one-item sections of one doc are two calls at batch_size 25, not forty', async () => {
+  const root = await project({ doc: itemsDoc(), inbox: items() });
+  const result = await review(root);
+  assert.equal(result.counts.accepted, 40);
+  assert.equal(result.ai_calls, 2);
+  assert.deepEqual(result.batched, { calls: 2, candidates: 40 });
+  const all = batchRequests(await requests(root)).map((entry) => entry.request);
+  assert.deepEqual(all.map((request) => request.candidates.length), [25, 15]);
+
+  // The request says which section each part of the text came from.
+  const [first] = all;
+  assert.equal(first.section, 'Traps > Item 00');
+  assert.equal(first.sections.length, 25);
+  assert.equal(first.sections[24], 'Traps > Item 24');
+  assert.match(first.section_text, /^\[section: Traps > Item 00; Traps > Item 01; .*\.\.\.\]\n1\| # Traps\n/, 'a long label is cut');
+  assert.match(first.section_text, /\n4\| Item 00 breaks when/);
+  assert.equal(first.section_text.match(/Item 10 breaks/g).length, 1, 'each line once');
+});
+
+test('distant candidates of one doc get their own range, each led by its own heading path', async () => {
+  const root = await project({ inbox: [step('Alpha', 0), step('Alpha', 1), step('Beta', 9)] });
+  const result = await review(root);
+  assert.equal(result.counts.accepted, 3);
+  const [only] = batchRequests(await requests(root));
+  assert.equal(only.request.candidates.length, 3);
+  assert.deepEqual(only.request.sections, ['Operations > Alpha', 'Operations > Beta']);
+  assert.match(only.request.section_text, /^\[section: Operations > Alpha\]\n1\| # Operations\n/);
+  assert.match(only.request.section_text, /\n\[section: Operations > Beta\]\n32\| Beta step 06 /);
+  assert.doesNotMatch(only.request.section_text, /Beta step 02/, 'the lines between the ranges are not sent');
+});
+
+test('batch_max_chars splits a doc\'s batch, and no request carries more text than it allows', async () => {
+  const root = await project({ doc: itemsDoc(), ai: { batch_max_chars: 2000 }, inbox: items() });
+  const result = await review(root);
+  assert.equal(result.counts.accepted, 40);
+  const all = batchRequests(await requests(root)).map((entry) => entry.request);
+  // batch_size alone would make 25 + 15; the character cap cuts the first earlier.
+  assert.ok(all[0].candidates.length < 25, `${all[0].candidates.length} candidates in the first batch`);
+  for (const request of all) {
+    assert.ok(request.section_text.length <= 2000, `${request.section_text.length} characters`);
+    assert.ok(request.candidates.length <= 25);
+  }
+  // Every candidate is asked about exactly once (a leftover of one goes alone).
+  const asked = [...all.flatMap((request) => request.candidates.map((entry) => entry.id)), ...singleRequests(await requests(root)).map((entry) => entry.review.candidate.id)];
+  assert.deepEqual([...asked].sort(), items().map((entry) => entry.id).sort());
+  assert.equal(result.ai_calls, all.length + singleRequests(await requests(root)).length);
+});
+
+test('a two-doc inbox never mixes docs in one batch', async () => {
+  const other = Array.from({ length: 12 }, (_, index) => `Gamma step ${pad(index)} runs the gamma task ${pad(index)} before the next one.`).join('\n');
+  const gamma = Array.from({ length: 5 }, (_, index) => candidate(`mem_gamma_${pad(index)}`, {
+    statement: `Gamma step ${pad(index)} runs the gamma task ${pad(index)}.`,
+    evidence: [{ kind: 'file', ref: `docs/gamma.md:${1 + index}`, quote: `Gamma step ${pad(index)}`, observed_at: T0 }],
+    section: 'Gamma',
+  }));
+  const root = await project({ docs: { 'gamma.md': `${other}\n` }, inbox: [...alpha(5), ...gamma] });
+  const result = await review(root);
+  assert.equal(result.counts.accepted, 10);
+  assert.equal(result.ai_calls, 2);
+  const all = batchRequests(await requests(root)).map((entry) => entry.request);
+  assert.equal(all.length, 2);
+  const byDoc = Object.fromEntries(all.map((request) => [request.doc, request]));
+  assert.deepEqual(Object.keys(byDoc).sort(), ['docs/gamma.md', 'docs/ops.md']);
+  assert.ok(byDoc['docs/ops.md'].candidates.every((entry) => entry.id.startsWith('mem_alpha_')));
+  assert.ok(byDoc['docs/gamma.md'].candidates.every((entry) => entry.id.startsWith('mem_gamma_')));
+  assert.doesNotMatch(byDoc['docs/ops.md'].section_text, /Gamma/);
+  assert.doesNotMatch(byDoc['docs/gamma.md'].section_text, /Alpha/);
 });
 
 test('batch_size caps a batch, and 1 reviews one candidate per call exactly as before', async () => {
   const eight = await project({ ai: { batch_size: 8 }, inbox: [...alpha(), ...beta()] });
   const split = await review(eight);
   assert.equal(split.counts.accepted, 30);
-  // Alpha: 8 + 8 + 4, Beta: 8 + 2.
-  assert.deepEqual(batchRequests(await requests(eight)).map((entry) => entry.request.candidates.length), [8, 8, 4, 8, 2]);
+  // The doc's 30 candidates by line, 8 + 8 + 8 + 6.
+  assert.deepEqual(batchRequests(await requests(eight)).map((entry) => entry.request.candidates.length), [8, 8, 8, 6]);
 
   const one = await project({ ai: { batch_size: 1 }, inbox: [...alpha(4), ...beta(3)] });
   const result = await review(one);
@@ -247,16 +341,21 @@ test('batch_size caps a batch, and 1 reviews one candidate per call exactly as b
   assert.ok(all.every((entry) => entry.review.candidate && entry.review.evidence), 'per-candidate requests carry the candidate and its evidence');
 });
 
-test('a candidate alone in its section, or citing no lines, is reviewed on its own', async () => {
-  const lone = step('Beta', 0);
+test('a candidate citing no lines, or alone in its doc, is reviewed on its own', async () => {
   const noLines = candidate('mem_whole_file', { evidence: [{ kind: 'file', ref: 'docs/ops.md', observed_at: T0 }], statement: 'The ops doc exists.' });
-  const root = await project({ inbox: [...alpha(3), lone, noLines] });
+  const lone = candidate('mem_gamma_lone', {
+    statement: 'Gamma step 00 runs the gamma task.',
+    evidence: [{ kind: 'file', ref: 'docs/gamma.md:1', quote: 'Gamma step 00', observed_at: T0 }],
+    section: 'Gamma',
+  });
+  const root = await project({ docs: { 'gamma.md': 'Gamma step 00 runs the gamma task 00 before the next one.\n' }, inbox: [...alpha(3), step('Beta', 0), lone, noLines] });
   const result = await review(root);
-  assert.equal(result.counts.accepted, 5);
+  assert.equal(result.counts.accepted, 6);
   const all = await requests(root);
-  assert.deepEqual(batchRequests(all).map((entry) => entry.request.candidates.length), [3]);
+  // Alpha steps and the Beta step are one doc: one batch of four.
+  assert.deepEqual(batchRequests(all).map((entry) => entry.request.candidates.length), [4]);
   assert.equal(singleRequests(all).length, 2);
-  assert.deepEqual(result.batched, { calls: 1, candidates: 3 });
+  assert.deepEqual(result.batched, { calls: 1, candidates: 4 });
   assert.equal(result.ai_calls, 3);
 });
 
@@ -440,6 +539,29 @@ test('splitIntoBatches keeps the section text of every batch within the cap', ()
   assert.deepEqual(awkward.singles.map((member) => member.start), [1, 99]);
 });
 
+test('splitIntoBatches packs in line order and counts the union of the shown ranges, not the span between them', () => {
+  // Given out of order; two clusters far apart. Each cluster shows 8 lines
+  // (~22 characters each), the span between them 38.
+  const members = [36, 5, 35, 6].map((start) => ({ start, end: start }));
+  const sorted = splitIntoBatches(DOC_LINES, members, { batchSize: 25, maxChars: 400 });
+  assert.deepEqual(sorted.batches.map((batch) => batch.map((member) => member.start)), [[5, 6, 35, 36]]);
+  assert.deepEqual(sorted.singles, []);
+
+  // Ranges that touch or overlap are one range (no label, no gap in between).
+  const request = buildBatchRequest({ doc: 'docs/a.md', lines: DOC_LINES, candidates: [4, 11].map((start) => ({ id: `mem_${start}`, type: 'result', subject: 's', statement: 't', quote: null, start, end: start, section: 'Doc > Part' })) }, { maxChars: 8000 });
+  assert.equal(request.section_text.split('\n').filter((line) => line.startsWith('[section')).length, 1);
+  assert.equal(request.section_text.match(/^1\| /gm).length, 1);
+  assert.match(request.section_text, /^\[section: Doc > Part\]\n1\| line 1 of the doc\n/);
+  assert.match(request.section_text, /14\| line 14 of the doc$/);
+
+  // The labels count against the cap: no batch's text outgrows it.
+  const tight = splitIntoBatches(DOC_LINES, [5, 7, 9, 11].map((start) => ({ start, end: start, section: 'A very long heading path > '.repeat(8) })), { batchSize: 25, maxChars: 420 });
+  for (const batch of tight.batches) {
+    const text = buildBatchRequest({ doc: 'd', lines: DOC_LINES, candidates: batch.map((member) => ({ id: `mem_${member.start}`, type: 'result', subject: 's', statement: 't', quote: null, ...member })) }, { maxChars: 100000 }).section_text;
+    assert.ok(text.length <= 420, `${text.length} characters`);
+  }
+});
+
 test('parseBatchVerdicts ignores unknown ids, lets the first entry for an id win, and drops invalid entries', () => {
   const parse = parseBatchVerdicts(['mem_a', 'mem_b', 'mem_c']);
   const good = (id, extra = {}) => ({ id, verdict: 'supports', confidence: 0.8, reason: 'ok', ...extra });
@@ -519,4 +641,12 @@ test('auto_review.ai.batch_size defaults to 25 and is validated from 1 to 50', (
   assert.deepEqual(codes(1), []);
   assert.deepEqual(codes(50), []);
   for (const bad of [0, 51, 2.5, '25', null]) assert.deepEqual(codes(bad), ['policy.range'], String(bad));
+});
+
+test('auto_review.ai.batch_max_chars defaults to 24000 and is validated from 2000 to 100000', () => {
+  assert.equal(defaultAutoReviewConfig().ai.batch_max_chars, 24000);
+  const codes = (value) => parsePolicyText(JSON.stringify({ version: 1, auto_review: { ai: { batch_max_chars: value } } })).diagnostics.map((item) => item.code);
+  assert.deepEqual(codes(2000), []);
+  assert.deepEqual(codes(100000), []);
+  for (const bad of [1999, 100001, 2500.5, '24000', null]) assert.deepEqual(codes(bad), ['policy.range'], String(bad));
 });

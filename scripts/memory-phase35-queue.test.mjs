@@ -6,6 +6,8 @@
 // then within a tier the newest source doc first. Candidates a machine decides
 // alone (quote gone, exact duplicate, trusted section, imported inventory) run
 // first on their own path, capped by auto_review.free_limit, not `limit`.
+// Phase 36.5 adds a low-risk fact the doc importer's rules read whose statement
+// is the cited text (auto_review.verbatim_without_ai).
 //
 // Hermetic: discovery off, temp projects and git repositories only, no
 // network, no real model (the command provider is a local stub that logs every
@@ -22,6 +24,7 @@ import { defaultPolicy, validatePolicy } from './lib/memory/policy.mjs';
 import { runAutoReview } from './lib/memory/auto-review.mjs';
 import { compareReviewPriority, defaultAutoReviewConfig, normalizeAutoReviewConfig } from './lib/memory/auto-review-config.mjs';
 import { createGitRunner } from './lib/memory/evidence-verify.mjs';
+import { isVerbatimStatement, normalizeVerbatim } from './lib/memory/verbatim-facts.mjs';
 import { loadCandidateRecency } from './lib/memory/review-recency.mjs';
 
 process.env.AW_MEMORY_DISCOVERY = 'off';
@@ -85,11 +88,12 @@ process.stdout.write(JSON.stringify({ verdict: 'supports', confidence: 0.95, rea
 // is covered by memory-phase35-batch.test.mjs.
 const COMMAND_AI = { provider: 'command', command: ['node', 'ai-stub.mjs'], batch_size: 1 };
 
-async function project({ autoReview, events = [], inbox = [] } = {}) {
+async function project({ autoReview, events = [], inbox = [], files = {} } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'aw-p35-queue-'));
   await git(root, ['init', '-q']);
   await mkdir(join(root, 'docs'), { recursive: true });
   await writeFile(join(root, 'docs', 'build.md'), '# Build\n\nRun npm run build before every release.\n', 'utf8');
+  for (const [name, text] of Object.entries(files)) await writeFile(join(root, name), text, 'utf8');
   await git(root, ['add', '-A']);
   await git(root, ['commit', '-q', '-m', 'Add build doc']);
   await initMemoryProject(root, { now: new Date(T0) });
@@ -278,4 +282,130 @@ test('auto_review.free_limit validates as an integer from 1 to 5000 and defaults
   assert.deepEqual(codes(1), []);
   assert.deepEqual(codes(5000), []);
   for (const bad of [0, 5001, 2.5, '500']) assert.deepEqual(codes(bad), ['policy.range auto_review.free_limit'], `rejects ${JSON.stringify(bad)}`);
+});
+
+// ---------------------------------------------------------------------------
+// Verbatim rule facts (Phase 36.5)
+
+const RESULTS_DOC = [
+  '# Results',
+  '',
+  '- The nightly build takes 42 min on the shared runner.',
+  '- Never run the cleanup script twice, it silently wipes the cache.',
+  '- Use `npm run build` before **every** release.',
+  '- The release checklist has 9 steps.',
+  '',
+].join('\n');
+
+// A fact as the doc importer's rule pass creates it, citing one line of the
+// results doc; `overrides` makes the variants the tests need.
+function ruleFact(name, line, quote, overrides = {}) {
+  return record(`mem_import_doc_${name}`, {
+    created_by: 'importer',
+    tags: ['imported', 'docs', 'doc-fact', 'rule-extract'],
+    evidence: [{ kind: 'file', ref: `docs/results.md:${line}`, quote, observed_at: T0 }],
+    ...overrides,
+  });
+}
+
+const VERBATIM = 'The nightly build takes 42 min on the shared runner.';
+const TRAP = 'Never run the cleanup script twice, it silently wipes the cache.';
+
+async function verbatimProject(autoReview, inbox) {
+  return project({ files: { 'docs/results.md': RESULTS_DOC }, autoReview, inbox });
+}
+
+test('a low-risk verbatim rule fact is accepted with no reviewer call, and the rest still go to the reviewer', async () => {
+  const inbox = [
+    ruleFact('verbatim', 3, 'The nightly build takes 42 min', { statement: VERBATIM }),
+    // Markdown the statement does not repeat: code span, emphasis, bullet.
+    ruleFact('markdown', 5, 'Use `npm run build` before', { statement: 'Use npm run build before every release.' }),
+    // The same cited line, reworded: an AI-extracted fact is never verbatim.
+    ruleFact('ai', 3, 'The nightly build takes 42 min', { statement: 'Nightly builds need about 42 minutes.', tags: ['imported', 'docs', 'doc-fact', 'ai-extract'] }),
+    // A rule-read fact whose statement says more than its line does.
+    ruleFact('reworded', 3, 'The nightly build takes 42 min', { statement: 'The nightly build is about 42 minutes long.' }),
+    // A high-risk type, verbatim: never.
+    ruleFact('trap', 4, 'Never run the cleanup script twice', { type: 'trap', statement: TRAP }),
+    // Recorded by an agent, whatever tags it carries.
+    ruleFact('agent', 6, 'The release checklist has 9', { statement: 'The release checklist has 9 steps.', created_by: 'agent' }),
+  ];
+  const root = await verbatimProject(undefined, inbox);
+  const result = await review(root);
+
+  assert.equal(result.counts.accepted, 6);
+  assert.deepEqual((await requestIds(root)).sort(), ['mem_import_doc_agent', 'mem_import_doc_ai', 'mem_import_doc_reworded', 'mem_import_doc_trap']);
+  assert.equal(result.ai_calls, 4);
+  const byId = Object.fromEntries(result.items.map((item) => [item.id, item]));
+  for (const id of ['mem_import_doc_verbatim', 'mem_import_doc_markdown']) {
+    assert.equal(byId[id].decision, 'accept');
+    assert.equal(byId[id].by, 'deterministic');
+    assert.equal(byId[id].tier, 'low');
+    assert.match(byId[id].reason, /^verbatim_rule_fact:/);
+    assert.deepEqual(byId[id].stages.map((item) => item.stage), ['schema', 'evidence', 'duplicates', 'risk', 'ai']);
+    assert.equal(byId[id].stages.at(-1).status, 'skip');
+  }
+  assert.doesNotMatch(byId.mem_import_doc_ai.reason, /verbatim_rule_fact/);
+  assert.equal(byId.mem_import_doc_trap.tier, 'high');
+  assert.deepEqual(result.decided, { deterministic: 2, ai: 4, deferred: 0 });
+  assert.deepEqual(result.free_path, { queued: 2, pending: 0 }, 'verbatim facts ride the deterministic path');
+});
+
+test('verbatim facts are free: no reviewer budget and no limit apply to them', async () => {
+  const inbox = Array.from({ length: 6 }, (_, index) => ruleFact(`v${index}`, 3 + (index % 2) * 2, index % 2 === 0 ? 'The nightly build takes 42 min' : 'Use `npm run build` before', {
+    statement: index % 2 === 0 ? `${VERBATIM}` : 'Use npm run build before every release.',
+    subject: `verbatim fact ${index}`,
+  }));
+  // Two distinct statements; the rest are exact duplicates, merged for free too.
+  const root = await verbatimProject(undefined, inbox);
+  const result = await review(root, { limit: 1, aiBudget: { remaining: 0 } });
+  assert.equal(result.ai_calls, 0);
+  assert.equal(result.counts.deferred, 0);
+  assert.equal(result.counts.accepted + result.counts.merged, 6);
+  assert.equal(await requestIds(root).then((ids) => ids.length), 0);
+});
+
+test('auto_review.verbatim_without_ai false sends verbatim facts to the reviewer again', async () => {
+  const inbox = [ruleFact('verbatim', 3, 'The nightly build takes 42 min', { statement: VERBATIM })];
+  const root = await verbatimProject({ verbatim_without_ai: false }, inbox);
+  const result = await review(root);
+  assert.equal(result.counts.accepted, 1);
+  assert.deepEqual(await requestIds(root), ['mem_import_doc_verbatim']);
+  assert.doesNotMatch(result.items[0].reason, /verbatim_rule_fact/);
+});
+
+test('a verbatim fact whose cited line changed after import is reviewed, not accepted on the check', async () => {
+  const inbox = [ruleFact('verbatim', 3, 'The nightly build takes 42 min', { statement: VERBATIM })];
+  const root = await verbatimProject(undefined, inbox);
+  // The quote still verifies, but the line no longer says all the statement says.
+  await writeFile(join(root, 'docs', 'results.md'), RESULTS_DOC.replace(VERBATIM, 'The nightly build takes 42 min on a laptop.'), 'utf8');
+  const result = await review(root);
+  assert.equal(result.counts.accepted, 1);
+  assert.doesNotMatch(result.items[0].reason, /verbatim_rule_fact/);
+  assert.deepEqual(await requestIds(root), ['mem_import_doc_verbatim']);
+});
+
+test('verbatim comparison ignores markdown, bullets, table pipes, whitespace and case, and nothing else', () => {
+  const lines = ['# Doc', '- **Never**   run `rm -rf` here.', '| Cache | TTL is 300 s |', '> [Read the guide](https://example.test/guide) first.', 'second line', 'of the item.'];
+  const fact = (statement, start, end = start) => ({ statement, evidence: [{ kind: 'file', ref: `docs/a.md:${start}${end > start ? `-${end}` : ''}`, quote: 'x' }] });
+  const linesFor = (path) => (path === 'docs/a.md' ? lines : null);
+  assert.equal(isVerbatimStatement(fact('never run rm -rf here.', 2), linesFor), true);
+  assert.equal(isVerbatimStatement(fact('Cache TTL is 300 s', 3), linesFor), true);
+  assert.equal(isVerbatimStatement(fact('Read the guide first.', 4), linesFor), true);
+  assert.equal(isVerbatimStatement(fact('second line of the item.', 5, 6), linesFor), true, 'a statement may span the cited lines');
+  assert.equal(isVerbatimStatement(fact('Never run rm -rf anywhere.', 2), linesFor), false, 'different words');
+  assert.equal(isVerbatimStatement(fact('Never run rm -rf here.', 3), linesFor), false, 'the cited lines are the ones that count');
+  assert.equal(isVerbatimStatement(fact('Never run rm -rf here.', 99), linesFor), false, 'a range outside the doc');
+  assert.equal(isVerbatimStatement({ ...fact('Never run rm -rf here.', 2), evidence: [{ kind: 'file', ref: 'docs/missing.md:2', quote: 'x' }] }, linesFor), false, 'an unreadable doc');
+  assert.equal(isVerbatimStatement(fact('', 2), linesFor), false);
+  assert.equal(normalizeVerbatim('1. **Bold** `code` | cell'), 'bold code cell');
+});
+
+test('auto_review.verbatim_without_ai defaults to true and must be a boolean', () => {
+  assert.equal(defaultAutoReviewConfig().verbatim_without_ai, true);
+  assert.equal(normalizeAutoReviewConfig(undefined).verbatim_without_ai, true);
+  assert.equal(normalizeAutoReviewConfig({ verbatim_without_ai: false }).verbatim_without_ai, false);
+  const codes = (value) => validatePolicy({ version: 1, auto_review: { verbatim_without_ai: value } }).map((item) => `${item.code} ${item.path.replace(/^.*\$\./, '')}`);
+  assert.deepEqual(codes(true), []);
+  assert.deepEqual(codes(false), []);
+  for (const bad of ['yes', 1, null]) assert.deepEqual(codes(bad), ['policy.type auto_review.verbatim_without_ai'], `rejects ${JSON.stringify(bad)}`);
 });

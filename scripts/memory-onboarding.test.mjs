@@ -265,3 +265,19 @@ test('a search for the current value returns the stamped value first', async () 
     assert.ok(at === -1 || at > 0, `${older} ranks below the stamped value`);
   }
 });
+
+// Phase 36.5: the stamped section's value-stating sub-heading ("### Roster — 12
+// workers since 2026-01-05: ...") is a live fact, so the count has an answer
+// even though headings are metadata. (The question names the roster: "the pool"
+// also matches the short "Worker pool size: 12" line, an equally right answer.)
+test('a question the stamped sub-heading answers returns it first', async () => {
+  const { root, reviewed } = await adopt({ docImport: { trusted_sections: [{ doc: 'docs/state.md' }] }, review: true });
+  assert.equal(reviewed.ai_calls, 0, 'no model call');
+  const result = await searchMemory(root, 'how many workers are on the roster now', {});
+  assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.diagnostics));
+  const top = result.records[0];
+  assert.ok(top, 'there is an answer');
+  assert.equal(top.statement, 'Roster — 12 workers since 2026-01-05: eight general plus four batch');
+  assert.equal(top.trusted?.doc, 'docs/state.md');
+  assert.deepEqual(citedLines(top, 'docs/state.md'), [9]);
+});

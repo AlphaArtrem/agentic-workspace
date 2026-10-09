@@ -258,7 +258,9 @@ is on (the default), because it only states that a commit exists and an
   answers `supports`; otherwise escalate. With
   `auto_review.inventory_without_ai` (the default), imported script inventory
   (not marked retired) and imported commit artifacts are accepted
-  without a reviewer call when every evidence entry is verified
+  without a reviewer call when every evidence entry is verified, and so is
+  a low-risk rule-read doc fact whose statement is the cited text
+  (`auto_review.verbatim_without_ai`, reason `verbatim_rule_fact`)
 - out of time: no reviewer call starts with less than 15 s (CLI) or 3 s
   (HTTP, command) of the run's time box left, and a call the time box cuts
   short defers the candidate to the next run instead of escalating it
@@ -555,8 +557,9 @@ Docs (`aw-memory import docs [paths] [--ai auto|off] [--placeholder]
   adopting before anything is spent, and writes nothing, calls no model, and
   uses no network: docs and expected candidates per class, archive chunks,
   truncated docs, AI extraction calls (chunks, skipping sections coverage has
-  done), AI review calls (candidates that need a reviewer, minus trusted facts
-  and exact duplicates, as `ceil(n / batch_size)` per doc section), runs at the
+  done), AI review calls (candidates that need a reviewer, minus trusted facts,
+  exact duplicates and verbatim rule facts, packed per doc in line order up to
+  `batch_size` and `ai.batch_max_chars`), runs at the
   per-run caps, the resolved provider and any cooldown, and an estimated time.
   `--json` returns `{ docs, candidates, archive_chunks, truncated, ai,
   estimate, ... }`.

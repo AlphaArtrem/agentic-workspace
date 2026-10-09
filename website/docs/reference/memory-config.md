@@ -280,6 +280,7 @@ The automatic reviewer (`aw-memory review auto`) and the hooks that start it. Wi
 | `in_session_review` | boolean | `true` | At Stop, ask the working agent once per session to review low-risk candidates that escalated only because no AI reviewer answered. |
 | `in_session_limit` | integer | `5` | Most candidates offered in one in-session review, 1 to 20. |
 | `inventory_without_ai` | boolean | `true` | Accept low-risk imported inventory (script inventory and commit artifacts from the importers, not marked retired) on machine-verified evidence alone, without a reviewer call. |
+| `verbatim_without_ai` | boolean | `true` | Accept a low-risk fact the doc importer's rule pass read (never an AI-extracted one, never a high-risk type or one that would gate the guard or supersede accepted memory) on machine-verified evidence when its statement equals or is contained in the cited lines (Markdown markers, bullets, pipes, whitespace and case ignored), with reason `verbatim_rule_fact` and no reviewer call. `false` sends them to the reviewer. |
 
 ### `auto_review.priority`
 
@@ -314,7 +315,8 @@ The optional AI reviewer, also used by the freshness recheck and semantic confir
 | `timeout_ms` | integer | `30000` | Per-call timeout, 1000 to 300000. |
 | `cli_timeout_ms` | integer | `120000` | Per-call timeout for a headless `claude-cli` or `codex-cli` review, 10000 to 600000. |
 | `max_reviews_per_run` | integer | `10` | Reviewer calls per run, 1 to 500. A batched call counts once. Upkeep shares one budget between recheck and auto-review. |
-| `batch_size` | integer | `25` | Candidates of one doc section that one reviewer call judges together, 1 to 50. `1` reviews one candidate per call. See [Automatic Review](../project-memory/project-memory-maintenance.md#automatic-review). |
+| `batch_size` | integer | `25` | Candidates of one doc that one reviewer call judges together, packed in line order, 1 to 50. `1` reviews one candidate per call. See [Automatic Review](../project-memory/project-memory-maintenance.md#automatic-review). |
+| `batch_max_chars` | integer | `24000` | Most characters of document text one batched call carries (the cited ranges plus context, merged), 2000 to 100000. A batch that would outgrow it is split. |
 | `max_retries` | integer | `2` | Retries for retryable statuses and network errors, 0 to 5. |
 | `max_response_bytes` | integer | `65536` | Response size cap, 1024 to 1048576; a larger answer escalates. |
 | `max_evidence_chars` | integer | `8000` | Evidence excerpt characters sent after redaction, 500 to 50000. |

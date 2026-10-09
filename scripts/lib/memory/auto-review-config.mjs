@@ -17,13 +17,14 @@
 //     "in_session_review": true,
 //     "in_session_limit": 5,
 //     "inventory_without_ai": true,
+//     "verbatim_without_ai": true,
 //     "priority": {
 //       "types": [["operator_action", "trap", "invariant"], ["decision"], ["failure"],
 //                 ["open_question", "result", "experiment"],
 //                 ["script", "workflow", "artifact", "supersession"]],
 //       "sources": ["recorded", "docs", "sessions", "commits", "tests", "scripts", "other"]
 //     },
-//     "ai": { "provider": "auto", "max_reviews_per_run": 10, "batch_size": 25 }
+//     "ai": { "provider": "auto", "max_reviews_per_run": 10, "batch_size": 25, "batch_max_chars": 24000 }
 //   }
 // }
 //
@@ -43,11 +44,16 @@
 // imported inventory), which is decided before and apart from the `limit` of
 // reviewer-bound candidates. `inventory_without_ai` accepts low-risk imported inventory (script
 // inventory and commit artifacts from the importers, not marked retired) on
-// machine-verified evidence alone, without a reviewer call.
+// machine-verified evidence alone, without a reviewer call. `verbatim_without_ai`
+// does the same for a low-risk fact the doc importer's rule pass read whose
+// statement is the cited text itself (verbatim-facts.mjs): a quote check says
+// all an AI call would.
 //
-// `ai.batch_size` (default 25, 1 to 50) is how many candidates of one doc
-// section one reviewer call judges together; `ai.max_reviews_per_run` counts
-// calls, so a batch costs one. 1 reviews one candidate per call.
+// `ai.batch_size` (default 25, 1 to 50) is how many candidates of one doc one
+// reviewer call judges together, packed in line order while the shared section
+// text stays within `ai.batch_max_chars` (default 24000, 2000 to 100000);
+// `ai.max_reviews_per_run` counts calls, so a batch costs one. 1 reviews one
+// candidate per call.
 //
 // Without the section, auto-review never runs from hooks (trigger []) and the
 // AI reviewer is off (provider "none"); `aw-memory review auto` still runs the
@@ -72,7 +78,7 @@ export const DEFAULT_LOW_RISK_TYPES = Object.freeze(['script', 'workflow', 'resu
 export const DEFAULT_AI_MODEL = 'claude-haiku-4-5-20251001';
 export const DEFAULT_AI_ESCALATION_MODEL = 'claude-opus-5';
 
-const AUTO_REVIEW_FIELDS = Object.freeze(['trigger', 'low_risk_types', 'low_risk_commit_artifacts', 'min_confidence', 'high_risk_min_confidence', 'verified_evidence_min_confidence', 'allow_auto_block', 'limit', 'free_limit', 'timeout_ms', 'in_session_review', 'in_session_limit', 'inventory_without_ai', 'priority', 'ai']);
+const AUTO_REVIEW_FIELDS = Object.freeze(['trigger', 'low_risk_types', 'low_risk_commit_artifacts', 'min_confidence', 'high_risk_min_confidence', 'verified_evidence_min_confidence', 'allow_auto_block', 'limit', 'free_limit', 'timeout_ms', 'in_session_review', 'in_session_limit', 'inventory_without_ai', 'verbatim_without_ai', 'priority', 'ai']);
 const PRIORITY_FIELDS = Object.freeze(['types', 'sources']);
 
 // Where a candidate came from, for review order (see candidateSource).
@@ -84,7 +90,7 @@ export const DEFAULT_PRIORITY_TYPES = Object.freeze([
   Object.freeze(['open_question', 'result', 'experiment']),
   Object.freeze(['script', 'workflow', 'artifact', 'supersession']),
 ]);
-const AI_FIELDS = Object.freeze(['provider', 'model', 'escalation_model', 'endpoint', 'command', 'timeout_ms', 'cli_timeout_ms', 'max_reviews_per_run', 'batch_size', 'max_retries', 'max_response_bytes', 'max_evidence_chars', 'cooldown_minutes']);
+const AI_FIELDS = Object.freeze(['provider', 'model', 'escalation_model', 'endpoint', 'command', 'timeout_ms', 'cli_timeout_ms', 'max_reviews_per_run', 'batch_size', 'batch_max_chars', 'max_retries', 'max_response_bytes', 'max_evidence_chars', 'cooldown_minutes']);
 const MAX_COMMAND_ARGS = 20;
 const MAX_ARG_LENGTH = 300;
 
@@ -114,7 +120,7 @@ export function defaultAutoReviewConfig() {
     allow_auto_block: false,
     limit: 25,
     // The most candidates one run decides on the deterministic path: quote
-    // gone, exact duplicate, trusted section, imported inventory. They cost no
+    // gone, exact duplicate, trusted section, imported inventory, verbatim rule fact. They cost no
     // reviewer call, so `limit` does not apply to them; this bounds the run.
     free_limit: 500,
     timeout_ms: 120000,
@@ -126,6 +132,10 @@ export function defaultAutoReviewConfig() {
     // Imported script inventory and commit artifacts whose evidence is all
     // machine-verified are accepted without a reviewer call (low risk only).
     inventory_without_ai: true,
+    // A low-risk fact the doc importer's rules read, whose statement is the
+    // cited text itself and whose evidence a machine verified, is accepted
+    // without a reviewer call (verbatim-facts.mjs).
+    verbatim_without_ai: true,
     priority: {
       types: DEFAULT_PRIORITY_TYPES.map((tier) => [...tier]),
       sources: [...CANDIDATE_SOURCES],
@@ -142,9 +152,13 @@ export function defaultAutoReviewConfig() {
       // Reviewer calls per run (auto-review and recheck; upkeep shares one
       // budget across both), to keep subscription and API use small.
       max_reviews_per_run: 10,
-      // Candidates of one doc section reviewed per call (batch-review.mjs); a
-      // call counts once against max_reviews_per_run. 1 reviews one at a time.
+      // Candidates of one doc reviewed per call (batch-review.mjs); a call
+      // counts once against max_reviews_per_run. 1 reviews one at a time.
       batch_size: 25,
+      // The most characters of document text one batched call carries: the
+      // cited ranges plus context, merged. A doc of many small sections packs
+      // into few calls; a spread-out one splits here.
+      batch_max_chars: 24000,
       max_retries: 2,
       max_response_bytes: 65536,
       max_evidence_chars: 8000,
@@ -244,6 +258,7 @@ function validateAi(diagnostics, ai, path) {
   checkInteger(diagnostics, ai.cli_timeout_ms, `${path}.cli_timeout_ms`, 10000, 600000);
   checkInteger(diagnostics, ai.max_reviews_per_run, `${path}.max_reviews_per_run`, 1, 500);
   checkInteger(diagnostics, ai.batch_size, `${path}.batch_size`, 1, 50);
+  checkInteger(diagnostics, ai.batch_max_chars, `${path}.batch_max_chars`, 2000, 100000);
   checkInteger(diagnostics, ai.max_retries, `${path}.max_retries`, 0, 5);
   checkInteger(diagnostics, ai.max_response_bytes, `${path}.max_response_bytes`, 1024, 1048576);
   checkInteger(diagnostics, ai.max_evidence_chars, `${path}.max_evidence_chars`, 500, 50000);
@@ -291,7 +306,7 @@ export function validateAutoReviewConfig(raw, path) {
     }
   }
   validatePriority(diagnostics, raw.priority, `${path}.priority`);
-  for (const field of ['allow_auto_block', 'low_risk_commit_artifacts', 'in_session_review', 'inventory_without_ai']) {
+  for (const field of ['allow_auto_block', 'low_risk_commit_artifacts', 'in_session_review', 'inventory_without_ai', 'verbatim_without_ai']) {
     if (raw[field] !== undefined && typeof raw[field] !== 'boolean') {
       diagnostics.push(diagnostic('policy.type', `${path}.${field}`, 'must be a boolean'));
     }
@@ -308,7 +323,7 @@ export function validateAutoReviewConfig(raw, path) {
 export function normalizeAutoReviewConfig(raw) {
   const config = defaultAutoReviewConfig();
   if (raw === undefined) return config;
-  for (const field of ['min_confidence', 'high_risk_min_confidence', 'verified_evidence_min_confidence', 'allow_auto_block', 'low_risk_commit_artifacts', 'limit', 'free_limit', 'timeout_ms', 'in_session_review', 'in_session_limit', 'inventory_without_ai']) {
+  for (const field of ['min_confidence', 'high_risk_min_confidence', 'verified_evidence_min_confidence', 'allow_auto_block', 'low_risk_commit_artifacts', 'limit', 'free_limit', 'timeout_ms', 'in_session_review', 'in_session_limit', 'inventory_without_ai', 'verbatim_without_ai']) {
     if (raw[field] !== undefined) config[field] = raw[field];
   }
   if (raw.priority !== undefined) {

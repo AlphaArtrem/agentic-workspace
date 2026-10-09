@@ -11,12 +11,15 @@
 // cache, or log), makes no model call, and uses no network: the deterministic
 // rule pass is the same code a real import runs (extractDocFacts), and the AI
 // numbers are counted from the same chunking and batching a real run uses
-// (buildChunks through extractDocFacts' plan mode, splitIntoBatches). What it
+// (buildChunks through extractDocFacts' plan mode, splitIntoBatches) and the
+// same verbatim check auto-review uses to skip the reviewer. What it
 // cannot know is what AI extraction would add: those candidates are not
 // counted, and the report says so.
 import { stat } from 'node:fs/promises';
 import { loadPolicy } from './policy.mjs';
 import { normalizeAutoReviewConfig } from './auto-review-config.mjs';
+import { riskTier } from './auto-review.mjs';
+import { citedDocPaths, isRuleExtractedDocFact, isVerbatimStatement } from './verbatim-facts.mjs';
 import { normalizeContextConfig } from './context-config.mjs';
 import { normalizeDocImportConfig } from './doc-import-config.mjs';
 import { normalizeReconcileConfig } from './reconcile-config.mjs';
@@ -84,10 +87,11 @@ async function wouldAppend(root, records, initialized) {
   return { ok: true, records: added.records, invalid: added.invalid, duplicates: added.duplicates };
 }
 
-// Reviewer calls for the candidates that need the AI path, grouped by
-// (doc, section) like auto-review does: one call per batch of up to
-// `batchSize`, a candidate left alone (a group of one, a range that does not
-// fit, an unreadable doc) one call of its own.
+// Reviewer calls for the candidates that need the AI path, packed like
+// auto-review does: per doc, in line order, one call per batch of up to
+// `batchSize` candidates whose shared text fits `maxChars`; a candidate left
+// alone (a batch of one, a range that does not fit, an unreadable doc) one
+// call of its own.
 async function countReviewCalls(root, pending, { batchSize, maxChars }) {
   const groups = new Map();
   let calls = 0;
@@ -97,10 +101,9 @@ async function countReviewCalls(root, pending, { batchSize, maxChars }) {
       calls += 1;
       continue;
     }
-    const key = `${ref.path}\0${record.section ?? ''}`;
-    const group = groups.get(key) ?? { path: ref.path, members: [] };
-    group.members.push({ start: ref.start, end: ref.end });
-    groups.set(key, group);
+    const group = groups.get(ref.path) ?? { path: ref.path, members: [] };
+    group.members.push({ start: ref.start, end: ref.end, section: record.section ?? null });
+    groups.set(ref.path, group);
   }
   for (const group of groups.values()) {
     const read = await readRootFile(root, group.path);
@@ -112,6 +115,27 @@ async function countReviewCalls(root, pending, { batchSize, maxChars }) {
     calls += batches.length + singles.length;
   }
   return calls;
+}
+
+// The rule-read facts auto-review accepts on a verbatim check, with no
+// reviewer call (auto_review.verbatim_without_ai): low risk, and the statement
+// is the cited text. Evidence is taken as verified: the rule pass only drafts
+// quotes it found in the lines it cites.
+async function verbatimFacts(root, records, { review, policy }) {
+  if (!review.verbatim_without_ai) return [];
+  const docs = new Map();
+  const found = [];
+  for (const record of records) {
+    if (!isRuleExtractedDocFact(record) || riskTier(record, policy, review).tier !== 'low') continue;
+    for (const path of citedDocPaths(record)) {
+      if (!docs.has(path)) {
+        const read = await readRootFile(root, path);
+        docs.set(path, read.problem ? null : fileLines(read.text));
+      }
+    }
+    if (isVerbatimStatement(record, (path) => docs.get(path) ?? null)) found.push(record);
+  }
+  return found;
 }
 
 // Indexed archive chunks of the archive-class docs, counted the way the index
@@ -208,9 +232,10 @@ export async function planDocImport(root, { paths = [], include = [], exclude = 
   // Which of those candidates the review settles without a model call.
   const trusted = added.records.filter((record) => record.trusted);
   const duplicates = added.records.filter((record) => !record.trusted && accepted.keys.has(`${record.type}\0${record.scope}\0${normalizeText(record.statement).toLowerCase()}`));
-  const settled = new Set([...trusted, ...duplicates]);
+  const verbatim = reviewOn ? await verbatimFacts(root, added.records.filter((record) => !record.trusted && !duplicates.includes(record)), { review, policy: rawPolicy }) : [];
+  const settled = new Set([...trusted, ...duplicates, ...verbatim]);
   const needAi = added.records.filter((record) => !settled.has(record));
-  const reviewCalls = reviewOn ? await countReviewCalls(root, needAi, { batchSize: review.ai.batch_size, maxChars: review.ai.max_evidence_chars }) : 0;
+  const reviewCalls = reviewOn ? await countReviewCalls(root, needAi, { batchSize: review.ai.batch_size, maxChars: review.ai.batch_max_chars }) : 0;
 
   const extractedDocs = extracted.docs.filter((doc) => doc.state === 'extracted');
   const extractionCalls = extractionOn ? extracted.totals.ai_planned_calls : 0;
@@ -250,8 +275,9 @@ export async function planDocImport(root, { paths = [], include = [], exclude = 
         extraction_runs: extractionRuns,
         review_runs: reviewRuns,
         review_candidates: reviewOn ? needAi.length : 0,
-        deterministic: { trusted: trusted.length, duplicates: duplicates.length },
+        deterministic: { trusted: trusted.length, duplicates: duplicates.length, verbatim: verbatim.length },
         batch_size: review.ai.batch_size,
+        batch_max_chars: review.ai.batch_max_chars,
         max_ai_calls_per_run: config.max_ai_calls_per_run,
         max_reviews_per_run: review.ai.max_reviews_per_run,
         // The live-state pass that closes every AI import run (reconcile.mjs):
@@ -310,7 +336,7 @@ export function renderDocImportPlan(plan, { proceed = 'Run `aw-memory import doc
   lines.push(
     '',
     `AI extraction: ${ai.extraction_calls} chunk(s) = ${ai.extraction_calls} call(s) (${ai.max_ai_calls_per_run} per run). Candidates it would add are not counted.`,
-    `AI review: ${ai.review_candidates} candidate(s) need it (${ai.deterministic.trusted} trusted and ${ai.deterministic.duplicates} duplicate(s) are decided without AI) = ${ai.review_calls} call(s) at batch_size ${ai.batch_size} (${ai.max_reviews_per_run} per run).`,
+    `AI review: ${ai.review_candidates} candidate(s) need it (${ai.deterministic.trusted} trusted, ${ai.deterministic.verbatim} verbatim rule fact(s) and ${ai.deterministic.duplicates} duplicate(s) are decided without AI) = ${ai.review_calls} call(s) at batch_size ${ai.batch_size} (${ai.max_reviews_per_run} per run).`,
     `Total: ${ai.total_calls} AI call(s) = ${ai.runs_needed} run(s)${ai.upkeep ? `; with nightly upkeep that is about ${ai.runs_needed} night(s) unattended` : ''}.`,
     `Provider: ${describeProvider(ai)}.`,
     `Time (rough): about ${describeDuration(estimate.typical_seconds)} at a typical ${TYPICAL_CALL_SECONDS} s per call; at most ${describeDuration(estimate.max_seconds)} at the configured timeouts.`,

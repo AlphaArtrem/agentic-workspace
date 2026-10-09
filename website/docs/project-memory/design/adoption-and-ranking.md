@@ -58,7 +58,7 @@ The design has four parts:
 `doc_import.trusted_sections` is a list of `{ doc, heading?, stamp? }`:
 - `doc` is a glob.
 - `heading` is a regex. When absent, any heading in the doc that carries a stamp counts.
-- `stamp` is a regex with named groups `at` and `id`. The default is `verified\s+(?<at>\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?Z?)?)\s+against\s+(?:\w+\s+)?(?<id>[\w.-]+)`, which matches headings like `Service limits — verified 2026-01-10T08:00Z against cfg a1b2c3d`.
+- `stamp` is a regex with named groups `at` and `id`. The default reads `verified <date or time> against <what>`, with the `id` taken from the first of these found after "against" on the heading line: a backticked token, a parenthesised token, a hex-looking token (6 or more hex characters), else the last word. It matches `Service limits — verified 2026-01-10T08:00Z against cfg a1b2c3d`, `… against the box config (`a1b2c3d4`)`, `… verified 2026-01-10 against config a1b2c3d4` and `… against `cfg-17``. A real stamp, `verified 2026-10-06T02:21Z against the box config (`a9fca731`)`, once read `box` as its id under the earlier pattern.
 
 **When a section is current.** It is current while its stamp `at` is newer than every dated change row in the same doc:
 - A dated change row is a line that starts with a date (`DATED_ROW`) and says the change took effect: APPLIED, DEPLOYED, DEPLOY, CHANGED, SET or LIVE.
@@ -73,6 +73,7 @@ The design has four parts:
   - **Stale without a re-stamp:** on the next import the accepted records and candidates that carry `trusted` for that doc, heading, and stamp are demoted in place (`trusted` and the `live` tag removed, `as_of` = the stamp's day, nothing else changed). They are not promoted back if the newer row disappears; only a re-stamp trusts a section again.
   - **Ids:** a trusted fact's id includes the doc and stamp, so an unchanged value under a new stamp is a new record rather than a duplicate of the retired one.
   - **Scope:** only `Key: value` list items, lines and table rows (and sub-sections under the stamped heading) are live values, typed `result` and tagged `live` so the briefing's Current State group and reconciliation select them. Everything else in the section follows the ordinary rules.
+  - **Value-stating sub-headings (Phase 36.5):** headings are metadata, so in a *current* section a sub-heading (the stamped heading excluded) with a digit and a word besides any date is also a live fact: the statement is the heading text, cited at the heading line, with the section's `trusted` mark. "Roster — 11 workers since 2026-02-02T06:50Z: four hand-managed plus 7 of pool B" therefore answers "how many workers are on the roster now". A "since <date>" in it does not date it (36.3 treats trusted records as current). A stale section's headings stay metadata.
   - **Review:** auto-review re-reads the doc before accepting. If the section is no longer current, the `trusted` mark is removed, `as_of` is set to the stamp's day, and the candidate is reviewed as an ordinary fact.
 
 ## Review Queue And Batches (Phase 35)
@@ -81,6 +82,7 @@ The design has four parts:
 - A quote that is gone means reject.
 - A current trusted section means accept.
 - An exact duplicate means merge.
+- A low-risk fact the doc importer's rules read, whose statement is the cited text, means accept with reason `verbatim_rule_fact` (`auto_review.verbatim_without_ai`, default true). "Verbatim" is the normalized statement equal to, or contained in, the normalized cited lines (Markdown markers, backticks, bullets, table pipes, whitespace and case ignored), with every evidence entry machine-verified. The fact must carry `rule-extract` and not `ai-extract` and be importer-created; a high-risk type, a guard-gating fact, a supersession and every AI-extracted fact are excluded and still go to the reviewer. A benchmark adoption had 1,047 of 1,602 candidates of this kind.
 
 These run before the AI path and are limited by neither the AI budget nor the per-run `limit`: a scan over the whole inbox finds them, bounded by `auto_review.free_limit` (default 500) and the run's time box. The run summary shows how many candidates were decided deterministically, by the AI reviewer, and deferred.
 
@@ -93,8 +95,8 @@ These run before the AI path and are limited by neither the AI budget nor the pe
 
 Within a tier, the newest source doc comes first (its last git commit, one `git log` for all docs per run; the file mtime when it is not in git; `created_at` for a candidate with no file evidence), then the newest `created_at`. A configured `priority.types` is respected as written; the correction and live-state ranks above it, and newest-first inside it, are fixed. The queue is never oldest-first across the inbox.
 
-**Batched review.** Candidates are grouped by `(doc, section)`, and one call reviews up to `auto_review.ai.batch_size` of them (default 25) against the cited section text sent once.
-- **Request:** `{ kind: 'batch_review', doc, section, section_text, candidates: [{ id, type, subject, statement, quote, lines }] }`.
+**Batched review.** Candidates are grouped by doc, in queue order, not by leaf section: grouping by `(doc, leaf section)` averaged about four candidates a call on a traps doc with 300 one-item sections. Each doc's group is sorted by cited start line and packed into consecutive batches of up to `auto_review.ai.batch_size` (default 25) whose combined text stays within `auto_review.ai.batch_max_chars` (default 24000). The text is the union of the cited ranges plus 3 lines either side, merged where they overlap or touch; each range is led by `[section: <heading paths of the candidates in it>]`. A candidate alone in its batch, or whose own range does not fit, is reviewed alone.
+- **Request:** `{ kind: 'batch_review', doc, section (the first), sections (all), section_text, candidates: [{ id, type, subject, statement, quote, lines }] }`.
 - **Response:** `{ verdicts: [{ id, verdict: 'supports'|'contradicts'|'insufficient', confidence, reason }] }`.
 - **Verdict meaning** is the same as a single review: the same thresholds and the same high-risk rule.
 - **Fallback:** ids missing from a response, or a malformed response, are reviewed one by one, for the missing ids only.
@@ -104,7 +106,7 @@ Within a tier, the newest source doc comes first (its last git commit, one `git 
 **`import docs --plan`** writes nothing and makes no AI calls. It reports:
 - candidates per doc class;
 - truncation warnings;
-- expected AI calls (extraction chunks plus `ceil(candidates in a section / batch_size)`);
+- expected AI calls (extraction chunks plus review calls counted with the same per-doc packing as the real run, after removing trusted facts, exact duplicates and verbatim rule facts);
 - provider availability;
 - an estimated time.
 

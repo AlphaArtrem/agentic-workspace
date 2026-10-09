@@ -281,6 +281,7 @@ so the reviewer is whatever the owner's machine offers (see Which AI It Uses).
     "in_session_review": true,
     "in_session_limit": 5,
     "inventory_without_ai": true,
+    "verbatim_without_ai": true,
     "priority": {
       "types": [["operator_action", "trap", "invariant", "decision", "failure"],
                 ["open_question", "result", "experiment"],
@@ -296,6 +297,7 @@ so the reviewer is whatever the owner's machine offers (see Which AI It Uses).
       "cli_timeout_ms": 120000,
       "max_reviews_per_run": 10,
       "batch_size": 25,
+      "batch_max_chars": 24000,
       "max_retries": 2,
       "max_response_bytes": 65536,
       "max_evidence_chars": 8000
@@ -316,6 +318,7 @@ so the reviewer is whatever the owner's machine offers (see Which AI It Uses).
 | `limit` | `25` | Candidates per run (1 to 500), taken in `priority` order; the rest wait for the next run. |
 | `timeout_ms` | `120000` | Time box of a background run (1000 to 600000). No new candidate starts after it, and no reviewer call starts with less than 15 s (CLI) or 3 s (HTTP, command) left. A call the time box cuts short defers its candidate to the next run instead of escalating it. |
 | `inventory_without_ai` | `true` | Accept low-risk imported inventory without a reviewer call when every evidence entry is machine-verified: script inventory from the scripts importer (not marked retired: the importer sets `retired: true` only when the script's own header comment declares it, and a person or agent can mark one with the `retired-tool` tag) and commit artifacts from the git importer. Doc facts and anything recorded by an agent or person still go to the reviewer. |
+| `verbatim_without_ai` | `true` | Accept a low-risk fact the doc importer's rule pass read (tag `rule-extract`, never `ai-extract`, created by the importer) without a reviewer call when every evidence entry is machine-verified and its statement equals or is contained in the cited lines (Markdown markers, backticks, bullets, table pipes, whitespace and case ignored). Reason `verbatim_rule_fact`. Never a high-risk type, a fact that would gate the guard or supersede accepted memory, or an AI-extracted fact. `false` sends them to the reviewer. |
 | `priority.types` | three tiers (below) | Review order by type, most valuable first: `operator_action`, `trap`, `invariant`, `decision`, `failure`; then `open_question`, `result`, `experiment`; then `script`, `workflow`, `artifact`, `supersession`. A type in no tier comes last; each type at most once. A candidate that retires or contradicts an accepted record comes before every tier, because until it is reviewed the record it corrects is still served as current. |
 | `priority.sources` | `recorded`, `docs`, `sessions`, `commits`, `tests`, `scripts`, `other` | Order within a tier by source: recorded by an agent or person, doc facts, session captures, commits, test output, script inventory. Then oldest first. |
 | `in_session_review` | `true` | At Stop, ask the working agent (once per session) to review low-risk candidates that escalated only because the AI reviewer failed or was unavailable. High-risk items are never offered, and an agent cannot accept a candidate auto-review tiered high. |
@@ -325,7 +328,8 @@ so the reviewer is whatever the owner's machine offers (see Which AI It Uses).
 | `ai.escalation_model` | `claude-opus-5` | Model for high-risk items and confirmations with `claude-cli` and `anthropic`. |
 | `ai.endpoint` | none | `{"base_url", "model", "escalation_model"}` of an OpenAI-compatible chat endpoint (`escalation_model` defaults to `model`). A project-named endpoint gets only its provider's well-known key (for example `DEEPSEEK_API_KEY` for `https://api.deepseek.com`), never the owner's `AW_MEMORY_AI_API_KEY`; put the endpoint in the user config to use that. Credential fields are refused. |
 | `ai.cli_timeout_ms` | `120000` | Per-call timeout (10000 to 600000) for a headless `claude-cli` or `codex-cli` review, which starts a whole agent session. |
-| `ai.batch_size` | `25` | Candidates of one doc section that one reviewer call judges together (1 to 50); `1` reviews one candidate per call. A batch counts as one call against `ai.max_reviews_per_run`. |
+| `ai.batch_size` | `25` | Candidates of one doc that one reviewer call judges together, packed in line order (1 to 50); `1` reviews one candidate per call. A batch counts as one call against `ai.max_reviews_per_run`. |
+| `ai.batch_max_chars` | `24000` | Most characters of document text one batched call carries: the cited ranges plus three lines of context, merged (2000 to 100000). A batch that would outgrow it is split. |
 | `ai.max_reviews_per_run` | `10` | Reviewer calls one run may make (1 to 500). Candidates and possibly stale records beyond it are deferred, not escalated, and wait for the next run. `aw-memory upkeep` shares one budget across the recheck and auto-review, which keeps subscription and API use small. |
 | `ai.command` | none | argv run without a shell, required for `command`: it gets `{"version": 1, "kind": "aw-memory.auto-review", "model", "high_risk", "instructions", "input", "request"}` on stdin and must print exactly `{"verdict", "confidence", "reason"}`. |
 | `ai.timeout_ms` | `30000` | Per-call timeout (1000 to 300000). |

@@ -22,7 +22,29 @@ import { classGlobMatches } from './doc-scan.mjs';
 import { parseMarkdownDoc } from './importers/doc-parse.mjs';
 import { SECTION_MAX_CHARS } from './schema.mjs';
 
-export const DEFAULT_STAMP = String.raw`verified\s+(?<at>\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?Z?)?)\s+against\s+(?:\w+\s+)?(?<id>[\w.-]+)`;
+// "verified <date> against <what>", where the id is the first of these found
+// after "against" on the heading line (real headings say "against cfg a1b2c3d",
+// "against the box config (`a1b2c3d4`)" and "against `cfg-17`"):
+//   1. a backticked token;
+//   2. a parenthesised token;
+//   3. a hex-looking token (6 or more hex characters);
+//   4. the last word.
+// One `id` group serves all four: each alternative only skips to its token
+// (the lookaheads make a later alternative apply only when an earlier one has
+// no token), and a closing backtick or parenthesis is part of the match so the
+// stamp is removed whole from a heading's identity.
+const STAMP_TOKEN = String.raw`[\w.-]+`;
+const STAMP_TICKED = String.raw`[^\x60]*\x60${STAMP_TOKEN}\x60`;
+const STAMP_PAREN = String.raw`\(\s*${STAMP_TOKEN}\s*\)`;
+const STAMP_HEX = String.raw`\b[0-9a-f]{6,}\b`;
+export const DEFAULT_STAMP = [
+  String.raw`verified\s+(?<at>\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?Z?)?)\s+against\s+(?:`,
+  String.raw`(?=${STAMP_TICKED})[^\x60]*\x60`,
+  String.raw`|(?!${STAMP_TICKED})(?=.*${STAMP_PAREN})(?:(?!${STAMP_PAREN}).)*\(\s*`,
+  String.raw`|(?!${STAMP_TICKED})(?!.*${STAMP_PAREN})(?=.*${STAMP_HEX})(?:(?!${STAMP_HEX}).)*`,
+  String.raw`|(?!${STAMP_TICKED})(?!.*${STAMP_PAREN})(?!.*${STAMP_HEX})(?:\S+\s+)*?(?=${STAMP_TOKEN}\s*$)`,
+  String.raw`)(?<id>${STAMP_TOKEN})\x60?\)?`,
+].join('');
 
 const APPLIED_WORDS = /\b(?:APPLIED|DEPLOYED|DEPLOY|CHANGED|SET|LIVE)\b/i;
 const PENDING_WORDS = /\b(?:PENDING|STAGED|PLANNED)\b/i;

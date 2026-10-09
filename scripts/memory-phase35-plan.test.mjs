@@ -137,29 +137,29 @@ async function plan(root, options = {}) {
 // transient, docs/state.md trusted):
 //   - docs: history, state, traps are default; the benchmark report is archive;
 //     the handoff is transient (5 selected under docs/ and reports/);
-//   - candidates from the rules: 3 limits in the stamped state section, 2 traps
-//     in docs/traps.md, none from history.md (its snapshot is a table the
-//     rules read as no fact);
+//   - candidates from the rules: 3 limits and the value-stating "Roster" heading
+//     in the stamped state section, 2 traps in docs/traps.md, none from
+//     history.md (its snapshot is a table the rules read as no fact);
 //   - AI extraction: each default doc is one small chunk, so 3 calls;
-//   - the 3 stamped limits are trusted-current: accepted without AI. The 2
-//     traps cite one section of one doc: one batched review call at
-//     batch_size 25, two single calls at batch_size 1.
+//   - the 4 stamped values are trusted-current: accepted without AI. The 2
+//     traps (high risk, so never verbatim-accepted) cite one doc: one batched
+//     review call at batch_size 25, two single calls at batch_size 1.
 test('the plan counts docs per class, candidates, archive chunks, trusted facts, and calls', async () => {
   const root = await adoptable();
   const result = await plan(root);
 
   assert.deepEqual(result.docs, {
-    default: { docs: 3, candidates: 5 },
+    default: { docs: 3, candidates: 6 },
     archive: { docs: 1, chunks: 5 },
     transient: { docs: 1 },
-    trusted: { docs: 1, facts: 3 },
+    trusted: { docs: 1, facts: 4 },
   });
-  assert.equal(result.candidates, 5);
+  assert.equal(result.candidates, 6);
   assert.equal(result.archive_chunks, 5);
   assert.deepEqual(result.truncated, []);
   assert.equal(result.ai.extraction_calls, 3);
   assert.equal(result.ai.review_candidates, 2);
-  assert.deepEqual(result.ai.deterministic, { trusted: 3, duplicates: 0 });
+  assert.deepEqual(result.ai.deterministic, { trusted: 4, duplicates: 0, verbatim: 0 });
   assert.equal(result.ai.review_calls, 1);
   assert.equal(result.ai.total_calls, 4);
   // Extraction: 3 calls at 20 per run is one run; review: 1 call at 100 per run is one.
@@ -195,16 +195,26 @@ test('a small max_reviews_per_run and max_ai_calls_per_run raise the number of r
 // The plan is a prediction of the real run: the same candidates and archive
 // chunks, and the calls a provider is then actually sent.
 test('what the plan predicts is what a real import and a real review then do', async () => {
-  for (const batchSize of [25, 1]) {
-    const planned = await adoptable({ ai: { batch_size: batchSize } });
+  // The last two variants make every doc a default one, so the handoff's and
+  // the report's rule facts are in play: verbatim ones need no review call.
+  const variants = [
+    { label: 'batch_size 25', ai: { batch_size: 25 } },
+    { label: 'batch_size 1', ai: { batch_size: 1 } },
+    { label: 'all docs default', docImport: { classes: {} } },
+    { label: 'verbatim off', docImport: { classes: {} }, autoReview: { verbatim_without_ai: false } },
+    { label: 'small batch_max_chars', docImport: { classes: {} }, ai: { batch_max_chars: 2000 } },
+  ];
+  const calls = {};
+  for (const { label, ...options } of variants) {
+    const planned = await adoptable(options);
     const result = await plan(planned);
 
-    const real = await adoptable({ ai: { batch_size: batchSize } });
+    const real = await adoptable(options);
     const imported = await runDocImport(real, { paths: PATHS, now: NOW, env: cleanEnv() });
     assert.equal(imported.ok, true, imported.ok ? '' : JSON.stringify(imported.diagnostics));
-    assert.equal(imported.appended, result.candidates, `batch_size ${batchSize}: candidates`);
-    assert.equal(imported.archive_chunks, result.archive_chunks, `batch_size ${batchSize}: archive chunks`);
-    assert.equal(imported.totals.ai_calls, result.ai.extraction_calls, `batch_size ${batchSize}: extraction calls`);
+    assert.equal(imported.appended, result.candidates, `${label}: candidates`);
+    assert.equal(imported.archive_chunks ?? 0, result.archive_chunks, `${label}: archive chunks`);
+    assert.equal(imported.totals.ai_calls, result.ai.extraction_calls, `${label}: extraction calls`);
     // The live-state pass that ends the import asks the extractor about
     // sections no accepted fact cites: bounded by reconcile_calls_max, and
     // reported apart from the plan's total.
@@ -216,9 +226,16 @@ test('what the plan predicts is what a real import and a real review then do', a
     const reviewed = await runAutoReview(real, { now: NOW, env: cleanEnv() });
     assert.equal(reviewed.ok, true, reviewed.ok ? '' : JSON.stringify(reviewed.diagnostics));
     const reviewCalls = (await stubCalls(real)).slice(before);
-    assert.equal(reviewCalls.length, result.ai.review_calls, `batch_size ${batchSize}: review calls`);
-    assert.equal((await inboxOf(real)).length, 0, 'every candidate was decided');
+    assert.equal(reviewCalls.length, result.ai.review_calls, `${label}: review calls`);
+    assert.equal((await inboxOf(real)).length, 0, `${label}: every candidate was decided`);
+    calls[label] = { verbatim: result.ai.deterministic.verbatim, review_candidates: result.ai.review_candidates, review_calls: result.ai.review_calls };
   }
+  // Verbatim rule facts are counted as decided without AI, and switching that
+  // off sends them to the reviewer again.
+  assert.ok(calls['all docs default'].verbatim > 0, 'the handoff and report lines are verbatim rule facts');
+  assert.equal(calls['verbatim off'].verbatim, 0);
+  assert.equal(calls['verbatim off'].review_candidates, calls['all docs default'].review_candidates + calls['all docs default'].verbatim);
+  assert.ok(calls['verbatim off'].review_calls >= calls['all docs default'].review_calls);
 });
 
 test('sections the coverage already has are not counted again', async () => {
@@ -284,7 +301,7 @@ test('the CLI plan writes nothing, calls no provider, and ends with the one acti
   const lines = run.stdout.trimEnd().split('\n');
   assert.ok(lines.length <= 25, `${lines.length} lines`);
   assert.equal(lines.at(-1), 'Run `aw-memory import docs` to proceed.');
-  assert.match(run.stdout, /default: 3 doc\(s\), 5 expected candidate\(s\)/);
+  assert.match(run.stdout, /default: 3 doc\(s\), 6 expected candidate\(s\) from the rules, 4 of them trusted-section facts/);
   assert.match(run.stdout, /AI extraction: 3 chunk\(s\) = 3 call\(s\)/);
   assert.match(run.stdout, /AI review: 2 candidate\(s\) need it/);
   assert.match(run.stdout, /Total: 4 AI call\(s\) = 2 run\(s\)/);
@@ -301,7 +318,7 @@ test('--json has a stable shape', async () => {
   assert.deepEqual(Object.keys(json.docs), ['default', 'archive', 'transient', 'trusted']);
   assert.deepEqual(Object.keys(json.ai), [
     'extraction_calls', 'review_calls', 'total_calls', 'runs_needed', 'extraction_runs', 'review_runs', 'review_candidates',
-    'deterministic', 'batch_size', 'max_ai_calls_per_run', 'max_reviews_per_run', 'reconcile_calls_max', 'enabled', 'upkeep',
+    'deterministic', 'batch_size', 'batch_max_chars', 'max_ai_calls_per_run', 'max_reviews_per_run', 'reconcile_calls_max', 'enabled', 'upkeep',
     'provider', 'via', 'available', 'until', 'unavailable_class', 'skipped', 'exhausted',
   ]);
   assert.deepEqual(Object.keys(json.estimate), ['typical_seconds', 'max_seconds']);
@@ -356,13 +373,14 @@ test('scaffold adopt-existing --plan on an uninitialised project creates nothing
   // README.md plus docs/ (the scaffold's own import set): 5 docs, all default
   // (the scaffold's policy has no classes). The rules give 4 candidates: the
   // README's benchmark-reports line, the handoff's next-session line, and the
-  // two traps. They sit in three sections, so three review calls; the five
-  // docs are five extraction chunks.
+  // two traps. The two lines are low-risk facts that state their cited text
+  // (verbatim, no review call); the two traps cite one doc, so one review call;
+  // the five docs are five extraction chunks.
   assert.match(run.stdout, /^# Adoption Plan/);
   assert.match(run.stdout, /5 doc\(s\) selected, 5 new to memory/);
   assert.match(run.stdout, /default: 5 doc\(s\), 4 expected candidate\(s\)/);
   assert.match(run.stdout, /AI extraction: 5 chunk\(s\) = 5 call\(s\)/);
-  assert.match(run.stdout, /AI review: 4 candidate\(s\) need it .* = 3 call\(s\)/);
+  assert.match(run.stdout, /AI review: 2 candidate\(s\) need it \(0 trusted, 2 verbatim rule fact\(s\) and 0 duplicate\(s\) .* = 1 call\(s\)/);
   assert.match(run.stdout, /The scaffold itself imports by rules only/);
   assert.equal(run.stdout.trimEnd().split('\n').at(-1), 'Run `aw-memory scaffold adopt-existing` to proceed.');
 });

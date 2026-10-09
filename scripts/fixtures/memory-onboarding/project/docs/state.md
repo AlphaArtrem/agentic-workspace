@@ -6,6 +6,10 @@
 - Request limit per minute: 600
 - Cache TTL: 300 seconds
 
+### Roster — 12 workers since 2026-01-05: eight general plus four batch
+
+The platform team reviews the split each Monday.
+
 ## Change log
 
 | Date | State | Change |

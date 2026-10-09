@@ -399,7 +399,9 @@ test('auto-review: the free path is never limited by the reviewer budget', async
 test('auto-review: a stale section\'s facts go through ordinary review, dated by the stamp', async () => {
   const root = await fixtureProject({
     files: { [STATE]: stateDoc({ rows: ['| 2026-02-01 | DEPLOYED | worker pool size 12 → 16 |'] }) },
-    autoReview: { ai: COMMAND_AI },
+    // The values are verbatim rule facts, which skip the model by default; this
+    // test is about the trusted path, so ordinary review is asked for.
+    autoReview: { verbatim_without_ai: false, ai: COMMAND_AI },
   });
   await importDocs(root);
   const run = await review(root);
@@ -412,7 +414,7 @@ test('auto-review: a stale section\'s facts go through ordinary review, dated by
 });
 
 test('auto-review: a candidate whose section went stale between import and review is not trusted-accepted', async () => {
-  const root = await fixtureProject({ autoReview: { ai: COMMAND_AI } });
+  const root = await fixtureProject({ autoReview: { verbatim_without_ai: false, ai: COMMAND_AI } });
   await importDocs(root);
   // The doc moves on after the import: a change applied after the stamp.
   await writeFile(join(root, STATE), stateDoc({ rows: ['| 2026-01-05 | APPLIED | worker pool size 8 → 12 |', '| 2026-02-01 | DEPLOYED | worker pool size 12 → 16 |'] }), 'utf8');
@@ -719,4 +721,122 @@ test('the `trusted` field is validated: four bounded one-line strings', () => {
   assert.deepEqual(codes({ ...good, extra: 1 }), ['schema.unknown_field $.trusted.extra']);
   const { doc: _doc, ...partial } = good;
   assert.deepEqual(codes(partial), ['schema.trusted $.trusted.doc']);
+});
+
+// ---------------------------------------------------------------------------
+// Phase 36.5: a value-stating sub-heading is a live fact
+
+const ROSTER = 'Roster — 11 workers since 2026-02-02T06:50Z: four hand-managed plus 7 of pool B';
+
+// A state doc whose stamped section has a value-stating sub-heading, a heading
+// that states no value, a heading that is only a date, and a deeper one.
+function rosterDoc({ rows } = {}) {
+  return [
+    '# Current State',
+    '',
+    '## Service limits — verified 2026-03-01T08:00Z against cfg a1b2c3d',
+    '',
+    '- Worker pool size: 12',
+    '',
+    `### ${ROSTER}`,
+    '',
+    '### Pools',
+    '',
+    '### Reviewed 2026-02-20 by ops',
+    '',
+    '#### Spare capacity — 3 idle workers',
+    '',
+    '## Elsewhere — 4 notes',
+    '',
+    '## Change log',
+    '',
+    '| Date | State | Change |',
+    '| --- | --- | --- |',
+    ...(rows ?? ['| 2026-01-05 | APPLIED | worker pool size 8 → 12 |']),
+    '',
+  ].join('\n');
+}
+
+test('import: a value-stating sub-heading of a current trusted section is a live fact', async () => {
+  const root = await fixtureProject({ files: { [STATE]: rosterDoc() } });
+  await importDocs(root);
+  const inbox = await jsonl(root, 'inbox.jsonl');
+  const trusted = inbox.filter((record) => record.trusted);
+  assert.deepEqual(statements(trusted), [
+    'Spare capacity — 3 idle workers',
+    ROSTER,
+    'Worker pool size: 12',
+  ].sort(), 'the stamped heading, "Pools", the date-only heading and a heading outside the section are not facts');
+  const roster = trusted.find((record) => record.statement === ROSTER);
+  assert.equal(roster.type, 'result');
+  assert.ok(roster.tags.includes('live'));
+  assert.ok(!('as_of' in roster), 'a current fact has no era, whatever "since" it states');
+  assert.equal(roster.trusted.stamp, 'a1b2c3d');
+  assert.equal(roster.trusted.verified_at, '2026-03-01T08:00:00Z');
+  assert.equal(roster.subject, 'roster — 11 workers since 2026-02-02t06:50z: four hand-managed');
+  assert.equal(roster.section, `Current State > Service limits — verified 2026-03-01T08:00Z against cfg a1b2c3d > ${ROSTER}`);
+  assert.deepEqual(roster.evidence.map((item) => item.ref), ['docs/state.md:7']);
+  assert.equal(roster.evidence[0].quote, 'Roster — 11 workers since 2026-02-02T06:50Z: four hand-managed plus 7 of pool B');
+  assert.deepEqual(validateMemoryRecords(inbox, { requireSupersessionBacklinks: false }), []);
+  assert.equal(isCurrentStateFact(roster), true);
+  assert.equal(isLiveValueFact(roster), true);
+});
+
+test('import: a stale section\'s sub-headings stay metadata, and a doc with no trusted section is unchanged', async () => {
+  const stale = await fixtureProject({ files: { [STATE]: rosterDoc({ rows: ['| 2026-04-01 | DEPLOYED | worker pool size 12 → 16 |'] }) } });
+  await importDocs(stale);
+  const staleInbox = await jsonl(stale, 'inbox.jsonl');
+  assert.ok(staleInbox.every((record) => !record.trusted));
+  assert.ok(!statements(staleInbox).includes(ROSTER));
+
+  const plain = await fixtureProject({ trusted: null, files: { [STATE]: rosterDoc() } });
+  await importDocs(plain);
+  assert.ok(!statements(await jsonl(plain, 'inbox.jsonl')).includes(ROSTER));
+});
+
+test('auto-review accepts the heading fact with no AI call, and search answers "how many workers" with it', async () => {
+  const root = await fixtureProject({ files: { [STATE]: rosterDoc() }, autoReview: { ai: COMMAND_AI } });
+  await importDocs(root);
+  const run = await review(root);
+  assert.equal(run.ai_calls, 0);
+  assert.equal(await requestCount(root), 0);
+  const ledger = await jsonl(root, 'events.jsonl');
+  const roster = ledger.find((record) => record.statement === ROSTER);
+  assert.equal(roster.status, 'accepted');
+  assert.match(roster.review.auto_review.reason, /trusted_section/);
+
+  const found = await searchMemory(root, 'how many workers are on the roster now', {});
+  assert.equal(found.ok, true, found.ok ? '' : JSON.stringify(found.diagnostics));
+  assert.equal(found.records[0].statement, ROSTER);
+});
+
+// ---------------------------------------------------------------------------
+// Phase 36.5: the default stamp reads common phrasings
+
+test('the default stamp takes the id from a backticked token, a parenthesised one, a hex-looking one, else the last word', () => {
+  const stampOf = (heading) => {
+    const [section] = analyze(`## ${heading}\n\n- Worker pool size: 12\n`).sections;
+    return section ? { id: section.stamp, at: section.verified_at, identity: section.identity } : null;
+  };
+  assert.deepEqual(stampOf('Limits — verified 2026-01-10T08:00Z against cfg a1b2c3d'), { id: 'a1b2c3d', at: '2026-01-10T08:00:00Z', identity: 'Limits' });
+  assert.deepEqual(stampOf('Limits — verified 2026-01-10T08:00Z against the box config (`a1b2c3d4`)'), { id: 'a1b2c3d4', at: '2026-01-10T08:00:00Z', identity: 'Limits' });
+  assert.deepEqual(stampOf('Limits — verified 2026-01-10 against config a1b2c3d4'), { id: 'a1b2c3d4', at: '2026-01-10T00:00:00Z', identity: 'Limits' });
+  assert.deepEqual(stampOf('Limits — verified 2026-01-10T08:00:00Z against `cfg-17`'), { id: 'cfg-17', at: '2026-01-10T08:00:00Z', identity: 'Limits' });
+  // The stamp that failed on a real project: `box` was read as the id.
+  assert.deepEqual(stampOf('Limits — verified 2026-10-06T02:21Z against the box config (`a9fca731`)'), { id: 'a9fca731', at: '2026-10-06T02:21:00Z', identity: 'Limits' });
+  // Order of preference: a backticked token wins over a parenthesised one and a hex one.
+  assert.equal(stampOf('Limits — verified 2026-01-10 against a1b2c3d4 (prod) and `cfg-17`').id, 'cfg-17');
+  assert.equal(stampOf('Limits — verified 2026-01-10 against a1b2c3d4 (prod)').id, 'prod');
+  assert.equal(stampOf('Limits — verified 2026-01-10 against box (see the runbook) a1b2c3d4').id, 'a1b2c3d4', 'a parenthesis of several words is not a token');
+  // No token at all: the last word, as before for a single-word id.
+  assert.equal(stampOf('Limits — verified 2026-01-10 against cfg-17').id, 'cfg-17');
+  assert.equal(stampOf('Limits — verified 2026-01-10 against the box config').id, 'config');
+  // Still no stamp without "against".
+  assert.equal(stampOf('Limits — verified 2026-01-10'), null);
+});
+
+test('the same heading re-verified under a new id is still the same section (identity ignores the stamp)', () => {
+  const entries = DEFAULT_ENTRY;
+  assert.equal(headingIdentity('Limits — verified 2026-10-06T02:21Z against the box config (`a9fca731`)', entries), 'Limits');
+  assert.equal(headingIdentity('Limits — verified 2026-10-09T11:00Z against the box config (`b7c6d5e4`)', entries), 'Limits');
 });

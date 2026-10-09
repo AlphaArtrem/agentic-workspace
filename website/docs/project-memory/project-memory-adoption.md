@@ -35,10 +35,10 @@ Example output (the numbers are illustrative):
 - truncated: `docs/runbook.md` at line 410 (cap 80); facts after it are not read
 
 AI extraction: 96 chunk(s) = 96 call(s) (20 per run). Candidates it would add are not counted.
-AI review: 603 candidate(s) need it (9 trusted and 0 duplicate(s) are decided without AI) = 71 call(s) at batch_size 25 (10 per run).
-Total: 167 AI call(s) = 13 run(s); with nightly upkeep that is about 13 night(s) unattended.
+AI review: 41 candidate(s) need it (9 trusted, 562 verbatim rule fact(s) and 0 duplicate(s) are decided without AI) = 4 call(s) at batch_size 25 (10 per run).
+Total: 100 AI call(s) = 6 run(s); with nightly upkeep that is about 6 night(s) unattended.
 Provider: claude-cli (auto), available.
-Time (rough): about 56 min at a typical 20 s per call; at most 5.6 h at the configured timeouts.
+Time (rough): about 33 min at a typical 20 s per call; at most 3.3 h at the configured timeouts.
 
 Run `aw-memory import docs` to proceed.
 ```
@@ -47,7 +47,7 @@ Read it like this:
 
 - **Candidates per class** come from the rule pass, which is local and deterministic, so they are what a rules-only import would add. Archive docs add dated chunks and no candidates; transient docs add nothing. If one class holds most of the candidates (dated reports, session notes), move those docs into `doc_import.classes` and plan again.
 - **Truncated** lists every doc the fact cap cut off, with the line it stopped at. Raise `doc_import.max_facts_per_doc` to read the rest.
-- **AI extraction** is one call per chunk that a run would send, skipping sections an earlier run already finished (`doc-coverage.json`). **AI review** counts only the candidates that need a reviewer: trusted live-state facts and exact duplicates of accepted memory are decided without one. Each (doc, section) group costs `ceil(n / batch_size)` calls, a lone candidate costs one, and `auto_review.ai.batch_size: 1` shows the cost of reviewing one at a time. Candidates that AI extraction would add are unknown until it runs and are not counted, and each AI import run also ends with a live-state pass of up to `reconcile.max_checks_per_run + max_gap_extractions` more calls (shown in `--json` as `reconcile_calls_max`).
+- **AI extraction** is one call per chunk that a run would send, skipping sections an earlier run already finished (`doc-coverage.json`). **AI review** counts only the candidates that need a reviewer: trusted live-state facts, exact duplicates of accepted memory, and low-risk [verbatim rule facts](project-memory-maintenance.md#automatic-review) (`auto_review.verbatim_without_ai`) are decided without one. The rest are packed per doc in line order, up to `batch_size` candidates and `auto_review.ai.batch_max_chars` of text per call, exactly as the real run packs them; a lone candidate costs one call, and `auto_review.ai.batch_size: 1` shows the cost of reviewing one at a time. Candidates that AI extraction would add are unknown until it runs and are not counted, and each AI import run also ends with a live-state pass of up to `reconcile.max_checks_per_run + max_gap_extractions` more calls (shown in `--json` as `reconcile_calls_max`).
 - **Runs** divide the calls by the per-run caps (`doc_import.max_ai_calls_per_run` for extraction, `auto_review.ai.max_reviews_per_run` for review). With the nightly upkeep schedule one run happens a night.
 - **Provider** is what `auto_review.ai` resolves to now, including tiers skipped as unavailable, and a recorded cooldown shows as `UNAVAILABLE until <time>` (`aw-memory ai status` has the detail). Nothing is asked of it.
 - **Time** is two estimates: calls times a typical 20 seconds, and calls times the configured per-call timeouts as an upper bound.
@@ -169,7 +169,14 @@ The scaffold imports docs with the rules only, so it stays fast; run `import doc
 
 Some docs keep a short section that someone re-checks against the running system: the worker pool size, a request limit, a cache TTL. If the heading says when and against what it was verified, memory can trust those lines without asking a model, and can tell when they stop being true.
 
-**The stamp convention.** Put the check in the heading, in the form `verified <date or time> against [<word>] <id>`:
+**The stamp convention.** Put the check in the heading, in the form `verified <date or time> against <what>`. The default pattern reads the id from the first of these it finds after "against": a backticked token, a parenthesised token, a token of six or more hex characters, else the last word. All of these work:
+
+- `verified 2026-01-10T08:00Z against cfg a1b2c3d`
+- `verified 2026-01-10T08:00Z against the box config (`a1b2c3d4`)`
+- `verified 2026-01-10 against config a1b2c3d4`
+- `verified 2026-01-10T08:00:00Z against `cfg-17``
+
+For example:
 
 ```markdown
 ## Service limits — verified 2026-01-10T08:00Z against cfg a1b2c3d
@@ -188,6 +195,8 @@ Then name the doc in the policy (a different wording is possible with your own `
 ```
 
 **What is read.** Under a stamped heading (and any sub-headings below it) every `Key: value` list item, line, and table row becomes its own fact, even a three-word one that the usual rules skip, and a table is not collapsed to one record here. Each fact is a `result` tagged `live`, so the boot briefing lists it under Current State. Anything in the section that is not a `Key: value` line is read by the ordinary rules.
+
+**Value-stating sub-headings.** Headings are metadata, so a value written in one would be in no fact. Inside a *current* trusted section, a sub-heading (not the stamped heading itself) that has a digit and at least one word besides any date becomes a live fact too: the statement is the heading text, for example `Roster — 11 workers since 2026-02-02T06:50Z: four hand-managed plus 7 of pool B`, so "how many workers are on the roster now" has an answer. It is a `result` tagged `live` with the section's `trusted` stamp, cited at the heading line, and a "since <date>" in it does not date it (trusted facts are current). A heading with no value (`### Pools`) or only a date stays metadata, and so do all headings of a stale section.
 
 **Current or stale.** A section is *current* while its stamp is not older than the doc's own change log. The importer looks at every dated line of the doc (a table row or list item that starts with a date) that says the change took effect: `APPLIED`, `DEPLOYED`, `DEPLOY`, `CHANGED`, `SET`, or `LIVE`. A row like that dated after the stamp means the live value moved since it was verified, and the section is *stale*. Rows that only say `PENDING`, `STAGED`, or `PLANNED` never count, and a row on the same day as the stamp does not either (the stamp wins).
 

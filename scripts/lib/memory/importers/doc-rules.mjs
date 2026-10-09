@@ -17,6 +17,10 @@
 //   trusted-sections.mjs), every "Key: value" list item, line, and table row is
 //   a `result` fact even when it is only a few words long: a live value is
 //   short by nature. Anything else in such a section follows the rules above.
+// - inside a current trusted section, a sub-heading that states a value (a digit
+//   and a word besides any date: "Roster - 11 workers since 2026-02-02: ...") is
+//   a live fact too, because headings are metadata and the value would
+//   otherwise be in no fact.
 //
 // A draft is { type, statement, subject, section, start, end, quote }. The
 // quote is always checked against the cited lines here, so a draft that would
@@ -468,6 +472,21 @@ function liveTableFacts(block, live) {
   return facts.length > 0 ? facts : null;
 }
 
+// A sub-heading of a current trusted section that states a value: a digit and
+// a word, ignoring any date or time in it ("Roster - 11 workers since
+// 2026-02-02T06:50Z: four hand-managed plus 7 of pool B"). Headings are
+// metadata (Phase 34.9), so without this the roster count is in no fact. The
+// stamped heading itself is the stamp, not a value; a stale section's headings
+// are history and stay metadata.
+const HEADING_DATE = /\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?Z?)?/g;
+
+function liveHeadingFact(section, live) {
+  const undated = section.title.replace(HEADING_DATE, ' ');
+  if (!/\d/.test(undated) || !/\p{L}{2,}/u.test(undated)) return null;
+  const statement = bounded(cleanInline(section.title));
+  return liveDraft(statement, words(section.title).slice(0, QUOTE_WORDS).join(' '), section.start, section.start, live);
+}
+
 // The live-value drafts of a block inside a trusted section, or null when the
 // block has none (the ordinary rules then read it).
 function liveFacts(block, live) {
@@ -499,9 +518,19 @@ export function extractRuleFacts(text, { hints = [], maxFacts = 80, trustedEntri
   const cap = effectiveFactCap(maxFacts, parsed.lines.length);
   const trusted = analyzeTrustedSections(parsed, trustedEntries);
   const drafts = [];
+  // The stamped heading of each trusted section is the first section it owns.
+  const stamped = new Set();
   for (const section of parsed.sections) {
     const hint = headingHintType(section.path, hints);
     const live = trusted.owner.get(section) ?? null;
+    if (live && live.state === 'current' && stamped.has(live)) {
+      const heading = liveHeadingFact(section, live);
+      if (heading) {
+        if (drafts.length >= cap) return { drafts, sections: parsed.sections, lines: parsed.lines, trusted: trusted.sections, truncated: { at_line: heading.start, cap } };
+        drafts.push({ ...heading, section: sectionLabel(section.path) });
+      }
+    }
+    if (live) stamped.add(live);
     const procedures = orderedWorkflowFacts(section);
     for (const block of [...section.blocks, ...procedures.map((fact) => ({ kind: 'procedure', fact }))]) {
       // In a trusted section a block with live values is read only as those.

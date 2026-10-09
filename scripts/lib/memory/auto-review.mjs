@@ -46,8 +46,9 @@
 // Order: candidates that need no reviewer call at all are decided first and
 // counted apart, because they are free and cannot starve anything: trusted
 // facts and imported inventory (mayAcceptWithoutAi), and any candidate whose
-// quote is gone or that exactly duplicates accepted memory (found by a
-// deterministic scan, deterministicOnly in decideCandidate). That path has its
+// quote is gone, that exactly duplicates accepted memory, or that is a
+// low-risk rule fact stating its cited text verbatim (verbatim-facts.mjs; all
+// found by a deterministic scan, deterministicOnly in decideCandidate). That path has its
 // own cap, auto_review.free_limit, not `limit`. The rest are reviewed by value
 // (auto_review.priority: corrections, trusted and live-state facts, type tier,
 // source, then the newest source doc first), never oldest-first, so imported
@@ -58,16 +59,16 @@
 // duration (`elapsed_ms`, and `ai_ms` for the reviewer call).
 //
 // Batched review (Phase 35.6, batch-review.mjs): candidates that cite lines of
-// the same doc section (auto_review.ai.batch_size, default 25; 1 turns it off)
-// do not call the reviewer as they are reached. Their machine stages run in
-// queue order as usual and each is parked at the reviewer stage ('needs_ai');
-// after the loop, one call per group reviews up to batch_size of them against
-// the section text, and each candidate is finished with its own verdict, its
-// own tier's threshold, and the same apply-time check as any decision. A
-// candidate the batch gave no valid verdict for is reviewed alone (one call
-// each, from the same budget); an unavailable provider defers the whole batch
-// and every group after it. A candidate whose group is just itself keeps the
-// per-candidate path.
+// the same doc (auto_review.ai.batch_size, default 25; 1 turns it off) do not
+// call the reviewer as they are reached. Their machine stages run in queue
+// order as usual and each is parked at the reviewer stage ('needs_ai'); after
+// the loop each doc's parked candidates are packed in line order into batches
+// of up to batch_size whose shared text stays within ai.batch_max_chars, one
+// call per batch, and each candidate is finished with its own verdict, its own
+// tier's threshold, and the same apply-time check as any decision. A candidate
+// the batch gave no valid verdict for is reviewed alone (one call each, from
+// the same budget); an unavailable provider defers the whole batch and every
+// batch after it. A candidate alone in its batch keeps the per-candidate path.
 //
 // After a result or decision is accepted, open questions it may answer are
 // found by similarity and closed only when the AI reviewer (escalation model)
@@ -96,6 +97,7 @@ import {
 } from './evidence-verify.mjs';
 import { buildReviewRequest, createAiReviewer } from './ai-reviewer.mjs';
 import { reviewBatch, splitIntoBatches } from './batch-review.mjs';
+import { citedDocPaths, isRuleExtractedDocFact, isVerbatimStatement } from './verbatim-facts.mjs';
 import { describeProviderSwitch, summarizeProviders, summarizeUnavailable } from './ai-health.mjs';
 import { createReanchorContext, describeMoves, reanchorEvidence } from './reanchor.mjs';
 import { normalizeDocImportConfig } from './doc-import-config.mjs';
@@ -509,6 +511,20 @@ async function trustedStage(root, candidate, { trustedSections, docTexts }) {
   return { ...recheckTrusted(read.text, entries, trusted), asOf: day };
 }
 
+// The verbatim check for a low-risk fact the doc importer's rules read
+// (auto_review.verbatim_without_ai): is its statement the cited doc text, as
+// the docs are on disk now? Reads each cited doc once per run (docTexts).
+// Returns true or false; a doc that cannot be read is not verbatim.
+async function verbatimStage(root, candidate, { docTexts }) {
+  const linesByPath = new Map();
+  for (const path of citedDocPaths(candidate)) {
+    if (!docTexts.has(path)) docTexts.set(path, await readRootFile(root, path));
+    const read = docTexts.get(path);
+    linesByPath.set(path, read.problem ? null : fileLines(read.text));
+  }
+  return isVerbatimStatement(candidate, (path) => linesByPath.get(path) ?? null);
+}
+
 // Semantic near-duplicate and conflict check. A failure (provider down with no
 // fallback) never blocks review: it is reported and the machine stages decide.
 async function semanticStage(semantic, candidate, ledger, { config, deadline }) {
@@ -612,6 +628,25 @@ async function decideCandidate(root, original, context) {
     }
     stages.push(stage('trusted', 'skip', `${trusted.reason}; reviewed as an ordinary fact`));
     demoteTrusted = trusted.asOf;
+  }
+
+  // A low-risk fact the doc importer's rules read, whose statement is the cited
+  // text and whose evidence a machine verified, needs no reviewer either: a
+  // quote check says all a model could. Never a high-risk type, a fact that
+  // would gate an action or supersede accepted memory, or an AI-extracted fact.
+  // Judged before the semantic stage, which is itself a model call.
+  if (config.verbatim_without_ai && reviewer.provider !== 'none' && isRuleExtractedDocFact(candidate) && allEvidenceVerified(verification)) {
+    const risk = riskTier(candidate, policy, config, {
+      supersedesAccepted: duplicates.supersedesAccepted,
+      supersedesOnlyPlaceholders: duplicates.supersedesOnlyPlaceholders,
+      verification,
+    });
+    if (risk.tier === 'low' && await verbatimStage(root, candidate, context)) {
+      stages.push(risk.result);
+      const skip = stage('ai', 'skip', 'verbatim_rule_fact: the statement is the cited doc text with machine-verified evidence; no reviewer call (auto_review.verbatim_without_ai)');
+      stages.push(skip);
+      return decision('accept', `verbatim_rule_fact: low risk, ${skip.detail}`, { verification, tier: risk.tier });
+    }
   }
 
   if (deterministicOnly) return decision('undecided', 'needs a judgement');
@@ -761,7 +796,7 @@ function citedFile(candidate, verification = null) {
 }
 
 // The queued entries whose reviewer call may wait for a batch: those that cite
-// lines of a doc that another queued entry in the same section also cites.
+// lines of a doc that another queued entry also cites.
 // Judged from the record alone, before any stage has run, so a candidate that
 // ends up decided without the reviewer simply leaves a smaller group. Empty
 // when batching is off (batch_size 1) or there is no reviewer.
@@ -772,8 +807,7 @@ function batchableEntries(queued, config, provider) {
   for (const entry of queued) {
     const cited = citedFile(entry.candidate);
     if (!cited) continue;
-    const key = `${cited.path}\0${entry.candidate.section ?? ''}`;
-    byKey.set(key, [...(byKey.get(key) ?? []), entry]);
+    byKey.set(cited.path, [...(byKey.get(cited.path) ?? []), entry]);
   }
   for (const entries of byKey.values()) {
     if (entries.length >= 2) for (const entry of entries) parkable.add(entry);
@@ -832,7 +866,7 @@ function renderAutoReview(result) {
     lines.push(`Re-ran ${result.retried_after_failure} candidate(s) an earlier failed reviewer call had escalated.`);
   }
   if (result.free_path && result.free_path.queued > 0) {
-    lines.push(`Decided ${result.free_path.queued} candidate(s) first on the deterministic path (quote gone, exact duplicate, trusted section, imported inventory), before any reviewer call; ${result.free_path.pending} still waiting.`);
+    lines.push(`Decided ${result.free_path.queued} candidate(s) first on the deterministic path (quote gone, exact duplicate, trusted section, imported inventory, verbatim rule fact), before any reviewer call; ${result.free_path.pending} still waiting.`);
   }
   const causes = Object.entries(result.escalation_causes ?? {});
   if (causes.length > 0) {
@@ -1146,8 +1180,8 @@ async function runAutoReviewLocked(root, {
     await settleDecision(candidate, result);
   };
 
-  // One batched call for `members` (all cite the same section of `doc`).
-  const reviewParkedBatch = async (doc, section, lines, members) => {
+  // One batched call for `members` (all cite `doc`).
+  const reviewParkedBatch = async (doc, lines, members) => {
     const size = members.length;
     const gated = aiGate(reviewer, { tier: 'low', config, deadline, budget, aiState });
     if (gated) {
@@ -1159,12 +1193,11 @@ async function runAutoReviewLocked(root, {
     const callsBefore = reviewer.calls;
     const answer = await reviewBatch(reviewer, {
       doc,
-      section,
       lines,
       candidates: members.map(({ parked: { candidate, result: waiting }, start, end, quote }) => ({
-        id: candidate.id, type: waiting.pending.candidate.type, subject: waiting.pending.candidate.subject, statement: waiting.pending.candidate.statement, quote, start, end,
+        id: candidate.id, type: waiting.pending.candidate.type, subject: waiting.pending.candidate.subject, statement: waiting.pending.candidate.statement, quote, start, end, section: waiting.pending.candidate.section ?? null,
       })),
-    }, { maxChars: config.ai.max_evidence_chars, deadline, highRisk: members.some((member) => member.parked.result.pending.tier === 'high') });
+    }, { maxChars: config.ai.batch_max_chars, deadline, highRisk: members.some((member) => member.parked.result.pending.tier === 'high') });
     const aiMs = Date.now() - started;
     if (reviewer.calls > callsBefore) {
       timing.ai_calls += 1;
@@ -1191,8 +1224,8 @@ async function runAutoReviewLocked(root, {
     for (const entry of alone) await reviewParkedAlone(entry);
   };
 
-  // Groups of parked candidates by (doc, section), in queue order. A candidate
-  // whose evidence does not name a verified cited range of a readable doc is
+  // Groups of parked candidates by doc, in queue order (splitIntoBatches packs
+  // each group in line order). A candidate whose evidence does not name a verified cited range of a readable doc is
   // reviewed alone.
   const units = [];
   const groups = new Map();
@@ -1202,14 +1235,13 @@ async function runAutoReviewLocked(root, {
       units.push({ alone: entry });
       continue;
     }
-    const key = `${cited.path}\0${entry.result.pending.candidate.section ?? ''}`;
-    let group = groups.get(key);
+    let group = groups.get(cited.path);
     if (!group) {
-      group = { doc: cited.path, section: entry.result.pending.candidate.section ?? null, members: [] };
-      groups.set(key, group);
+      group = { doc: cited.path, members: [] };
+      groups.set(cited.path, group);
       units.push({ group });
     }
-    group.members.push({ parked: entry, start: cited.start, end: cited.end, quote: cited.quote });
+    group.members.push({ parked: entry, start: cited.start, end: cited.end, quote: cited.quote, section: entry.result.pending.candidate.section ?? null });
   }
   for (const unit of units) {
     if (unit.alone) {
@@ -1221,9 +1253,9 @@ async function runAutoReviewLocked(root, {
     const read = decisionContext.docTexts.get(group.doc);
     const lines = read.problem ? null : fileLines(read.text);
     const { batches, singles } = lines
-      ? splitIntoBatches(lines, group.members, { batchSize: config.ai.batch_size, maxChars: config.ai.max_evidence_chars })
+      ? splitIntoBatches(lines, group.members, { batchSize: config.ai.batch_size, maxChars: config.ai.batch_max_chars })
       : { batches: [], singles: group.members };
-    for (const members of batches) await reviewParkedBatch(group.doc, group.section, lines, members);
+    for (const members of batches) await reviewParkedBatch(group.doc, lines, members);
     for (const member of singles) await reviewParkedAlone(member.parked);
   }
 
@@ -1244,7 +1276,7 @@ async function runAutoReviewLocked(root, {
     timing: { ...timing, elapsed_ms: Date.now() - runStarted },
     // What the provider cost this run, and why it stopped if it did.
     ai_calls: reviewer.calls,
-    // Calls that reviewed several candidates of one doc section at once, and
+    // Calls that reviewed several candidates of one doc at once, and
     // how many candidates got their verdict from one.
     batched,
     ai_failures: reviewer.failures,
