@@ -106,12 +106,14 @@ function usage() {
     '                 supersedes and superseded_by may name records already in the project ledger',
     '  aw-memory list [--root <dir>] [--status <status[,status]>] [--all] [--json]',
     '  aw-memory show <id> [--root <dir>]       (also an archive chunk id, mem_archive_...)',
-    '  aw-memory boot [--root <dir>] [--task <text>] [--include-candidates] [--budget <chars>] [--explain] [--json]',
+    '  aw-memory boot [--root <dir>] [--task <text>] [--include-candidates] [--budget <chars>] [--no-rerank] [--explain] [--json]',
     '                 --explain without a task reports why each briefing section chose what it did',
-    '  aw-memory search <query> [--root <dir>] [--include-candidates] [--historical] [--no-archive] [--limit <n>] [--federated [--store <dir>]] [--json]',
+    '  aw-memory search <query> [--root <dir>] [--include-candidates] [--historical] [--no-archive] [--no-rerank] [--limit <n>] [--federated [--store <dir>]] [--json]',
     '                 --federated also searches the shared store and sharing.federated_projects (off by default)',
     '                 archive docs (doc_import.classes) are searchable as dated chunks, labelled AS OF <date> (archive);',
     '                 --no-archive leaves them out',
+    '                 --no-rerank skips the optional model rerank (retrieval.rerank in policy.yaml) for this call; it applies to',
+    '                 search and boot --task only',
     '  aw-memory tool find <query> [--root <dir>] [--include-candidates] [--limit <n>] [--json]',
     '                 boot, search, and tool find also take [--adapters <embeddings,code-graph|none>] [--explain]',
     '                 [--no-index]; --adapters overrides policy.yaml retrieval adapters for one call',
@@ -312,6 +314,11 @@ function parseArgs(argv) {
 
     if (arg === '--no-archive') {
       options.noArchive = true;
+      continue;
+    }
+
+    if (arg === '--no-rerank') {
+      options.noRerank = true;
       continue;
     }
 
@@ -801,6 +808,7 @@ async function commandBoot(options) {
     budget: options.budget,
     adapters: options.adapters,
     explain: options.explain,
+    rerank: !options.noRerank,
   }));
 
   if (options.json) process.stdout.write(`${JSON.stringify(retrievalJson(options, result.records, result), null, 2)}\n`);
@@ -817,6 +825,7 @@ async function commandSearch(options) {
     limit: options.limit,
     useIndex: !options.noIndex,
     includeArchive: !options.noArchive,
+    rerank: !options.noRerank,
     adapters: options.adapters,
     explain: options.explain,
     federated: Boolean(options.federated),

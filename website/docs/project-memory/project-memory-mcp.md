@@ -108,6 +108,8 @@ Every input field and its schema is on the generated [Memory MCP tools](../refer
 
 `aw_memory_search` (and `aw_memory_boot` with a task) can return archive chunks: dated text from `archive`-class docs, with `kind: "archive"`, `status: "archive"`, and `as_of`, ranked below records and never a reviewed fact. Pass `no_archive: true` to `aw_memory_search` to leave them out. See [Doc classes](./project-memory-adoption.md#doc-classes).
 
+When the project enables `retrieval.rerank`, `aw_memory_search` and `aw_memory_boot` with a task ask a model to rerank the top candidates ([How Search Orders Answers](./memory-and-docs.md#how-search-orders-answers)); pass `no_rerank: true` to skip it for one call. `aw_tool_lookup` never reranks.
+
 `aw_memory_boot`, `aw_memory_search`, and `aw_tool_lookup` also take `adapters` (for example `["embeddings", "code-graph"]` or `["none"]`) to override the project's optional retrieval adapters for one call, and `explain` to add a report of which adapters ran and how each result ranked (`structuredContent.retrieval`). The CLI flags are `--adapters embeddings,code-graph` and `--explain`. Adapters are configured in the `retrieval` section of `policy.yaml`, described under [`retrieval`](../reference/memory-config.md#retrieval) in Memory configuration. Status and currency filters run before any adapter, so no adapter can surface a superseded, rejected, or unrequested candidate record.
 
 ### CLI-Only Operations

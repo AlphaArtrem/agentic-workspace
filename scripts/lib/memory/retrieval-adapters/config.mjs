@@ -10,9 +10,14 @@
 //     "adapters": {
 //       "embeddings": { "enabled": true, "provider": "auto", "weight": 0.5, "min_score": 0.2, "archive": true },
 //       "code-graph": { "enabled": true, "files": "git", "weight": 0.5 }
-//     }
+//     },
+//     "rerank": { "enabled": true, "provider": "auto-local", "top_n": 20 }
 //   }
 // }
+//
+// `rerank` is not an adapter: it is a relevance judgement on the top candidates
+// of a finished fusion, for `search` and `boot --task` only (rerank.mjs). It is
+// off unless enabled here. Like the other providers it never holds a key.
 //
 // Embedding providers: `local` (built-in, offline), `command` (a project argv),
 // `openai` (an OpenAI-compatible endpoint: `base_url` and `model` here or in
@@ -28,8 +33,10 @@ export const LEXICAL_ADAPTER = 'sqlite-fts';
 export const OPTIONAL_ADAPTERS = Object.freeze(['embeddings', 'code-graph']);
 export const EMBEDDING_PROVIDERS = Object.freeze(['auto', 'local', 'command', 'openai', 'lmstudio', 'ollama', 'voyage']);
 export const CODE_GRAPH_FILE_SOURCES = Object.freeze(['records', 'git']);
+export const RERANK_PROVIDERS = Object.freeze(['auto-local', 'openai-compatible', 'command']);
 
-const RETRIEVAL_FIELDS = Object.freeze(['rrf_k', 'currency', 'adapters']);
+const RETRIEVAL_FIELDS = Object.freeze(['rrf_k', 'currency', 'adapters', 'rerank']);
+const RERANK_FIELDS = Object.freeze(['enabled', 'provider', 'base_url', 'model', 'top_n', 'timeout_ms', 'weight', 'command']);
 // Score multipliers that order answers by currency (currency-rank.mjs).
 export const CURRENCY_FIELDS = Object.freeze(['trusted', 'era', 'dated_row_only', 'archive', 'inventory']);
 const CURRENCY_RANGE = Object.freeze({ min: 0.1, max: 3 });
@@ -70,6 +77,16 @@ export function defaultRetrievalConfig() {
         timeout_ms: 10000,
         weight: 0.5,
       },
+    },
+    rerank: {
+      enabled: false,
+      provider: 'auto-local',
+      base_url: null,
+      model: null,
+      top_n: 20,
+      timeout_ms: 20000,
+      weight: 2,
+      command: null,
     },
   };
 }
@@ -170,6 +187,41 @@ function validateCodeGraph(diagnostics, value, path) {
   checkNumber(diagnostics, value.weight, `${path}.weight`, { min: 0, max: 1, exclusiveMin: true });
 }
 
+function validateRerank(diagnostics, value, path) {
+  if (!isPlainObject(value)) {
+    diagnostics.push(diagnostic('policy.type', path, `must be an object with any of: ${RERANK_FIELDS.join(', ')}`));
+    return;
+  }
+  checkKnownFields(diagnostics, value, RERANK_FIELDS, path);
+  if (value.enabled !== undefined && typeof value.enabled !== 'boolean') diagnostics.push(diagnostic('policy.type', `${path}.enabled`, 'must be a boolean'));
+  checkEnum(diagnostics, value.provider, RERANK_PROVIDERS, `${path}.provider`);
+  const provider = value.provider ?? 'auto-local';
+  checkCommand(diagnostics, value.command, `${path}.command`);
+  if (provider === 'command' && (value.command === undefined || value.command === null)) {
+    diagnostics.push(diagnostic('policy.required', `${path}.command`, 'is required when provider is "command"'));
+  }
+  if (provider !== 'command' && value.command !== undefined && value.command !== null) {
+    diagnostics.push(diagnostic('policy.command', `${path}.command`, 'is only used when provider is "command"'));
+  }
+  const modelOk = value.model === undefined || value.model === null
+    || (typeof value.model === 'string' && value.model.trim() !== '' && value.model.length <= 200 && !/[\r\n]/.test(value.model));
+  if (!modelOk) diagnostics.push(diagnostic('policy.type', `${path}.model`, 'must be a single-line string of at most 200 characters'));
+  else if (provider === 'command' && value.model !== undefined && value.model !== null) {
+    diagnostics.push(diagnostic('policy.model', `${path}.model`, 'is not used with provider "command"'));
+  }
+  if (value.base_url !== undefined && value.base_url !== null) {
+    const base = parseBaseUrl(value.base_url);
+    if (!base.ok) diagnostics.push(diagnostic('policy.base_url', `${path}.base_url`, base.error));
+    else if (provider !== 'openai-compatible') diagnostics.push(diagnostic('policy.base_url', `${path}.base_url`, 'is only used with provider "openai-compatible"'));
+    else if (modelOk && (value.model === undefined || value.model === null)) {
+      diagnostics.push(diagnostic('policy.required', `${path}.model`, 'is required with base_url for provider "openai-compatible"'));
+    }
+  }
+  checkNumber(diagnostics, value.top_n, `${path}.top_n`, { min: 5, max: 50, integer: true });
+  checkNumber(diagnostics, value.timeout_ms, `${path}.timeout_ms`, { min: 1000, max: 120000, integer: true });
+  checkNumber(diagnostics, value.weight, `${path}.weight`, { min: 0.1, max: 10 });
+}
+
 function validateCurrency(diagnostics, value, path) {
   if (!isPlainObject(value)) {
     diagnostics.push(diagnostic('policy.type', path, `must be an object with: ${CURRENCY_FIELDS.join(', ')}`));
@@ -183,12 +235,13 @@ function validateCurrency(diagnostics, value, path) {
 // JSON path of the section, for example `policy.yaml:$.retrieval`.
 export function validateRetrievalConfig(raw, path) {
   if (raw === undefined) return [];
-  if (!isPlainObject(raw)) return [diagnostic('policy.type', path, 'must be an object with rrf_k, currency, and adapters')];
+  if (!isPlainObject(raw)) return [diagnostic('policy.type', path, 'must be an object with rrf_k, currency, adapters, and rerank')];
 
   const diagnostics = [];
   checkKnownFields(diagnostics, raw, RETRIEVAL_FIELDS, path);
   checkNumber(diagnostics, raw.rrf_k, `${path}.rrf_k`, { min: 1, max: 1000, integer: true });
   if (raw.currency !== undefined) validateCurrency(diagnostics, raw.currency, `${path}.currency`);
+  if (raw.rerank !== undefined) validateRerank(diagnostics, raw.rerank, `${path}.rerank`);
 
   if (raw.adapters !== undefined) {
     if (!isPlainObject(raw.adapters)) {
@@ -218,6 +271,7 @@ export function normalizeRetrievalConfig(raw) {
   if (raw === undefined) return config;
   if (raw.rrf_k !== undefined) config.rrf_k = raw.rrf_k;
   if (raw.currency !== undefined) config.currency = { ...config.currency, ...raw.currency };
+  if (raw.rerank !== undefined) config.rerank = { ...config.rerank, ...raw.rerank, command: raw.rerank.command ? [...raw.rerank.command] : null };
   for (const name of OPTIONAL_ADAPTERS) {
     const value = raw.adapters?.[name];
     if (!value) continue;

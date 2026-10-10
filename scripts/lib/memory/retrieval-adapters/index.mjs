@@ -8,6 +8,9 @@
 //   5. weighted reciprocal rank fusion
 //   6. for answers about the project (search, boot task): a bounded pool of
 //      limit x 5 is reordered by currency (currency-rank.mjs), then the limit
+//   6a. optionally, before the currency step, a model's relevance judgement on
+//      the top N of the pool (rerank.mjs), only when the caller asks for it
+//      (`rerank: true`) and `retrieval.rerank.enabled` is set
 //
 // The filter runs here, before any adapter sees a record, and adapters only
 // receive the filtered candidates. A hit whose id is not a candidate (a
@@ -37,6 +40,7 @@ import { LEXICAL_ADAPTER, OPTIONAL_ADAPTERS, defaultRetrievalConfig } from './co
 import { createCodeGraphAdapter } from './code-graph.mjs';
 import { createEmbeddingsAdapter } from './embeddings.mjs';
 import { createSqliteFtsAdapter } from './sqlite-fts.mjs';
+import { rerankPositions, runRerank } from './rerank.mjs';
 import { applyCurrency, chainHeadsFirst, poolSize, poolWithHeads } from '../currency-rank.mjs';
 import { queryIntent } from '../query-intent.mjs';
 
@@ -119,6 +123,7 @@ export function createRetrievalSession({
   config = defaultRetrievalConfig(),
   useIndex = true,
   adapters = null,
+  rerankRuntime = {},
 } = {}) {
   const active = (adapters ?? createConfiguredAdapters(config, { useIndex })).map(assertAdapter);
   const names = active.map((adapter) => adapter.name);
@@ -165,6 +170,34 @@ export function createRetrievalSession({
     }
   }
 
+  // The rerank step (rerank.mjs) on the pool's chain heads: one model call on
+  // the top `top_n`, then `fused + weight / (rrf_k + position)` for those
+  // entries. Returns the pool in its new order and the explain report. Any
+  // failure returns the pool as it came, with a `warning` for the caller.
+  async function rerankPool(query, pool, settings, { keepSuperseded }) {
+    const base = { provider: settings.provider, top_n: settings.top_n, weight: settings.weight };
+    const top = chainHeadsFirst(pool, { keepSuperseded }).slice(0, settings.top_n);
+    if (top.length < 2) return { pool, report: { ...base, status: 'skipped', detail: 'fewer than 2 candidates' } };
+    const result = await runRerank(settings, query, top.map((entry) => entry.record), { root, ...rerankRuntime });
+    if (!result.ok) {
+      const verb = result.skipped ? 'skipped' : 'failed';
+      return {
+        pool,
+        report: { ...base, status: verb, model: result.model ?? settings.model, ...(result.latency_ms === undefined ? {} : { latency_ms: result.latency_ms }), detail: result.reason, warning: `rerank: ${settings.provider} ${verb} (${result.reason}); results not reranked` },
+      };
+    }
+    const positions = rerankPositions(result.order, top.length);
+    const boosted = new Map(top.map((entry, index) => {
+      const boost = settings.weight / (config.rrf_k + positions[index]);
+      return [entry.record.id, { ...entry, fused: entry.fused + boost, rerank: { position: positions[index], boost: round(boost) } }];
+    }));
+    const reordered = pool
+      .map((entry, index) => ({ entry: boosted.get(entry.record.id) ?? entry, index }))
+      .sort((left, right) => (right.entry.fused - left.entry.fused) || (left.index - right.index))
+      .map((item) => item.entry);
+    return { pool: reordered, report: { ...base, status: 'used', model: result.model, latency_ms: result.latency_ms, candidates: top.length } };
+  }
+
   // Filters, ranks, and fuses. `filter` is the exact eligibility predicate;
   // it is applied before any adapter runs.
   //
@@ -173,7 +206,11 @@ export function createRetrievalSession({
   // multipliers and chain order, let `refine` (a pure reorder of records, such
   // as preferCurrentAnswers) have the last word, then cut. `keepSuperseded`
   // is for --historical: both versions stay, the head first.
-  async function rank(query, records, { filter = () => true, limit = 10, currency = false, keepSuperseded = false, refine = null } = {}) {
+  //
+  // `rerank: true` lets the configured rerank (retrieval.rerank) run on the
+  // pool before the currency step. It is false unless a caller (search, boot
+  // with a task) asks, so no other path can reach a model.
+  async function rank(query, records, { filter = () => true, limit = 10, currency = false, keepSuperseded = false, refine = null, rerank = false } = {}) {
     const candidates = sortMemoryRecords(records.filter(filter));
     const candidateIndex = new Map(candidates.map((record, index) => [record.id, index]));
 
@@ -188,10 +225,17 @@ export function createRetrievalSession({
     const fusedAll = fuseRankings(runs, candidates, { rrfK: config.rrf_k });
     let intent = null;
     let ordered;
+    let rerankReport = null;
     if (currency) {
       intent = queryIntent(query);
       const byId = new Map(fusedAll.map((entry) => [entry.record.id, entry]));
-      const pool = poolWithHeads(fusedAll.slice(0, poolSize(limit)), byId);
+      let pool = poolWithHeads(fusedAll.slice(0, poolSize(limit)), byId);
+      const rerankSettings = { ...defaultRetrievalConfig().rerank, ...config.rerank };
+      if (rerankSettings.enabled && !rerank) {
+        rerankReport = { status: 'off', provider: rerankSettings.provider, detail: 'turned off for this call' };
+      } else if (rerankSettings.enabled) {
+        ({ pool, report: rerankReport } = await rerankPool(query, pool, rerankSettings, { keepSuperseded }));
+      }
       ordered = chainHeadsFirst(applyCurrency(pool, intent, { ...defaultRetrievalConfig().currency, ...config.currency }, { query }), { keepSuperseded });
       if (refine) {
         const entries = new Map(ordered.map((entry) => [entry.record.id, entry]));
@@ -207,10 +251,12 @@ export function createRetrievalSession({
         rrf_k: config.rrf_k,
         candidates: candidates.length,
         ...(currency ? { intent, pool: ordered.length } : {}),
+        ...(rerankReport ? { rerank: rerankReport } : {}),
         adapters: [...reports, ...disabled.map((name) => ({ name, status: 'disabled' }))],
         results: fused.map((entry) => ({
           id: entry.record.id,
           fused: round(entry.fused),
+          ...(entry.rerank ? { rerank: entry.rerank } : {}),
           ...(entry.currency ? { base: round(entry.base), multiplier: entry.currency.multiplier, applied: entry.currency.applied.map((item) => item.name), reasons: entry.currency.reasons } : {}),
           contributions: entry.contributions,
         })),
@@ -230,12 +276,21 @@ function describeAdapter(report) {
   return lines.join('\n');
 }
 
+function describeRerank(report) {
+  if (report.status === 'used') {
+    return `Rerank: ${report.provider}${report.model ? ` (${report.model})` : ''}, ${report.latency_ms} ms, ${report.candidates} candidate(s) of top ${report.top_n}, weight ${report.weight}.`;
+  }
+  if (report.status === 'off') return `Rerank: ${report.provider} is enabled in policy but ${report.detail}.`;
+  return `Rerank: ${report.provider}${report.model ? ` (${report.model})` : ''} ${report.status}${report.detail ? `, ${report.detail}` : ''}${report.latency_ms === undefined ? '' : ` after ${report.latency_ms} ms`}.`;
+}
+
 function describeResult(result) {
   const parts = result.contributions.map((item) => `${item.adapter} #${item.rank} (${item.reason || item.score})`);
   const currency = result.multiplier === undefined || result.multiplier === 1
     ? ''
     : `; x${result.multiplier} for ${result.applied.join(' and ')}${(result.reasons ?? []).length > 0 ? ` [${result.reasons.join('; ')}]` : ''} (from ${result.base})`;
-  return `- ${result.id}: fused ${result.fused}${currency}; ${parts.join(', ')}`;
+  const rerank = result.rerank ? `; rerank #${result.rerank.position} (+${result.rerank.boost})` : '';
+  return `- ${result.id}: fused ${result.fused}${currency}${rerank}; ${parts.join(', ')}`;
 }
 
 // Text for --explain / explain: which adapters ran and why each result ranks
@@ -246,6 +301,7 @@ export function renderRetrievalExplain(sections) {
     if (!explain) continue;
     lines.push(`### ${heading}`, '', `Eligible records after filters: ${explain.candidates}. Fusion: reciprocal rank, k=${explain.rrf_k}.`, '');
     if (explain.intent) lines.push(`Query intent: ${explain.intent}. Currency multipliers apply ${{ present: 'in full', neutral: 'at half strength', past: 'not at all' }[explain.intent]} to a pool of ${explain.pool}.`, '');
+    if (explain.rerank) lines.push(describeRerank(explain.rerank), '');
     lines.push(...explain.adapters.map(describeAdapter), '');
     if (explain.results.length > 0) lines.push(...explain.results.map(describeResult), '');
   }

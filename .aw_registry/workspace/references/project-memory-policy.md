@@ -160,7 +160,8 @@ unknown records. See Retrieval in [project-memory-model](project-memory-model.md
     "adapters": {
       "embeddings": { "enabled": true, "provider": "auto", "weight": 0.5, "min_score": 0.2, "archive": true },
       "code-graph": { "enabled": true, "files": "git", "weight": 0.5 }
-    }
+    },
+    "rerank": { "enabled": true, "provider": "auto-local", "top_n": 20 }
   }
 }
 ```
@@ -182,6 +183,14 @@ unknown records. See Retrieval in [project-memory-model](project-memory-model.md
 | `adapters.code-graph.enabled` | `false` | Turns on code-reference ranking from paths and symbols in statements and evidence. |
 | `adapters.code-graph.files` | `records` | `git` also resolves query words against `git ls-files`. |
 | `adapters.code-graph.command` | none | Optional argv. It reads `{"query"}` and writes `{"files": [...], "symbols": [...]}`, for example a wrapper around a code-structure tool. |
+| `rerank.enabled` | `false` | Turns on the optional model rerank of the top candidates of `search` and `boot --task` (never hooks, the guard, or cache-only paths). One chat completion; a failure leaves the order unchanged with a note, and two failures in a row skip it for 60 s. `--no-rerank` / MCP `no_rerank` turn it off for one call. |
+| `rerank.provider` | `auto-local` | `auto-local` finds a loopback LM Studio (1234) or Ollama (11434) and uses its first non-embedding chat model; never a remote host. `openai-compatible` calls `POST <base_url>/chat/completions`. `command` runs `rerank.command`. |
+| `rerank.base_url` | none | Only for `openai-compatible` (requires `rerank.model`); unset means the owner's AI endpoint. A key is sent under the trust rule in Which AI It Uses and never logged. |
+| `rerank.model` | none | The model for `openai-compatible`, or the model `auto-local` uses instead of the first chat model listed. Not used with `command`. |
+| `rerank.top_n` | `20` | Candidates sent to the model, 5 to 50. |
+| `rerank.timeout_ms` | `20000` | Time limit for the call, 1000 to 120000. |
+| `rerank.weight` | `2` | Added to a candidate's fused score as `weight / (rrf_k + position)`, before the currency multipliers; 0.1 to 10. |
+| `rerank.command` | none | Required for `provider: command`. An argv run without a shell; reads `{"version":1,"query","items":[{"n","id","text"}]}` and writes `{"ranking":[n,...]}`. |
 | `adapters.*.weight` | `0.5` | Fusion weight, above 0 and at most 1. The lexical adapter always has weight 1. |
 | `adapters.*.timeout_ms` | `10000` | Command or HTTP request timeout, 100 to 120000. For `adapters.embeddings` the default is unset: 60000 for a local server (`lmstudio`, `ollama`, `openai` on loopback) and 10000 otherwise. |
 

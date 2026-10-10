@@ -62,6 +62,11 @@ const RETRIEVAL_PROPERTIES = Object.freeze({
   explain: { type: 'boolean', description: 'Include which adapters ran and how each result was ranked.' },
 });
 
+const NO_RERANK_PROPERTY = Object.freeze({
+  type: 'boolean',
+  description: 'Skip the optional model rerank of the top candidates (retrieval.rerank in policy.yaml) for this call.',
+});
+
 function withRetrieval(args, structured, result) {
   return args.explain ? { ...structured, retrieval: result.retrieval } : structured;
 }
@@ -131,6 +136,7 @@ export const MEMORY_TOOLS = Object.freeze([
         task: { type: 'string', maxLength: 500, description: 'Task description used to rank memory.' },
         include_candidates: { type: 'boolean', description: 'Include unreviewed candidates.' },
         budget: { type: 'integer', minimum: 200, maximum: 20000, description: 'Character budget for the boot text.' },
+        no_rerank: NO_RERANK_PROPERTY,
         ...RETRIEVAL_PROPERTIES,
       },
       additionalProperties: false,
@@ -142,6 +148,7 @@ export const MEMORY_TOOLS = Object.freeze([
         budget: args.budget,
         adapters: args.adapters,
         explain: args.explain,
+        rerank: !args.no_rerank,
       }),
       (result) => withRetrieval(args, { notice: MEMORY_DATA_NOTICE, task: result.task, records: result.records }, result),
     ),
@@ -159,6 +166,7 @@ export const MEMORY_TOOLS = Object.freeze([
         historical: { type: 'boolean', description: 'Include superseded records.' },
         no_archive: { type: 'boolean', description: 'Leave out archive chunks: dated text from report and history docs, returned by default with kind "archive", status "archive", and as_of, ranked below records. They are never reviewed facts.' },
         limit: { type: 'integer', minimum: 1, maximum: 50 },
+        no_rerank: NO_RERANK_PROPERTY,
         federated: { type: 'boolean', description: 'Also search the shared memory store and the projects listed in sharing.federated_projects. Off by default; results come back per source, labeled with provenance.' },
         ...RETRIEVAL_PROPERTIES,
       },
@@ -170,6 +178,7 @@ export const MEMORY_TOOLS = Object.freeze([
         includeCandidates: args.include_candidates,
         historical: args.historical,
         includeArchive: !args.no_archive,
+        rerank: !args.no_rerank,
         limit: args.limit,
         adapters: args.adapters,
         explain: args.explain,

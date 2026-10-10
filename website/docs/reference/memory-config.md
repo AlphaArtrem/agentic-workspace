@@ -220,6 +220,21 @@ Ranking by paths and symbols named in statements and evidence.
 | `timeout_ms` | integer | `10000` | 100 to 120000. |
 | `weight` | number | `0.5` | Above 0 and at most 1. |
 
+### `retrieval.rerank`
+
+An optional relevance judgement from a model on the top candidates of `search` and `boot --task`, folded into the fused score before the currency multipliers ([Optional rerank](../project-memory/memory-and-docs.md#how-search-orders-answers)). It is not an adapter, so `--adapters` does not change it; `--no-rerank` (CLI) and `no_rerank` (MCP) turn it off for one call. It never runs in a hook, the guard, reconcile, review, `tool find`, or any cache-only path. A failure leaves the order unchanged with a note, and two failures in a row skip it for 60 seconds.
+
+| Key | Type | Default | Validation and meaning |
+| --- | --- | --- | --- |
+| `enabled` | boolean | `false` | Turns the rerank on. |
+| `provider` | string | `auto-local` | `auto-local` finds a loopback LM Studio (port 1234) or Ollama (port 11434, or `OLLAMA_HOST` when it is a loopback address) and uses the first model it lists that is not an embedding or reranker model; it never contacts another machine and is skipped when `AW_MEMORY_DISCOVERY=off`. `openai-compatible` calls `POST <base_url>/chat/completions`. `command` runs `command`. |
+| `base_url` | string or null | `null` | Only for `openai-compatible`: an http(s) URL of at most 500 characters with no credentials, query, or fragment; requires `model`. When unset, `openai-compatible` uses the owner's AI endpoint (`AW_MEMORY_AI_BASE_URL` or the user config). A key goes only to an origin the owner chose and never over plain http to another host, and is never logged. |
+| `model` | string or null | `null` | Single line, at most 200 characters. For `auto-local`, the model to use instead of the first chat model listed. Not used with `command`. |
+| `top_n` | integer | `20` | How many of the top candidates are sent to the model, 5 to 50. Records beyond it keep their fused score. |
+| `timeout_ms` | integer | `20000` | Time limit for the whole call (the command included), 1000 to 120000. |
+| `weight` | number | `2` | The boost is `weight / (rrf_k + position)`, added to a candidate's fused score; 0.1 to 10. A larger weight lets the model move a record further against the fused order. |
+| `command` | argv or null | `null` | Required when `provider` is `command` and allowed only then. 1 to 20 single-line strings of at most 300 characters, run without a shell in the project root. It reads `{"version":1,"query","items":[{"n","id","text"}]}` on stdin and writes `{"ranking":[n,...]}`. |
+
 ## `semantic`
 
 Meaning-based judgement: near-duplicate merges, semantic conflicts, path-less guard warnings, answered-question and paraphrased-drift suggestions, and AI-confirmed question closing. It runs only when `retrieval.adapters.embeddings.enabled` is true and uses that provider.

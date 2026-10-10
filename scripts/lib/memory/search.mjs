@@ -148,6 +148,7 @@ export async function searchRecordsFused(session, records, query, {
   includeArchive = false,
   limit = 10,
   refine = null,
+  rerank = false,
 } = {}) {
   return session.rank(query, records, {
     filter: searchFilter({ includeCandidates, includeHistorical, includeArchive }),
@@ -155,6 +156,7 @@ export async function searchRecordsFused(session, records, query, {
     currency: true,
     keepSuperseded: includeHistorical,
     refine,
+    rerank,
   });
 }
 

@@ -243,13 +243,13 @@ function currentFirst(changeLog) {
 // `rank_reasons` on each result when --explain asks for it: the query intent,
 // each currency multiplier that moved the record, and why an era applied when
 // it is not a stored date (`commit-era <day>`, `since-superseded by <id>
-// (<date>)`). Never added otherwise, so the default result shape is unchanged.
+// (<date>)`), and the rerank position when the rerank ran. Never added otherwise, so the default result shape is unchanged.
 function withRankReasons(records, explain) {
   const byId = new Map(explain.results.map((result) => [result.id, result]));
   return records.map((record) => {
     const result = byId.get(record.id);
     const applied = (result?.applied ?? []).map((name) => `${name} x${result.multiplier}`);
-    return { ...record, rank_reasons: [`intent ${explain.intent}`, ...(applied.length > 0 ? [`currency x${result.multiplier} (${result.applied.join(', ')})`, ...(result.reasons ?? [])] : [])] };
+    return { ...record, rank_reasons: [`intent ${explain.intent}`, ...(result?.rerank ? [`rerank #${result.rerank.position}`] : []), ...(applied.length > 0 ? [`currency x${result.multiplier} (${result.applied.join(', ')})`, ...(result.reasons ?? [])] : [])] };
   });
 }
 
@@ -259,6 +259,7 @@ export async function bootMemory(root, {
   budget,
   adapters,
   explain = false,
+  rerank = true,
 } = {}) {
   const ledger = await loadValidatedLedger(root);
   if (!ledger.ok) return ledger;
@@ -284,6 +285,8 @@ export async function bootMemory(root, {
       limit: BOOT_TASK_LIMIT,
       currency: true,
       refine: currentFirst(changeLog),
+      // Only a task is a question; `rerank: false` (--no-rerank) turns it off.
+      rerank: rerank !== false,
     });
     matches = ranked.records;
     retrieval = ranked.explain;
@@ -301,7 +304,7 @@ export async function bootMemory(root, {
   // memory says so rather than answering from an older record
   // (reconcile-state.mjs, recorded by `aw-memory reconcile`).
   const gap = await memoryGapNote(root, task);
-  const notes = [note, gap].filter(Boolean).join('\n');
+  const notes = [note, gap, retrieval?.rerank?.warning].filter(Boolean).join('\n');
   const withNote = notes === '' ? boot.text : `${boot.text}\n${notes}\n`;
   // Without a task the briefing is chosen by the section rules, not by
   // retrieval, so --explain reports the section rules (projections.mjs,
@@ -340,6 +343,7 @@ export async function searchMemory(root, query, {
   federated = false,
   sharedStore,
   includeArchive = true,
+  rerank = true,
 } = {}) {
   if (typeof query !== 'string' || query.trim() === '') {
     return failure([diagnostic('input.required', 'query', 'search requires a non-empty query')]);
@@ -369,6 +373,9 @@ export async function searchMemory(root, query, {
     includeArchive: archive.records.length > 0,
     limit: positiveInteger(limit, DEFAULT_SEARCH_LIMIT),
     refine: currentFirst(changeLog),
+    // `retrieval.rerank` decides whether it runs; `rerank: false` (--no-rerank)
+    // turns it off for this call.
+    rerank: rerank !== false,
   });
   const records = explain ? withRankReasons(ranked.records, ranked.explain) : ranked.records;
   const gap = await memoryGapNote(root, query);
@@ -376,7 +383,7 @@ export async function searchMemory(root, query, {
   // An adapter that degraded (embeddings fell back to the local provider) says
   // so in the answer itself, not only under --explain.
   const warnings = ranked.explain.adapters.flatMap((adapter) => adapter.warnings ?? []);
-  const notes = [gap, archiveSkipNote(archive.skipped), ...warnings].filter(Boolean).join('\n');
+  const notes = [gap, archiveSkipNote(archive.skipped), ...warnings, ranked.explain.rerank?.warning].filter(Boolean).join('\n');
   const text = withExplain(notes ? `${matched}\n${notes}\n` : matched, { Search: ranked.explain }, explain);
   const result = { ok: true, query, notice: MEMORY_DATA_NOTICE, records, retrieval: ranked.explain, coverage_gap: gap, text };
   if (!federated) return result;
