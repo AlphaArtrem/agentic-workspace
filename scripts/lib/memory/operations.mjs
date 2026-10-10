@@ -373,7 +373,10 @@ export async function searchMemory(root, query, {
   const records = explain ? withRankReasons(ranked.records, ranked.explain) : ranked.records;
   const gap = await memoryGapNote(root, query);
   const matched = renderSearchMatches(query, records);
-  const notes = [gap, archiveSkipNote(archive.skipped)].filter(Boolean).join('\n');
+  // An adapter that degraded (embeddings fell back to the local provider) says
+  // so in the answer itself, not only under --explain.
+  const warnings = ranked.explain.adapters.flatMap((adapter) => adapter.warnings ?? []);
+  const notes = [gap, archiveSkipNote(archive.skipped), ...warnings].filter(Boolean).join('\n');
   const text = withExplain(notes ? `${matched}\n${notes}\n` : matched, { Search: ranked.explain }, explain);
   const result = { ok: true, query, notice: MEMORY_DATA_NOTICE, records, retrieval: ranked.explain, coverage_gap: gap, text };
   if (!federated) return result;
@@ -1311,20 +1314,23 @@ export async function runMaintenance(root, { check = false, asOf, now: clock } =
 // Embeds every current accepted record into the embedding cache, so the
 // pre-tool-use hook's cache-only semantic guard finds their vectors
 // (`aw-memory embeddings warm`, and the upkeep embeddings step). Invalid memory
-// is an error; semantic judgement being off is a result (`status: 'off'`), and
-// so is a provider failure (`status: 'failed'`).
+// is an error; semantic judgement being off is a result (`status: 'off'`). A
+// provider failure is `ok: false` with `status: 'failed'`, the provider's
+// error and a hint (a warm never falls back to the local provider; see
+// warmSemanticCache), and a `diagnostics` entry so the CLI exits non-zero.
 export async function warmEmbeddings(root, { env = process.env, fetchImpl, deadline = null } = {}) {
   const ledger = await loadValidatedLedger(root);
   if (!ledger.ok) return ledger;
   const policy = await loadPolicy(root);
   if (!policy.ok) return policy;
   const warm = await warmSemanticCache(root, policy.policy, { env, fetchImpl, ledger: ledger.records.map(withoutReadTimeLabels), deadline });
-  const { ok: _ok, ...result } = warm;
+  const { ok, ...result } = warm;
   const text = {
     off: `Embeddings not warmed: semantic judgement is off (${warm.detail}).\n`,
     used: `Embeddings warm (${warm.detail}; cache .aw/memory/cache/embeddings/).\n`,
     failed: `Embeddings not warmed: the provider failed (${warm.detail}).\n`,
   }[warm.status];
+  if (!ok) return { ok: false, ...result, diagnostics: [diagnostic('embeddings.warm_failed', 'retrieval.adapters.embeddings', warm.detail)], text };
   return { ok: true, ...result, text };
 }
 

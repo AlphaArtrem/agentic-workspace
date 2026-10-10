@@ -34,7 +34,7 @@ const RETRIEVAL_FIELDS = Object.freeze(['rrf_k', 'currency', 'adapters']);
 export const CURRENCY_FIELDS = Object.freeze(['trusted', 'era', 'dated_row_only', 'archive', 'inventory']);
 const CURRENCY_RANGE = Object.freeze({ min: 0.1, max: 3 });
 const ADAPTER_FIELDS = Object.freeze({
-  embeddings: Object.freeze(['enabled', 'provider', 'command', 'model', 'base_url', 'timeout_ms', 'batch_size', 'max_retries', 'weight', 'min_score', 'archive']),
+  embeddings: Object.freeze(['enabled', 'provider', 'command', 'model', 'base_url', 'timeout_ms', 'batch_size', 'batch_max_chars', 'max_retries', 'weight', 'min_score', 'archive']),
   'code-graph': Object.freeze(['enabled', 'files', 'command', 'timeout_ms', 'weight']),
 });
 const MAX_COMMAND_ARGS = 20;
@@ -51,8 +51,11 @@ export function defaultRetrievalConfig() {
         command: null,
         model: null,
         base_url: null,
-        timeout_ms: 10000,
+        // null: 60000 for a local server (lmstudio, ollama, openai on
+        // loopback), 10000 for a remote provider and the command provider.
+        timeout_ms: null,
         batch_size: 64,
+        batch_max_chars: 16000,
         max_retries: 2,
         weight: 0.5,
         min_score: 0.2,
@@ -152,6 +155,7 @@ function validateEmbeddings(diagnostics, value, path) {
   }
   checkNumber(diagnostics, value.timeout_ms, `${path}.timeout_ms`, { min: 100, max: 120000, integer: true });
   checkNumber(diagnostics, value.batch_size, `${path}.batch_size`, { min: 1, max: 1000, integer: true });
+  checkNumber(diagnostics, value.batch_max_chars, `${path}.batch_max_chars`, { min: 1000, max: 200000, integer: true });
   checkNumber(diagnostics, value.max_retries, `${path}.max_retries`, { min: 0, max: 5, integer: true });
   checkNumber(diagnostics, value.weight, `${path}.weight`, { min: 0, max: 1, exclusiveMin: true });
   checkNumber(diagnostics, value.min_score, `${path}.min_score`, { min: 0, max: 1 });

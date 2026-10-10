@@ -416,6 +416,31 @@ test('embeddings warm fills the local cache and is incremental', async () => {
   assert.equal(await exists(join(off, '.aw', 'memory', 'cache', 'embeddings')), false);
 });
 
+test('embeddings warm exits non-zero with the provider error and hint when the provider fails, and writes no local cache', async () => {
+  const policy = { ...POLICY, retrieval: { adapters: { embeddings: { enabled: true, provider: 'command', command: ['node', 'embed-fail.mjs'] } } } };
+  const root = await fixture({ policy });
+  await writeFile(join(root, 'embed-fail.mjs'), "process.stderr.write('model server unreachable');\nprocess.exit(1);\n", 'utf8');
+
+  const text = await runCli(['embeddings', 'warm', '--root', root]);
+  assert.equal(text.code, 1);
+  assert.match(text.stderr, /Embeddings not warmed: the provider failed/);
+  assert.match(text.stderr, /lower retrieval\.adapters\.embeddings\.batch_size \/ batch_max_chars or raise timeout_ms/);
+
+  const json = await runCli(['embeddings', 'warm', '--root', root, '--json']);
+  assert.equal(json.code, 1);
+  const body = JSON.parse(json.stdout);
+  assert.equal(body.status, 'failed');
+  assert.match(body.detail, /raise timeout_ms/);
+  assert.equal(await exists(join(root, '.aw', 'memory', 'cache', 'embeddings')), false);
+
+  // Upkeep records its embeddings step as failed with the same hint, and does not swap providers either.
+  // A provider that is down is a routine finding there, so the run itself still exits 0.
+  const step = stepByName(await upkeepJson(root), 'embeddings');
+  assert.equal(step.status, 'failed');
+  assert.match(step.detail, /raise timeout_ms/);
+  assert.equal(await exists(join(root, '.aw', 'memory', 'cache', 'embeddings')), false);
+});
+
 // ---------------------------------------------------------------------------
 // schedule
 

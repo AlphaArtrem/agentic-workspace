@@ -1557,7 +1557,7 @@ export async function runBackgroundAutoReview(root, { now = new Date(), env = pr
   const warm = ledger.diagnostics.length === 0 ? await warmSemanticCache(root, policy.policy, { env, ledger: ledger.records }) : { status: 'skipped' };
   const { counts } = result;
   const closedCount = (result.closed ?? []).filter((item) => item.written).length;
-  const tail = `${closedCount > 0 ? `, ${closedCount} question(s) closed` : ''}${digest.ok ? '; digest refreshed' : '; digest not written'}${warm.status === 'used' ? '; embeddings warm' : ''}`;
+  const tail = `${closedCount > 0 ? `, ${closedCount} question(s) closed` : ''}${digest.ok ? '; digest refreshed' : '; digest not written'}${warm.status === 'used' ? '; embeddings warm' : warm.status === 'failed' ? '; embeddings warm failed' : ''}`;
   return {
     ok: true,
     summary: `auto-review (${result.provider}): ${counts.accepted} accepted, ${counts.merged} merged, ${counts.rejected} rejected, ${counts.escalated} escalated, ${counts.deferred} deferred, ${counts.failed} failed, ${counts.skipped_changed} skipped (changed)${tail}`,

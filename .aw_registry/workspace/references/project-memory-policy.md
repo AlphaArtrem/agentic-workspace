@@ -174,7 +174,8 @@ unknown records. See Retrieval in [project-memory-model](project-memory-model.md
 | `adapters.embeddings.command` | none | Required for `provider: command`. An argv array run without a shell in the project root. It reads `{"model", "texts"}` as JSON on stdin and writes `{"vectors": [[...], ...]}`. |
 | `adapters.embeddings.model` | provider default | Passed to the command as `model`; the model for `openai` (required with `base_url`), `lmstudio` (default: picked from the server), `ollama` (default `nomic-embed-text`), or `voyage` (default `voyage-4`). Not allowed with `local` or `auto`. Changing it invalidates the vector cache. |
 | `adapters.embeddings.base_url` | none | Only for `openai` and `lmstudio`: an http(s) base URL without credentials, query, or fragment, such as `https://api.openai.com/v1`. A key is sent to it only under the trust rule in Which AI It Uses. |
-| `adapters.embeddings.batch_size` | `64` | Texts per HTTP request, 1 to 1000. |
+| `adapters.embeddings.batch_size` | `64` | Most texts per HTTP request, 1 to 1000. |
+| `adapters.embeddings.batch_max_chars` | `16000` | Most characters per HTTP request, 1000 to 200000; a request stops at `batch_size` texts or this many characters, whichever comes first, and a single larger text is sent alone. |
 | `adapters.embeddings.max_retries` | `2` | Retries for retryable statuses and network errors, 0 to 5. |
 | `adapters.embeddings.min_score` | `0.2` | Cosine similarity below this is not a hit. |
 | `adapters.embeddings.archive` | `true` | Embed archive chunks too (`embeddings warm` fills their vectors; search reads them from the cache only). |
@@ -182,7 +183,7 @@ unknown records. See Retrieval in [project-memory-model](project-memory-model.md
 | `adapters.code-graph.files` | `records` | `git` also resolves query words against `git ls-files`. |
 | `adapters.code-graph.command` | none | Optional argv. It reads `{"query"}` and writes `{"files": [...], "symbols": [...]}`, for example a wrapper around a code-structure tool. |
 | `adapters.*.weight` | `0.5` | Fusion weight, above 0 and at most 1. The lexical adapter always has weight 1. |
-| `adapters.*.timeout_ms` | `10000` | Command or HTTP request timeout, 100 to 120000. |
+| `adapters.*.timeout_ms` | `10000` | Command or HTTP request timeout, 100 to 120000. For `adapters.embeddings` the default is unset: 60000 for a local server (`lmstudio`, `ollama`, `openai` on loopback) and 10000 otherwise. |
 
 An adapter whose command or git call fails is reported and skipped for that
 call, and the other adapters still answer. An invalid `retrieval` section is a

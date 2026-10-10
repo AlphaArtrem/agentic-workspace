@@ -27,9 +27,12 @@
 // Qwen3-Embedding takes an instruction on queries only (documents are sent
 // as-is); nomic-embed-text takes `search_query: ` / `search_document: `.
 //
-// Every call has a timeout, a retry limit (retryable statuses and network
-// errors only), batches of at most `batch_size` texts, a per-text character
-// cap, and a response size cap. Texts are redacted line by line first, so a
+// Every call has a timeout (`timeout_ms`; 60 s for a local server such as LM
+// Studio, Ollama, or an OpenAI-compatible server on loopback, which can take
+// that long to embed a batch of long texts, and 10 s for a remote provider), a
+// retry limit (retryable statuses and network errors only), requests of at
+// most `batch_size` texts and `batch_max_chars` characters together (a single
+// larger text goes alone), a per-text character cap, and a response size cap. Texts are redacted line by line first, so a
 // line that looks like it carries a secret is never sent.
 import { findRedactionIssues } from '../redaction.mjs';
 import { RETRYABLE_STATUSES, defaultSleep, describeFetchError, errorType, readCappedText, retryDelay } from '../http.mjs';
@@ -73,6 +76,10 @@ export function embeddingPrefix(model, inputType) {
 export const EMBEDDING_LIMITS = Object.freeze({
   maxTextChars: 8000,
   maxBatchTexts: 1000,
+  defaultBatchTexts: 64,
+  defaultBatchChars: 16000,
+  remoteTimeoutMs: 10000,
+  localTimeoutMs: 60000,
   maxResponseBytes: 64 * 1024 * 1024,
   maxDimensions: 8192,
   probeTimeoutMs: 300,
@@ -170,12 +177,50 @@ async function postJson(url, body, { headers = {}, timeoutMs, maxRetries, deadli
   throw new Error(`${label}: ${lastError} after ${maxRetries + 1} attempt(s)`);
 }
 
-// Splits texts into batches and embeds them in order.
-async function embedInBatches(texts, batchSize, embedBatch) {
-  const size = Math.max(1, Math.min(batchSize, EMBEDDING_LIMITS.maxBatchTexts));
+// The per-request timeout: the configured `timeout_ms`, else a default by
+// where the model runs. A local server (`local: true`) gets longer because a
+// model on the user's own machine may need many seconds for one batch.
+export function embeddingTimeoutMs(settings, { local = false } = {}) {
+  return settings.timeout_ms ?? (local ? EMBEDDING_LIMITS.localTimeoutMs : EMBEDDING_LIMITS.remoteTimeoutMs);
+}
+
+// Splits texts, in order, into requests of at most `maxTexts` texts and, when
+// `maxChars` is given, at most that many characters together. A text longer
+// than `maxChars` goes alone. Characters are those of the text as given (the
+// per-text cap is applied later, so this over-counts a very long text, which
+// is the safe side).
+export function splitIntoRequests(texts, maxTexts, maxChars) {
+  const count = Math.max(1, Math.min(maxTexts, EMBEDDING_LIMITS.maxBatchTexts));
+  const batches = [];
+  let current = [];
+  let chars = 0;
+  for (const text of texts) {
+    const length = String(text ?? '').length;
+    if (current.length > 0 && (current.length >= count || chars + length > maxChars)) {
+      batches.push(current);
+      current = [];
+      chars = 0;
+    }
+    current.push(text);
+    chars += length;
+  }
+  if (current.length > 0) batches.push(current);
+  return batches;
+}
+
+// Embeds texts in order, one request per batch. When a batch fails, the error
+// carries `partialVectors`, the vectors of the batches that did complete, so
+// the caller can keep that work (embedWithCache caches it).
+async function embedInBatches(texts, settings, embedBatch) {
+  const batches = splitIntoRequests(texts, settings.batch_size ?? EMBEDDING_LIMITS.defaultBatchTexts, settings.batch_max_chars ?? EMBEDDING_LIMITS.defaultBatchChars);
   const vectors = [];
-  for (let index = 0; index < texts.length; index += size) {
-    vectors.push(...await embedBatch(texts.slice(index, index + size)));
+  for (const batch of batches) {
+    try {
+      vectors.push(...await embedBatch(batch));
+    } catch (error) {
+      if (error && typeof error === 'object') error.partialVectors = vectors;
+      throw error;
+    }
   }
   return vectors;
 }
@@ -183,21 +228,23 @@ async function embedInBatches(texts, batchSize, embedBatch) {
 export function createOllamaProvider(settings, { env = process.env, fetchImpl = globalThis.fetch, sleep = defaultSleep } = {}) {
   const model = settings.model ?? DEFAULT_OLLAMA_MODEL;
   const host = ollamaHost(env);
+  const timeoutMs = embeddingTimeoutMs(settings, { local: true });
   return {
     name: 'ollama',
     key: `ollama:${model}`,
     model,
     remote: true,
     inputTypes: true,
+    timeout_ms: timeoutMs,
     description: `ollama provider (${model})`,
     async embed(texts, { inputType = 'document', deadline = null, maxRetries = settings.max_retries ?? 2 } = {}) {
       const prefix = embeddingPrefix(model, inputType);
-      return embedInBatches(texts, settings.batch_size ?? 64, async (batch) => {
+      return embedInBatches(texts, settings, async (batch) => {
         const body = await postJson(`${host}/api/embed`, {
           model,
           input: batch.map((text) => `${prefix}${prepareEmbeddingText(text)}`),
           truncate: true,
-        }, { timeoutMs: settings.timeout_ms ?? 10000, maxRetries, deadline, fetchImpl, sleep, label: 'ollama' });
+        }, { timeoutMs, maxRetries, deadline, fetchImpl, sleep, label: 'ollama' });
         return checkVectors(body?.embeddings, batch.length, 'ollama');
       });
     },
@@ -206,24 +253,26 @@ export function createOllamaProvider(settings, { env = process.env, fetchImpl = 
 
 export function createVoyageProvider(settings, { env = process.env, fetchImpl = globalThis.fetch, sleep = defaultSleep, context = null } = {}) {
   const model = settings.model ?? DEFAULT_VOYAGE_MODEL;
+  const timeoutMs = embeddingTimeoutMs(settings);
   return {
     name: 'voyage',
     key: `voyage:${model}`,
     model,
     remote: true,
     inputTypes: true,
+    timeout_ms: timeoutMs,
     description: `voyage provider (${model})`,
     async embed(texts, { inputType = 'document', deadline = null, maxRetries = settings.max_retries ?? 2 } = {}) {
       // Read at call time and passed only in the header.
       const apiKey = await voyageKeyWithKeychain(env, context);
       if (!apiKey) throw new Error('voyage: VOYAGE_API_KEY is not set');
-      return embedInBatches(texts, settings.batch_size ?? 64, async (batch) => {
+      return embedInBatches(texts, settings, async (batch) => {
         const body = await postJson(VOYAGE_EMBEDDINGS_URL, {
           input: batch.map(prepareEmbeddingText),
           model,
           input_type: inputType === 'query' ? 'query' : 'document',
           truncation: true,
-        }, { headers: { authorization: `Bearer ${apiKey}` }, timeoutMs: settings.timeout_ms ?? 10000, maxRetries, deadline, fetchImpl, sleep, label: 'voyage' });
+        }, { headers: { authorization: `Bearer ${apiKey}` }, timeoutMs, maxRetries, deadline, fetchImpl, sleep, label: 'voyage' });
         const data = Array.isArray(body?.data) ? [...body.data].sort((left, right) => (left?.index ?? 0) - (right?.index ?? 0)) : null;
         return checkVectors(data?.map((item) => item?.embedding), batch.length, 'voyage');
       });
@@ -238,6 +287,8 @@ export function createVoyageProvider(settings, { env = process.env, fetchImpl = 
 export function createOpenAiEmbeddingsProvider(settings, endpoint, { name = 'openai', env = process.env, fetchImpl = globalThis.fetch, sleep = defaultSleep, context = null, aiEndpoint = null } = {}) {
   const model = endpoint.model;
   const host = parseBaseUrl(endpoint.base_url);
+  // LM Studio, and any OpenAI-compatible server on loopback, runs on this machine.
+  const timeoutMs = embeddingTimeoutMs(settings, { local: name === 'lmstudio' || Boolean(endpoint.loopback) });
   return {
     name,
     key: `${name}:${model}@${host.ok ? host.origin : endpoint.base_url}`,
@@ -245,18 +296,19 @@ export function createOpenAiEmbeddingsProvider(settings, endpoint, { name = 'ope
     base_url: endpoint.base_url,
     remote: true,
     inputTypes: true,
+    timeout_ms: timeoutMs,
     description: `${name} provider (${model} at ${endpoint.base_url})`,
     async embed(texts, { inputType = 'document', deadline = null, maxRetries = settings.max_retries ?? 2 } = {}) {
       const key = await resolveEndpointKey('embeddings', endpoint, { env, readSecret: context ? keychainReader(context) : null, aiEndpoint });
       if (!key.value && !endpoint.loopback) throw new Error(`${name}: no API key for ${endpoint.origin}`);
       const headers = key.value ? { authorization: `Bearer ${key.value}` } : {};
       const prefix = embeddingPrefix(model, inputType);
-      return embedInBatches(texts, settings.batch_size ?? 64, async (batch) => {
+      return embedInBatches(texts, settings, async (batch) => {
         const body = await postJson(`${endpoint.base_url}/embeddings`, {
           model,
           input: batch.map((text) => `${prefix}${prepareEmbeddingText(text)}`),
           encoding_format: 'float',
-        }, { headers, timeoutMs: settings.timeout_ms ?? 10000, maxRetries, deadline, fetchImpl, sleep, label: name });
+        }, { headers, timeoutMs, maxRetries, deadline, fetchImpl, sleep, label: name });
         const data = Array.isArray(body?.data) ? [...body.data].sort((left, right) => (left?.index ?? 0) - (right?.index ?? 0)) : null;
         return checkVectors(data?.map((item) => item?.embedding), batch.length, name);
       });

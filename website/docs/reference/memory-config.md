@@ -200,8 +200,9 @@ The semantic ranking adapter. Its provider also serves `semantic`.
 | `command` | argv or null | `null` | Required when `provider` is `command` and allowed only then. 1 to 20 single-line strings of at most 300 characters, run without a shell. |
 | `model` | string or null | `null` | Single line, at most 200 characters. Not allowed with `auto` or `local`. Required with `base_url` for `openai`. Changing it invalidates the vector cache. |
 | `base_url` | string or null | `null` | Only for `openai` and `lmstudio`. An http(s) URL of at most 500 characters with no credentials, query, or fragment. |
-| `timeout_ms` | integer | `10000` | 100 to 120000. |
-| `batch_size` | integer | `64` | Texts per HTTP request, 1 to 1000. |
+| `timeout_ms` | integer or null | `null` | Per-request timeout, 100 to 120000. Unset means 60000 for a local server (`lmstudio`, `ollama`, and `openai` on a loopback address, where a model can take many seconds for a batch of long texts) and 10000 for a remote provider (`voyage`, `openai` on another host) and for `command`. Raise it when `embeddings warm` reports "request timed out". |
+| `batch_size` | integer | `64` | Most texts per HTTP request, 1 to 1000. |
+| `batch_max_chars` | integer | `16000` | Most characters per HTTP request (the texts together), 1000 to 200000; a request also stops at `batch_size` texts, whichever comes first, and a single text over the cap is sent alone. A long record or archive chunk makes a batch heavy to embed, so lower this (or `batch_size`) when a local model times out. |
 | `max_retries` | integer | `2` | 0 to 5. |
 | `weight` | number | `0.5` | Fusion weight, above 0 and at most 1. |
 | `min_score` | number | `0.2` | Cosine similarity below this is not a hit, 0 to 1. |

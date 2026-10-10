@@ -80,6 +80,24 @@ A re-run skips escalations whose content and reviewer settings did not change, s
 
 `auto_review.ai.cooldown_minutes` sets the wait when the error names no reset time. Once the time passes, the next run calls the provider again, and a success clears the note.
 
+### `embeddings warm` fails with "request timed out" (or the provider's error)
+
+`aw-memory embeddings warm` exits non-zero with `Embeddings not warmed: the provider failed (<provider>: request timed out after 10000ms ...)` and the hint `lower retrieval.adapters.embeddings.batch_size / batch_max_chars or raise timeout_ms`. A warm never switches to the built-in `local` provider: its vectors are not comparable with the model you chose, and a silent swap used to leave search quality lower with no sign why. The cache is left as it was, apart from any vectors the provider finished before it failed (the message says how many), so a re-run continues instead of starting over.
+
+A local model such as LM Studio or Ollama is the usual cause: a request of 64 long texts can take longer than the timeout. Size the requests in `policy.yaml` (the defaults are 64 texts, 16000 characters, and 60000 ms for a local server, 10000 ms for a remote one):
+
+```json
+{
+  "retrieval": {
+    "adapters": {
+      "embeddings": { "batch_size": 16, "batch_max_chars": 8000, "timeout_ms": 120000 }
+    }
+  }
+}
+```
+
+`upkeep` records the same failure on its `embeddings` step (a provider that is down does not fail the whole upkeep run). If search shows `embeddings: <provider> failed (...); used local`, the provider failed during that search and it was answered with the local provider; fix the provider and the next search uses it again.
+
 ### The digest is full and the reason looks the same every time
 
 Read the "By cause" line in `aw-memory review digest`. A digest that is mostly `ai_insufficient` usually means the reviewer was reading the wrong lines: docs were edited after they were imported, so the candidates cite offsets that have moved. Run `aw-memory review auto --retry-escalated`, which re-anchors each citation to where its quote is now and decides again. A digest that is mostly `ai_below_threshold` means the reviewer agreed but not confidently enough; lower `auto_review.verified_evidence_min_confidence` or `auto_review.high_risk_min_confidence` in `policy.yaml` after reading a few of the escalated items.

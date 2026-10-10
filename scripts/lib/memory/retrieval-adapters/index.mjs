@@ -24,7 +24,10 @@
 //     archive?: boolean,             // true: also receives archive chunks (lexical always does)
 //     available(context) -> Promise<{ ok: boolean, detail?: string, reason?: string }>,
 //     search(query, candidates, { context, limit })
-//       -> Promise<{ hits: [{ id, score, reason }], notes?: string[] }>
+//       -> Promise<{ hits: [{ id, score, reason }], notes?: string[], warnings?: string[] }>
+//   `notes` appear in --explain; `warnings` (an adapter that had to degrade,
+//   such as embeddings falling back to the local provider) also appear in the
+//   search output.
 //   }
 // `context` is { root, corpus }. `available` runs once per session; an adapter
 // that is unavailable, throws, or times out is skipped for that session or
@@ -155,7 +158,8 @@ export function createRetrievalSession({
       const output = await adapter.search(query, structuredClone(eligible), { context, limit });
       const { hits, ignored } = sanitizeHits(output?.hits, candidateIndex);
       const notes = (Array.isArray(output?.notes) ? output.notes : []).filter((note) => typeof note === 'string').map((note) => note.slice(0, 300));
-      return { report: { ...report, status: 'used', detail: state.detail, hits: hits.length, ignored, notes }, hits };
+      const warnings = (Array.isArray(output?.warnings) ? output.warnings : []).filter((warning) => typeof warning === 'string').map((warning) => warning.slice(0, 300));
+      return { report: { ...report, status: 'used', detail: state.detail, hits: hits.length, ignored, notes, ...(warnings.length > 0 ? { warnings } : {}) }, hits };
     } catch (error) {
       return { report: { ...report, status: 'failed', detail: errorText(error) }, hits: [] };
     }
@@ -222,6 +226,7 @@ function describeAdapter(report) {
   const counts = report.status === 'used' ? `, ${report.hits} hit(s)${report.ignored > 0 ? `, ${report.ignored} ignored` : ''}` : '';
   const lines = [`- ${report.name} (${report.kind}, weight ${report.weight}): ${report.status}${report.detail ? `, ${report.detail}` : ''}${counts}`];
   for (const note of report.notes ?? []) lines.push(`  - note: ${note}`);
+  for (const warning of report.warnings ?? []) lines.push(`  - warning: ${warning}`);
   return lines.join('\n');
 }
 

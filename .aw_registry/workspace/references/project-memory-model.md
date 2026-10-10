@@ -880,7 +880,7 @@ scaffold enables `embeddings` with provider `auto`. Embedding providers:
 | `lmstudio` | `POST <http://127.0.0.1:1234/v1 or base_url>/embeddings` | model from the policy or the first loaded Qwen3-Embedding, nomic-embed-text, or `embed` model; no key on loopback |
 | `ollama` | `POST <OLLAMA_HOST or http://127.0.0.1:11434>/api/embed` | default model `nomic-embed-text`, with its query and document prefixes |
 | `voyage` | `POST https://api.voyageai.com/v1/embeddings` | default model `voyage-4`; `input_type` query or document; key from `VOYAGE_API_KEY` (environment or Keychain) |
-| `auto` | the owner's endpoint, else LM Studio if it answers a 300 ms probe with an embedding model, else ollama if it answers with the model pulled, else voyage if `VOYAGE_API_KEY` is set, else `local` | probes are cached per process; `AW_MEMORY_EMBEDDINGS_PROVIDER` or the user config pins one; a failing provider falls back to `local` for the session |
+| `auto` | the owner's endpoint, else LM Studio if it answers a 300 ms probe with an embedding model, else ollama if it answers with the model pulled, else voyage if `VOYAGE_API_KEY` is set, else `local` | probes are cached per process; `AW_MEMORY_EMBEDDINGS_PROVIDER` or the user config pins one; a failing provider falls back to `local` for the rest of a search session, with a note in the search output (`embeddings warm` never falls back: it stops with the error) |
 
 Task prefixes come from one table by model family: Qwen3-Embedding gets
 `Instruct: <task>\nQuery: ` on queries only (records are embedded as-is), and

@@ -24,7 +24,9 @@ import {
   VOYAGE_EMBEDDINGS_URL,
   clearProbeCache,
   createOllamaProvider,
+  createOpenAiEmbeddingsProvider,
   createVoyageProvider,
+  lmStudioEndpoint,
   resolveAutoProvider,
 } from './lib/memory/retrieval-adapters/embedding-providers.mjs';
 
@@ -436,6 +438,129 @@ test('the embedding cache is keyed by provider, model, and text, and a model cha
   assert.equal(only.vectors[0], null);
   assert.ok(Array.isArray(only.vectors[1]));
   assert.doesNotMatch(await readFile(cachePath, 'utf8'), /first record/, 'record text is not stored, only its hash');
+});
+
+// ---------------------------------------------------------------------------
+// Request sizing, timeouts, and a warm that never swaps providers
+
+const hangingFetch = (url, init) => new Promise((resolvePromise, reject) => init.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))));
+
+test('embedding requests are split by text count and by total characters', async () => {
+  const server = mockFetch(ollamaRoutes());
+  const provider = createOllamaProvider({ max_retries: 0 }, { env: {}, fetchImpl: server.fetchImpl });
+  const sizes = () => server.calls.map((call) => call.body.input.length);
+
+  // Ten 5,000-character texts at the default 16,000-character cap: three per request.
+  const texts = Array.from({ length: 10 }, (_, index) => `${index}`.padEnd(5000, 'x'));
+  assert.equal((await provider.embed(texts)).length, 10);
+  assert.deepEqual(sizes(), [3, 3, 3, 1]);
+  assert.ok(server.calls.every((call) => call.body.input.length <= 3));
+
+  // A text over the cap goes alone, between its neighbours, and order is kept.
+  server.calls.length = 0;
+  const mixed = ['first', 'second', 'y'.repeat(20000), 'third'];
+  const vectors = await provider.embed(mixed);
+  assert.deepEqual(sizes(), [2, 1, 1]);
+  assert.equal(vectors.length, 4);
+  assert.deepEqual(vectors[3], fakeVector('search_document: third'));
+
+  // The cap is configurable, and batch_size still caps the count.
+  server.calls.length = 0;
+  const small = createOllamaProvider({ max_retries: 0, batch_size: 2, batch_max_chars: 1000 }, { env: {}, fetchImpl: server.fetchImpl });
+  await small.embed(Array.from({ length: 5 }, () => 'z'.repeat(400)));
+  assert.deepEqual(sizes(), [2, 2, 1], 'two 400-character texts fit 1,000; a third would not');
+  server.calls.length = 0;
+  await small.embed(['a', 'b', 'c', 'd', 'e']);
+  assert.deepEqual(sizes(), [2, 2, 1], 'batch_size caps the count when the texts are short');
+});
+
+test('local servers default to a 60 second request timeout and remote providers to 10 seconds', () => {
+  const fetchImpl = async () => jsonResponse({});
+  assert.equal(createOllamaProvider({}, { env: {}, fetchImpl }).timeout_ms, 60000);
+  assert.equal(createOllamaProvider({ timeout_ms: 5000 }, { env: {}, fetchImpl }).timeout_ms, 5000);
+  const lmstudio = createOpenAiEmbeddingsProvider({}, lmStudioEndpoint('http://127.0.0.1:1234/v1', 'embed-m'), { name: 'lmstudio', env: {}, fetchImpl });
+  assert.equal(lmstudio.timeout_ms, 60000);
+  assert.equal(createOpenAiEmbeddingsProvider({ timeout_ms: 20000 }, lmStudioEndpoint('http://127.0.0.1:1234/v1', 'embed-m'), { name: 'lmstudio', env: {}, fetchImpl }).timeout_ms, 20000);
+  const loopback = createOpenAiEmbeddingsProvider({}, lmStudioEndpoint('http://localhost:8080/v1', 'embed-m'), { name: 'openai', env: {}, fetchImpl });
+  assert.equal(loopback.timeout_ms, 60000, 'an OpenAI-compatible server on loopback is a local server');
+  const remote = createOpenAiEmbeddingsProvider({}, { base_url: 'https://api.example.com/v1', model: 'embed-m', origin: 'https://api.example.com', loopback: false }, { name: 'openai', env: {}, fetchImpl });
+  assert.equal(remote.timeout_ms, 10000);
+  assert.equal(createVoyageProvider({}, { env: {}, fetchImpl }).timeout_ms, 10000);
+});
+
+const WARM_RECORDS = [
+  accepted('mem_warm_one', { subject: 'cache policy', statement: 'The build cache is cleared nightly.' }),
+  accepted('mem_warm_two', { subject: 'release policy', statement: 'Releases ship on the first Monday.' }),
+];
+const embeddingsDir = (root) => join(root, '.aw', 'memory', 'cache', 'embeddings');
+
+test('embeddings warm stops with the provider error and a hint, keeps the cache, and never uses the local provider', async () => {
+  const policy = { retrieval: { adapters: { embeddings: { enabled: true, provider: 'ollama', max_retries: 0, timeout_ms: 100 } } } };
+  const root = await project({ policy, events: WARM_RECORDS.slice(0, 1) });
+  const working = mockFetch(ollamaRoutes());
+  const first = await warmSemanticCache(root, { version: 1, ...policy }, { env: NO_DISCOVERY, fetchImpl: working.fetchImpl, ledger: WARM_RECORDS.slice(0, 1) });
+  assert.equal(first.ok, true);
+  assert.equal(first.embedded, 1);
+  const cachePath = join(embeddingsDir(root), 'ollama.json');
+  const before = await readFile(cachePath, 'utf8');
+
+  const hanging = mockFetch(ollamaRoutes({ embed: hangingFetch }));
+  const failed = await warmSemanticCache(root, { version: 1, ...policy }, { env: NO_DISCOVERY, fetchImpl: hanging.fetchImpl, ledger: WARM_RECORDS });
+  assert.equal(failed.ok, false);
+  assert.equal(failed.status, 'failed');
+  assert.equal(failed.provider, 'ollama');
+  assert.match(failed.detail, /ollama: request timed out after 100ms after 1 attempt/);
+  assert.match(failed.detail, /lower retrieval\.adapters\.embeddings\.batch_size \/ batch_max_chars or raise timeout_ms/);
+  assert.equal(failed.embedded, 0);
+  assert.equal(await readFile(cachePath, 'utf8'), before, 'the existing cache is untouched');
+  assert.deepEqual(await readdir(embeddingsDir(root)), ['ollama.json'], 'nothing was embedded with the local provider');
+});
+
+test('embeddings warm with auto stops when the resolved provider fails instead of falling back to local', async () => {
+  const policy = { retrieval: { adapters: { embeddings: { enabled: true, provider: 'auto', max_retries: 0 } } } };
+  const root = await project({ policy, events: WARM_RECORDS });
+  const failing = mockFetch(ollamaRoutes({ embed: () => jsonResponse({ error: 'boom' }, 500) }));
+  clearProbeCache();
+  const failed = await warmSemanticCache(root, { version: 1, ...policy }, { env: NO_DISCOVERY, fetchImpl: failing.fetchImpl, ledger: WARM_RECORDS });
+  clearProbeCache();
+  assert.equal(failed.ok, false);
+  assert.equal(failed.status, 'failed');
+  assert.match(failed.detail, /ollama: status 500/);
+  assert.match(failed.detail, /raise timeout_ms/);
+  assert.equal((await readdir(embeddingsDir(root))).includes('local.json'), false);
+  assert.equal((await readdir(embeddingsDir(root))).includes('ollama.json'), false, 'nothing was computed, so nothing was written');
+});
+
+test('embeddings warm keeps the vectors computed before the provider failed', async () => {
+  const policy = { retrieval: { adapters: { embeddings: { enabled: true, provider: 'ollama', max_retries: 0, batch_size: 1 } } } };
+  const root = await project({ policy, events: WARM_RECORDS });
+  let calls = 0;
+  const flaky = mockFetch(ollamaRoutes({
+    embed: (call) => {
+      calls += 1;
+      return calls === 1 ? jsonResponse({ embeddings: call.body.input.map(fakeVector) }) : jsonResponse({ error: 'boom' }, 500);
+    },
+  }));
+  const failed = await warmSemanticCache(root, { version: 1, ...policy }, { env: NO_DISCOVERY, fetchImpl: flaky.fetchImpl, ledger: WARM_RECORDS });
+  assert.equal(failed.ok, false);
+  assert.equal(failed.embedded, 1, 'one vector was computed and kept');
+  assert.match(failed.detail, /1 vector\(s\) computed before the failure were kept/);
+  assert.equal(Object.keys(JSON.parse(await readFile(join(embeddingsDir(root), 'ollama.json'), 'utf8')).vectors).length, 1);
+
+  // The next warm only embeds what is missing.
+  const working = mockFetch(ollamaRoutes());
+  const retried = await warmSemanticCache(root, { version: 1, ...policy }, { env: NO_DISCOVERY, fetchImpl: working.fetchImpl, ledger: WARM_RECORDS });
+  assert.equal(retried.ok, true);
+  assert.equal(retried.embedded, 1);
+});
+
+test('search falls back to the local provider when the provider fails and says so in its output', async () => {
+  const { root } = await corpusProject({ adapters: { embeddings: { enabled: true, provider: 'auto', max_retries: 0 } } });
+  const failing = mockFetch(ollamaRoutes({ embed: () => jsonResponse({ error: 'boom' }, 500) }));
+  const result = await withEnv({ VOYAGE_API_KEY: undefined, AW_MEMORY_EMBEDDINGS_PROVIDER: undefined, OLLAMA_HOST: undefined }, () => withGlobalFetch(failing.fetchImpl, () => searchMemory(root, 'cache invalidation')));
+  assert.equal(result.ok, true);
+  assert.equal(result.records[0].id, 'mem_retrieval_0002', 'the query is still answered');
+  assert.match(result.text, /embeddings: ollama failed \(ollama: status 500 \(unknown_error\) after 1 attempt\(s\)\); used local/);
 });
 
 // ---------------------------------------------------------------------------

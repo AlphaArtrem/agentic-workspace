@@ -1521,7 +1521,16 @@ async function commandAi(options) {
 async function commandEmbeddings(options) {
   const [action, ...extra] = options.positional;
   if (action !== 'warm' || extra.length > 0) throw new Error('embeddings requires the warm subcommand');
-  const result = unwrap(await warmEmbeddings(options.root));
+  const result = await warmEmbeddings(options.root);
+  // A provider failure is a result worth printing in full (its status, error,
+  // and hint), then a non-zero exit. Other failures are diagnostics.
+  if (!result.ok && result.status === 'failed') {
+    if (options.json) writeStructured(result);
+    else process.stderr.write(result.text);
+    process.exitCode = 1;
+    return;
+  }
+  unwrap(result);
   if (options.json) writeStructured(result);
   else process.stdout.write(result.text);
 }

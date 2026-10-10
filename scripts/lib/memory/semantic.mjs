@@ -99,7 +99,9 @@ export async function openSemantic(root, policy, { mode = 'full', env = process.
   try {
     provider = await resolveEmbeddingProvider(settings, { root, env, fetchImpl, mode, notes, persist });
   } catch (error) {
-    return { off: `embeddings provider unavailable (${oneLine(error.message, 160)})` };
+    // `unavailable` lets a warm-up report this as a failure: the owner configured
+    // a provider and it cannot be used, which is not the same as being off.
+    return { off: `embeddings provider unavailable (${oneLine(error.message, 160)})`, unavailable: oneLine(error.message, 160) };
   }
   if (!provider) return { off: 'the auto provider has not been resolved yet in this project' };
 
@@ -544,6 +546,9 @@ export async function suggestParaphrasedClaims(context, records, passages) {
 // ---------------------------------------------------------------------------
 // Cache warming
 
+// What a failed warm tells the user to try.
+export const WARM_FAILURE_HINT = 'lower retrieval.adapters.embeddings.batch_size / batch_max_chars or raise timeout_ms';
+
 // Embeds every current accepted record, and every archive chunk when
 // `retrieval.adapters.embeddings.archive` is on, the way search and the guard
 // do, so the pre-tool-use hook (cache-only) finds the record vectors and search
@@ -552,20 +557,44 @@ export async function suggestParaphrasedClaims(context, records, passages) {
 // (current accepted records), `archive_chunks`, `embedded` (vectors computed
 // now; the rest were cached) and `pruned`. `deadline` (epoch ms) cuts provider
 // calls short.
+//
+// A warm never falls back to the local provider, unlike a search: it fills a
+// cache the user chose a provider for, and vectors from a different model would
+// silently lower search quality. When the provider fails (or cannot be set up)
+// the result is `ok: false`, `status: 'failed'`, with the provider's error and
+// WARM_FAILURE_HINT in `detail`. Vectors the provider computed before it failed
+// are cached and counted in `embedded` (the rest of the cache is untouched, and
+// archive vectors are not pruned).
 export async function warmSemanticCache(root, policy, { env = process.env, fetchImpl, ledger, deadline = null } = {}) {
   const context = await openSemantic(root, policy, { env, fetchImpl });
-  if (context.off) return { ok: true, status: 'off', detail: context.off, records: 0, archive_chunks: 0, embedded: 0, pruned: 0 };
   const records = currentAcceptedRecords(ledger);
+  const failed = (message, { provider = null, chunks = 0, kept = 0 } = {}) => ({
+    ok: false,
+    status: 'failed',
+    ...(provider ? { provider } : {}),
+    detail: `${provider ? `${provider}: ` : ''}${oneLine(message, 200)}${kept > 0 ? ` (${kept} vector(s) computed before the failure were kept)` : ''}; ${WARM_FAILURE_HINT}`,
+    error: oneLine(message, 200),
+    hint: WARM_FAILURE_HINT,
+    records: records.length,
+    archive_chunks: chunks,
+    embedded: kept,
+    pruned: 0,
+  });
+  if (context.off) {
+    if (context.unavailable) return failed(`embeddings provider unavailable (${context.unavailable})`);
+    return { ok: true, status: 'off', detail: context.off, records: 0, archive_chunks: 0, embedded: 0, pruned: 0 };
+  }
   let chunks = [];
   try {
     // A damaged index line is skipped; search and import report it.
     if (context.archive) chunks = (await readArchiveIndex(root)).chunks;
     // One call, so the cache keeps the records and the chunks together.
-    const docs = await context.documents([...records.map(recordEmbeddingText), ...chunks.map(archiveEmbeddingText)], { deadline });
+    const texts = [...records.map(recordEmbeddingText), ...chunks.map(archiveEmbeddingText)];
+    const docs = await embedWithCache(context.provider, texts, null, { root, notes: context.notes, deadline });
     const pruned = await syncArchiveCache(context.provider, chunks, { root, notes: context.notes });
     const detail = `${context.provider.name}: ${records.length} record(s), ${chunks.length} archive chunk(s), ${docs.computed} embedded${pruned > 0 ? `, ${pruned} pruned` : ''}`;
     return { ok: true, status: 'used', provider: context.provider.name, detail, records: records.length, archive_chunks: chunks.length, embedded: docs.computed, pruned, notes: [...context.notes] };
   } catch (error) {
-    return { ok: false, status: 'failed', detail: oneLine(error.message, 200), records: records.length, archive_chunks: chunks.length, embedded: 0, pruned: 0 };
+    return failed(error.message, { provider: context.provider.name, chunks: chunks.length, kept: error.keptVectors ?? 0 });
   }
 }

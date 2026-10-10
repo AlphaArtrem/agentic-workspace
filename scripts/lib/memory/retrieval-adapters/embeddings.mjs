@@ -13,8 +13,11 @@
 //   text, all the same length. Whether it calls a local model or a service is
 //   the project's choice.
 // - `openai`, `lmstudio`, `ollama`, `voyage`, `auto`: see
-//   embedding-providers.mjs. `auto` falls back to `local` for the rest of the
-//   session when the chosen provider fails.
+//   embedding-providers.mjs. When the chosen provider fails during a search,
+//   `auto` falls back to `local` for the rest of the session and says so in
+//   the output. A warm-up (`embeddings warm`) never falls back: it stops with
+//   the error, so the cache is never filled with vectors of a model nobody
+//   chose.
 //
 // Record vectors are cached under .aw/memory/cache/embeddings/<provider>.json.
 // The file is stamped with the provider key (provider and model, plus the argv
@@ -65,6 +68,8 @@ const CACHE_SCHEMA = 'project-memory.embeddings.v2';
 const AUTO_SCHEMA = 'project-memory.embeddings-auto.v1';
 export const AUTO_RESOLUTION_FILENAME = 'auto-provider.json';
 const MAX_CACHE_ENTRIES = 10000;
+// The command provider's timeout when `timeout_ms` is not set.
+const COMMAND_TIMEOUT_MS = 10000;
 
 function localTerms(text) {
   return String(text ?? '')
@@ -160,7 +165,8 @@ function createCommandProvider(settings, { root }) {
     inputTypes: false,
     description: `command provider (${settings.command[0]})`,
     async embed(texts, { deadline = null } = {}) {
-      const timeoutMs = deadline === null ? settings.timeout_ms : Math.min(settings.timeout_ms, deadline - Date.now());
+      const configured = settings.timeout_ms ?? COMMAND_TIMEOUT_MS;
+      const timeoutMs = deadline === null ? configured : Math.min(configured, deadline - Date.now());
       if (timeoutMs <= 0) throw new Error('embedding command: time budget reached');
       const output = await runJsonCommand(settings.command, { model: settings.model, texts }, { cwd: root, timeoutMs });
       return checkVectors(output.vectors, texts.length, 'embedding command');
@@ -402,22 +408,40 @@ export async function embedWithCache(provider, texts, query, { root, notes = [],
   }
 
   const missingTexts = missing.map((key) => textByKey.get(key));
+  const used = new Set([...keys, ...lookupKeys]);
+  const save = async () => {
+    const entries = cache.size > MAX_CACHE_ENTRIES ? [...cache].filter(([key]) => used.has(key)) : [...cache];
+    await writeCache(root, path, provider.key, entries, notes, { keep: used });
+  };
   let computed = [];
   let queryVector = null;
-  if (provider.inputTypes) {
-    if (missingTexts.length > 0) computed = await provider.embed(missingTexts, { inputType: 'document', deadline });
-    if (query !== null) [queryVector] = await provider.embed([query], { inputType: 'query', deadline });
-  } else if (missingTexts.length > 0 || query !== null) {
-    computed = await provider.embed(query === null ? missingTexts : [...missingTexts, query], { deadline });
-    if (query !== null) queryVector = computed.pop();
+  let documentsDone = false;
+  try {
+    if (provider.inputTypes) {
+      if (missingTexts.length > 0) computed = await provider.embed(missingTexts, { inputType: 'document', deadline });
+      documentsDone = true;
+      if (query !== null) [queryVector] = await provider.embed([query], { inputType: 'query', deadline });
+    } else if (missingTexts.length > 0 || query !== null) {
+      computed = await provider.embed(query === null ? missingTexts : [...missingTexts, query], { deadline });
+      if (query !== null) queryVector = computed.pop();
+    }
+  } catch (error) {
+    // A provider that fails part way reports the vectors of the batches that
+    // completed (embedInBatches). They are real work, so cache them and say how
+    // many; the failure itself still propagates.
+    // (Documents finished before the query call failed are all kept.)
+    const completed = documentsDone ? computed : error?.partialVectors;
+    const partial = Array.isArray(completed) ? completed.slice(0, missing.length) : [];
+    if (partial.length > 0 && persist) {
+      partial.forEach((vector, index) => cache.set(missing[index], vector));
+      await save();
+    }
+    if (error && typeof error === 'object') error.keptVectors = persist ? partial.length : 0;
+    throw error;
   }
   missing.forEach((key, index) => cache.set(key, computed[index]));
 
-  if (missing.length > 0 && persist) {
-    const used = new Set([...keys, ...lookupKeys]);
-    const entries = cache.size > MAX_CACHE_ENTRIES ? [...cache].filter(([key]) => used.has(key)) : [...cache];
-    await writeCache(root, path, provider.key, entries, notes, { keep: used });
-  }
+  if (missing.length > 0 && persist) await save();
   return { vectors: keys.map((key) => cache.get(key)), lookup: lookupKeys.map((key) => cache.get(key) ?? null), queryVector, computed: missing.length, missing: 0 };
 }
 
@@ -446,13 +470,19 @@ export async function embedUncached(provider, texts, { inputType = 'query', dead
 
 // Runs `task(provider)`; when it throws and the provider has a fallback
 // (`auto`), runs it again with the local provider and notes why.
+//
+// The result's `fellBack` is the one-line account of a fallback
+// ("<provider> failed (<reason>); used <fallback>"), absent when the provider
+// answered, so a caller can show it. Warm-ups do not use this: a warm that
+// swapped providers would fill the cache with vectors the user did not choose.
 export async function withFallback(provider, notes, task) {
   try {
     return { provider, value: await task(provider) };
   } catch (error) {
     if (!provider.fallback) throw error;
-    notes.push(`${provider.name} failed (${String(error.message).split('\n')[0].slice(0, 160)}); fell back to the local provider`);
-    return { provider: provider.fallback, value: await task(provider.fallback) };
+    const reason = String(error.message).split('\n')[0].slice(0, 160);
+    notes.push(`${provider.name} failed (${reason}); fell back to the local provider`);
+    return { provider: provider.fallback, value: await task(provider.fallback), fellBack: `${provider.name} failed (${reason}); used ${provider.fallback.name}` };
   }
 }
 
@@ -475,12 +505,15 @@ export function createEmbeddingsAdapter(settings) {
       const texts = records.map(recordEmbeddingText);
       // `auto` keeps working offline: after a failure the local provider
       // answers for the rest of this session.
+      const warnings = [];
       const run = await withFallback(provider, notes, (active) => embedWithCache(active, texts, query, {
         root: context.root,
         notes,
         lookupTexts: chunks.map(archiveEmbeddingText),
       }));
       provider = run.provider;
+      // Shown in the search output, not only in --explain.
+      if (run.fellBack) warnings.push(`embeddings: ${run.fellBack}`);
       const { vectors, lookup, queryVector, computed } = run.value;
       if (computed > 0) notes.push(`embedded ${computed} record text(s); cache updated`);
 
@@ -503,7 +536,7 @@ export function createEmbeddingsAdapter(settings) {
         if (lookup[index] !== null) score(chunk, lookup[index]);
       });
       if (unwarmed > 0) notes.push(`${unwarmed} archive chunk(s) have no cached vector and are ranked lexically only; run aw-memory embeddings warm`);
-      return { hits, notes };
+      return { hits, notes, warnings };
     },
   };
 }

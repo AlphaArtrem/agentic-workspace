@@ -286,6 +286,11 @@ test('retrieval config is validated strictly and invalid selections are refused'
     'policy.type .adapters.embeddings.weight',
     'policy.type .adapters.embeddings.min_score',
   ]);
+  assert.deepEqual(diagnosticsFor({ adapters: { embeddings: { batch_max_chars: 1000 } } }), []);
+  assert.deepEqual(diagnosticsFor({ adapters: { embeddings: { batch_max_chars: 200000 } } }), []);
+  assert.deepEqual(diagnosticsFor({ adapters: { embeddings: { batch_max_chars: 999 } } }), ['policy.type .adapters.embeddings.batch_max_chars']);
+  assert.deepEqual(diagnosticsFor({ adapters: { embeddings: { batch_max_chars: 200001 } } }), ['policy.type .adapters.embeddings.batch_max_chars']);
+  assert.deepEqual(diagnosticsFor({ adapters: { embeddings: { batch_max_chars: 16000.5 } } }), ['policy.type .adapters.embeddings.batch_max_chars']);
   assert.deepEqual(diagnosticsFor({ adapters: { 'code-graph': { files: 'everything', enabled: 'yes', depth: 2 } } }), [
     'policy.unknown_field .adapters.code-graph.depth',
     'policy.type .adapters.code-graph.enabled',
@@ -298,6 +303,8 @@ test('retrieval config is validated strictly and invalid selections are refused'
   assert.equal(valid.policy.retrieval.adapters.embeddings.enabled, true);
   assert.equal(valid.policy.retrieval.adapters['code-graph'].enabled, false);
   assert.deepEqual(defaultRetrievalConfig().adapters.embeddings.enabled, false);
+  assert.equal(defaultRetrievalConfig().adapters.embeddings.batch_max_chars, 16000);
+  assert.equal(defaultRetrievalConfig().adapters.embeddings.timeout_ms, null, 'unset: local servers get 60 s and remote providers 10 s');
 
   assert.deepEqual(parseAdapterSelection('none'), { names: [] });
   assert.deepEqual(parseAdapterSelection('sqlite-fts,embeddings'), { names: ['embeddings'] });
