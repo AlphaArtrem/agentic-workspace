@@ -58,7 +58,7 @@ Local state in `cache/`. Never commit it: add `.aw/memory/cache/` (and `.aw/bin/
 | `cache/hook-state.json`, `hook-state.lock` | Per-session hook capture state and its lock. | hooks |
 | `cache/hook.log` | Hook errors and background-start notes, including hooks skipped in a linked worktree. | hooks |
 | `cache/schedule.log` | One start line, the output, and the exit status of each scheduled upkeep run (rotated past 256 KB). | the scheduled job |
-| `cache/embeddings/<provider>.json`, `embeddings/auto-provider.json`, `embeddings.lock` | Record vectors per provider, the cached `auto` provider choice, and their lock. | semantic search, `embeddings warm`, `upkeep` |
+| `cache/embeddings/<provider>.json`, `embeddings/auto-provider.json`, `embeddings.lock` | Record and archive chunk vectors per provider, the cached `auto` provider choice, and their lock. | semantic search, `embeddings warm`, `upkeep` |
 | `cache/auto-review.lock` | Keeps two auto-review runs from overlapping. | `review auto`, hooks |
 | `cache/upkeep.lock`, `upkeep-last.json` | The upkeep lock and the last run's record (times, per-step results, `needs_review`). | `upkeep` |
 
@@ -179,7 +179,7 @@ The lexical adapter scores with BM25F and has no settings. A term is worth its r
 
 ### `retrieval.currency`
 
-Score multipliers that order search and task-boot answers by what is true now, applied to the fused score of a pool of five times the limit before the limit is cut ([How Search Orders Answers](../project-memory/memory-and-docs.md#how-search-orders-answers)). Each is a number from 0.1 to 3. They apply in full to a question about the present, at half strength (`1 + (m − 1) / 2`) to a question with no time in it, and not at all to a question about the past. They stack.
+Score multipliers that order search and task-boot answers by what is true now, applied to the fused score of a pool of five times the limit before the limit is cut ([How Search Orders Answers](../project-memory/memory-and-docs.md#how-search-orders-answers)). Each is a number from 0.1 to 3. They apply in full to a question about the present, at half strength (`1 + (m − 1) / 2`) to a question with no time in it, and not at all to a question about the past, except `inventory`, which applies in full to both a present and a neutral question. They stack.
 
 | Key | Type | Default | Validation and meaning |
 | --- | --- | --- | --- |
@@ -187,6 +187,7 @@ Score multipliers that order search and task-boot answers by what is true now, a
 | `era` | number | `0.6` | An era fact: it has an `as_of`, or its subject or a quoted row names a day. Not applied to a trusted fact. |
 | `dated_row_only` | number | `0.7` | Every evidence quote opens with a date and the record has no `as_of`. |
 | `archive` | number | `0.5` | An archive chunk. |
+| `inventory` | number | `0.6` | Imported inventory: a `script` record created by the scripts importer (not retired) or an `artifact` record created by the git importer, with no other evidence. Applies in full to a present or neutral question, not at half strength, and not to a past one. Not applied when the question names a path or a file, starts with "run" and a script-like name, or (commit records) contains "commit". Hand-recorded records are never demoted. |
 
 ### `retrieval.adapters.embeddings`
 
@@ -204,6 +205,7 @@ The semantic ranking adapter. Its provider also serves `semantic`.
 | `max_retries` | integer | `2` | 0 to 5. |
 | `weight` | number | `0.5` | Fusion weight, above 0 and at most 1. |
 | `min_score` | number | `0.2` | Cosine similarity below this is not a hit, 0 to 1. |
+| `archive` | boolean | `true` | Embed archive chunks too. `embeddings warm` embeds every chunk of the archive index (reported as "N archive chunk(s)") and prunes the vectors of removed chunks; search scores a chunk from its cached vector only, so an unwarmed chunk is ranked by words alone. `false` keeps chunks out of the embedding list and drops their cached vectors on the next warm. |
 
 ### `retrieval.adapters.code-graph`
 

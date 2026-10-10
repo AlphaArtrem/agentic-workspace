@@ -15,8 +15,13 @@
 //   2. score multipliers by what kind of statement a record is, scaled by the
 //      query's intent (query-intent.mjs): a trusted live value up, an era fact
 //      down, a record whose only evidence is a dated row down, an archive
-//      chunk down. Present: full strength. Neutral: half. Past: none, so a
-//      question about 2025-11 still finds the 2025-11 record. A commit-only
+//      chunk down, and imported inventory (a script record from the scripts
+//      importer, a commit record from the git importer) down unless the
+//      question names a file or asks about commits (query-intent.mjs).
+//      Present: full strength. Neutral: half. Past: none, so a question about
+//      2025-11 still finds the 2025-11 record. Inventory is the exception to
+//      "half": it is a standing handicap on a kind of record, not a judgement
+//      about time, so it applies in full to present and neutral questions. A commit-only
 //      record is an era fact on its commit day, and a "since <date>" record
 //      is one too once another record about the same thing states a newer day
 //      (since-currency.mjs);
@@ -27,6 +32,8 @@
 // fact whose only evidence is a dated row is 0.6 x 0.7 at full strength.
 import { datedRowDate, isCommitOnly, recordEra, storedAsOf } from './era.mjs';
 import { supersededSince } from './since-currency.mjs';
+import { isImportedCommitArtifact, isImportedScriptInventory } from './auto-review-config.mjs';
+import { inventoryExemptions } from './query-intent.mjs';
 
 export const POOL_FACTOR = 5;
 export const POOL_MIN = 25;
@@ -54,12 +61,21 @@ function evidenceIsDatedRowsOnly(record) {
     && evidence.every((entry) => datedRowDate(entry?.quote) !== '');
 }
 
-// The multipliers that apply to a record, as [{ name, factor, reason? }],
-// before scaling by intent. `outdated` is the record's verdict from
+// The kind of imported inventory a record is, or null. Only what an importer
+// wrote qualifies: a script or commit recorded by hand is knowledge.
+export function inventoryKind(record) {
+  if (isImportedScriptInventory(record)) return 'script';
+  if (isImportedCommitArtifact(record)) return 'commit';
+  return null;
+}
+
+// The multipliers that apply to a record, as [{ name, factor, reason?,
+// fullStrength? }], before scaling by intent (`fullStrength`: not halved for a
+// neutral question). `query` is the raw question, for the inventory exemptions. `outdated` is the record's verdict from
 // supersededSince, when the pool has one: a "since" statement a newer record
 // outdates takes the era multiplier. `reason` is the --explain text for an era
 // that comes from a commit or from a "since" verdict rather than a stored date.
-export function recordMultipliers(record, currency, outdated = null) {
+export function recordMultipliers(record, currency, outdated = null, query = '') {
   const applied = [];
   if (record.trusted) applied.push({ name: 'trusted', factor: currency.trusted });
   else if (recordEra(record) !== '') {
@@ -69,6 +85,10 @@ export function recordMultipliers(record, currency, outdated = null) {
   }
   if (evidenceIsDatedRowsOnly(record)) applied.push({ name: 'dated_row_only', factor: currency.dated_row_only });
   if (record.kind === 'archive') applied.push({ name: 'archive', factor: currency.archive });
+  const inventory = inventoryKind(record);
+  if (inventory && !inventoryExemptions(query)[inventory]) {
+    applied.push({ name: 'inventory', factor: currency.inventory, fullStrength: true, reason: `imported ${inventory === 'script' ? 'script inventory' : 'commit'}` });
+  }
   return applied;
 }
 
@@ -78,16 +98,17 @@ function scaled(factor, strength) {
 
 // Applies the multipliers to fused entries ({ record, fused, contributions })
 // and returns new entries, best first, each with `currency: { multiplier,
-// applied, reasons }`. Ties keep the incoming (fusion) order.
-export function applyCurrency(entries, intent, currency) {
+// applied, reasons }`. Ties keep the incoming (fusion) order. `query` is the
+// raw question (inventory exemptions).
+export function applyCurrency(entries, intent, currency, { query = '' } = {}) {
   const strength = intentStrength(intent);
   // The "since" judgement compares records with each other, so it is made on
   // the whole pool; a past question applies no multiplier and skips it.
   const outdated = strength === 0 ? new Map() : supersededSince(entries.map((entry) => entry.record));
   return entries
     .map((entry, index) => {
-      const applied = strength === 0 ? [] : recordMultipliers(entry.record, currency, outdated.get(entry.record.id) ?? null)
-        .map(({ name, factor, reason }) => ({ name, factor: Number(scaled(factor, strength).toFixed(4)), ...(reason ? { reason } : {}) }));
+      const applied = strength === 0 ? [] : recordMultipliers(entry.record, currency, outdated.get(entry.record.id) ?? null, query)
+        .map(({ name, factor, reason, fullStrength }) => ({ name, factor: Number(scaled(factor, fullStrength ? 1 : strength).toFixed(4)), ...(reason ? { reason } : {}) }));
       const multiplier = applied.reduce((product, item) => product * item.factor, 1);
       const reasons = applied.filter((item) => item.reason).map((item) => item.reason);
       return { ...entry, index, base: entry.fused, fused: entry.fused * multiplier, currency: { multiplier: Number(multiplier.toFixed(4)), applied, reasons } };

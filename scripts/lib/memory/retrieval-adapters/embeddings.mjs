@@ -22,6 +22,13 @@
 // embedded text, so a model change invalidates the whole file and an unchanged
 // record is embedded once. The cache is disposable: a missing, corrupt, or
 // unwritable cache only costs recomputation. Query texts are never cached.
+//
+// Archive chunks (archive-index.mjs) are embedded like records but only by a
+// warm-up (`embeddings warm`), never at query time: a chunk without a cached
+// vector is simply absent from the semantic list. The file also keeps an
+// `archive` map from chunk id to the entry key of its vector, so a chunk that
+// left the index (or an edited one) can be found and its vector pruned; the
+// cache is otherwise keyed by text alone and could not tell.
 // The `openai` and `lmstudio` keys include the model and the server origin
 // (`lmstudio:<model>@http://127.0.0.1:1234`), so switching model or server
 // invalidates the file too.
@@ -51,7 +58,9 @@ import { STOPWORDS, stemWord } from '../lexical.mjs';
 export { stemWord };
 
 export const LOCAL_DIMENSIONS = 512;
-const LOCAL_PROVIDER_VERSION = 'local-v1';
+// v2: the stopword list gained the question auxiliaries (lexical.mjs), which
+// changes the local vectors of texts that contain them.
+const LOCAL_PROVIDER_VERSION = 'local-v2';
 const CACHE_SCHEMA = 'project-memory.embeddings.v2';
 const AUTO_SCHEMA = 'project-memory.embeddings-auto.v1';
 export const AUTO_RESOLUTION_FILENAME = 'auto-provider.json';
@@ -303,46 +312,71 @@ export function cacheEntryKey(provider, text) {
   return sha256(`${provider.key}\n${text}`);
 }
 
-async function readCache(path, providerKey, notes) {
+// The cache file as { vectors, archive }: entry key -> vector, and chunk id ->
+// entry key. A missing, foreign, or corrupt file is empty (and noted).
+async function readCacheFile(path, providerKey, notes) {
+  const empty = () => ({ vectors: new Map(), archive: new Map() });
   let text;
   try {
     text = await readFile(path, 'utf8');
   } catch (error) {
     if (error.code !== 'ENOENT') notes.push(`embedding cache unreadable (${error.code ?? error.message}); recomputing`);
-    return new Map();
+    return empty();
   }
   try {
     const parsed = JSON.parse(text);
     if (parsed.schema !== CACHE_SCHEMA || parsed.provider !== providerKey || typeof parsed.vectors !== 'object') {
       notes.push('embedding cache has a different format, provider, or model; recomputing');
-      return new Map();
+      return empty();
     }
-    return new Map(Object.entries(parsed.vectors));
+    const archive = parsed.archive !== null && typeof parsed.archive === 'object' && !Array.isArray(parsed.archive) ? parsed.archive : {};
+    return { vectors: new Map(Object.entries(parsed.vectors)), archive: new Map(Object.entries(archive).filter(([, key]) => typeof key === 'string')) };
   } catch (error) {
     notes.push(`embedding cache is not valid JSON (${error.message}); recomputing`);
-    return new Map();
+    return empty();
   }
 }
+
+const readCache = async (path, providerKey, notes) => (await readCacheFile(path, providerKey, notes)).vectors;
+
+const byKey = ([left], [right]) => (left < right ? -1 : left > right ? 1 : 0);
 
 // Writes through a temp file and rename, under the embeddings cache lock.
 // Vectors another process cached since this one read the file are kept (same
 // provider key only), so concurrent warm-ups never drop each other's work.
 // Keys are sorted so the file is stable. A busy or failed write is a note.
-async function writeCache(root, path, providerKey, entries, notes, { keep = null } = {}) {
+//
+// `archive` (a Map of chunk id -> entry key) replaces the archive map; left
+// out, the file's own map is kept. Vectors the old map held that the new one
+// does not are dropped (`pruned` counts them, the return value reports it).
+// Past MAX_CACHE_ENTRIES only `keep` and the archive vectors survive.
+async function writeCache(root, path, providerKey, entries, notes, { keep = null, archive = null } = {}) {
+  let pruned = 0;
   try {
     await mkdir(join(path, '..'), { recursive: true });
     const written = await withCacheLock(root, 'embeddings', async () => {
-      const merged = new Map(await readCache(path, providerKey, []));
+      const current = await readCacheFile(path, providerKey, []);
+      const merged = current.vectors;
       for (const [key, vector] of entries) merged.set(key, vector);
-      const kept = keep && merged.size > MAX_CACHE_ENTRIES ? [...merged].filter(([key]) => keep.has(key)) : [...merged];
-      const vectors = Object.fromEntries(kept.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)));
-      await atomicWriteFile(path, `${JSON.stringify({ schema: CACHE_SCHEMA, provider: providerKey, vectors })}\n`, { fsync: false });
+      const nextArchive = archive ?? current.archive;
+      if (archive) {
+        const live = new Set(archive.values());
+        for (const key of new Set(current.archive.values())) {
+          if (!live.has(key) && merged.delete(key)) pruned += 1;
+        }
+      }
+      const archiveKeys = new Set(nextArchive.values());
+      const kept = keep && merged.size > MAX_CACHE_ENTRIES ? [...merged].filter(([key]) => keep.has(key) || archiveKeys.has(key)) : [...merged];
+      const vectors = Object.fromEntries(kept.sort(byKey));
+      const archiveField = nextArchive.size > 0 ? { archive: Object.fromEntries([...nextArchive].sort(byKey)) } : {};
+      await atomicWriteFile(path, `${JSON.stringify({ schema: CACHE_SCHEMA, provider: providerKey, vectors, ...archiveField })}\n`, { fsync: false });
       return true;
     }, { onBusy: () => false });
     if (!written) notes.push('embedding cache not written (another process holds the cache lock)');
   } catch (error) {
     notes.push(`embedding cache not written (${error.code ?? error.message})`);
   }
+  return pruned;
 }
 
 // One vector per document text (cache hits plus one provider call for the
@@ -353,15 +387,18 @@ async function writeCache(root, path, providerKey, entries, notes, { keep = null
 // `cacheOnly`: embed no documents. When any text has no cached vector the
 // result has `missing` > 0, null in its place, and no query vector.
 // `persist: false` computes missing vectors without writing the cache (dry runs).
-export async function embedWithCache(provider, texts, query, { root, notes = [], cacheOnly = false, deadline = null, persist = true } = {}) {
+// `lookupTexts` are looked up in the same read and never computed: `lookup` has
+// the cached vector for each, or null (archive chunks at query time).
+export async function embedWithCache(provider, texts, query, { root, notes = [], cacheOnly = false, deadline = null, persist = true, lookupTexts = [] } = {}) {
   const path = cachePath(root, provider);
   const cache = await readCache(path, provider.key, notes);
   const keys = texts.map((text) => cacheEntryKey(provider, text));
   const missing = [...new Set(keys.filter((key) => !cache.has(key)))];
   const textByKey = new Map(keys.map((key, index) => [key, texts[index]]));
+  const lookupKeys = lookupTexts.map((text) => cacheEntryKey(provider, text));
 
   if (cacheOnly && missing.length > 0) {
-    return { vectors: keys.map((key) => cache.get(key) ?? null), queryVector: null, computed: 0, missing: missing.length };
+    return { vectors: keys.map((key) => cache.get(key) ?? null), lookup: lookupKeys.map((key) => cache.get(key) ?? null), queryVector: null, computed: 0, missing: missing.length };
   }
 
   const missingTexts = missing.map((key) => textByKey.get(key));
@@ -377,11 +414,28 @@ export async function embedWithCache(provider, texts, query, { root, notes = [],
   missing.forEach((key, index) => cache.set(key, computed[index]));
 
   if (missing.length > 0 && persist) {
-    const used = new Set(keys);
+    const used = new Set([...keys, ...lookupKeys]);
     const entries = cache.size > MAX_CACHE_ENTRIES ? [...cache].filter(([key]) => used.has(key)) : [...cache];
     await writeCache(root, path, provider.key, entries, notes, { keep: used });
   }
-  return { vectors: keys.map((key) => cache.get(key)), queryVector, computed: missing.length, missing: 0 };
+  return { vectors: keys.map((key) => cache.get(key)), lookup: lookupKeys.map((key) => cache.get(key) ?? null), queryVector, computed: missing.length, missing: 0 };
+}
+
+// The text embedded for an archive chunk: the same shape as a record's.
+export const archiveEmbeddingText = recordEmbeddingText;
+
+// Brings the archive part of the cache in line with the index: remembers which
+// entry belongs to each chunk id and drops the vectors of chunks that left the
+// index or whose text changed. `chunks` are the current chunks to keep (empty
+// when archive embedding is off). Returns the number of vectors pruned. Does
+// nothing, and writes nothing, when there is nothing to remember or forget.
+export async function syncArchiveCache(provider, chunks, { root, notes = [] } = {}) {
+  const path = cachePath(root, provider);
+  const current = await readCacheFile(path, provider.key, []);
+  const archive = new Map(chunks.map((chunk) => [chunk.id, cacheEntryKey(provider, archiveEmbeddingText(chunk))]));
+  const unchanged = archive.size === current.archive.size && [...archive].every(([id, key]) => current.archive.get(id) === key);
+  if (unchanged) return 0;
+  return writeCache(root, path, provider.key, [], notes, { archive });
 }
 
 // Embeds texts that are not worth caching (doc passages, guard actions).
@@ -408,31 +462,47 @@ export function createEmbeddingsAdapter(settings) {
     name: 'embeddings',
     kind: 'semantic',
     weight: settings.weight,
+    // The retrieval session sends archive chunks here only when this is true.
+    archive: settings.archive !== false,
     async available(context) {
       provider = await resolveEmbeddingProvider(settings, { root: context.root });
       return { ok: true, detail: provider.description };
     },
     async search(query, candidates, { context }) {
       const notes = [];
-      const texts = candidates.map(recordEmbeddingText);
+      const chunks = candidates.filter((record) => record.kind === 'archive');
+      const records = chunks.length > 0 ? candidates.filter((record) => record.kind !== 'archive') : candidates;
+      const texts = records.map(recordEmbeddingText);
       // `auto` keeps working offline: after a failure the local provider
       // answers for the rest of this session.
-      const run = await withFallback(provider, notes, (active) => embedWithCache(active, texts, query, { root: context.root, notes }));
+      const run = await withFallback(provider, notes, (active) => embedWithCache(active, texts, query, {
+        root: context.root,
+        notes,
+        lookupTexts: chunks.map(archiveEmbeddingText),
+      }));
       provider = run.provider;
-      const { vectors, queryVector, computed } = run.value;
+      const { vectors, lookup, queryVector, computed } = run.value;
       if (computed > 0) notes.push(`embedded ${computed} record text(s); cache updated`);
 
       const hits = [];
-      candidates.forEach((record, index) => {
-        if (vectors[index]?.length !== queryVector.length) {
+      const score = (record, vector) => {
+        if (vector?.length !== queryVector.length) {
           notes.push(`cached vector for ${record.id} has a different dimension; ignored`);
           return;
         }
-        const score = cosineSimilarity(queryVector, vectors[index]);
-        if (score >= settings.min_score && score > 0) {
-          hits.push({ id: record.id, score: Number(score.toFixed(6)), reason: `cosine ${score.toFixed(3)}` });
+        const similarity = cosineSimilarity(queryVector, vector);
+        if (similarity >= settings.min_score && similarity > 0) {
+          hits.push({ id: record.id, score: Number(similarity.toFixed(6)), reason: `cosine ${similarity.toFixed(3)}` });
         }
+      };
+      records.forEach((record, index) => score(record, vectors[index]));
+      // A chunk with no cached vector is absent, not an error: only a warm-up
+      // embeds chunks.
+      const unwarmed = chunks.filter((chunk, index) => lookup[index] === null).length;
+      chunks.forEach((chunk, index) => {
+        if (lookup[index] !== null) score(chunk, lookup[index]);
       });
+      if (unwarmed > 0) notes.push(`${unwarmed} archive chunk(s) have no cached vector and are ranked lexically only; run aw-memory embeddings warm`);
       return { hits, notes };
     },
   };

@@ -408,7 +408,7 @@ test('embeddings warm fills the local cache and is incremental', async () => {
 
   const second = JSON.parse((await runCli(['embeddings', 'warm', '--root', root, '--json'])).stdout);
   assert.equal(second.embedded, 0);
-  assert.match((await runCli(['embeddings', 'warm', '--root', root])).stdout, /Embeddings warm \(local: 2 record\(s\), 0 embedded/);
+  assert.match((await runCli(['embeddings', 'warm', '--root', root])).stdout, /Embeddings warm \(local: 2 record\(s\), 0 archive chunk\(s\), 0 embedded/);
 
   const off = await fixture({ policy: { version: 1 } });
   const disabled = JSON.parse((await runCli(['embeddings', 'warm', '--root', off, '--json'])).stdout);

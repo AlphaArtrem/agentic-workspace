@@ -68,10 +68,17 @@ That is the honest answer, and it is better than the nearest older record: say m
    | Era fact (has an `as_of`, its subject or quoted row names a day, its only evidence is a commit, or it says "since &lt;date&gt;" and another record about the same thing states a newer day) | ×0.6 |
    | Evidence is only dated rows, with no `as_of` | ×0.7 |
    | Archive chunk | ×0.5 |
+   | Imported inventory: a script record from the scripts importer, or a commit record from the git importer | ×0.6, in full for a present or neutral question (not halved), not for a past one |
+
+   Inventory is one record per repo script (`Script \`node scripts/x.mjs\`: <one-line purpose>`) and one per imported commit. Both match the words of nearly any natural-language question about the project, so on a store with hundreds of them they filled the top of the list and pushed down the accepted rule that answered ("Which RPC do the analysis scripts use?" listed six script records before the invariant that names the provider). The multiplier steps them back, and does not apply when the question is plausibly asking for the item itself: it names a path or a file ("scripts/x.mjs", "check.sh"), starts with "run" or "how do I run" followed by a script-like name, or, for commit records, contains the word "commit" or "commits". Hand-recorded scripts and commits, and retired scripts (which are warnings), are never demoted.
 
 4. **Pairwise currency.** Where two records in the pool are about one setting, an applied change comes before a pending line and a current fact before an era fact. This step is skipped for a past question, which asked for the older fact.
 
    Currency comes from a stamp or from being the newest statement. A commit message is history, true about the day of the commit, so a commit-only record is an era fact on that day. A record that says "since 2026-09-23" counts as current only while no other record about the same thing states a newer day (a newer "since", a newer trusted `verified_at`, a newer era); otherwise it is an era fact on its own date, and the newer record is read first. This is judged on the pool at search time and is not stored. See [Facts About One Day](./project-memory-maintenance.md#facts-about-one-day).
+
+Archive chunks are embedded like records. `aw-memory embeddings warm` (and `upkeep`) embeds every chunk of the archive index into the same vector cache and drops the vectors of chunks that left the index, and the semantic adapter scores the chunks that have a vector (`retrieval.adapters.embeddings.archive`, on by default). At query time chunks are read from the cache only, never embedded, so a chunk that has not been warmed is ranked lexically alone. Without this vote a chunk that matched a question best by words still lost under rank fusion to any record that appeared in both the word and the meaning list.
+
+Question words ("did", "does", "do", "is", "was", "can", "would", "what", "which", "who", "where", "when", "why", "how", "whether") carry no weight in a query: they are dropped when other words remain, including the forms the stemmer would otherwise turn into a new word ("does" into "doe").
 
 A long record that bundles many facts (a table rendered as one line, a multi-sentence summary) is not penalised for its length: its statement scores as the better of the whole text and its best part (a sentence, a `;` clause or a table cell, at most 40 parts of three words or more, weighted 0.9), so one clause that answers a short question can lead the record to the top.
 

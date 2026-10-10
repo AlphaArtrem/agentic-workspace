@@ -21,6 +21,7 @@
 //     name: string,                  // unique, e.g. 'embeddings'
 //     kind: 'lexical' | 'semantic' | 'graph',
 //     weight: number,                // RRF weight; lexical is 1, optional adapters (0, 1]
+//     archive?: boolean,             // true: also receives archive chunks (lexical always does)
 //     available(context) -> Promise<{ ok: boolean, detail?: string, reason?: string }>,
 //     search(query, candidates, { context, limit })
 //       -> Promise<{ hits: [{ id, score, reason }], notes?: string[] }>
@@ -145,9 +146,12 @@ export function createRetrievalSession({
     try {
       // Each adapter gets its own copy, so it cannot change a record's status
       // or links for the fusion step or for other adapters. Archive chunks go
-      // to the lexical adapter only: embedding or graph-matching every chunk
-      // of every report would cost far more than the ranking is worth.
-      const eligible = adapter.kind === 'lexical' ? candidates : candidates.filter((record) => record.kind !== 'archive');
+      // to the lexical adapter and to an adapter that declares `archive: true`
+      // (embeddings, from cached vectors only): without a semantic vote a
+      // chunk that is lexical #1 loses under rank fusion to any record that
+      // appears in both lists. Graph-matching every chunk of every report
+      // would cost far more than the ranking is worth.
+      const eligible = adapter.kind === 'lexical' || adapter.archive === true ? candidates : candidates.filter((record) => record.kind !== 'archive');
       const output = await adapter.search(query, structuredClone(eligible), { context, limit });
       const { hits, ignored } = sanitizeHits(output?.hits, candidateIndex);
       const notes = (Array.isArray(output?.notes) ? output.notes : []).filter((note) => typeof note === 'string').map((note) => note.slice(0, 300));
@@ -184,7 +188,7 @@ export function createRetrievalSession({
       intent = queryIntent(query);
       const byId = new Map(fusedAll.map((entry) => [entry.record.id, entry]));
       const pool = poolWithHeads(fusedAll.slice(0, poolSize(limit)), byId);
-      ordered = chainHeadsFirst(applyCurrency(pool, intent, { ...defaultRetrievalConfig().currency, ...config.currency }), { keepSuperseded });
+      ordered = chainHeadsFirst(applyCurrency(pool, intent, { ...defaultRetrievalConfig().currency, ...config.currency }, { query }), { keepSuperseded });
       if (refine) {
         const entries = new Map(ordered.map((entry) => [entry.record.id, entry]));
         ordered = refine(ordered.map((entry) => entry.record), intent).map((record) => entries.get(record.id));

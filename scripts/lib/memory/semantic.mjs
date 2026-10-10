@@ -20,13 +20,16 @@
 // stays untrusted data.
 import { createHash } from 'node:crypto';
 import { normalizeRetrievalConfig } from './retrieval-adapters/config.mjs';
+import { readArchiveIndex } from './archive-index.mjs';
 import {
+  archiveEmbeddingText,
   cosineSimilarity,
   embedUncached,
   embedWithCache,
   recordEmbeddingText,
   resolveEmbeddingProvider,
   stemWord,
+  syncArchiveCache,
   withFallback,
 } from './retrieval-adapters/embeddings.mjs';
 import { normalizeSemanticConfig, resolveThresholds } from './semantic-config.mjs';
@@ -104,6 +107,8 @@ export async function openSemantic(root, policy, { mode = 'full', env = process.
     root,
     mode,
     config,
+    // Whether archive chunks are embedded too (retrieval.adapters.embeddings.archive).
+    archive: settings.archive,
     notes,
     provider,
     reviewer: reviewer && reviewer.provider !== 'none' ? reviewer : null,
@@ -539,18 +544,28 @@ export async function suggestParaphrasedClaims(context, records, passages) {
 // ---------------------------------------------------------------------------
 // Cache warming
 
-// Embeds every current accepted record the way search and the guard do, so
-// the pre-tool-use hook (cache-only) finds their vectors. Returns a summary
-// with `records` (current accepted records) and `embedded` (vectors computed
-// now; the rest were cached). `deadline` (epoch ms) cuts provider calls short.
+// Embeds every current accepted record, and every archive chunk when
+// `retrieval.adapters.embeddings.archive` is on, the way search and the guard
+// do, so the pre-tool-use hook (cache-only) finds the record vectors and search
+// finds the chunk vectors (chunks are never embedded at query time). Vectors of
+// chunks that left the index are pruned. Returns a summary with `records`
+// (current accepted records), `archive_chunks`, `embedded` (vectors computed
+// now; the rest were cached) and `pruned`. `deadline` (epoch ms) cuts provider
+// calls short.
 export async function warmSemanticCache(root, policy, { env = process.env, fetchImpl, ledger, deadline = null } = {}) {
   const context = await openSemantic(root, policy, { env, fetchImpl });
-  if (context.off) return { ok: true, status: 'off', detail: context.off, records: 0, embedded: 0 };
+  if (context.off) return { ok: true, status: 'off', detail: context.off, records: 0, archive_chunks: 0, embedded: 0, pruned: 0 };
   const records = currentAcceptedRecords(ledger);
+  let chunks = [];
   try {
-    const docs = await context.documents(records.map(recordEmbeddingText), { deadline });
-    return { ok: true, status: 'used', provider: context.provider.name, detail: `${context.provider.name}: ${records.length} record(s), ${docs.computed} embedded`, records: records.length, embedded: docs.computed, notes: [...context.notes] };
+    // A damaged index line is skipped; search and import report it.
+    if (context.archive) chunks = (await readArchiveIndex(root)).chunks;
+    // One call, so the cache keeps the records and the chunks together.
+    const docs = await context.documents([...records.map(recordEmbeddingText), ...chunks.map(archiveEmbeddingText)], { deadline });
+    const pruned = await syncArchiveCache(context.provider, chunks, { root, notes: context.notes });
+    const detail = `${context.provider.name}: ${records.length} record(s), ${chunks.length} archive chunk(s), ${docs.computed} embedded${pruned > 0 ? `, ${pruned} pruned` : ''}`;
+    return { ok: true, status: 'used', provider: context.provider.name, detail, records: records.length, archive_chunks: chunks.length, embedded: docs.computed, pruned, notes: [...context.notes] };
   } catch (error) {
-    return { ok: false, status: 'failed', detail: oneLine(error.message, 200), records: records.length, embedded: 0 };
+    return { ok: false, status: 'failed', detail: oneLine(error.message, 200), records: records.length, archive_chunks: chunks.length, embedded: 0, pruned: 0 };
   }
 }

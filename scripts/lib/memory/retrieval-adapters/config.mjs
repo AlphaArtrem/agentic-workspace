@@ -6,9 +6,9 @@
 // {
 //   "retrieval": {
 //     "rrf_k": 60,
-//     "currency": { "trusted": 1.3, "era": 0.6, "dated_row_only": 0.7, "archive": 0.5 },
+//     "currency": { "trusted": 1.3, "era": 0.6, "dated_row_only": 0.7, "archive": 0.5, "inventory": 0.6 },
 //     "adapters": {
-//       "embeddings": { "enabled": true, "provider": "auto", "weight": 0.5, "min_score": 0.2 },
+//       "embeddings": { "enabled": true, "provider": "auto", "weight": 0.5, "min_score": 0.2, "archive": true },
 //       "code-graph": { "enabled": true, "files": "git", "weight": 0.5 }
 //     }
 //   }
@@ -31,10 +31,10 @@ export const CODE_GRAPH_FILE_SOURCES = Object.freeze(['records', 'git']);
 
 const RETRIEVAL_FIELDS = Object.freeze(['rrf_k', 'currency', 'adapters']);
 // Score multipliers that order answers by currency (currency-rank.mjs).
-export const CURRENCY_FIELDS = Object.freeze(['trusted', 'era', 'dated_row_only', 'archive']);
+export const CURRENCY_FIELDS = Object.freeze(['trusted', 'era', 'dated_row_only', 'archive', 'inventory']);
 const CURRENCY_RANGE = Object.freeze({ min: 0.1, max: 3 });
 const ADAPTER_FIELDS = Object.freeze({
-  embeddings: Object.freeze(['enabled', 'provider', 'command', 'model', 'base_url', 'timeout_ms', 'batch_size', 'max_retries', 'weight', 'min_score']),
+  embeddings: Object.freeze(['enabled', 'provider', 'command', 'model', 'base_url', 'timeout_ms', 'batch_size', 'max_retries', 'weight', 'min_score', 'archive']),
   'code-graph': Object.freeze(['enabled', 'files', 'command', 'timeout_ms', 'weight']),
 });
 const MAX_COMMAND_ARGS = 20;
@@ -43,7 +43,7 @@ const MAX_ARG_LENGTH = 300;
 export function defaultRetrievalConfig() {
   return {
     rrf_k: 60,
-    currency: { trusted: 1.3, era: 0.6, dated_row_only: 0.7, archive: 0.5 },
+    currency: { trusted: 1.3, era: 0.6, dated_row_only: 0.7, archive: 0.5, inventory: 0.6 },
     adapters: {
       embeddings: {
         enabled: false,
@@ -56,6 +56,9 @@ export function defaultRetrievalConfig() {
         max_retries: 2,
         weight: 0.5,
         min_score: 0.2,
+        // Archive chunks are embedded and scored like records (cache only at
+        // query time; `embeddings warm` fills the cache).
+        archive: true,
       },
       'code-graph': {
         enabled: false,
@@ -122,6 +125,7 @@ function checkCommand(diagnostics, value, path) {
 function validateEmbeddings(diagnostics, value, path) {
   checkKnownFields(diagnostics, value, ADAPTER_FIELDS.embeddings, path);
   if (value.enabled !== undefined && typeof value.enabled !== 'boolean') diagnostics.push(diagnostic('policy.type', `${path}.enabled`, 'must be a boolean'));
+  if (value.archive !== undefined && typeof value.archive !== 'boolean') diagnostics.push(diagnostic('policy.type', `${path}.archive`, 'must be a boolean'));
   checkEnum(diagnostics, value.provider, EMBEDDING_PROVIDERS, `${path}.provider`);
   checkCommand(diagnostics, value.command, `${path}.command`);
   if (value.provider === 'command' && (value.command === undefined || value.command === null)) {

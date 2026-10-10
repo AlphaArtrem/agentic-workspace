@@ -286,7 +286,7 @@ The note is ranked from the headings and topics memory recorded, so it costs one
 The scaffold turns on semantic retrieval with embeddings provider `auto`: your OpenAI-compatible embeddings endpoint, else LM Studio with an embedding model, else Ollama with `nomic-embed-text`, else Voyage AI when `VOYAGE_API_KEY` is set, else the built-in offline `local` provider. Nothing needs configuring, and a provider that fails falls back to `local` for the rest of the call. The order and how to pin a provider are on [Which AI It Uses](./ai-providers.mdx).
 
 ```bash
-aw-memory embeddings warm                               # embed every current accepted record now
+aw-memory embeddings warm                               # embed every current accepted record and archive chunk now
 aw-memory search "why are the charts slow" --explain   # shows which provider ran
 ```
 

@@ -42,3 +42,30 @@ export function queryIntent(query) {
   if (present) return 'present';
   return 'neutral';
 }
+
+// Imported inventory (one script record per repo script, one record per
+// imported commit) crowds natural-language questions, so search steps it back
+// (currency-rank.mjs, `inventory`). It must not when the question is plausibly
+// asking for the inventory item itself, which the raw query shows:
+//
+//   script and commit   a path ("tools/check.sh") or a file name ("check.mjs")
+//   script              "run <script-like name>" or "how do I run <name>"
+//   commit              the word "commit" or "commits"
+//
+// Returns { script, commit }: true where the demotion must not apply.
+const FILE_EXTENSIONS = 'mjs|cjs|js|jsx|ts|tsx|py|sh|rb|go|json|sql|md|yaml|yml|toml';
+const NAMES_FILE = new RegExp(`/|[\\w-]\\.(?:${FILE_EXTENSIONS})(?![\\w-])`, 'i');
+const RUN_REQUEST = /^\s*(?:(?:how\s+(?:do|can|should|would)\s+(?:i|we|you)\s+|how\s+to\s+|please\s+)?run)\b(.*)$/i;
+// A name, not an English phrase: letters or digits joined by a dot, hyphen, or underscore.
+const SCRIPT_LIKE = /[A-Za-z0-9][._-][A-Za-z0-9]/;
+const COMMIT_WORD = /\bcommits?\b/i;
+
+export function inventoryExemptions(query) {
+  const text = String(query ?? '');
+  const file = NAMES_FILE.test(text);
+  const run = RUN_REQUEST.exec(text);
+  return {
+    script: file || (run !== null && SCRIPT_LIKE.test(run[1])),
+    commit: file || COMMIT_WORD.test(text),
+  };
+}
