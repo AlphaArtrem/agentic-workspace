@@ -24,7 +24,7 @@
 //                 ["script", "workflow", "artifact", "supersession"]],
 //       "sources": ["recorded", "docs", "sessions", "commits", "tests", "scripts", "other"]
 //     },
-//     "ai": { "provider": "auto", "max_reviews_per_run": 10, "batch_size": 25, "batch_max_chars": 24000 }
+//     "ai": { "provider": "auto", "max_reviews_per_run": 10, "batch_size": 25, "batch_max_chars": 24000, "concurrency": 3 }
 //   }
 // }
 //
@@ -53,7 +53,12 @@
 // reviewer call judges together, packed in line order while the shared section
 // text stays within `ai.batch_max_chars` (default 24000, 2000 to 100000);
 // `ai.max_reviews_per_run` counts calls, so a batch costs one. 1 reviews one
-// candidate per call.
+// candidate per call. `ai.concurrency` (default 3, 1 to 8) is how many of those
+// reviewer calls (and the one-by-one fallbacks a batch triggers) may be in
+// flight at once; results are still applied one at a time in queue order, and
+// the per-run call budget and the time box hold with calls in flight. 1 runs
+// them one after another. Each call counts against the provider's short-term
+// quota, so a small plan wants a lower number.
 //
 // Without the section, auto-review never runs from hooks (trigger []) and the
 // AI reviewer is off (provider "none"); `aw-memory review auto` still runs the
@@ -90,7 +95,7 @@ export const DEFAULT_PRIORITY_TYPES = Object.freeze([
   Object.freeze(['open_question', 'result', 'experiment']),
   Object.freeze(['script', 'workflow', 'artifact', 'supersession']),
 ]);
-const AI_FIELDS = Object.freeze(['provider', 'model', 'escalation_model', 'endpoint', 'command', 'timeout_ms', 'cli_timeout_ms', 'max_reviews_per_run', 'batch_size', 'batch_max_chars', 'max_retries', 'max_response_bytes', 'max_evidence_chars', 'cooldown_minutes']);
+const AI_FIELDS = Object.freeze(['provider', 'model', 'escalation_model', 'endpoint', 'command', 'timeout_ms', 'cli_timeout_ms', 'max_reviews_per_run', 'batch_size', 'batch_max_chars', 'concurrency', 'max_retries', 'max_response_bytes', 'max_evidence_chars', 'cooldown_minutes']);
 const MAX_COMMAND_ARGS = 20;
 const MAX_ARG_LENGTH = 300;
 
@@ -159,6 +164,9 @@ export function defaultAutoReviewConfig() {
       // cited ranges plus context, merged. A doc of many small sections packs
       // into few calls; a spread-out one splits here.
       batch_max_chars: 24000,
+      // Reviewer calls in flight at once (auto-review's batched review). 1 is
+      // one after another; each call still counts against max_reviews_per_run.
+      concurrency: 3,
       max_retries: 2,
       max_response_bytes: 65536,
       max_evidence_chars: 8000,
@@ -259,6 +267,7 @@ function validateAi(diagnostics, ai, path) {
   checkInteger(diagnostics, ai.max_reviews_per_run, `${path}.max_reviews_per_run`, 1, 500);
   checkInteger(diagnostics, ai.batch_size, `${path}.batch_size`, 1, 50);
   checkInteger(diagnostics, ai.batch_max_chars, `${path}.batch_max_chars`, 2000, 100000);
+  checkInteger(diagnostics, ai.concurrency, `${path}.concurrency`, 1, 8);
   checkInteger(diagnostics, ai.max_retries, `${path}.max_retries`, 0, 5);
   checkInteger(diagnostics, ai.max_response_bytes, `${path}.max_response_bytes`, 1024, 1048576);
   checkInteger(diagnostics, ai.max_evidence_chars, `${path}.max_evidence_chars`, 500, 50000);

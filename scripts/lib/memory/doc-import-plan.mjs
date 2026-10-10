@@ -243,6 +243,7 @@ export async function planDocImport(root, { paths = [], include = [], exclude = 
     ? Math.max(ceilDiv(extractionCalls, config.max_ai_calls_per_run), ceilDiv(extractedDocs.length, config.max_docs_per_run))
     : 0;
   const reviewRuns = ceilDiv(reviewCalls, review.ai.max_reviews_per_run);
+  const reviewRounds = ceilDiv(reviewCalls, review.ai.concurrency);
   const totalCalls = extractionCalls + reviewCalls;
 
   const reviewTimeoutMs = CLI_PROVIDERS.has(providerInfo.provider) ? review.ai.cli_timeout_ms : review.ai.timeout_ms;
@@ -280,6 +281,7 @@ export async function planDocImport(root, { paths = [], include = [], exclude = 
         batch_max_chars: review.ai.batch_max_chars,
         max_ai_calls_per_run: config.max_ai_calls_per_run,
         max_reviews_per_run: review.ai.max_reviews_per_run,
+        concurrency: review.ai.concurrency,
         // The live-state pass that closes every AI import run (reconcile.mjs):
         // up to this many more calls per run, not part of the totals above
         // because how many it makes depends on what memory holds by then.
@@ -288,9 +290,11 @@ export async function planDocImport(root, { paths = [], include = [], exclude = 
         upkeep: upkeep && upkeep.enabled ? { nightly: true, time: upkeep.time } : null,
         ...providerInfo,
       },
+      // Review calls run `concurrency` at a time (auto-review.mjs), so they
+      // take that many times less; extraction calls run one after another.
       estimate: {
-        typical_seconds: totalCalls * TYPICAL_CALL_SECONDS,
-        max_seconds: Math.round((extractionCalls * config.ai_timeout_ms + reviewCalls * reviewTimeoutMs) / 1000),
+        typical_seconds: (extractionCalls + reviewRounds) * TYPICAL_CALL_SECONDS,
+        max_seconds: Math.round((extractionCalls * config.ai_timeout_ms + reviewRounds * reviewTimeoutMs) / 1000),
       },
       selection: {
         docs: chosen.files.length,
@@ -336,7 +340,7 @@ export function renderDocImportPlan(plan, { proceed = 'Run `aw-memory import doc
   lines.push(
     '',
     `AI extraction: ${ai.extraction_calls} chunk(s) = ${ai.extraction_calls} call(s) (${ai.max_ai_calls_per_run} per run). Candidates it would add are not counted.`,
-    `AI review: ${ai.review_candidates} candidate(s) need it (${ai.deterministic.trusted} trusted, ${ai.deterministic.verbatim} verbatim rule fact(s) and ${ai.deterministic.duplicates} duplicate(s) are decided without AI) = ${ai.review_calls} call(s) at batch_size ${ai.batch_size} (${ai.max_reviews_per_run} per run).`,
+    `AI review: ${ai.review_candidates} candidate(s) need it (${ai.deterministic.trusted} trusted, ${ai.deterministic.verbatim} verbatim rule fact(s) and ${ai.deterministic.duplicates} duplicate(s) are decided without AI) = ${ai.review_calls} call(s) at batch_size ${ai.batch_size} (${ai.max_reviews_per_run} per run), up to ${ai.concurrency} at a time.`,
     `Total: ${ai.total_calls} AI call(s) = ${ai.runs_needed} run(s)${ai.upkeep ? `; with nightly upkeep that is about ${ai.runs_needed} night(s) unattended` : ''}.`,
     `Provider: ${describeProvider(ai)}.`,
     `Time (rough): about ${describeDuration(estimate.typical_seconds)} at a typical ${TYPICAL_CALL_SECONDS} s per call; at most ${describeDuration(estimate.max_seconds)} at the configured timeouts.`,

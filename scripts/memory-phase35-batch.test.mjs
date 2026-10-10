@@ -173,12 +173,17 @@ function review(root, options = {}) {
   return runAutoReview(root, { now: NOW, env: cleanEnv(), ...options });
 }
 
+// The stub's log in a fixed order. Batch calls run in parallel (Phase 36.8:
+// auto_review.ai.concurrency), so the order they reach the stub in is not the
+// queue order; sorting by the first id each request is about makes it so.
 async function requests(root) {
   const text = await readFile(join(root, 'ai-requests.jsonl'), 'utf8').catch(() => '');
-  return text.split('\n').filter(Boolean).map((line) => {
+  const all = text.split('\n').filter(Boolean).map((line) => {
     const input = JSON.parse(line);
     return { ...input, review: JSON.parse(input.input.replace(/^<review_data>\n/, '').replace(/\n<\/review_data>$/, '')) };
   });
+  const firstId = (entry) => entry.request.candidates?.[0]?.id ?? entry.review.candidate.id;
+  return all.sort((left, right) => firstId(left).localeCompare(firstId(right)));
 }
 
 const batchRequests = (all) => all.filter((entry) => entry.request.kind === 'batch_review');

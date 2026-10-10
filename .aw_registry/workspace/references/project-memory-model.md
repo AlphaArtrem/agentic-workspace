@@ -560,7 +560,8 @@ Docs (`aw-memory import docs [paths] [--ai auto|off] [--placeholder]
   done), AI review calls (candidates that need a reviewer, minus trusted facts,
   exact duplicates and verbatim rule facts, packed per doc in line order up to
   `batch_size` and `ai.batch_max_chars`), runs at the
-  per-run caps, the resolved provider and any cooldown, and an estimated time.
+  per-run caps, the resolved provider and any cooldown, and an estimated time
+  (review calls run `ai.concurrency` at a time, so their time is divided by it).
   `--json` returns `{ docs, candidates, archive_chunks, truncated, ai,
   estimate, ... }`.
 - `--placeholder` (or `doc_import.mode: placeholder`) keeps the old import:

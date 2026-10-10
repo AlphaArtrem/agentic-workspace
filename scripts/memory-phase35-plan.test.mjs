@@ -318,7 +318,7 @@ test('--json has a stable shape', async () => {
   assert.deepEqual(Object.keys(json.docs), ['default', 'archive', 'transient', 'trusted']);
   assert.deepEqual(Object.keys(json.ai), [
     'extraction_calls', 'review_calls', 'total_calls', 'runs_needed', 'extraction_runs', 'review_runs', 'review_candidates',
-    'deterministic', 'batch_size', 'batch_max_chars', 'max_ai_calls_per_run', 'max_reviews_per_run', 'reconcile_calls_max', 'enabled', 'upkeep',
+    'deterministic', 'batch_size', 'batch_max_chars', 'max_ai_calls_per_run', 'max_reviews_per_run', 'concurrency', 'reconcile_calls_max', 'enabled', 'upkeep',
     'provider', 'via', 'available', 'until', 'unavailable_class', 'skipped', 'exhausted',
   ]);
   assert.deepEqual(Object.keys(json.estimate), ['typical_seconds', 'max_seconds']);

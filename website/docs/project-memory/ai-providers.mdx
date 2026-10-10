@@ -169,6 +169,8 @@ The note is kept in `.aw/memory/cache/ai-health.json` (a local cache), with a on
 
 An escalation an older version wrote because a reviewer call failed ("AI reviewer failed: ...") is reviewed once more on the next run with a working provider, without `--retry-escalated`.
 
+Auto-review runs up to `auto_review.ai.concurrency` batch calls at once (default 3). With `auto` and several calls in flight when the provider runs out, they share the one fallback to the next provider, and a late failure from the provider that was left never marks the one now in use. Parallel calls multiply short-term quota use: three calls at once spend a five-hour or per-minute allowance about three times as fast, though the total is the same. On a small plan, lower `concurrency` (`1` is one at a time).
+
 ## In-Session Review
 
 When a low-risk candidate escalates only because the AI reviewer failed or was unavailable (a signed-out CLI, a network error, a timeout), the Stop hook asks the working agent once per session to review up to `auto_review.in_session_limit` (default 5) of them with the `aw_memory_review` MCP tool, recorded with reviewer `agent`. It never offers high-risk items, never fires while Claude Code reports `stop_hook_active`, and an agent cannot accept a candidate auto-review tiered high. Each candidate is offered to one session only; what that session leaves unreviewed is left for a human and agents can no longer review it (see [Hooks And The Guard](./hooks-and-guard.md)). Turn it off with `"in_session_review": false` under `auto_review`.

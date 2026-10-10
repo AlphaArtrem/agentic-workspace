@@ -242,17 +242,20 @@ export function parseBatchVerdicts(ids) {
 
 // Reviews one batch with `reviewer` (createAiReviewer). `group` is as for
 // buildBatchRequest. Options: deadline, highRisk (true when any candidate is
-// high risk: the escalation model is used), timeoutMs, maxChars (required).
+// high risk: the escalation model is used), timeoutMs, onCall (called for each
+// real provider call, so a caller running several batches at once knows which
+// of them reached the provider), maxChars (required).
 // Returns { ok: true, verdicts: Map(id -> { verdict, confidence, reason }),
 // missing: [id], model } -- `missing` lists the candidates the answer gave no
 // valid verdict for -- or { ok: false, error, model, unavailable? } (the whole
 // call failed, was malformed, or the provider cannot be asked).
-export async function reviewBatch(reviewer, group, { maxChars, deadline = null, highRisk = false, timeoutMs = null }) {
+export async function reviewBatch(reviewer, group, { maxChars, deadline = null, highRisk = false, timeoutMs = null, onCall = null }) {
   const ids = group.candidates.map((candidate) => candidate.id);
   const answer = await reviewer.review(buildBatchRequest(group, { maxChars }), {
     highRisk,
     deadline,
     timeoutMs,
+    onCall,
     instructions: BATCH_REVIEW_INSTRUCTIONS,
     kind: BATCH_REVIEW_KIND,
     schema: BATCH_VERDICT_SCHEMA,

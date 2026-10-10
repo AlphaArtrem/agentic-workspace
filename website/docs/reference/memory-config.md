@@ -335,6 +335,7 @@ The optional AI reviewer, also used by the freshness recheck and semantic confir
 | `max_reviews_per_run` | integer | `10` | Reviewer calls per run, 1 to 500. A batched call counts once. Upkeep shares one budget between recheck and auto-review. |
 | `batch_size` | integer | `25` | Candidates of one doc that one reviewer call judges together, packed in line order, 1 to 50. `1` reviews one candidate per call. See [Automatic Review](../project-memory/project-memory-maintenance.md#automatic-review). |
 | `batch_max_chars` | integer | `24000` | Most characters of document text one batched call carries (the cited ranges plus context, merged), 2000 to 100000. A batch that would outgrow it is split. |
+| `concurrency` | integer | `3` | Reviewer calls (batches, and the one-by-one calls a batch falls back to) that may be in flight at once, 1 to 8. Results are still applied one at a time in queue order, and `max_reviews_per_run` and the run's time box hold with calls in flight. `1` runs them one after another. Each call counts against the provider's short-term quota, so lower it on a small plan. |
 | `max_retries` | integer | `2` | Retries for retryable statuses and network errors, 0 to 5. |
 | `max_response_bytes` | integer | `65536` | Response size cap, 1024 to 1048576; a larger answer escalates. |
 | `max_evidence_chars` | integer | `8000` | Evidence excerpt characters sent after redaction, 500 to 50000. |

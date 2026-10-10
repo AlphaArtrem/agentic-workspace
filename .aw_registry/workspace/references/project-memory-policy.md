@@ -309,6 +309,7 @@ so the reviewer is whatever the owner's machine offers (see Which AI It Uses).
       "max_reviews_per_run": 10,
       "batch_size": 25,
       "batch_max_chars": 24000,
+      "concurrency": 3,
       "max_retries": 2,
       "max_response_bytes": 65536,
       "max_evidence_chars": 8000
@@ -341,6 +342,7 @@ so the reviewer is whatever the owner's machine offers (see Which AI It Uses).
 | `ai.cli_timeout_ms` | `120000` | Per-call timeout (10000 to 600000) for a headless `claude-cli` or `codex-cli` review, which starts a whole agent session. |
 | `ai.batch_size` | `25` | Candidates of one doc that one reviewer call judges together, packed in line order (1 to 50); `1` reviews one candidate per call. A batch counts as one call against `ai.max_reviews_per_run`. |
 | `ai.batch_max_chars` | `24000` | Most characters of document text one batched call carries: the cited ranges plus three lines of context, merged (2000 to 100000). A batch that would outgrow it is split. |
+| `ai.concurrency` | `3` | Reviewer calls (batches and the one-by-one fallbacks) in flight at once (1 to 8). Only the provider calls overlap: results are applied one at a time in queue order, and `ai.max_reviews_per_run` and the time box hold with calls in flight. `1` is one after another. Each call uses the provider's short-term quota, so lower it on a small plan. |
 | `ai.max_reviews_per_run` | `10` | Reviewer calls one run may make (1 to 500). Candidates and possibly stale records beyond it are deferred, not escalated, and wait for the next run. `aw-memory upkeep` shares one budget across the recheck and auto-review, which keeps subscription and API use small. |
 | `ai.command` | none | argv run without a shell, required for `command`: it gets `{"version": 1, "kind": "aw-memory.auto-review", "model", "high_risk", "instructions", "input", "request"}` on stdin and must print exactly `{"verdict", "confidence", "reason"}`. |
 | `ai.timeout_ms` | `30000` | Per-call timeout (1000 to 300000). |

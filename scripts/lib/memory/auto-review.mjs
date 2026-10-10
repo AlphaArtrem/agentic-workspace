@@ -70,6 +70,16 @@
 // the same budget); an unavailable provider defers the whole batch and every
 // batch after it. A candidate alone in its batch keeps the per-candidate path.
 //
+// Parallel calls (Phase 36.8): those calls, and the one-by-one fallbacks a
+// batch triggers, run with at most auto_review.ai.concurrency (default 3) in
+// flight, so a long adoption is not a queue of 60 to 115 second calls. Only the
+// provider calls overlap. Each call reserves its place in the run's budget
+// before it starts, and checks the time box and the provider's state then; a
+// provider found unavailable stops every call that has not started. Results
+// are applied in queue order, one at a time, under the same apply-time check as
+// any decision, so the decisions are those of a one-at-a-time run
+// (ordered-pool.mjs). concurrency 1 is that run.
+//
 // After a result or decision is accepted, open questions it may answer are
 // found by similarity and closed only when the AI reviewer (escalation model)
 // confirms with confidence >= semantic.close_min_confidence: a retired
@@ -97,6 +107,7 @@ import {
 } from './evidence-verify.mjs';
 import { buildReviewRequest, createAiReviewer } from './ai-reviewer.mjs';
 import { reviewBatch, splitIntoBatches } from './batch-review.mjs';
+import { createLimiter, runOrdered } from './ordered-pool.mjs';
 import { citedDocPaths, isRuleExtractedDocFact, isVerbatimStatement } from './verbatim-facts.mjs';
 import { describeProviderSwitch, summarizeProviders, summarizeUnavailable } from './ai-health.mjs';
 import { createReanchorContext, describeMoves, reanchorEvidence } from './reanchor.mjs';
@@ -467,9 +478,12 @@ function cutShortByDeadline(deadline) {
 // Turns one reviewer answer ({ ok, verdict, model } or a failure) into an
 // aiStage result. `batch` is the batch size when the verdict came from a
 // batched call: only the label differs.
-function judgeAnswer(answer, { highRisk, threshold, deadline, aiMs, batch = null }) {
+// `cutShort` says whether the time box cut the call short; it is judged when
+// the answer arrives unless the caller already did (a batched answer is applied
+// after other calls, later than it arrived).
+function judgeAnswer(answer, { highRisk, threshold, deadline, aiMs, batch = null, cutShort = cutShortByDeadline(deadline) }) {
   if (answer.unavailable) return unavailableStage(answer.unavailable, { model: answer.model, aiMs });
-  if (!answer.ok && cutShortByDeadline(deadline)) {
+  if (!answer.ok && cutShort) {
     // The run's time box cut the call short: not the reviewer's answer.
     return { defer: true, accept: false, result: stage('ai', 'skip', `the run time box cut the reviewer call short (${answer.error}); deferred to the next run`), model: answer.model, ai: null, aiMs };
   }
@@ -483,12 +497,14 @@ function judgeAnswer(answer, { highRisk, threshold, deadline, aiMs, batch = null
   return { accept: true, result: stage('ai', 'pass', label), model: answer.model, ai: answer.verdict, aiMs };
 }
 
-async function aiStage(reviewer, request, { tier, config, deadline, budget, threshold, aiState }) {
+async function aiStage(reviewer, request, { tier, config, deadline, budget, threshold, aiState, onCall = null }) {
   const gated = aiGate(reviewer, { tier, config, deadline, budget, aiState });
   if (gated) return gated;
+  // Reserved before the call starts, with nothing awaited in between, so calls
+  // in flight can never spend more than the run's budget.
   budget.remaining -= 1;
   const started = Date.now();
-  const answer = await reviewer.review(request, { highRisk: tier === 'high', deadline });
+  const answer = await reviewer.review(request, { highRisk: tier === 'high', deadline, onCall });
   return judgeAnswer(answer, { highRisk: tier === 'high', threshold, deadline, aiMs: Date.now() - started });
 }
 
@@ -848,7 +864,7 @@ function renderAutoReview(result) {
     lines.push(`Time: ${elapsed} ms; ${calls} reviewer call(s)${calls > 0 ? `, ${ms} ms in total, ${Math.round(ms / calls)} ms on average` : ''}.`);
   }
   if (result.batched?.calls > 0) {
-    lines.push(`Batched review: ${result.batched.candidates} candidates reviewed in ${result.batched.calls} batch call(s).`);
+    lines.push(`Batched review: ${result.batched.candidates} candidates reviewed in ${result.batched.calls} batch call(s), up to ${result.ai_concurrency} at a time.`);
   }
   if (result.ai_switch) lines.push(`${describeProviderSwitch(result.ai_switch)}.`);
   if (result.ai_unavailable) {
@@ -1011,6 +1027,11 @@ async function runAutoReviewLocked(root, {
   const aiState = { unavailable: null };
   const max = limit ?? config.limit;
 
+  // At most this many provider calls at once (parked batch and fallback calls,
+  // and the question-closing check a write may make).
+  const concurrency = config.ai.concurrency;
+  const limiter = createLimiter(concurrency);
+
   let ledger = inputs.ledger;
   const decisionContext = {
     policy: inputs.policy,
@@ -1123,7 +1144,7 @@ async function runAutoReviewLocked(root, {
       ledger = [...ledger, asAccepted(result.record)];
     }
     if (semantic && result.decision === 'accept' && (item.written || dryRun)) {
-      const closure = await closeAnsweredQuestions(root, semantic, result.record, ledger, { dryRun, now, deadline });
+      const closure = await limiter.run(() => closeAnsweredQuestions(root, semantic, result.record, ledger, { dryRun, now, deadline }));
       closed.push(...closure.closed);
       if (closure.ledger) ledger = closure.ledger;
     }
@@ -1161,54 +1182,70 @@ async function runAutoReviewLocked(root, {
     await settleDecision(candidate, result);
   }
 
-  // The reviewer call of one parked candidate on its own: the ordinary path.
-  const reviewParkedAlone = async ({ candidate, result: waiting }) => {
-    const { pending } = waiting;
-    const callsBefore = reviewer.calls;
-    const ai = await aiStage(reviewer, pending.buildRequest(), { tier: pending.tier, config, deadline, budget, threshold: pending.threshold, aiState });
-    if (ai.aiMs !== null && ai.aiMs !== undefined && reviewer.calls > callsBefore) {
-      timing.ai_calls += 1;
-      timing.ai_ms += ai.aiMs;
-    }
-    await finishParked({ candidate, result: waiting }, ai);
+  // The reviewer calls of the parked candidates. A call here only asks: it
+  // reserves its place in the budget, checks the time box and the provider's
+  // state, calls, and counts, then returns what the provider answered; nothing
+  // is decided or written until the answers are applied below, in queue order.
+  // Each call holds one of the `concurrency` slots while it runs, and the
+  // checks run once the slot is held, so a call that waited for a slot sees
+  // what the calls before it found out.
+  const countCall = (aiMs) => {
+    timing.ai_calls += 1;
+    timing.ai_ms += aiMs;
   };
 
-  // Finishes a parked candidate's decision from its reviewer outcome.
-  const finishParked = async ({ candidate, result: waiting }, ai) => {
-    const result = waiting.pending.settle(ai, { ledger });
-    result.elapsedMs = waiting.elapsedMs + (ai.aiMs ?? 0);
-    await settleDecision(candidate, result);
-  };
+  // One parked candidate on its own: the ordinary path. Returns the aiStage outcome.
+  const callAlone = ({ result: waiting }) => limiter.run(async () => {
+    let called = false;
+    const ai = await aiStage(reviewer, waiting.pending.buildRequest(), { tier: waiting.pending.tier, config, deadline, budget, threshold: waiting.pending.threshold, aiState, onCall: () => { called = true; } });
+    if (called && ai.aiMs !== null && ai.aiMs !== undefined) countCall(ai.aiMs);
+    if (ai.unavailable) aiState.unavailable ??= ai.unavailable;
+    return ai;
+  });
 
-  // One batched call for `members` (all cite `doc`).
-  const reviewParkedBatch = async (doc, lines, members) => {
-    const size = members.length;
+  // One batched call for `members` (all cite `doc`). Returns { gated } when no
+  // call could be made, else { answer, aiMs, cutShort }.
+  const callBatch = (doc, lines, members) => limiter.run(async () => {
     const gated = aiGate(reviewer, { tier: 'low', config, deadline, budget, aiState });
-    if (gated) {
-      for (const member of members) await finishParked(member.parked, gated);
-      return;
-    }
+    if (gated) return { gated };
     budget.remaining -= 1;
     const started = Date.now();
-    const callsBefore = reviewer.calls;
+    let called = false;
     const answer = await reviewBatch(reviewer, {
       doc,
       lines,
       candidates: members.map(({ parked: { candidate, result: waiting }, start, end, quote }) => ({
         id: candidate.id, type: waiting.pending.candidate.type, subject: waiting.pending.candidate.subject, statement: waiting.pending.candidate.statement, quote, start, end, section: waiting.pending.candidate.section ?? null,
       })),
-    }, { maxChars: config.ai.batch_max_chars, deadline, highRisk: members.some((member) => member.parked.result.pending.tier === 'high') });
+    }, { maxChars: config.ai.batch_max_chars, deadline, highRisk: members.some((member) => member.parked.result.pending.tier === 'high'), onCall: () => { called = true; } });
     const aiMs = Date.now() - started;
-    if (reviewer.calls > callsBefore) {
-      timing.ai_calls += 1;
-      timing.ai_ms += aiMs;
+    if (called) {
+      countCall(aiMs);
       batched.calls += 1;
     }
+    // Known at once, so no call that has not started is made on a provider
+    // that has said it is out.
+    if (answer.unavailable) aiState.unavailable ??= answer.unavailable;
+    return { answer, aiMs, cutShort: cutShortByDeadline(deadline) };
+  });
+
+  // All the provider calls of one job, in order: [{ parked, ai }] in the order
+  // the candidates are to be decided. A job is one parked candidate, or one
+  // batch followed by the one-by-one calls for the members it gave no usable
+  // verdict.
+  const runJob = async (job) => {
+    if (job.alone) return [{ parked: job.alone, ai: await callAlone(job.alone) }];
+    const { doc, lines, members } = job;
+    const size = members.length;
+    const called = await callBatch(doc, lines, members);
+    if (called.gated) return members.map((member) => ({ parked: member.parked, ai: called.gated }));
+    const { answer, aiMs, cutShort } = called;
     const share = Math.round(aiMs / size);
     // The call itself failed, was cut short by the time box, or the provider
     // is unavailable: the unavailable and time-box cases defer every member
     // (judgeAnswer); a malformed or failed answer sends them to the one-by-one path.
-    const unusable = !answer.ok && !answer.unavailable && !cutShortByDeadline(deadline);
+    const unusable = !answer.ok && !answer.unavailable && !cutShort;
+    const outcomes = [];
     const alone = [];
     for (const member of members) {
       const { candidate, result: waiting } = member.parked;
@@ -1218,15 +1255,24 @@ async function runAutoReviewLocked(root, {
         continue;
       }
       if (verdict) batched.candidates += 1;
-      const outcome = judgeAnswer(answer.ok ? { ok: true, verdict, model: answer.model } : answer, { highRisk: waiting.pending.tier === 'high', threshold: waiting.pending.threshold, deadline, aiMs: share, batch: size });
-      await finishParked(member.parked, outcome);
+      outcomes.push({ parked: member.parked, ai: judgeAnswer(answer.ok ? { ok: true, verdict, model: answer.model } : answer, { highRisk: waiting.pending.tier === 'high', threshold: waiting.pending.threshold, deadline, aiMs: share, batch: size, cutShort }) });
     }
-    for (const entry of alone) await reviewParkedAlone(entry);
+    for (const parkedAlone of alone) outcomes.push({ parked: parkedAlone, ai: await callAlone(parkedAlone) });
+    return outcomes;
   };
 
-  // Groups of parked candidates by doc, in queue order (splitIntoBatches packs
-  // each group in line order). A candidate whose evidence does not name a verified cited range of a readable doc is
-  // reviewed alone.
+  // Finishes a parked candidate's decision from its reviewer outcome.
+  const finishParked = async ({ candidate, result: waiting }, ai) => {
+    const result = waiting.pending.settle(ai, { ledger });
+    result.elapsedMs = waiting.elapsedMs + (ai.aiMs ?? 0);
+    await settleDecision(candidate, result);
+  };
+
+  // The jobs, in the order a one-at-a-time run would make the calls and decide:
+  // groups of parked candidates by doc, in queue order (splitIntoBatches packs
+  // each group in line order), a doc's batches before its leftovers. A
+  // candidate whose evidence does not name a verified cited range of a
+  // readable doc is reviewed alone.
   const units = [];
   const groups = new Map();
   for (const entry of parked) {
@@ -1243,9 +1289,10 @@ async function runAutoReviewLocked(root, {
     }
     group.members.push({ parked: entry, start: cited.start, end: cited.end, quote: cited.quote, section: entry.result.pending.candidate.section ?? null });
   }
+  const jobs = [];
   for (const unit of units) {
     if (unit.alone) {
-      await reviewParkedAlone(unit.alone);
+      jobs.push({ alone: unit.alone });
       continue;
     }
     const { group } = unit;
@@ -1255,10 +1302,16 @@ async function runAutoReviewLocked(root, {
     const { batches, singles } = lines
       ? splitIntoBatches(lines, group.members, { batchSize: config.ai.batch_size, maxChars: config.ai.batch_max_chars })
       : { batches: [], singles: group.members };
-    for (const members of batches) await reviewParkedBatch(group.doc, lines, members);
-    for (const member of singles) await reviewParkedAlone(member.parked);
+    for (const members of batches) jobs.push({ doc: group.doc, lines, members });
+    for (const member of singles) jobs.push({ alone: member.parked });
   }
-
+  await runOrdered(jobs, {
+    concurrency,
+    run: runJob,
+    apply: async (_job, outcomes) => {
+      for (const { parked: entry, ai } of outcomes) await finishParked(entry, ai);
+    },
+  });
 
   const reanchored = items.reduce((sum, entry) => sum + (entry.reanchored ?? 0), 0);
   const result = {
@@ -1276,6 +1329,8 @@ async function runAutoReviewLocked(root, {
     timing: { ...timing, elapsed_ms: Date.now() - runStarted },
     // What the provider cost this run, and why it stopped if it did.
     ai_calls: reviewer.calls,
+    // The most reviewer calls that may be in flight at once (auto_review.ai.concurrency).
+    ai_concurrency: concurrency,
     // Calls that reviewed several candidates of one doc at once, and
     // how many candidates got their verdict from one.
     batched,

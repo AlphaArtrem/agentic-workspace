@@ -372,6 +372,10 @@ export async function cliLoginStatus(tool, bin, { env, now = () => Date.now() })
 }
 
 // Runs `task(dir)` in a fresh temporary directory that is always removed.
+// mkdtemp makes the name unique, so reviews running at once (Phase 36.8) never
+// share a directory, and each removes only its own. The discovery and login
+// caches above are read when a provider is resolved, not per review, and a
+// concurrent writer stores the same answer, so they need no lock.
 export async function withTempDir(task) {
   // realpath: on macOS the temp directory is behind the /var symlink.
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'aw-memory-review-')));

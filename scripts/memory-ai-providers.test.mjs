@@ -86,7 +86,13 @@ const mode = fs.readFileSync(${JSON.stringify(modeFile)}, 'utf8').trim();
 const verdict = ${JSON.stringify(SUPPORTS)};
 if (mode === 'fail') process.exit(3);
 if (mode === 'quota' && ${JSON.stringify(tool)} === 'codex') { process.stderr.write(${JSON.stringify(QUOTA_MESSAGE)} + '\\n'); process.exit(1); }
-if (mode === 'quota') { process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: true, result: ${JSON.stringify(QUOTA_MESSAGE)} })); process.exit(1); }
+if (mode === 'quota' || mode === 'quota-late') {
+  // quota-late: the first call logged fails at once, every other one 600 ms later
+  // (calls in flight when the provider runs out, Phase 36.8).
+  if (mode === 'quota-late' && fs.readFileSync(${JSON.stringify(log)}, 'utf8').split('\\n').filter(Boolean).length > 1) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 600);
+  process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: true, result: ${JSON.stringify(QUOTA_MESSAGE)} }));
+  process.exit(1);
+}
 if (${JSON.stringify(tool)} === 'codex') {
   const out = process.argv[process.argv.indexOf('--output-last-message') + 1];
   fs.writeFileSync(out, mode === 'prose' ? 'Sure: ' + JSON.stringify(verdict) : JSON.stringify(verdict));
@@ -1392,6 +1398,27 @@ test('a provider pinned by AW_MEMORY_AI_PROVIDER never falls back', async () => 
   const status = await aiStatus(root, { context: context() });
   assert.equal(status.reviewer.provider, 'claude-cli');
   assert.doesNotMatch(status.text, /auto →/, 'a pinned provider is not an auto choice');
+});
+
+// Phase 36.8: reviews run in parallel, so several calls can be on the provider
+// when it runs out. They share the one fallback, and a late failure from the
+// provider that was left must not mark the one now in use.
+test('auto: calls in flight when the provider runs out share one fallback and none marks the new provider', async () => {
+  const { claude, codex, context, root } = await fallbackRun({ claude: 'quota-late', codex: 'structured' });
+  const reviewer = await createAiReviewer(autoAi(), { root, context: context() });
+  const request = { candidate: { id: 'mem_a', type: 'workflow', scope: 'project', subject: 's', statement: 't' }, evidence: [], accepted_memory: [] };
+  const answers = await Promise.all([1, 2, 3, 4].map((index) => new Promise((resolve) => setTimeout(resolve, index * 2)).then(() => reviewer.review(request))));
+
+  assert.ok(answers.every((answer) => answer.ok), answers.map((answer) => answer.error).join('; '));
+  assert.deepEqual(reviewer.providersUsed, ['claude-cli', 'codex-cli'], 'one fallback, not one per caller');
+  assert.equal(reviewer.provider, 'codex-cli');
+  assert.equal(reviewer.switched.from, 'claude-cli');
+  assert.equal((await codex.calls()).length, 4, 'every request was answered by codex');
+  assert.equal((await claude.calls()).length, 4, 'all four were already on claude when it ran out');
+  // The provider now in use is not marked unavailable by claude's late failures.
+  const later = await reviewer.review(request);
+  assert.equal(later.ok, true);
+  assert.equal((await readAiHealth(root)).providers['codex-cli'], undefined);
 });
 
 test('ai status shows the auto choice with nothing skipped, and with every provider unavailable', async () => {

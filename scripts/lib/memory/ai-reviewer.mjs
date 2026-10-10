@@ -353,13 +353,16 @@ export async function createAiReviewer(baseAi, { root, env = process.env, fetchI
 
   async function reviewWithOpenAi(configuredModel, { userText, instructions, deadline, parseObject, ai, track }) {
     const model = configuredModel ? `openai:${configuredModel}` : 'openai';
-    if (!resolved.endpoint) return { ok: false, error: 'no OpenAI-compatible endpoint is configured', model };
+    // Taken before the first await: with calls in flight, a fallback may swap
+    // `resolved` for another provider's while this one waits for its key.
+    const { endpoint } = resolved;
+    if (!endpoint) return { ok: false, error: 'no OpenAI-compatible endpoint is configured', model };
     if (typeof fetcher !== 'function') return { ok: false, error: 'fetch is not available in this Node.js', model };
     // Read at call time; the value goes only into the request header.
-    const key = await resolveEndpointKey('ai', resolved.endpoint, { env: env_, readSecret: keychainReader(machine) });
-    if (!key.value && !resolved.endpoint.loopback) return { ok: false, error: `AI reviewer unavailable: no API key for ${resolved.endpoint.origin}`, model };
+    const key = await resolveEndpointKey('ai', endpoint, { env: env_, readSecret: keychainReader(machine) });
+    if (!key.value && !endpoint.loopback) return { ok: false, error: `AI reviewer unavailable: no API key for ${endpoint.origin}`, model };
     track();
-    const result = await callOpenAiCompatible({ endpoint: resolved.endpoint, apiKey: key.value, model: configuredModel, userText, instructions, ai, fetchImpl: fetcher, sleep, deadline, parseObject });
+    const result = await callOpenAiCompatible({ endpoint, apiKey: key.value, model: configuredModel, userText, instructions, ai, fetchImpl: fetcher, sleep, deadline, parseObject });
     return { ...result, model };
   }
 
@@ -438,6 +441,7 @@ export async function createAiReviewer(baseAi, { root, env = process.env, fetchI
 
   // The reason this provider may not be called now, or null.
   async function currentlyUnavailable() {
+    const asked = provider;
     const at = clock();
     if (marked) {
       if (Date.parse(marked.until) > at) return marked;
@@ -445,8 +449,8 @@ export async function createAiReviewer(baseAi, { root, env = process.env, fetchI
     }
     if (!root) return null;
     const health = await bestEffort(() => readAiHealth(root));
-    const status = health ? providerAvailability(health, provider, at) : { available: true };
-    return status.available ? null : { provider, class: status.class, until: status.until, reason: status.reason };
+    const status = health ? providerAvailability(health, asked, at) : { available: true };
+    return status.available ? null : { provider: asked, class: status.class, until: status.until, reason: status.reason };
   }
 
   function unavailableAnswer(info, model, failureClass = info.class) {
@@ -455,22 +459,27 @@ export async function createAiReviewer(baseAi, { root, env = process.env, fetchI
 
   // Classifies a failed call and, when it makes the provider unavailable,
   // records that. Returns the answer review() hands back.
-  async function settleFailure(result) {
+  // `used` is the provider that made the failed call. With calls in flight it
+  // may no longer be the current one (a fallback switched meanwhile): its
+  // failure is then recorded for it in the health file, but never marks the
+  // provider now in use.
+  async function settleFailure(result, used) {
     const { failure = {}, ...answer } = result;
     const evidence = failure.stderr ?? failure.body;
     const failureClass = classifyAiFailure({ error: answer.error, stderr: evidence, exitCode: failure.exitCode, status: failure.status });
     stats.failures[failureClass] = (stats.failures[failureClass] ?? 0) + 1;
-    failingStreak = failureClass === 'failing' ? failingStreak + 1 : 0;
+    const current = used === provider;
+    if (current) failingStreak = failureClass === 'failing' ? failingStreak + 1 : 0;
     const marks = failureClass === 'quota' || failureClass === 'auth' || (failureClass === 'failing' && failingStreak >= FAILING_STREAK);
     if (!marks) return { ...answer, failure_class: failureClass };
 
     const at = clock();
     const until = resolveUntil([answer.error, evidence].filter(Boolean).join('\n'), at, failureClass === 'failing' ? FAILING_COOLDOWN_MINUTES : cooldownMinutes);
     const reason = failureReason(failureClass, { error: answer.error, stderr: failure.stderr });
-    const info = { provider, class: failureClass, until: untilIso(until), reason };
-    marked = info;
-    if (root) await bestEffort(() => recordAiUnavailable(root, provider, { class: failureClass, reason, until, now: at, failures: failureClass === 'failing' ? failingStreak : 1 }));
-    failingStreak = 0;
+    const info = { provider: used, class: failureClass, until: untilIso(until), reason };
+    if (current) marked = info;
+    if (root) await bestEffort(() => recordAiUnavailable(root, used, { class: failureClass, reason, until, now: at, failures: failureClass === 'failing' && current ? failingStreak : 1 }));
+    if (current) failingStreak = 0;
     return unavailableAnswer(info, answer.model);
   }
 
@@ -496,9 +505,14 @@ export async function createAiReviewer(baseAi, { root, env = process.env, fetchI
   }
 
   async function reviewOnce(request, options) {
-    const { highRisk, deadline, instructions, kind, schema, parseObject, timeoutMs } = options;
+    const { highRisk, deadline, instructions, kind, schema, parseObject, timeoutMs, onCall } = options;
     if (provider === 'none') return { ok: false, error: 'no AI reviewer configured', model: null };
+    // The provider this attempt is made on, whatever a fallback does meanwhile.
+    const used = provider;
     const blocked = await currentlyUnavailable();
+    // A fallback by a call in flight switched providers while the health file
+    // was read: ask again on the provider now in use.
+    if (used !== provider) return reviewOnce(request, options);
     if (blocked) {
       const configuredModel = resolved.models ? (highRisk ? resolved.models.escalation_model : resolved.models.model) : null;
       return unavailableAnswer(blocked, modelLabel(provider, configuredModel));
@@ -507,11 +521,12 @@ export async function createAiReviewer(baseAi, { root, env = process.env, fetchI
     const track = () => {
       called = true;
       stats.calls += 1;
+      onCall?.();
     };
     const result = await callProvider(request, { highRisk, deadline, instructions, kind, schema, parseObject, timeoutMs, track });
     if (result.ok) {
       failingStreak = 0;
-      if (called && root) await bestEffort(() => clearAiProvider(root, provider, { now: clock() }));
+      if (called && root) await bestEffort(() => clearAiProvider(root, used, { now: clock() }));
       return result;
     }
     // A refusal before any call (no key, no binary, the run time box) says
@@ -520,7 +535,7 @@ export async function createAiReviewer(baseAi, { root, env = process.env, fetchI
       const { failure: _failure, ...refusal } = result;
       return refusal;
     }
-    return settleFailure(result);
+    return settleFailure(result, used);
   }
 
   return {
@@ -544,8 +559,8 @@ export async function createAiReviewer(baseAi, { root, env = process.env, fetchI
     },
     // `timeoutMs` replaces the per-call timeout for this call (doc extraction
     // answers with many facts and needs longer than a verdict).
-    async review(request, { highRisk = false, deadline = null, instructions = AI_REVIEW_INSTRUCTIONS, kind = AI_REVIEW_KIND, schema = AI_VERDICT_SCHEMA, parseObject = parseVerdictObject, timeoutMs = null } = {}) {
-      const options = { highRisk, deadline, instructions, kind, schema, parseObject, timeoutMs };
+    async review(request, { highRisk = false, deadline = null, instructions = AI_REVIEW_INSTRUCTIONS, kind = AI_REVIEW_KIND, schema = AI_VERDICT_SCHEMA, parseObject = parseVerdictObject, timeoutMs = null, onCall = null } = {}) {
+      const options = { highRisk, deadline, instructions, kind, schema, parseObject, timeoutMs, onCall };
       const answer = await reviewOnce(request, options);
       // Only an `auto` choice falls back; a pinned provider defers and stops.
       if (!answer.unavailable || resolved.via !== 'auto' || baseAi.provider !== 'auto') return answer;
