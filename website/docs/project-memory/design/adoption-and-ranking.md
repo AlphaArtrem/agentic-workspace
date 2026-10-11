@@ -178,3 +178,5 @@ Within a tier, the newest source doc comes first (its last git commit, one `git 
 - strips heading prefixes from subjects into `section`;
 - backfills `as_of`;
 - repairs one-sided supersession links where both sides agree.
+
+It backs up `events.jsonl` and `inbox.jsonl` first, validates the result before writing, and a dry run (the default) writes nothing. See [Migrating An Existing Store](../project-memory-maintenance.md#migrating-an-existing-store).

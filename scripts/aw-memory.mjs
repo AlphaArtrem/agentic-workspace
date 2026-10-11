@@ -60,6 +60,7 @@ import { DOCS_DRIFT_EXIT_CODE } from './lib/memory/docs-drift.mjs';
 import { loadPolicy } from './lib/memory/policy.mjs';
 import { GUARD_EXIT_CODES } from './lib/memory/guard.mjs';
 import { SESSION_CLOSE_STRICT_EXIT_CODE, SESSION_LIST_FIELDS } from './lib/memory/session-close.mjs';
+import { migrateMemory, renderMigration } from './lib/memory/migrate.mjs';
 import { docImportPayload, runDocImport } from './lib/memory/doc-import.mjs';
 import { reconcilePayload, runReconcile } from './lib/memory/reconcile.mjs';
 import { importGitCandidates } from './lib/memory/importers/git.mjs';
@@ -226,6 +227,13 @@ function usage() {
     '                 timer or crontab line on Linux), or writes a GitHub Actions workflow only if absent',
     '  aw-memory compact [--dry-run] [--as-of <iso>] [--root <dir>] [--json]',
     '                 summarizes old superseded, rejected, and expired records; never changes events.jsonl',
+    '  aw-memory migrate [--apply] [--only subjects|as_of|links[,...]] [--root <dir>] [--json]',
+    '                 brings a store made before Phases 34-36 up to date, metadata only: strips heading prefixes from',
+    '                 subjects into section, backfills as_of (dated doc sections, commit author days), and completes',
+    '                 one-sided supersession links; a dry run (the default) reports counts and examples and writes',
+    '                 nothing; --apply makes one journaled change under the memory lock after validating the result,',
+    '                 backs up events.jsonl and inbox.jsonl to .aw/memory/cache/migrate-backup-<timestamp>/ and',
+    '                 prints the rollback command; safe to repeat. Exit 1 if the result would not validate',
     '  aw-memory share propose <id> [--subject <text>] [--statement <text>] [--tags <tag[,tag]>]',
     '                 [--store <dir>] [--created-by agent|human] [--root <dir>] [--json]',
     '                 needs sharing.enabled and the type in sharing.types; adds a shared candidate only',
@@ -488,6 +496,18 @@ function parseArgs(argv) {
 
     if (arg === '--dry-run') {
       options.dryRun = true;
+      continue;
+    }
+
+    // `migrate` writes only with --apply; --only limits it to some steps.
+    if (arg === '--apply') {
+      options.apply = true;
+      continue;
+    }
+
+    if (arg === '--only') {
+      options.only = rest[++index];
+      if (options.only === undefined) throw new Error('--only requires a step list, like subjects,as_of,links');
       continue;
     }
 
@@ -1354,6 +1374,21 @@ async function commandMaintain(options) {
   if (result.problems > 0) process.exitCode = MAINTAIN_PROBLEM_EXIT_CODE;
 }
 
+// Migrates an older store: a dry run by default, --apply to write.
+async function commandMigrate(options) {
+  if (options.positional.length > 0) throw new Error('migrate takes no arguments');
+  let result;
+  try {
+    result = await migrateMemory(options.root, { apply: Boolean(options.apply), only: options.only });
+  } catch (error) {
+    if (error.diagnostics?.length > 0) printDiagnosticsAndExit([{ code: 'migrate.unreadable', path: '.aw/memory', message: error.message }, ...error.diagnostics]);
+    throw error;
+  }
+  if (options.json) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  else process.stdout.write(renderMigration(result));
+  if (result.aborted) process.exitCode = 1;
+}
+
 async function commandCompact(options) {
   const result = unwrap(await compactMemory(options.root, { dryRun: Boolean(options.dryRun), asOf: options.asOf }));
   if (options.json) writeStructured(result);
@@ -1570,6 +1605,7 @@ async function commandSchedule(options) {
 // diagnostic; null for reads (review list and digest, search, boot, ...).
 function headlessWriteTarget(command, options) {
   if (['append', 'amend', 'record', 'close-session'].includes(command)) return command;
+  if (command === 'migrate' && options.apply) return command;
   if (command === 'review' && !['list', 'digest'].includes(options.positional[0])) return `review ${options.positional[0] ?? ''}`.trim();
   return null;
 }
@@ -1620,6 +1656,7 @@ async function main() {
   if (command === 'report') return commandReport(options);
   if (command === 'maintain') return commandMaintain(options);
   if (command === 'compact') return commandCompact(options);
+  if (command === 'migrate') return commandMigrate(options);
   if (command === 'upkeep') return commandUpkeep(options);
   if (command === 'embeddings') return commandEmbeddings(options);
   if (command === 'ai') return commandAi(options);

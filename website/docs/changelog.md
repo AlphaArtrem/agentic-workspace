@@ -8,6 +8,12 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-10-12: Older stores catch up with one command (Phase 38)
+
+A store imported before Phases 34 to 36 kept its old shape: heading-prefixed subjects with no `section`, dated doc facts and commit records with no `as_of` (so a commit read as the day it was imported), and the odd supersession link written on one side only. Re-importing does not rewrite records that already exist, so these stayed. This phase adds a command that fixes them safely and reversibly.
+
+- **`aw-memory migrate` repairs an older store's metadata in one backed-up, journaled step, after a dry run that writes nothing.** `--apply` rewrites `subject`/`section` (heading prefix to the statement's lead plus the heading path), `as_of` (the day a record's cited lines state, or a commit's author day from batched `git log`), and missing supersession back-links (only where the older record is `superseded` and the newer one accepted or superseded; anything else is listed with both ids, and no link is deleted) in `events.jsonl` and `inbox.jsonl` under the memory lock, never touching an id, statement, status, review, or evidence. It validates the result first and aborts with no change if it would add a diagnostic, copies both files to `.aw/memory/cache/migrate-backup-<timestamp>/` and prints the rollback command, appends a summary to `recovery.jsonl`, and a second run prints "nothing to migrate". `--only subjects|as_of|links` limits the steps. New `migrate.mjs`; tests are in `memory-phase38-migrate.test.mjs`. See [Migrating An Existing Store](./project-memory/project-memory-maintenance.md#migrating-an-existing-store).
+
 ## 2026-10-11: Memory stays quiet unless it has something specific to say (Phase 37)
 
 A pilot's PreToolUse guard printed thousands of tokens on almost every shell command, matching generic tokens (`outputs`, `scripts`, `2>/dev/null`, a key path) to unrelated records and repeating the same warnings on every call, so the useful ones were lost in the noise. This phase makes memory speak only when a match is specific, once per session, and briefly.

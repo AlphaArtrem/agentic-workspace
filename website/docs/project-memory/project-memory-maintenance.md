@@ -1,13 +1,13 @@
 ---
 title: "Project Memory Maintenance"
 sidebar_label: Maintenance
-description: Automatic review and the digest, evidence freshness, the health report, nightly upkeep, self-repair, compaction, and moving memory.
+description: Automatic review and the digest, evidence freshness, the health report, nightly upkeep, self-repair, compaction, moving memory, and migrating an older store.
 sidebar_position: 6
 ---
 
 # Project Memory Maintenance
 
-This guide covers keeping a project's memory under `.aw/memory/` healthy over months: automatic review and its digest, evidence freshness, the health report, the maintenance command, the scheduled nightly upkeep, self-repair and quarantine, compaction of old records, and moving memory to another checkout or project. Commands run from the AW checkout (`node <aw>/scripts/aw-memory.mjs ...`) with `--root <project>`, or from the project root without `--root`.
+This guide covers keeping a project's memory under `.aw/memory/` healthy over months: automatic review and its digest, evidence freshness, the health report, the maintenance command, the scheduled nightly upkeep, self-repair and quarantine, compaction of old records, moving memory to another checkout or project, and migrating an older store. Commands run from the AW checkout (`node <aw>/scripts/aw-memory.mjs ...`) with `--root <project>`, or from the project root without `--root`.
 
 Everything here reads the JSONL ledger directly. SQLite is only a cache and is never needed to review memory health.
 
@@ -544,3 +544,25 @@ aw-memory maintain --root <other-project>
 Checksums detect corruption and accidental edits. They are not signatures: someone who can edit the bundle can also edit its manifest, so treat bundles from others as untrusted input. The records still pass the full schema and redaction checks, and imported accepted records are trusted exactly as they were in the source project, so review a foreign bundle before importing it.
 
 Export, import, and compaction are CLI-only. The MCP server exposes only the read-only report.
+
+## Migrating An Existing Store
+
+A store made before Phases 34 to 36 keeps its old shape: doc-fact subjects with the heading in front (`retry policy: the retry limit is 5 attempts`) and no `section`, doc facts and commit records with no `as_of` (so a commit's era is the day it was imported), and now and then a supersession link written on one side only. Newer imports do not have these, and re-importing does not rewrite records that already exist. Run `migrate` once on an older store; a store made since needs nothing.
+
+```bash
+aw-memory migrate                         # dry run: what would change, nothing written
+aw-memory migrate --apply                 # backs up, then changes it in one journaled operation
+aw-memory migrate --only as_of            # one step; subjects, as_of, links, comma-separated
+```
+
+Run the dry run first. It prints, per step, "would change N", up to 10 examples, and what it skips and why. It takes no lock and writes nothing. The steps change metadata only, never an id, statement, status, review, or evidence:
+
+| Step | What it does | What it leaves alone |
+| --- | --- | --- |
+| `subjects` | On a doc-imported record (`mem_import_doc_*`) whose subject is `<heading>: <rest>` and whose prefix is the heading its cited line sits under now (or its own `section`), sets the subject to the statement's lead, as the importer writes it today, and fills `section` with the heading path if it has none. | A subject whose prefix is not that heading, and a record whose document or line is gone. Both are counted. |
+| `as_of` | Gives a doc fact the day its cited lines state (a dated row or heading, a "written" note), and a commit-only record its commit's author day from git (one `git log` per 200 commits). | A fact whose lines carry no date, whose quote is no longer near the cited lines, or that is a current live-state fact (undated on purpose); a commit git does not know. |
+| `links` | Where one side of a supersession link is missing, adds the other side when the older record is `superseded` and the newer one is accepted or superseded. | Anything else is listed with both ids for a person to decide. No link is ever deleted. |
+
+`--apply` runs under the memory lock and validates the migrated ledger and inbox before it writes. If the result would have a problem the store did not already have, it stops with exit 1 and changes nothing (the dry run warns about the same problem). Otherwise it copies `events.jsonl` and `inbox.jsonl` to `.aw/memory/cache/migrate-backup-<timestamp>/`, rewrites both in one journaled operation (a crash midway is finished by the next command, like any other review), and appends a summary line to `.aw/memory/cache/recovery.jsonl`. Records with nothing to change keep their exact line. A second `--apply` prints "nothing to migrate" and writes nothing. Afterwards `aw-memory validate` should be clean, except for links listed as needing a person.
+
+To roll back, copy the two backup files over the originals; the command to do it is printed after the apply. Do that while no other aw-memory command is running, then run `aw-memory validate`. After a migration or a rollback, `aw-memory index rebuild` refreshes the search index, which indexes subjects.
