@@ -322,6 +322,16 @@ export function createGitRunner(root) {
       return times;
     },
     message: (sha) => cached(`message:${sha}`, async () => run(['log', '-1', '--format=%B', sha])),
+    // The text of `path` (relative to the project root) as of commit `sha`,
+    // or null when git has no such file at that commit.
+    show: (sha, path) => cached(`show:${sha}:${path}`, async () => {
+      try {
+        return await run(['show', `${sha}:./${path}`]);
+      } catch (error) {
+        if (typeof error.code === 'number') return null;
+        throw error;
+      }
+    }),
   };
 }
 

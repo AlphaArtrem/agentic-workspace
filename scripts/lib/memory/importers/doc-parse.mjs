@@ -208,3 +208,17 @@ export function sectionLabelAt(sections, line) {
   }
   return found ? sectionLabel(found.path) : '';
 }
+
+// The first section of a Markdown document whose heading path renders as
+// `label` (sectionLabel): { start, end, text } with 1-based inclusive lines and
+// the section's own text (its heading down to the next heading of any level,
+// trailing blank space ignored), or null when the document has no such section.
+// Freshness uses it to compare one section across two versions of a doc.
+export function findSection(text, label) {
+  if (typeof label !== 'string' || label === '') return null;
+  const { lines, sections } = parseMarkdownDoc(text);
+  const found = sections.find((section) => section.level > 0 && sectionLabel(section.path) === label);
+  if (!found) return null;
+  const end = Math.max(found.start, Math.min(found.end, lines.length));
+  return { start: found.start, end, text: lines.slice(found.start - 1, end).join('\n').trimEnd() };
+}

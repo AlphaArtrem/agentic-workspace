@@ -132,6 +132,63 @@ export async function headChangedPaths(root) {
   return [...paths].slice(0, REANCHOR_LIMITS.changedPaths);
 }
 
+// The line hunks of the HEAD commit, for the files it modified in place:
+// Map(path -> [{ oldStart, oldCount, newStart, newCount }]) from
+// `git diff-tree --unified=0`. Added, deleted, renamed, copied and binary files
+// are left out, and so is any file whose patch header cannot be read: a caller
+// treats a path without hunks as changed throughout. Rename detection is off,
+// so a rename is a delete plus an add and both sides are left out.
+export async function headChangedHunks(root) {
+  const output = await gitOutput(root, ['diff-tree', '--no-commit-id', '--root', '-r', '-p', '--unified=0', '--no-renames', '--no-color', '--no-ext-diff', 'HEAD']);
+  return parseHunks(output);
+}
+
+// Parses a `--unified=0` patch into the Map described at headChangedHunks.
+export function parseHunks(patch) {
+  const files = new Map();
+  let current = null;
+  let whole = false;
+  for (const line of patch.split('\n')) {
+    if (line.startsWith('diff --git ')) {
+      const header = line.match(/^diff --git a\/(.+) b\/\1$/);
+      current = header ? header[1] : null;
+      whole = false;
+      if (current && !files.has(current)) files.set(current, []);
+    } else if (current && (/^(new|deleted) file mode /.test(line) || line.startsWith('Binary files ') || line.startsWith('GIT binary patch'))) {
+      whole = true;
+      files.delete(current);
+    } else if (current && !whole && line.startsWith('@@ ')) {
+      const hunk = line.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
+      if (hunk) {
+        files.get(current).push({ oldStart: Number(hunk[1]), oldCount: hunk[2] === undefined ? 1 : Number(hunk[2]), newStart: Number(hunk[3]), newCount: hunk[4] === undefined ? 1 : Number(hunk[4]) });
+      }
+    }
+  }
+  // A modified file with no readable hunk (a mode change) is changed throughout.
+  for (const [path, hunks] of files) if (hunks.length === 0) files.delete(path);
+  return files;
+}
+
+// True when `hunks` (headChangedHunks) touch the cited lines `start`-`end`, in
+// the numbering of the file before the commit, or move them: a hunk wholly
+// above the lines that adds or removes lines shifts them, so the ref has to be
+// re-anchored. An edit below them, or an equal-length edit above, does not.
+export function hunksTouchRange(hunks, start, end) {
+  return hunks.some((hunk) => {
+    // A pure insertion sits after old line `oldStart`; any other hunk covers
+    // old lines oldStart to oldStart + oldCount - 1.
+    const first = hunk.oldCount === 0 ? hunk.oldStart + 1 : hunk.oldStart;
+    const last = hunk.oldCount === 0 ? hunk.oldStart : hunk.oldStart + hunk.oldCount - 1;
+    if (hunk.oldCount === 0 ? hunk.oldStart >= start && hunk.oldStart < end : first <= end && last >= start) return true;
+    return last < start && hunk.oldCount !== hunk.newCount;
+  });
+}
+
+// True when `hunks` touch lines `start`-`end` of the file as it is now.
+export function hunksTouchCurrentRange(hunks, start, end) {
+  return hunks.some((hunk) => (hunk.newCount === 0 ? hunk.newStart >= start && hunk.newStart <= end : hunk.newStart <= end && hunk.newStart + hunk.newCount - 1 >= start));
+}
+
 // ---------------------------------------------------------------------------
 // Locating a quote
 

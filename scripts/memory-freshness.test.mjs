@@ -23,6 +23,7 @@ import {
 import { importGitCandidates } from './lib/memory/importers/git.mjs';
 import { runHook } from './lib/memory/hooks.mjs';
 import { callMemoryTool, findTool } from './lib/memory/mcp-tools.mjs';
+import { hunksTouchCurrentRange, hunksTouchRange, parseHunks } from './lib/memory/reanchor.mjs';
 
 // Hermetic: never discover AI CLIs, LM Studio, the user config, or the Keychain
 // on the machine running the tests (ai-config.mjs). Tests that exercise
@@ -64,22 +65,36 @@ const FILES = {
   'docs/guide.md': lines('# Guide', 'Seed the database with scripts/seed.sh first.'),
   'docs/tools.md': lines('# Tools', 'Format with scripts/format.sh.', '', 'Bundle with scripts/bundle.sh.', '', 'Deploy with scripts/deploy.sh.'),
   'scripts/build.sh': lines('#!/bin/sh', 'npm run build'),
+  'docs/sections.md': lines('# Doc', '## Alpha', 'Alpha builds with scripts/alpha.sh.', 'Keep it fast.', '## Beta', 'Beta ships with scripts/beta.sh.'),
+  'docs/many.md': lines('# Many', ...Array.from({ length: 10 }, (_, index) => `Step ${index} runs scripts/s${index}.sh.`)),
 };
 
+// Single requests are answered by mode: supports, contradicts, malformed,
+// quota, and by-id (an id containing "bad" contradicts, any other supports).
+// Batch requests (request.kind is batch_review) are answered the same way for
+// every candidate; mode "partial" answers only the first half. Every request
+// is logged by kind in ai-requests.jsonl.
 const AI_STUB = `
-import { readFileSync } from 'node:fs';
-readFileSync(0, 'utf8');
+import { appendFileSync, readFileSync } from 'node:fs';
+const input = JSON.parse(readFileSync(0, 'utf8'));
+const batch = input.request?.kind === 'batch_review';
+appendFileSync(new URL('./ai-requests.jsonl', import.meta.url), JSON.stringify({ kind: batch ? 'batch' : 'single' }) + '\\n');
 const mode = readFileSync(new URL('./ai-mode.txt', import.meta.url), 'utf8').trim();
 const verdicts = {
   supports: { verdict: 'supports', confidence: 0.95, reason: 'The current excerpt still states it.' },
   contradicts: { verdict: 'contradicts', confidence: 0.9, reason: 'The current file says otherwise.' },
 };
+const pick = (id) => (mode === 'by-id' ? (id.includes('bad') ? verdicts.contradicts : verdicts.supports) : verdicts[mode === 'partial' ? 'supports' : mode]);
 if (mode === 'quota') {
   process.stderr.write("You've hit your usage limit. Try again in 2 hours 5 minutes.\\n");
   process.exit(1);
 }
 if (mode === 'malformed') process.stdout.write('Sure! {"verdict": "supports"}');
-else process.stdout.write(JSON.stringify(verdicts[mode]));
+else if (batch) {
+  const ids = input.request.candidates.map((entry) => entry.id);
+  const asked = mode === 'partial' ? ids.slice(0, Math.floor(ids.length / 2)) : ids;
+  process.stdout.write(JSON.stringify({ verdicts: asked.map((id) => ({ id, ...pick(id) })) }));
+} else process.stdout.write(JSON.stringify(pick(input.request.candidate.id)));
 `;
 const COMMAND_AI = { provider: 'command', command: ['node', 'ai-stub.mjs'] };
 
@@ -599,6 +614,189 @@ test('recheck escalates human-reviewed records with gone or contradicted evidenc
   assert.match(digest.text, /## Possibly Stale Memory \(3\)/);
   const boot = await bootMemory(root);
   assert.match(boot.text, /`mem_human_gone` [^\n]*POSSIBLY STALE/);
+});
+
+// ---------------------------------------------------------------------------
+// Phase 37.3: section-scoped change detection and batched rechecks
+
+const SECTION_A = 'Doc > Alpha';
+const SECTION_B = 'Doc > Beta';
+
+function sectionRecords() {
+  return [
+    record('mem_sec_ranged_a', { section: SECTION_A, evidence: cites('docs/sections.md:3', 'scripts/alpha.sh') }),
+    record('mem_sec_whole_a', { section: SECTION_A, evidence: cites('docs/sections.md', 'scripts/alpha.sh') }),
+    record('mem_sec_whole_b', { section: SECTION_B, evidence: cites('docs/sections.md', 'scripts/beta.sh') }),
+  ];
+}
+
+test('an edit to one section of a doc is not a change to a record citing another section', async () => {
+  const root = await project();
+  await autoAccept(root, sectionRecords());
+
+  // Beta is edited; Alpha is not touched.
+  await writeProjectFile(root, 'docs/sections.md', lines('# Doc', '## Alpha', 'Alpha builds with scripts/alpha.sh.', 'Keep it fast.', '## Beta', 'Beta ships with scripts/beta.sh --prod.'));
+  await git(root, ['commit', '-q', '-am', 'Edit Beta']);
+  const beta = await checkFreshness(root, { now: NOW });
+  assert.equal(beta.ok, true, JSON.stringify(beta.diagnostics));
+  assert.deepEqual(beta.items.map((item) => [item.id, item.class]), [['mem_sec_whole_b', 'changed']], 'only the record citing the edited section changes');
+  assert.match(beta.items[0].entries[0].reason, /section/);
+  assert.equal(beta.counts.fresh, 2);
+
+  // Alpha is edited too: both Alpha records change.
+  await writeProjectFile(root, 'docs/sections.md', lines('# Doc', '## Alpha', 'Alpha builds with scripts/alpha.sh --fast.', 'Keep it fast.', '## Beta', 'Beta ships with scripts/beta.sh --prod.'));
+  const alpha = await checkFreshness(root, { now: NOW });
+  assert.deepEqual(alpha.items.filter((item) => item.event).map((item) => [item.id, item.class, item.event]).sort(), [['mem_sec_ranged_a', 'changed', 'needs_recheck'], ['mem_sec_whole_a', 'changed', 'needs_recheck']], 'Beta was recorded by the first check');
+  assert.equal(alpha.counts.changed, 3);
+});
+
+test('a record whose section is gone from the doc falls back to changed with reason "section not found"', async () => {
+  const root = await project();
+  await autoAccept(root, [record('mem_sec_missing', { section: 'Doc > Gamma', evidence: cites('docs/sections.md', 'scripts/alpha.sh') })]);
+  await writeProjectFile(root, 'docs/sections.md', lines('# Doc', '## Alpha', 'Alpha builds with scripts/alpha.sh.', 'Keep it fast.', '## Beta', 'Beta ships with scripts/beta.sh --prod.'));
+  const result = await checkFreshness(root, { now: NOW });
+  assert.equal(result.items[0].class, 'changed');
+  assert.match(result.items[0].entries[0].reason, /section not found/);
+});
+
+test('an incremental run checks only records whose cited lines the commit touched or shifted', async () => {
+  const root = await project({ policy: { freshness: { trigger: ['post-commit'] } } });
+  await autoAccept(root, [
+    record('mem_hunk_format', { evidence: cites('docs/tools.md:2', 'scripts/format.sh') }),
+    record('mem_hunk_deploy', { evidence: cites('docs/tools.md:6', 'scripts/deploy.sh') }),
+    record('mem_hunk_beta', { section: SECTION_B, evidence: cites('docs/sections.md', 'scripts/beta.sh') }),
+    record('mem_hunk_alpha', { section: SECTION_A, evidence: cites('docs/sections.md', 'scripts/alpha.sh') }),
+    record('mem_hunk_lint', { evidence: cites('docs/stable.md:2', 'npm run lint') }),
+  ]);
+  const checkedIds = async () => [...new Set((await readJsonl(root, 'freshness.jsonl')).map((event) => event.record_id))].sort();
+
+  // Line 6 of tools.md and the Beta section change: only the records citing
+  // them are checked.
+  await writeProjectFile(root, 'docs/tools.md', lines('# Tools', 'Format with scripts/format.sh.', '', 'Bundle with scripts/bundle.sh.', '', 'Deploy with scripts/deploy.sh --prod.'));
+  await writeProjectFile(root, 'docs/sections.md', lines('# Doc', '## Alpha', 'Alpha builds with scripts/alpha.sh.', 'Keep it fast.', '## Beta', 'Beta ships with scripts/beta.sh --prod.'));
+  await git(root, ['commit', '-q', '-am', 'Edit the deploy line and Beta']);
+  const first = await runBackgroundFreshness(root, { head: true, now: NOW });
+  assert.match(first.summary, /freshness check \(incremental\): 2 checked, 0 re-anchored, 2 changed/);
+  assert.deepEqual(await checkedIds(), ['mem_hunk_beta', 'mem_hunk_deploy']);
+
+  // Line 2 changes: now the format record is checked, and the untouched
+  // deploy record is not.
+  await writeProjectFile(root, 'docs/tools.md', lines('# Tools', 'Format with scripts/format.sh --all.', '', 'Bundle with scripts/bundle.sh.', '', 'Deploy with scripts/deploy.sh --prod.'));
+  await git(root, ['commit', '-q', '-am', 'Edit the format line']);
+  const second = await runBackgroundFreshness(root, { head: true, now: NOW });
+  assert.match(second.summary, /freshness check \(incremental\): 1 checked, 0 re-anchored, 1 changed/);
+  assert.deepEqual(await checkedIds(), ['mem_hunk_beta', 'mem_hunk_deploy', 'mem_hunk_format']);
+
+  // Lines inserted above a cited line shift it: that record is checked and
+  // re-anchored.
+  await writeProjectFile(root, 'docs/stable.md', lines('# Stable', 'Owner: platform.', 'Lint with npm run lint on every change.'));
+  await git(root, ['commit', '-q', '-am', 'Insert above the lint line']);
+  const third = await runBackgroundFreshness(root, { head: true, now: NOW });
+  assert.match(third.summary, /freshness check \(incremental\): 1 checked, 1 re-anchored, 0 changed/);
+  assert.deepEqual(await checkedIds(), ['mem_hunk_beta', 'mem_hunk_deploy', 'mem_hunk_format', 'mem_hunk_lint']);
+});
+
+test('commit hunks are parsed for modified files only and decide which cited lines a commit touched or shifted', () => {
+  const patch = [
+    'diff --git a/docs/a.md b/docs/a.md', 'index 1..2 100644', '--- a/docs/a.md', '+++ b/docs/a.md',
+    '@@ -3 +3 @@ x', '-old', '+new', '@@ -10,0 +11,2 @@', '+one', '+two', '@@ -20,2 +22,0 @@', '-gone', '-gone',
+    'diff --git a/docs/added.md b/docs/added.md', 'new file mode 100644', '--- /dev/null', '+++ b/docs/added.md', '@@ -0,0 +1,2 @@', '+x', '+y',
+    'diff --git a/docs/mode.md b/docs/mode.md', 'old mode 100644', 'new mode 100755', '',
+  ].join('\n');
+  const hunks = parseHunks(patch);
+  assert.deepEqual([...hunks.keys()], ['docs/a.md'], 'added files and files without a readable hunk have no hunks');
+  assert.deepEqual(hunks.get('docs/a.md'), [
+    { oldStart: 3, oldCount: 1, newStart: 3, newCount: 1 },
+    { oldStart: 10, oldCount: 0, newStart: 11, newCount: 2 },
+    { oldStart: 20, oldCount: 2, newStart: 22, newCount: 0 },
+  ]);
+  const list = hunks.get('docs/a.md');
+  assert.equal(hunksTouchRange([list[0]], 3, 3), true, 'an in-place edit inside the range');
+  assert.equal(hunksTouchRange([list[0]], 4, 6), false, 'an in-place edit above does not move the range');
+  assert.equal(hunksTouchRange([list[0]], 1, 2), false, 'an edit below the range');
+  assert.equal(hunksTouchRange([list[1]], 12, 14), true, 'an insertion above shifts the range');
+  assert.equal(hunksTouchRange([list[1]], 5, 9), false, 'an insertion below the range');
+  assert.equal(hunksTouchRange([list[1]], 8, 12), true, 'an insertion inside the range');
+  assert.equal(hunksTouchRange([list[2]], 30, 31), true, 'a deletion above shifts the range');
+  assert.equal(hunksTouchCurrentRange([list[1]], 12, 12), true, 'inserted lines 11-12 are in the current file');
+  assert.equal(hunksTouchCurrentRange([list[1]], 13, 15), false);
+  assert.equal(hunksTouchCurrentRange([list[2]], 20, 22), true, 'a deletion after line 22');
+});
+
+function manyRecords() {
+  return Array.from({ length: 10 }, (_, index) => record(index % 4 === 3 ? `mem_many_bad_${index}` : `mem_many_ok_${index}`, {
+    statement: `scripts/s${index}.sh runs step ${index}.`,
+    evidence: cites(`docs/many.md:${index + 2}`, `scripts/s${index}.sh`),
+  }));
+}
+
+// A project with ten script records that cite ten lines of one doc, all
+// edited, so the quoted command stays and the reviewer decides.
+async function staleManyProject(ai = {}, mode = 'by-id') {
+  const root = await project({ policy: { auto_review: { ai: { ...COMMAND_AI, max_reviews_per_run: 100, ...ai } } }, aiMode: mode });
+  await autoAccept(root, manyRecords());
+  await writeProjectFile(root, 'docs/many.md', lines('# Many', ...Array.from({ length: 10 }, (_, index) => `Step ${index} runs scripts/s${index}.sh --prod.`)));
+  const flagged = await checkFreshness(root, { now: NOW });
+  assert.equal(flagged.possibly_stale.length, 10);
+  return root;
+}
+
+async function aiKinds(root) {
+  return (await readFile(join(root, 'ai-requests.jsonl'), 'utf8').catch(() => '')).split('\n').filter(Boolean).map((line) => JSON.parse(line).kind);
+}
+
+test('ten stale records citing one doc are rechecked in one batch call with the outcomes of ten single calls', async () => {
+  const batched = await staleManyProject();
+  const batchedResult = await recheckFreshness(batched, { now: LATER, env: cleanEnv() });
+  assert.equal(batchedResult.ok, true, JSON.stringify(batchedResult.diagnostics));
+  assert.deepEqual(await aiKinds(batched), ['batch']);
+  assert.deepEqual(batchedResult.batched, { calls: 1, records: 10 });
+  assert.equal(batchedResult.ai_calls, 1);
+  assert.match(batchedResult.text, /recheck: 10 record\(s\) in 1 batch call\(s\)/);
+
+  const single = await staleManyProject({ batch_size: 1 });
+  const singleResult = await recheckFreshness(single, { now: LATER, env: cleanEnv() });
+  assert.deepEqual(await aiKinds(single), Array(10).fill('single'), 'batch_size 1 is one call per record');
+  assert.deepEqual(singleResult.batched, { calls: 0, records: 0 });
+  assert.doesNotMatch(singleResult.text, /batch call/);
+
+  const outcome = (result) => result.items.map((item) => [item.id, item.decision, item.reason]);
+  assert.deepEqual(outcome(batchedResult), outcome(singleResult), 'the same decisions, in the same order');
+  assert.deepEqual(batchedResult.counts, singleResult.counts);
+  assert.deepEqual([batchedResult.counts.reconfirmed, batchedResult.counts.retired], [8, 2]);
+  const retired = async (root) => (await readJsonl(root, 'events.jsonl')).filter((item) => item.status === 'superseded').map((item) => item.id).sort();
+  assert.deepEqual(await retired(batched), await retired(single));
+  assert.deepEqual(await retired(batched), ['mem_many_bad_3', 'mem_many_bad_7']);
+});
+
+test('records a batch answer left out are reviewed on their own', async () => {
+  const root = await staleManyProject({}, 'partial');
+  const result = await recheckFreshness(root, { now: LATER, env: cleanEnv() });
+  assert.deepEqual(await aiKinds(root), ['batch', ...Array(5).fill('single')]);
+  assert.deepEqual(result.batched, { calls: 1, records: 5 });
+  assert.equal(result.counts.reconfirmed, 10);
+  assert.equal(result.ai_calls, 6);
+});
+
+test('the reviewer call budget counts batch calls', async () => {
+  const root = await staleManyProject({ batch_size: 4, max_reviews_per_run: 2, concurrency: 1 });
+  const result = await recheckFreshness(root, { now: LATER, env: cleanEnv() });
+  assert.deepEqual(await aiKinds(root), ['batch', 'batch']);
+  assert.deepEqual([result.counts.reconfirmed + result.counts.retired, result.counts.deferred], [8, 2], 'two batches of four, the last two records wait for the next run');
+});
+
+test('a provider out of quota mid-recheck defers the remaining batches and retires nothing', async () => {
+  const root = await staleManyProject({ batch_size: 5, concurrency: 1 }, 'quota');
+  const ledgerBefore = await readText(root, 'events.jsonl');
+  const freshnessBefore = await readText(root, 'freshness.jsonl');
+  const result = await recheckFreshness(root, { now: LATER, env: cleanEnv() });
+  assert.equal(result.ok, true, JSON.stringify(result.diagnostics));
+  assert.deepEqual(await aiKinds(root), ['batch'], 'the second batch is not sent to a provider that said it is out');
+  assert.deepEqual(result.items, []);
+  assert.deepEqual([result.counts.deferred, result.counts.retired, result.counts.escalated], [10, 0, 0]);
+  assert.equal(result.ai_unavailable.class, 'quota');
+  assert.equal(await readText(root, 'events.jsonl'), ledgerBefore);
+  assert.equal(await readText(root, 'freshness.jsonl'), freshnessBefore);
 });
 
 // ---------------------------------------------------------------------------

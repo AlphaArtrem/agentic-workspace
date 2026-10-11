@@ -130,7 +130,13 @@ function initialState(record) {
     verified: Boolean(verification),
     verified_at: verification?.verified_at ?? null,
     head: verification?.head ?? null,
+    review_head: verification?.head ?? null,
     anchors: reviewAnchors(record),
+    // The commit each entry's anchor was taken at (`review_head`, until a
+    // fresh or moved entry re-anchors it). Unlike `head`, a check that finds
+    // the entry changed does not move it, so it stays the baseline for a
+    // section-scoped comparison.
+    anchor_heads: new Map(),
     refs: new Map(),
     // The class each entry had at the last check or reconfirm.
     classes: new Map(),
@@ -155,6 +161,7 @@ function applyEvent(state, event) {
     state.classes.set(entry.index, entry.class);
     if (entry.class === 'fresh' || entry.class === 'moved') {
       state.anchors.set(entry.index, { kind: entry.kind, fingerprint: entry.fingerprint });
+      state.anchor_heads.set(entry.index, event.head);
     }
   }
   const stale = event.event === 'needs_recheck'

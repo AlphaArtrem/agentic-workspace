@@ -16,6 +16,14 @@
 // `needs_recheck`: boot, search, tool lookup, guard output, projections, and
 // doc blocks label it possibly stale, and the guard never blocks on it.
 //
+// Changes are judged where the record cites. A ref with a line range compares
+// only those lines, so an edit elsewhere in the doc changes nothing. A Markdown
+// ref without a range whose record carries a `section` compares that section's
+// text with the section as it was at the last verification (git), not the whole
+// file; a section that no longer exists is `changed` ("section not found").
+// The incremental post-commit check also looks at the commit's line hunks and
+// checks only records whose cited lines or section they touch.
+//
 // A recheck runs needs_recheck records through the Phase 13 pipeline (machine
 // verification of the current content, the risk tier, the optional AI
 // reviewer): still supported reconfirms with new fingerprints, contradicted
@@ -49,13 +57,16 @@ import {
 } from './evidence-verify.mjs';
 import { buildReviewRequest, createAiReviewer } from './ai-reviewer.mjs';
 import { describeProviderSwitch, summarizeProviders, summarizeUnavailable } from './ai-health.mjs';
-import { buildRef, createRenameFinder, headChangedPaths, parseNameStatus, refStyle } from './reanchor.mjs';
+import { buildRef, createRenameFinder, headChangedHunks, headChangedPaths, hunksTouchCurrentRange, hunksTouchRange, parseNameStatus, refStyle } from './reanchor.mjs';
 import { acquireLock, oneLine, releaseLock, reviewDigest, riskTier, stage } from './auto-review.mjs';
 import { readHookState } from './hook-state.mjs';
 import { projectReviewQueue, retireAcceptedRecord } from './review.mjs';
 import { MEMORY_DATA_NOTICE } from './projections.mjs';
 import { currentAcceptedRecords, searchMemoryRecords } from './search.mjs';
 import { stableMemoryId } from './importers/common.mjs';
+import { findSection } from './importers/doc-parse.mjs';
+import { reviewBatch, splitIntoBatches } from './batch-review.mjs';
+import { runOrdered } from './ordered-pool.mjs';
 import {
   appendFreshnessEvents,
   buildFreshnessEvent,
@@ -200,6 +211,32 @@ function compareFileContent(text, parsed, { kind, anchor, quote, style, renamed 
   return result('changed', buildRef(style, path, parsed.start, parsed.end), current, reason);
 }
 
+const MARKDOWN_PATH = /\.(?:md|mdx|markdown)$/i;
+
+// True when a record's no-range ref to `path` is judged by its `section`.
+function sectionScoped(kind, section, path) {
+  return kind === 'file' && typeof section === 'string' && section !== '' && MARKDOWN_PATH.test(path);
+}
+
+// A whole-file comparison found the file changed; when the record cites one
+// section of a Markdown doc, only that section's text decides. `text` is the
+// current file, `base` the commit the anchor was taken at. Returns the result
+// to use instead of `whole`.
+async function compareSection(ctx, whole, { text, parsed, path, section, base, style, renamed }) {
+  const ref = buildRef(style, path, null, null);
+  const current = findSection(text, section);
+  if (!current) return result('changed', ref, whole.fingerprint, `section not found: "${section}" is no longer a heading of ${path}`);
+  let before = null;
+  if (base && /^[0-9a-f]{40,64}$/.test(base) && await ctx.git.available() && await ctx.git.exists(base)) {
+    const old = await ctx.git.show(base, parsed.path);
+    before = old === null ? null : findSection(old, section);
+  }
+  // No readable baseline for the section: the whole-file result stands.
+  if (!before) return result('changed', ref, whole.fingerprint, `${whole.reason}; the section has no baseline to compare`);
+  if (before.text !== current.text) return result('changed', ref, whole.fingerprint, `the cited section changed${renamed ? ` (renamed to ${renamed})` : ''}`);
+  return result(renamed ? 'moved' : 'fresh', ref, whole.fingerprint, `the cited section "${section}" is unchanged; other parts of the file changed`);
+}
+
 // Reads a project file once per run.
 function cachedReader(root) {
   const cache = new Map();
@@ -209,18 +246,23 @@ function cachedReader(root) {
   };
 }
 
-async function classifyFileEntry(ctx, { kind, ref, anchor, quote, base }) {
+async function classifyFileEntry(ctx, { kind, ref, anchor, quote, base, anchorHead = null, section }) {
   const parsed = parseFileRef(ref);
   if (!parsed) return result('unchecked', ref, null, 'ref is not a project-relative path');
   const style = refStyle(ref);
   const file = await ctx.read(parsed.path);
-  if (!file.problem) return compareFileContent(file.text, parsed, { kind, anchor, quote, style });
+  const compare = async (text, renamed) => {
+    const whole = compareFileContent(text, parsed, { kind, anchor, quote, style, renamed });
+    if (whole.class !== 'changed' || parsed.start !== null || !sectionScoped(kind, section, renamed ?? parsed.path)) return whole;
+    return compareSection(ctx, whole, { text, parsed, path: renamed ?? parsed.path, section, base: anchorHead, style, renamed });
+  };
+  if (!file.problem) return compare(file.text, undefined);
   if (file.problem !== 'missing') return result('gone', ref, null, FILE_PROBLEMS[file.problem]);
 
   const renamed = await ctx.findRename(parsed.path, base);
   if (renamed) {
     const moved = await ctx.read(renamed);
-    if (!moved.problem) return compareFileContent(moved.text, parsed, { kind, anchor, quote, style, renamed });
+    if (!moved.problem) return compare(moved.text, renamed);
   }
   return result('gone', ref, null, 'the cited file no longer exists and git reports no rename');
 }
@@ -288,7 +330,7 @@ async function classifyRecord(root, ctx, record, state, { baseline, periodic }) 
       if (!isCheckableAnchor(anchor) && wasStale(state, index)) classified = await classifyByVerification(root, ctx, current, state.head);
       else if (!isCheckableAnchor(anchor)) classified = result('unchecked', ref, null, 'no stored fingerprint for this entry');
       else if (anchor.kind === 'commit') classified = await classifyCommitEntry(ctx, ref);
-      else classified = await classifyFileEntry(ctx, { kind: anchor.kind, ref, anchor, quote: evidence.quote, base: state.head });
+      else classified = await classifyFileEntry(ctx, { kind: anchor.kind, ref, anchor, quote: evidence.quote, base: state.head, anchorHead: state.anchor_heads.get(index) ?? state.review_head, section: record.section });
 
       if (periodic && (classified.class === 'fresh' || classified.class === 'moved')) {
         const verified = await verifyEntry(root, ctx, { ...evidence, ref: classified.ref });
@@ -355,12 +397,40 @@ function renderCheck(output) {
   return lines.join('\n');
 }
 
+// True when a record has file or test evidence that a commit changed. `touched`
+// is the set of changed paths; `hunks` (reanchor.mjs headChangedHunks, or null)
+// narrows a modified file to its changed lines: a ranged ref is touched only
+// when a hunk touches or shifts its lines, and a sectioned Markdown ref only
+// when a hunk touches its section. Without hunks for the path (a diff that is
+// unavailable, an added, deleted or renamed file) any change to the file counts.
+async function citesChange(ctx, record, state, touched, hunks) {
+  for (const [index, entry] of record.evidence.entries()) {
+    if (entry.kind !== 'file' && entry.kind !== 'test') continue;
+    const parsed = parseFileRef(state.refs.get(index) ?? entry.ref);
+    if (!parsed || !touched.has(parsed.path)) continue;
+    const fileHunks = hunks?.get(parsed.path);
+    if (!fileHunks || entry.kind !== 'file') return true;
+    if (parsed.start !== null) {
+      if (hunksTouchRange(fileHunks, parsed.start, parsed.end)) return true;
+    } else if (sectionScoped(entry.kind, record.section, parsed.path)) {
+      const file = await ctx.read(parsed.path);
+      const found = file.problem ? null : findSection(file.text, record.section);
+      // A section the file no longer has is for the check to report.
+      if (!found || hunksTouchCurrentRange(fileHunks, found.start, found.end)) return true;
+    } else {
+      return true;
+    }
+  }
+  return false;
+}
+
 // Checks current accepted records. Options: `paths` limits the check to
 // records whose file or test evidence cites one of them (the incremental
 // post-commit check; no baselines or age re-verification of other records),
-// `dryRun` writes nothing, `deadline` (epoch ms) stops starting new records,
+// `hunks` (a Map of path to line hunks) narrows that to records whose cited
+// lines or section those hunks touch, `dryRun` writes nothing, `deadline` (epoch ms) stops starting new records,
 // and `now` fixes the clock.
-export async function checkFreshness(root, { paths = null, dryRun = false, deadline = null, now = new Date() } = {}) {
+export async function checkFreshness(root, { paths = null, hunks = null, dryRun = false, deadline = null, now = new Date() } = {}) {
   const inputs = await loadInputs(root);
   if (!inputs.ok) return inputs;
   const { ledger, events, config } = inputs;
@@ -384,14 +454,7 @@ export async function checkFreshness(root, { paths = null, dryRun = false, deadl
   let checked = 0;
   for (const record of currentAcceptedRecords(ledger)) {
     const state = states.get(record.id);
-    if (touched) {
-      const cites = record.evidence.some((entry, index) => {
-        if (entry.kind !== 'file' && entry.kind !== 'test') return false;
-        const parsed = parseFileRef(state.refs.get(index) ?? entry.ref);
-        return parsed !== null && touched.has(parsed.path);
-      });
-      if (!cites) continue;
-    }
+    if (touched && !await citesChange(ctx, record, state, touched, hunks)) continue;
     if (deadline !== null && Date.now() >= deadline) break;
     checked += 1;
 
@@ -480,25 +543,27 @@ function deferredRecheck(unavailable) {
   };
 }
 
-// The AI stage for a recheck: supports reconfirms (high risk needs the
-// confidence threshold), contradicts with at least that confidence retires,
-// anything else escalates. Without a reviewer, low risk reconfirms on machine
-// verification and high risk escalates, as in Phase 13.
-async function recheckAiStage(reviewer, request, { tier, config, deadline, budget, aiState }) {
-  const highRisk = tier === 'high';
-  if (reviewer.provider === 'none') {
-    return highRisk
-      ? { decision: 'escalate', result: stage('ai', 'escalate', 'high risk and no AI reviewer is configured'), model: null, ai: null }
-      : { decision: 'reconfirm', result: stage('ai', 'skip', 'no AI reviewer configured; low risk reconfirms on machine verification'), model: null, ai: null };
-  }
-  // Out of reviewer calls for this run (auto_review.ai.max_reviews_per_run):
-  // the record stays needs_recheck for the next run.
+// Why a recheck makes no reviewer call right now, or null: the run's call
+// budget (auto_review.ai.max_reviews_per_run) is used up, or the provider said
+// it is unavailable (ai-health.mjs). Either way the record stays needs_recheck
+// for the next run: it is never retired, reconfirmed, or escalated for want of
+// an answer.
+function recheckGate(budget, aiState) {
   if (budget.remaining <= 0) return { decision: 'defer', result: stage('ai', 'skip', 'reviewer call budget used up for this run'), model: null, ai: null };
-  // A provider that is unavailable (ai-health.mjs) defers the record: it is
-  // never retired, reconfirmed, or escalated for want of an answer.
   if (aiState.unavailable) return deferredRecheck(aiState.unavailable);
-  budget.remaining -= 1;
-  const answer = await reviewer.review(request, { highRisk, deadline });
+  return null;
+}
+
+// A recheck that is not started because the run's time box is over.
+function timeBoxedRecheck() {
+  return { decision: 'defer', result: stage('ai', 'skip', 'the run time box is used up; deferred to the next run'), model: null, ai: null };
+}
+
+// One reviewer answer ({ ok, verdict, model } or a failure; from a single
+// review or a batch verdict) as a recheck AI outcome: supports reconfirms
+// (high risk needs the confidence threshold), contradicts with at least that
+// confidence retires, anything else escalates.
+function judgeRecheckAnswer(answer, { highRisk, config }) {
   if (answer.unavailable) return deferredRecheck(answer.unavailable);
   if (!answer.ok) return { decision: 'escalate', result: stage('ai', 'escalate', `AI reviewer failed: ${answer.error}`), model: answer.model, ai: null };
   const { verdict, confidence } = answer.verdict;
@@ -510,31 +575,76 @@ async function recheckAiStage(reviewer, request, { tier, config, deadline, budge
   return { decision: 'escalate', result: stage('ai', 'escalate', why), model: answer.model, ai: answer.verdict };
 }
 
-async function decideRecheck(root, record, context) {
-  const { ledger, policy, autoConfig, reviewer, provider, git, hookState, now, deadline, aiState } = context;
+// The AI stage for one record on its own. Without a reviewer, low risk
+// reconfirms on machine verification and high risk escalates, as in Phase 13.
+async function recheckAiStage(reviewer, request, { tier, config, deadline, budget, aiState }) {
+  const highRisk = tier === 'high';
+  if (reviewer.provider === 'none') {
+    return highRisk
+      ? { decision: 'escalate', result: stage('ai', 'escalate', 'high risk and no AI reviewer is configured'), model: null, ai: null }
+      : { decision: 'reconfirm', result: stage('ai', 'skip', 'no AI reviewer configured; low risk reconfirms on machine verification'), model: null, ai: null };
+  }
+  const gated = recheckGate(budget, aiState);
+  if (gated) return gated;
+  budget.remaining -= 1;
+  return judgeRecheckAnswer(await reviewer.review(request, { highRisk, deadline }), { highRisk, config });
+}
+
+// The doc a batch can show for a record: its first machine-verified file
+// evidence that cites lines of a readable doc ({ path, lines, start, end,
+// quote }), or, for a ref without a range, the record's `section` of a Markdown
+// doc. null when there is none, and the record is reviewed on its own.
+async function citedDoc(record, verification, read) {
+  for (const [index, entry] of record.evidence.entries()) {
+    if (entry.kind !== 'file' || verification.evidence[index]?.status !== 'verified') continue;
+    const ref = parseFileRef(entry.ref);
+    if (!ref) continue;
+    const file = await read(ref.path);
+    if (file.problem) continue;
+    const quote = entry.quote ?? null;
+    if (ref.start !== null) return { path: ref.path, lines: fileLines(file.text), start: ref.start, end: ref.end, quote };
+    const found = sectionScoped(entry.kind, record.section, ref.path) ? findSection(file.text, record.section) : null;
+    if (found) return { path: ref.path, lines: fileLines(file.text), start: found.start, end: found.end, quote };
+  }
+  return null;
+}
+
+// Everything about one record that does not need the reviewer. Returns
+// { final } (a decision already: unchanged, or decided by the evidence, or by
+// the absence of a reviewer) or { wait }: the request, the risk tier, the doc a
+// batch may show, and `finish(ai)`, which turns the reviewer's outcome into
+// the decision.
+async function prepareRecheck(root, record, context) {
+  const { ledger, policy, autoConfig, reviewer, provider, git, hookState, now, deadline, aiState, read } = context;
   const verification = recheckVerification(await verifyRecordEvidence(root, record, { now, git, hookState }));
   const hash = recheckInputHash(record, verification, autoConfig, provider);
   const stages = [];
   const decide = (decision, reason, extra = {}) => ({ decision, reason: oneLine(reason), stages, verification, hash, tier: extra.tier ?? null, model: extra.model ?? null, ai: extra.ai ?? null });
 
-  if (context.escalationHash === hash) return { decision: 'unchanged', hash, verification };
+  if (context.escalationHash === hash) return { final: { decision: 'unchanged', hash, verification } };
 
   const evidence = recheckEvidenceStage(verification);
   stages.push(evidence);
-  if (evidence.status === 'fail') return retireOrEscalate(record, decide, `evidence contradicted: ${evidence.detail}`);
-  if (evidence.status === 'escalate') return decide('escalate', evidence.detail);
+  if (evidence.status === 'fail') return { final: retireOrEscalate(record, decide, `evidence contradicted: ${evidence.detail}`) };
+  if (evidence.status === 'escalate') return { final: decide('escalate', evidence.detail) };
 
   const risk = riskTier(record, policy, autoConfig, { verification });
   stages.push(risk.result);
   const related = searchMemoryRecords(ledger, `${record.subject} ${record.statement}`, { limit: 5 }).filter((item) => item.id !== record.id);
   const request = buildReviewRequest(record, verification, related, { maxEvidenceChars: autoConfig.ai.max_evidence_chars });
-  const ai = await recheckAiStage(reviewer, request, { tier: risk.tier, config: autoConfig, deadline, budget: context.aiBudget, aiState });
-  stages.push(ai.result);
-  if (ai.decision === 'defer') return { decision: 'defer', hash, verification, unavailable: ai.unavailable ?? null };
-  const extra = { tier: risk.tier, model: ai.model, ai: ai.ai };
-  if (ai.decision === 'retire') return retireOrEscalate(record, decide, `${ai.result.detail}; the current evidence no longer supports the record`, extra);
-  if (ai.decision === 'escalate') return decide('escalate', ai.result.detail, extra);
-  return decide('reconfirm', `${risk.tier} risk, machine-verified current evidence; ${ai.result.detail}`, extra);
+
+  const finish = (ai) => {
+    stages.push(ai.result);
+    if (ai.decision === 'defer') return { decision: 'defer', hash, verification, unavailable: ai.unavailable ?? null };
+    const extra = { tier: risk.tier, model: ai.model, ai: ai.ai };
+    if (ai.decision === 'retire') return retireOrEscalate(record, decide, `${ai.result.detail}; the current evidence no longer supports the record`, extra);
+    if (ai.decision === 'escalate') return decide('escalate', ai.result.detail, extra);
+    return decide('reconfirm', `${risk.tier} risk, machine-verified current evidence; ${ai.result.detail}`, extra);
+  };
+  if (reviewer.provider === 'none') {
+    return { final: finish(await recheckAiStage(reviewer, request, { tier: risk.tier, config: autoConfig, deadline, budget: context.aiBudget, aiState })) };
+  }
+  return { wait: { request, tier: risk.tier, finish, cited: await citedDoc(record, verification, read) } };
 }
 
 // True when the automatic reviewer accepted the record, so the recheck may
@@ -657,6 +767,7 @@ function renderRecheck(output) {
   } else if (Object.keys(output.ai_failures ?? {}).length > 0) {
     lines.push(`Provider calls: ${output.ai_calls}; failed: ${Object.entries(output.ai_failures).map(([failureClass, count]) => `${failureClass} ${count}`).join(', ')}.`);
   }
+  if (output.batched?.calls > 0) lines.push(`recheck: ${output.batched.records} record(s) in ${output.batched.calls} batch call(s), up to ${output.ai_concurrency} at a time.`);
   lines.push(`Result: ${counts.reconfirmed} reconfirmed, ${counts.retired} retired, ${counts.escalated} escalated to a human, ${counts.unchanged} already escalated and unchanged, ${counts.deferred} deferred, ${counts.failed} failed.`, '');
   for (const item of output.items) {
     const note = item.error ? ` (not written: ${item.error})` : '';
@@ -734,12 +845,16 @@ async function recheckLocked(root, { dryRun, limit, noAi, deadline, now, env, fe
     provider,
     git: createGitRunner(root),
     hookState: await readHookState(root),
+    read: cachedReader(root),
     now,
     deadline,
     aiBudget: budget,
     aiState,
   };
 
+  // Everything that needs no reviewer comes first, record by record: a record
+  // is either decided here or waits for the reviewer.
+  const prepared = [];
   for (const [position, stored] of pending.slice(0, max).entries()) {
     if (deadline !== null && Date.now() >= deadline) {
       counts.deferred += Math.min(max, pending.length) - position;
@@ -747,15 +862,20 @@ async function recheckLocked(root, { dryRun, limit, noAi, deadline, now, env, fe
     }
     const state = states.get(stored.id);
     const record = effectiveRecord(stored, state);
-    const decision = await decideRecheck(root, record, { ...context, ledger, escalationHash: state.escalation_hash });
+    const prep = await prepareRecheck(root, record, { ...context, ledger, escalationHash: state.escalation_hash });
+    prepared.push({ stored, record, wait: prep.wait ?? null, decision: prep.final ?? null });
+  }
+
+  // Applies one decision: counts it, and writes it unless this is a dry run.
+  const settle = async ({ stored, record }, decision) => {
     if (decision.decision === 'unchanged') {
       counts.unchanged += 1;
-      continue;
+      return;
     }
     if (decision.decision === 'defer') {
       counts.deferred += 1;
       if (decision.unavailable) aiState.unavailable ??= decision.unavailable;
-      continue;
+      return;
     }
     const item = { id: record.id, type: record.type, subject: record.subject, decision: decision.decision, tier: decision.tier, reason: decision.reason, stages: decision.stages, model: decision.model, written: false };
 
@@ -793,12 +913,114 @@ async function recheckLocked(root, { dryRun, limit, noAi, deadline, now, env, fe
     if (item.error) counts.failed += 1;
     else counts[RECHECK_COUNT_KEYS[decision.decision]] += 1;
     items.push(item);
+  };
+
+  // Decisions are applied in the order of `pending`, as a one-at-a-time run
+  // would apply them, as soon as a record and all before it are decided.
+  let applied = 0;
+  const applyDecided = async () => {
+    while (applied < prepared.length && prepared[applied].decision) {
+      await settle(prepared[applied], prepared[applied].decision);
+      applied += 1;
+    }
+  };
+
+  const calls = { batches: 0, records: 0 };
+  const aloneOutcome = async (entry) => ({
+    entry,
+    ai: await recheckAiStage(reviewer, entry.wait.request, { tier: entry.wait.tier, config: autoConfig, deadline, budget, aiState }),
+  });
+  const timeBoxed = () => deadline !== null && Date.now() >= deadline;
+
+  // One batched call for members that cite the same doc. A member the answer
+  // gave no usable verdict for, or all of them when the answer was malformed
+  // or failed, is reviewed on its own; an unavailable provider (or an
+  // exhausted budget) defers them all.
+  const runBatch = async ({ doc, lines, members }) => {
+    const gated = recheckGate(budget, aiState);
+    if (gated) return members.map(({ entry }) => ({ entry, ai: gated }));
+    budget.remaining -= 1;
+    let called = false;
+    const answer = await reviewBatch(reviewer, {
+      doc,
+      lines,
+      candidates: members.map(({ entry, start, end, quote }) => ({
+        id: entry.record.id, type: entry.record.type, subject: entry.record.subject, statement: entry.record.statement, quote, start, end, section: entry.record.section ?? null,
+      })),
+    }, { maxChars: autoConfig.ai.batch_max_chars, deadline, highRisk: members.some(({ entry }) => entry.wait.tier === 'high'), onCall: () => { called = true; } });
+    if (called) calls.batches += 1;
+    if (answer.unavailable) {
+      aiState.unavailable ??= answer.unavailable;
+      return members.map(({ entry }) => ({ entry, ai: deferredRecheck(answer.unavailable) }));
+    }
+    const outcomes = [];
+    const alone = [];
+    for (const { entry } of members) {
+      const verdict = answer.ok ? answer.verdicts.get(entry.record.id) : undefined;
+      if (!verdict) {
+        alone.push(entry);
+        continue;
+      }
+      calls.records += 1;
+      outcomes.push({ entry, ai: judgeRecheckAnswer({ ok: true, verdict, model: answer.model }, { highRisk: entry.wait.tier === 'high', config: autoConfig }) });
+    }
+    for (const entry of alone) outcomes.push(await aloneOutcome(entry));
+    return outcomes;
+  };
+
+  const runJob = async (job) => {
+    if (timeBoxed()) return (job.members ?? [{ entry: job.alone }]).map(({ entry }) => ({ entry, ai: timeBoxedRecheck() }));
+    const outcomes = job.alone ? [await aloneOutcome(job.alone)] : await runBatch(job);
+    // Known at once, so a job that has not started makes no call on a provider
+    // that has said it is out.
+    for (const { ai } of outcomes) if (ai.decision === 'defer' && ai.unavailable) aiState.unavailable ??= ai.unavailable;
+    return outcomes;
+  };
+
+  // The jobs: records that wait for the reviewer, grouped by the doc they
+  // cite (splitIntoBatches packs each doc's records in line order up to
+  // ai.batch_size and ai.batch_max_chars); a record with no doc to show, or
+  // alone in its batch, is reviewed on its own. batch_size 1 batches nothing.
+  const jobs = [];
+  const groups = new Map();
+  for (const entry of prepared) {
+    if (!entry.wait) continue;
+    const { cited } = entry.wait;
+    if (!cited || autoConfig.ai.batch_size < 2) {
+      jobs.push({ alone: entry });
+      continue;
+    }
+    if (!groups.has(cited.path)) {
+      const group = { doc: cited.path, lines: cited.lines, members: [] };
+      groups.set(cited.path, group);
+      jobs.push({ group });
+    }
+    groups.get(cited.path).members.push({ entry, start: cited.start, end: cited.end, quote: cited.quote, section: entry.record.section ?? null });
   }
+  const ordered = jobs.flatMap((job) => {
+    if (!job.group) return [job];
+    const { batches, singles } = splitIntoBatches(job.group.lines, job.group.members, { batchSize: autoConfig.ai.batch_size, maxChars: autoConfig.ai.batch_max_chars });
+    return [...batches.map((members) => ({ doc: job.group.doc, lines: job.group.lines, members })), ...singles.map((member) => ({ alone: member.entry }))];
+  });
+  await applyDecided();
+  await runOrdered(ordered, {
+    concurrency: autoConfig.ai.concurrency,
+    run: runJob,
+    apply: async (_job, outcomes) => {
+      for (const { entry, ai } of outcomes) entry.decision = entry.wait.finish(ai);
+      await applyDecided();
+    },
+  });
+  await applyDecided();
   const output = {
     ...base,
     items,
     counts,
     ai_calls: reviewer.calls,
+    // Records whose verdict came from a call that judged several at once, and
+    // how many such calls were made.
+    batched: { calls: calls.batches, records: calls.records },
+    ai_concurrency: autoConfig.ai.concurrency,
     ai_failures: reviewer.failures,
     ...summarizeProviders(reviewer),
     provider: reviewer.provider,
@@ -876,14 +1098,18 @@ export async function runBackgroundFreshness(root, { head = true, now = new Date
   const deadline = Date.now() + config.timeout_ms;
 
   let paths = null;
+  let hunks = null;
   if (head) {
     try {
       paths = await headChangedPaths(root);
     } catch (error) {
       return { ok: false, summary: `freshness check skipped: could not read the HEAD commit (${oneLine(error.message, 120)})` };
     }
+    // Without the commit's line hunks every changed file counts as changed
+    // throughout, as before.
+    hunks = await headChangedHunks(root).catch(() => null);
   }
-  const check = await checkFreshness(root, { paths, deadline, now });
+  const check = await checkFreshness(root, { paths, hunks, deadline, now });
   if (!check.ok) return { ok: false, summary: `freshness check failed: ${check.diagnostics.map((item) => item.code).join(', ')}` };
   if (check.skipped) return { ok: true, summary: 'freshness check skipped: disabled in the policy' };
   const { counts } = check;
