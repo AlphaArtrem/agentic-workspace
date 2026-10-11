@@ -16,6 +16,10 @@
 //   and Edit/Write/MultiEdit/NotebookEdit (and Codex apply_patch) paths. block and needs_human exit 2 with the cited
 //   reason on stderr; warn and needs_review allow the call and pass the cited
 //   reason to the model as `additionalContext`. Nothing is ever auto-approved.
+//   The guard speaks only when specific, once per session, and briefly: at
+//   most 3 findings and 600 characters, a warn or needs_review finding shown
+//   once per session, and in warn-only mode a weak semantic match not at all
+//   (hook-guard.mjs). block and needs_human findings are always shown.
 // - stop and session-end: run close-session in non-strict mode over the
 //   transcript, adding candidates only. Skipped when the transcript has not
 //   changed since the last capture for that session. Always exit 0, because a
@@ -69,6 +73,7 @@ import { promisify } from 'node:util';
 import { memoryPaths, readMemoryCorpus } from './store.mjs';
 import { appendImportCandidates, bootMemory, closeSession, GUARD_LIMITS, guardAction } from './operations.mjs';
 import { GUARD_EXIT_CODES, outcomeSeverity } from './guard.mjs';
+import { guardSeenSet, renderHookFindings, selectHookFindings, suppressibleKeys, withGuardSeen } from './hook-guard.mjs';
 import { importGitCandidates } from './importers/git.mjs';
 import { parseTranscript, patchPaths, readTranscriptTail, sessionCloseInputFromTranscript } from './transcript.mjs';
 import { HOOK_STATE_FILENAME, HOOK_STATE_SESSIONS, readHookState, transcriptLabel, updateHookSession } from './hook-state.mjs';
@@ -368,10 +373,6 @@ export function guardInputForTool(input) {
   return null;
 }
 
-function guardReason(result, lead) {
-  return clip(`${lead}\n\n${result.text}`, HOOK_LIMITS.reasonChars);
-}
-
 // Tool paths inside `pathRoot` (a linked worktree using the main checkout's
 // memory) are made relative to it, so policy globs like `config/**` match.
 function relativeToCheckout(action, pathRoot, root) {
@@ -401,19 +402,26 @@ export async function preToolUseHook(root, input, { pathRoot = root, now = new D
   const result = await guardAction(root, action, { semantic: 'cache-only' });
   if (!result.ok) return respond({ log: `guard failed: ${result.diagnostics.map((item) => item.code).join(', ')}` });
 
-  if (GUARD_EXIT_CODES[result.outcome] === HOOK_BLOCK_EXIT_CODE) {
-    return respond({
-      exitCode: HOOK_BLOCK_EXIT_CODE,
-      stderr: guardReason(result, `aw-memory guard stopped this ${input.tool_name} call (${result.outcome}). Read the cited records; ask the user before retrying or working around it.`),
-    });
-  }
-  if (result.outcome === 'warn' || result.outcome === 'needs_review') {
-    const lead = result.outcome === 'warn'
+  // Speak only when specific, once per session, and briefly (hook-guard.mjs).
+  // block and needs_human findings always pass: they gate the action.
+  const key = sessionKeyOf(input);
+  const seen = guardSeenSet(key ? (await readHookState(root)).sessions[key] : null);
+  const selected = selectHookFindings(result, { seen });
+  if (selected.length === 0) return allow();
+  const gating = GUARD_EXIT_CODES[result.outcome] === HOOK_BLOCK_EXIT_CODE;
+  const top = selected[0].outcome;
+  const lead = gating
+    ? `aw-memory guard stopped this ${input.tool_name} call (${result.outcome}). Read the cited records; ask the user before retrying or working around it.`
+    : top === 'warn'
       ? 'aw-memory guard warning: read the cited records before relying on this action.'
       : 'aw-memory guard: this action depends on an open question or a review-level rule. Resolve it or tell the user before going further.';
-    return respond({ stdout: hookJson('PreToolUse', noted(guardReason(result, lead))) });
-  }
-  return allow();
+  const { text, shown } = renderHookFindings(selected, result.records, lead);
+  // Findings that were left out ("+N more") are not marked seen, so they can
+  // still show later. A busy hook state only costs one repeated warning.
+  const keys = suppressibleKeys(shown);
+  if (key && keys.length > 0) await updateHookSession(root, key, (entry) => withGuardSeen(entry, keys), { now });
+  if (gating) return respond({ exitCode: HOOK_BLOCK_EXIT_CODE, stderr: clip(text, HOOK_LIMITS.reasonChars) });
+  return respond({ stdout: hookJson('PreToolUse', noted(clip(text, HOOK_LIMITS.reasonChars))) });
 }
 
 // ---------------------------------------------------------------------------

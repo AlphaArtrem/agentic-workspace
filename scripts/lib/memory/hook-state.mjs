@@ -10,6 +10,10 @@
 // doc updates (`doc_update_at`, doc-update.mjs). Losing those costs at most
 // one repeated note or request.
 //
+// The pre-tool-use guard keeps `guard_seen` per session: the record ids (or
+// policy rule keys) whose warning it already showed, at most 500, so a warning
+// is shown once per session (hook-guard.mjs). Losing it repeats a warning.
+//
 // The state also keeps one project-wide map, `in_session_offers`: which
 // session the in-session review (in-session-review.mjs) offered each candidate
 // to, and whether that session left it for a human. It is not per session

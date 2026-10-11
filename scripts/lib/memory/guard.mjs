@@ -369,30 +369,92 @@ function withoutExtension(name) {
   return dot > 0 ? name.slice(0, dot) : name;
 }
 
+// ---------------------------------------------------------------------------
+// Specific matching (Phase 37)
+//
+// A record matches an action only through a path both name specifically.
+// Generic tokens never count, on either side: they match unrelated records and
+// were most of the pilot's guard noise.
+// - A redirection operator is ignored (`2>/dev/null`, `>&2`, `2>&1`). What it
+//   points at counts only when it is specific itself, so `> data/live/x.csv`
+//   still matches a record naming that file.
+// - Nothing under /dev, a bare top-level directory name (`scripts`, `outputs`,
+//   `src`, `.`, `..`, `~`), a glob with no name in it (`*`, `**/*`, `*.md`),
+//   or a bare extension (`.json`).
+// - `basename` and `contains` matches also need a specific shared path: two or
+//   more segments (`scripts/deploy.sh`), or a file name with an extension that
+//   is not a name every project has (GENERIC_FILE_NAMES).
+// Policy patterns (blocked and human-only commands, domains) are unaffected.
+
+const REDIRECT_PREFIX = /^(?:\d+|&)?[<>]+&?/;
+const COMMON_EXTENSIONS = new Set(['md', 'json', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'py', 'sh', 'yaml', 'yml', 'txt', 'csv', 'log', 'html', 'css', 'toml', 'xml']);
+// File names that exist in almost every project, so sharing one says nothing.
+const GENERIC_FILE_NAMES = new Set([
+  'index.js', 'index.mjs', 'index.ts', 'index.tsx', 'index.jsx', 'index.html', 'index.css',
+  'main.js', 'main.ts', 'main.py', 'app.js', 'readme.md', 'package.json', 'package-lock.json',
+  'tsconfig.json', 'config.json', 'config.js', 'config.yaml', 'config.yml', 'settings.json',
+  '__init__.py', 'setup.py', 'requirements.txt', 'test.js', 'utils.js',
+]);
+
+function stripRedirect(token) {
+  return token.replace(REDIRECT_PREFIX, '');
+}
+
+function isGlobOnlySegment(segment) {
+  return /^[*?]+(?:\.[A-Za-z0-9]+)?$/.test(segment);
+}
+
+// True when a path says nothing specific (see above); `path` is normalized.
+function isGenericPath(path) {
+  if (path === '' || path === '/' || path === '/dev' || path.startsWith('/dev/')) return true;
+  const segments = path.split('/').filter(Boolean);
+  if (segments.length === 0 || segments.every(isGlobOnlySegment)) return true;
+  if (segments.length > 1) return false;
+  const name = segments[0];
+  if (name === '.' || name === '..' || name === '~') return true;
+  const dot = name.lastIndexOf('.');
+  return dot === -1 ? true : dot === 0 && COMMON_EXTENSIONS.has(name.slice(1).toLowerCase());
+}
+
+// True when a shared path (a basename, or the directory an action contains) is
+// specific enough to tie an action to a record.
+function isSpecificShared(shared) {
+  const segments = shared.split('/').filter(Boolean);
+  if (segments.length >= 2) return true;
+  const name = segments[0] ?? '';
+  return name.lastIndexOf('.') > 0 && !GENERIC_FILE_NAMES.has(name.toLowerCase());
+}
+
+// The specific, normalized forms of path tokens, redirection operators removed.
+function specificPaths(tokens, root) {
+  return [...new Set(tokens.map((token) => normalizePath(stripRedirect(token), root)).filter((path) => !isGenericPath(path)))];
+}
+
 // How an action path relates to a path named by a record, or null.
 // `contains` (the action names a directory holding the target) only counts for
 // explicit --path values, so `ls scripts` does not match every script record.
+// `basename` and `contains` need a specific shared path (see above).
 function pathRelation(actionPath, target, { allowContains = false } = {}) {
   if (actionPath === target) return 'exact';
   if (actionPath.startsWith(`${target}/`)) return 'under';
-  if (allowContains && target.startsWith(`${actionPath}/`)) return 'contains';
-  if (!target.includes('/') && basename(actionPath) === target) return 'basename';
-  if (!actionPath.includes('/') && basename(target) === actionPath) return 'basename';
+  if (allowContains && target.startsWith(`${actionPath}/`) && isSpecificShared(actionPath)) return 'contains';
+  if (!target.includes('/') && basename(actionPath) === target && isSpecificShared(target)) return 'basename';
+  if (!actionPath.includes('/') && basename(target) === actionPath && isSpecificShared(actionPath)) return 'basename';
   return null;
 }
 
 function scriptMatchesTarget(script, target) {
   if (script.includes('/')) return pathRelation(normalizePath(script), target);
   const name = basename(target);
-  return name === script || withoutExtension(name) === script ? 'script' : null;
+  return (name === script || withoutExtension(name) === script) && isSpecificShared(target) ? 'script' : null;
 }
 
 // Every way the action touches a path named in the record's statement.
 function matchRecordTargets(record, action, root) {
-  const targets = extractPathTokens(record.statement, root);
+  const targets = specificPaths(extractPathTokens(record.statement, root), root);
   const matches = [];
   for (const target of targets) {
-    for (const [via, values] of [['path', action.paths], ['command', action.commandPaths]]) {
+    for (const [via, values] of [['path', specificPaths(action.paths, root)], ['command', specificPaths(action.commandPaths, root)]]) {
       for (const value of values) {
         const relation = pathRelation(value, target, { allowContains: via === 'path' });
         if (relation) matches.push({ via, value, target, relation });
@@ -466,7 +528,7 @@ export function policyRuleOutcome(configured, policy) {
   return adjustOutcome(configured, { mode: policy.mode }).outcome;
 }
 
-const RULE_LABELS = Object.freeze({
+export const RULE_LABELS = Object.freeze({
   retired_script: 'retired script or workflow',
   trap: 'known trap',
   failure: 'known failed approach',

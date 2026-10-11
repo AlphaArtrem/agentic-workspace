@@ -326,6 +326,90 @@ test('matching helpers are deterministic and conservative', () => {
   );
 });
 
+// Phase 37: the guard matches only through paths both sides name specifically.
+const genericRecord = memoryRecord('mem_guard_generic', {
+  type: 'trap',
+  statement: 'Keep generated files in outputs/ and helpers in scripts/, and send noise to /dev/null with 2>/dev/null.',
+});
+const specificRecord = memoryRecord('mem_guard_specific', {
+  type: 'trap',
+  statement: 'scripts/x.mjs reads a stale cache, so clear it before running.',
+});
+const outputsRecord = memoryRecord('mem_guard_outputs', {
+  type: 'trap',
+  statement: 'outputs/report.json is overwritten by every export run.',
+});
+
+test('generic tokens never match: redirections, /dev paths, bare directory names, globs', async () => {
+  const root = await project({ events: [genericRecord, specificRecord, outputsRecord] });
+
+  const redirected = await guard(root, ['--cmd', 'grep foo scripts/x.mjs 2>/dev/null']);
+  assert.deepEqual(redirected.body.findings.map((finding) => finding.record_ids), [['mem_guard_specific']],
+    'only the record that names scripts/x.mjs matches');
+  assert.equal(redirected.body.findings[0].matched[0].value, 'scripts/x.mjs');
+
+  for (const command of [
+    'grep foo notes.txt 2>/dev/null',
+    'make >/dev/null 2>&1',
+    'echo hi >&2',
+    'ls outputs',
+    'ls outputs/',
+    'cd scripts && ls .',
+    'rm -rf *',
+    'ls -la ~ ..',
+    'cat **/*',
+    'cat *.json',
+  ]) {
+    const result = await guard(root, ['--cmd', command]);
+    assert.equal(result.body.outcome, 'allow', `${command} names nothing specific`);
+    assert.deepEqual(result.body.findings, [], command);
+  }
+
+  for (const path of ['outputs', 'scripts', '.', '..', '/dev/null', '*', '**/*']) {
+    const result = await guard(root, ['--path', path]);
+    assert.equal(result.body.outcome, 'allow', `--path ${path} names nothing specific`);
+  }
+
+  // A specific target is still matched, also as the target of a redirection.
+  const named = await guard(root, ['--cmd', 'cat outputs/report.json']);
+  assert.deepEqual(named.body.findings.map((finding) => finding.record_ids), [['mem_guard_outputs']]);
+  const redirectTarget = await guard(root, ['--cmd', 'node build.mjs >outputs/report.json']);
+  assert.deepEqual(redirectTarget.body.findings.map((finding) => finding.record_ids), [['mem_guard_outputs']]);
+});
+
+test('basename and contains matches need a shared path with two segments or a non-generic file name', async () => {
+  const deploy = memoryRecord('mem_guard_deploy', { type: 'trap', statement: 'scripts/deploy.sh pushes to the live site without a dry run.' });
+  const indexRecord = memoryRecord('mem_guard_index', { type: 'trap', statement: 'src/index.js double-registers handlers when imported twice.' });
+  const packageRecord = memoryRecord('mem_guard_package', { type: 'trap', statement: 'Editing package.json by hand drops the lockfile pin.' });
+  const loaderRecord = memoryRecord('mem_guard_loader', { type: 'trap', statement: 'The loader.mjs module caches the first config it reads.' });
+  const root = await project({ events: [deploy, indexRecord, packageRecord, loaderRecord] });
+  const ids = async (args) => (await guard(root, args)).body.findings.map((finding) => finding.record_ids[0]);
+
+  // Exact and under relations are unchanged.
+  assert.deepEqual(await ids(['--path', 'scripts/deploy.sh']), ['mem_guard_deploy']);
+  assert.deepEqual(await ids(['--cmd', 'bash scripts/deploy.sh']), ['mem_guard_deploy']);
+
+  // A bare file name still reaches a record that names it with a directory.
+  assert.deepEqual(await ids(['--cmd', 'bash deploy.sh']), ['mem_guard_deploy'], 'a specific file name matches by basename');
+  assert.deepEqual(await ids(['--cmd', 'node ./loader.mjs']), ['mem_guard_loader']);
+
+  // A generic file name in another directory does not.
+  assert.deepEqual(await ids(['--path', 'lib/index.js']), [], 'index.js in another directory is not src/index.js');
+  assert.deepEqual(await ids(['--cmd', 'node index.js']), [], 'a bare index.js is generic');
+  assert.deepEqual(await ids(['--cmd', 'cat app/package.json']), [], 'package.json is generic');
+  assert.deepEqual(await ids(['--script', 'deploy']), ['mem_guard_deploy'], 'a script name still matches a record naming its file');
+  assert.deepEqual(await ids(['--script', 'package.json']), [], 'a bare generic file name is not enough');
+  assert.deepEqual(await ids(['--path', 'src/index.js']), ['mem_guard_index'], 'the exact path still matches');
+
+  // A directory only "contains" a record's file when it is specific itself.
+  assert.deepEqual(await ids(['--path', 'scripts']), [], 'a bare top-level directory is generic');
+  assert.deepEqual(await ids(['--path', 'src']), []);
+  const nested = memoryRecord('mem_guard_nested', { type: 'trap', statement: 'data/live/export/part.csv must stay untouched.' });
+  const nestedRoot = await project({ events: [nested] });
+  const contains = await guard(nestedRoot, ['--path', 'data/live/export']);
+  assert.equal(contains.body.findings[0].matched[0].relation, 'contains', 'a two-segment directory is specific');
+});
+
 test('bad policies fail with actionable diagnostics and never fall back silently', async () => {
   const cases = [
     ['{\n  "version": 1,\n  "mode": "warn-only",\n}\n', 'policy.parse', /line 4/],

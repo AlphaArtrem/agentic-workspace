@@ -8,6 +8,12 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-10-11: Memory stays quiet unless it has something specific to say (Phase 37)
+
+A pilot's PreToolUse guard printed thousands of tokens on almost every shell command, matching generic tokens (`outputs`, `scripts`, `2>/dev/null`, a key path) to unrelated records and repeating the same warnings on every call, so the useful ones were lost in the noise. This phase makes memory speak only when a match is specific, once per session, and briefly.
+
+- **The guard hook now speaks only for a specific match, shows each warning once per session, and prints at most 3 findings in 600 characters.** Redirections and `/dev/*`, bare directory names (`scripts`, `outputs`, `.`, `~`), option flags, glob-only tokens and bare extensions are no longer path targets, on the command or in a record's statement, and a match by file name or by a containing directory needs a shared path of two or more segments or a non-generic file name (`index.js`, `README.md`, `package.json` and similar are generic); policy patterns are unchanged. The hook records the shown record ids per session (`guard_seen`, 500 at most) in the hook-state cache under its lock, next to the existing fields, and does not repeat a `warn` or `needs_review` finding for them, while `block` and `needs_human` are always shown. Output lists the most severe three findings and counts the rest as "+N more", which show on a later call; in `warn-only` mode a semantic-only match is shown only when its cosine is at least `semantic.guard_threshold` + 0.05. `aw-memory guard` and the MCP tool keep full output. New `hook-guard.mjs`; tests are in `memory-guard.test.mjs`, `memory-hooks.test.mjs` and `memory-semantic.test.mjs`. See [Pre-Action Guard](./project-memory/hooks-and-guard.md#what-counts-as-a-specific-match).
+
 ## 2026-10-08: Memory answers what is true now (Phase 36)
 
 A pilot's accepted fact for the current strategy (v15) did not make the top 5 even for "strategy v15 exit B": fourteen records about v9 to v14 shared more of the query's words and filled the limit before any currency rule ran, so present-tense questions were answered with older eras. Accepting more records made it worse, because every extra old count was one more candidate to be shown as current. This phase makes search order answers by what is true now, then cut.

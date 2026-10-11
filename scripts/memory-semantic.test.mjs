@@ -713,6 +713,43 @@ test('a path-less guard match warns from meaning, capped at warn, within the hoo
   assert.deepEqual((await aiRequests(root)).map((item) => item.task), ['guard_relevance']);
 });
 
+test('in warn-only mode the hook shows a semantic-only match only when it is strong', async () => {
+  const basePolicy = {
+    mode: 'warn-only',
+    retrieval: { adapters: { embeddings: { enabled: true, provider: 'local' } } },
+    semantic: { guard_threshold: 0.2 },
+  };
+  const command = 'pg_restore --clean --dbname production_database nightly.dump';
+  const hookInput = (session) => JSON.stringify({ session_id: session, tool_name: 'Bash', tool_input: { command } });
+  const root = await project({ policy: basePolicy, events: [OPERATOR] });
+  await warmSemanticCache(root, { version: 1, ...basePolicy }, { ledger: [OPERATOR] });
+
+  // The match is found (the CLI and MCP guard always show it) ...
+  const found = await guardAction(root, { command });
+  const [finding] = found.findings;
+  assert.equal(finding.rule, 'semantic.similar_record');
+  const score = finding.score;
+
+  // ... but with the threshold at its cosine it is not strong, so the hook is silent.
+  const weakPolicy = { ...defaultPolicy(), ...basePolicy, semantic: { guard_threshold: score - 0.001 } };
+  await writeFile(join(root, '.aw', 'memory', 'policy.yaml'), JSON.stringify(weakPolicy), 'utf8');
+  assert.equal((await guardAction(root, { command })).findings[0].strong, false);
+  const weak = await runHook('pre-tool-use', hookInput('weak'), { root, env: cleanEnv() });
+  assert.deepEqual([weak.exitCode, weak.stdout, weak.stderr], [0, '', ''], 'a weak semantic-only finding is not shown in warn-only mode');
+
+  // 0.05 or more above the threshold is strong and shown.
+  const strongPolicy = { ...weakPolicy, semantic: { guard_threshold: Math.max(0.05, score - 0.06) } };
+  await writeFile(join(root, '.aw', 'memory', 'policy.yaml'), JSON.stringify(strongPolicy), 'utf8');
+  assert.equal((await guardAction(root, { command })).findings[0].strong, true);
+  const strong = await runHook('pre-tool-use', hookInput('strong'), { root, env: cleanEnv() });
+  assert.match(strong.stdout, /semantically similar/);
+
+  // block-capable mode keeps showing weak matches (the pre-Phase-37 behaviour).
+  await writeFile(join(root, '.aw', 'memory', 'policy.yaml'), JSON.stringify({ ...weakPolicy, mode: 'block-capable' }), 'utf8');
+  const capable = await runHook('pre-tool-use', hookInput('capable'), { root, env: cleanEnv() });
+  assert.match(capable.stdout, /semantically similar/);
+});
+
 // ---------------------------------------------------------------------------
 // Suggestions and closing questions
 

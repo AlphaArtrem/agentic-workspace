@@ -9,6 +9,7 @@ import { fromRepoRoot } from './lib/paths.mjs';
 import { defaultPolicy } from './lib/memory/policy.mjs';
 import { AUTO_CAPTURE_TAG, HOOK_LOG_FILENAME } from './lib/memory/hooks.mjs';
 import { parseTranscript } from './lib/memory/transcript.mjs';
+import { selectHookFindings } from './lib/memory/hook-guard.mjs';
 import {
   CHAINED_SUFFIX,
   DEFAULT_MEMORY_BIN,
@@ -212,6 +213,145 @@ test('pre-tool-use guards Codex apply_patch paths', async () => {
   const result = runHook('pre-tool-use', toolInput(root, 'apply_patch', { command: patch }));
   assert.equal(result.code, 0, result.stderr);
   assert.match(additionalContext(result.stdout, 'PreToolUse'), /mem_hooks_export_trap/);
+});
+
+// ---------------------------------------------------------------------------
+// pre-tool-use: specific, once per session, brief (Phase 37)
+
+function bashIn(root, session, command) {
+  return { ...toolInput(root, 'Bash', { command }), session_id: session };
+}
+
+function readHookStateFile(root) {
+  return readFile(join(root, '.aw', 'memory', 'cache', 'hook-state.json'), 'utf8').then((text) => JSON.parse(text));
+}
+
+test('the hook stays silent on generic tokens and names a record only for a specific match', async () => {
+  const generic = memoryRecord('mem_hooks_generic', { statement: 'Keep outputs/ and scripts/ tidy and send noise to /dev/null.' });
+  const reportTrap = memoryRecord('mem_hooks_report', { statement: 'outputs/report.json is rewritten by every export.' });
+  const xTrap = memoryRecord('mem_hooks_x', { statement: 'scripts/x.mjs reads a stale cache.' });
+  const root = await project({ events: [generic, reportTrap, xTrap] });
+
+  const silent = runHook('pre-tool-use', bashIn(root, 'quiet', 'grep foo notes.txt 2>/dev/null'));
+  assert.deepEqual([silent.code, silent.stdout, silent.stderr], [0, '', '']);
+  const listing = runHook('pre-tool-use', bashIn(root, 'quiet', 'ls outputs'));
+  assert.deepEqual([listing.code, listing.stdout, listing.stderr], [0, '', ''], 'a bare directory name is generic');
+
+  const named = runHook('pre-tool-use', bashIn(root, 'quiet', 'grep foo scripts/x.mjs 2>/dev/null'));
+  const context = additionalContext(named.stdout, 'PreToolUse');
+  assert.match(context, /mem_hooks_x/);
+  assert.doesNotMatch(context, /mem_hooks_generic|mem_hooks_report/);
+});
+
+test('a warning is shown once per session, a block every time', async () => {
+  const root = await project({ policy: { mode: 'block-capable', blocked_commands: ['rm -rf *'] } });
+  const warning = (session) => runHook('pre-tool-use', bashIn(root, session, 'node scripts/regen-fixtures.mjs --all'));
+
+  const first = warning('sess-a');
+  assert.match(additionalContext(first.stdout, 'PreToolUse'), /mem_hooks_regen_failure/);
+  const again = warning('sess-a');
+  assert.deepEqual([again.code, again.stdout, again.stderr], [0, '', ''], 'the same record is not repeated in a session');
+  assert.match(additionalContext(warning('sess-b').stdout, 'PreToolUse'), /mem_hooks_regen_failure/, 'another session sees it again');
+
+  // A different record in the same session still speaks.
+  const other = runHook('pre-tool-use', bashIn(root, 'sess-a', 'cp data/live/export.csv /tmp/x.csv'));
+  assert.match(additionalContext(other.stdout, 'PreToolUse'), /mem_hooks_export_trap/);
+
+  for (let round = 0; round < 2; round += 1) {
+    const blocked = runHook('pre-tool-use', bashIn(root, 'sess-a', 'rm -rf build'));
+    assert.equal(blocked.code, 2, `block ${round + 1} is never suppressed`);
+    assert.match(blocked.stderr, /rm -rf \*/);
+  }
+
+  const state = await readHookStateFile(root);
+  assert.deepEqual(state.sessions['sess-a'].guard_seen.sort(), ['mem_hooks_export_trap', 'mem_hooks_regen_failure']);
+  assert.ok(!state.sessions['sess-a'].guard_seen.some((key) => key.startsWith('policy.blocked')), 'a block is not recorded as seen');
+});
+
+test('a needs_human record is shown on every call while a warning beside it is shown once', async () => {
+  const operator = memoryRecord('mem_hooks_operator', {
+    type: 'operator_action',
+    statement: 'Only the operator runs scripts/restore-prod.mjs.',
+  });
+  const root = await project({ events: [operator, regenFailure] });
+  const command = 'node scripts/restore-prod.mjs && node scripts/regen-fixtures.mjs';
+  const first = runHook('pre-tool-use', bashIn(root, 's', command));
+  assert.equal(first.code, 2);
+  assert.match(first.stderr, /mem_hooks_operator/);
+  assert.match(first.stderr, /mem_hooks_regen_failure/);
+  const second = runHook('pre-tool-use', bashIn(root, 's', command));
+  assert.equal(second.code, 2, 'the gate is not suppressed');
+  assert.match(second.stderr, /mem_hooks_operator/);
+  assert.doesNotMatch(second.stderr, /mem_hooks_regen_failure/, 'the warning was already shown');
+});
+
+test('hook output shows at most three findings in 600 characters and counts the rest', async () => {
+  const records = Array.from({ length: 6 }, (_, index) => memoryRecord(`mem_hooks_many_${index}`, {
+    subject: `a long subject for batch file ${index} that goes on and on and on and on`,
+    statement: `data/batch/file${index}.csv is regenerated by a nightly job and must not be edited by hand.`,
+  }));
+  const root = await project({ events: records });
+  const command = `cat ${records.map((_, index) => `data/batch/file${index}.csv`).join(' ')}`;
+
+  const first = runHook('pre-tool-use', bashIn(root, 'many', command));
+  const context = additionalContext(first.stdout, 'PreToolUse');
+  assert.ok(context.length <= 600, `${context.length} characters`);
+  assert.equal(context.split('\n').filter((line) => line.startsWith('- ')).length, 3);
+  assert.match(context, /\+3 more/);
+
+  // The three left out were not marked seen, so they show next.
+  const second = additionalContext(runHook('pre-tool-use', bashIn(root, 'many', command)).stdout, 'PreToolUse');
+  assert.equal(second.split('\n').filter((line) => line.startsWith('- ')).length, 3);
+  assert.doesNotMatch(second, /\+\d+ more/);
+  const shownFirst = context.match(/mem_hooks_many_\d/g);
+  for (const id of second.match(/mem_hooks_many_\d/g)) assert.ok(!shownFirst.includes(id), `${id} was not repeated`);
+  assert.deepEqual(runHook('pre-tool-use', bashIn(root, 'many', command)).stdout, '');
+});
+
+test('guard state keeps the other hook-state fields and caps seen ids per session', async () => {
+  const root = await project();
+  const statePath = join(root, '.aw', 'memory', 'cache', 'hook-state.json');
+  await mkdir(join(root, '.aw', 'memory', 'cache'), { recursive: true });
+  const offers = { mem_offered: { session: 'other', at: T0, left: false } };
+  await writeFile(statePath, JSON.stringify({
+    version: 1,
+    sessions: { keep: { size: 5, docs: { warned: ['docs/a.md'] }, updated_at: T0, guard_seen: Array.from({ length: 499 }, (_, index) => `mem_old_${index}`) } },
+    in_session_offers: offers,
+  }), 'utf8');
+
+  const result = runHook('pre-tool-use', bashIn(root, 'keep', 'node scripts/regen-fixtures.mjs'));
+  assert.match(additionalContext(result.stdout, 'PreToolUse'), /mem_hooks_regen_failure/);
+  const edit = runHook('pre-tool-use', bashIn(root, 'keep', 'cat data/live/export.csv'));
+  assert.match(additionalContext(edit.stdout, 'PreToolUse'), /mem_hooks_export_trap/);
+
+  const state = await readHookStateFile(root);
+  assert.deepEqual(state.in_session_offers, offers);
+  assert.deepEqual(state.sessions.keep.docs, { warned: ['docs/a.md'] });
+  assert.equal(state.sessions.keep.size, 5);
+  assert.equal(state.sessions.keep.guard_seen.length, 500, 'capped at 500 ids per session');
+  assert.deepEqual(state.sessions.keep.guard_seen.slice(-2), ['mem_hooks_regen_failure', 'mem_hooks_export_trap']);
+  assert.ok(!state.sessions.keep.guard_seen.includes('mem_old_0'), 'the oldest ids are dropped first');
+});
+
+test('selectHookFindings drops weak semantic matches in warn-only mode and keeps strong and gating ones', () => {
+  const semantic = (id, strong) => ({ outcome: 'warn', rule: 'semantic.similar_record', record_ids: [id], score: 0.5, strong, matched: [] });
+  const result = {
+    mode: 'warn-only',
+    findings: [
+      semantic('mem_weak', false),
+      semantic('mem_strong', true),
+      { outcome: 'warn', rule: 'record.trap', record_ids: ['mem_path'], matched: [] },
+      { outcome: 'needs_human', rule: 'policy.human_only_commands', record_ids: [], pattern: 'npm publish*', matched: [] },
+    ],
+  };
+  const ids = (findings) => findings.map((finding) => finding.record_ids[0] ?? finding.pattern);
+  assert.deepEqual(selectHookFindings(result).map((finding) => finding.rule).sort(), ['policy.human_only_commands', 'record.trap', 'semantic.similar_record']);
+  assert.equal(selectHookFindings(result)[0].outcome, 'needs_human', 'the most severe finding comes first');
+  assert.ok(!ids(selectHookFindings(result)).includes('mem_weak'));
+  assert.ok(ids(selectHookFindings({ ...result, mode: 'block-capable' })).includes('mem_weak'), 'only warn-only hides weak semantic matches');
+
+  const seen = new Set(['mem_path', 'mem_strong']);
+  assert.deepEqual(ids(selectHookFindings(result, { seen })), ['npm publish*'], 'seen warnings drop; the gate stays');
 });
 
 // ---------------------------------------------------------------------------

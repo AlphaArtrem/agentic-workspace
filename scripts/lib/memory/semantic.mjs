@@ -389,6 +389,10 @@ export function actionText(action) {
     .join(' ');
 }
 
+// A semantic match counts as strong at this much above guard_threshold. In
+// warn-only mode the pre-tool-use hook shows only strong ones (hook-guard.mjs).
+export const GUARD_STRONG_MARGIN = 0.05;
+
 const GUARD_LABELS = Object.freeze({ trap: 'known trap', failure: 'known failed approach', operator_action: 'operator-only action' });
 
 // Warn findings for accepted traps, failures, and operator actions whose
@@ -444,6 +448,7 @@ export async function semanticGuardFindings(root, policy, records, action, { mod
       rule: 'semantic.similar_record',
       record_ids: [hit.record.id],
       score,
+      strong: hit.score >= context.thresholds.guard_threshold + GUARD_STRONG_MARGIN - 1e-9,
       matched: [{ via: 'semantic', value: oneLine(text, 120), target: hit.record.id, relation: `cosine ${score}` }],
       message: `${GUARD_LABELS[hit.record.type]} \`${hit.record.id}\` is semantically similar to this action (cosine ${score}, ${context.provider.name}). No path or pattern matched, so this is a warning only${confirmation}.`,
     });

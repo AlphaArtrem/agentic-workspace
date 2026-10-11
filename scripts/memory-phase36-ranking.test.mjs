@@ -456,9 +456,10 @@ test('a 500-clause statement keeps at most 40 parts and scoring stays fast', () 
   const ranked = rankLexical(huge, 'cache ttl seconds');
   const elapsed = performance.now() - started;
   assert.equal(ranked.length, 200);
-  // Loose bound (about 170 ms measured, most of it tokenizing the whole field);
-  // parts add at most 40 short ones per record.
-  assert.ok(elapsed < 600, `ranking 200 records of 500 clauses took ${Math.round(elapsed)} ms`);
+  // A guard against runaway work, not a benchmark: about 170 ms alone, but the
+  // full suite runs test files in parallel and has taken 1.5 s here. Parts add
+  // at most 40 short ones per record; the 40-part cap is asserted above.
+  assert.ok(elapsed < 5000, `ranking 200 records of 500 clauses took ${Math.round(elapsed)} ms`);
 });
 
 // ---------------------------------------------------------------------------
