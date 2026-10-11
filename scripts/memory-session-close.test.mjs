@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { fromRepoRoot } from './lib/paths.mjs';
 import { createMcpHandler } from './lib/memory/mcp-protocol.mjs';
 import { PLANNED_TOOLS } from './lib/memory/mcp-tools.mjs';
-import { findAnsweredOpenQuestions, isCodeChange } from './lib/memory/session-close.mjs';
+import { findAnsweredOpenQuestions, isCodeChange, planSessionClose } from './lib/memory/session-close.mjs';
 
 // Hermetic: never discover AI CLIs, LM Studio, the user config, or the Keychain
 // on the machine running the tests (ai-config.mjs). Tests that exercise
@@ -457,4 +457,21 @@ test('aw_session_close matches the CLI and writes only the inbox', async () => {
   const uninitialized = await tempProject();
   const missing = await createMcpHandler({ root: uninitialized })({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'aw_session_close', arguments: { learned: ['x y z'] } } });
   assert.equal(missing.result.structuredContent.diagnostics[0].code, 'ledger.missing');
+});
+
+test('caller-built items keep their own subject and an id that ignores the statement', () => {
+  const git = { available: false, head: null, commits: [], changed_files: [], code_changes: [] };
+  const item = (text) => ({
+    type: 'failure', scope: 'project', text, subject: 'command failure: node scripts/build.mjs',
+    idParts: ['failure', 'project', 'node scripts/build.mjs', 'error: cannot find module'], source: { kind: 'transcript' },
+  });
+  const plan = (text) => planSessionClose([], { commands: ['node scripts/build.mjs'] }, { git, summaryRef: 'transcript:abc', extraItems: [item(text)] });
+
+  const first = plan('Command `node scripts/build.mjs` failed 2 time(s) across 1 session(s): Error: Cannot find module x');
+  const later = plan('Command `node scripts/build.mjs` failed 5 time(s) across 3 session(s): Error: Cannot find module x');
+  assert.equal(first.candidates.length, 1);
+  assert.equal(first.candidates[0].subject, 'command failure: node scripts/build.mjs');
+  assert.equal(first.candidates[0].id, later.candidates[0].id);
+  assert.equal(first.candidates[0].evidence[0].ref, 'transcript:abc');
+  assert.ok(first.candidates[0].evidence.some((entry) => entry.kind === 'command' && entry.ref === 'node scripts/build.mjs'));
 });

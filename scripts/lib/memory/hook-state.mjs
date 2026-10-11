@@ -19,17 +19,23 @@
 // to, and whether that session left it for a human. It is not per session
 // because a candidate one agent declined must not be offered to another.
 // Losing it only lets a candidate be offered again.
+//
+// A second project-wide map, `command_failures`, remembers which normalized
+// commands failed in which recent sessions (session-failures.mjs), so a
+// failure becomes a candidate only when it recurs. At most 200 commands, five
+// sessions each. Losing it only delays a candidate until the failure recurs.
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { memoryPaths } from './store.mjs';
 import { atomicWriteFile } from './atomic-file.mjs';
 import { withCacheLock, WRITE_LIMITS } from './write-layer.mjs';
+import { normalizeFailureMap } from './session-failures.mjs';
 
 export const HOOK_STATE_FILENAME = 'hook-state.json';
 export const HOOK_STATE_SESSIONS = 100;
 
 function emptyState() {
-  return { version: 1, sessions: {}, in_session_offers: {} };
+  return { version: 1, sessions: {}, in_session_offers: {}, command_failures: {} };
 }
 
 function isObject(value) {
@@ -40,7 +46,11 @@ export async function readHookState(root) {
   try {
     const parsed = JSON.parse(await readFile(join(memoryPaths(root).cache, HOOK_STATE_FILENAME), 'utf8'));
     if (!isObject(parsed) || !isObject(parsed.sessions)) return emptyState();
-    return { ...parsed, in_session_offers: isObject(parsed.in_session_offers) ? parsed.in_session_offers : {} };
+    return {
+      ...parsed,
+      in_session_offers: isObject(parsed.in_session_offers) ? parsed.in_session_offers : {},
+      command_failures: normalizeFailureMap(parsed.command_failures),
+    };
   } catch (error) {
     // Missing or corrupt state only costs one extra (idempotent) capture.
     if (error.code === 'ENOENT' || error instanceof SyntaxError) return emptyState();
@@ -54,11 +64,11 @@ function entryTime(entry) {
   return [entry?.updated_at, entry?.captured_at].filter((value) => typeof value === 'string').sort().at(-1) ?? '';
 }
 
-async function saveSessions(root, sessions, offers) {
+async function saveSessions(root, sessions, offers, failures) {
   const kept = Object.entries(sessions)
     .sort((left, right) => entryTime(right[1]).localeCompare(entryTime(left[1])))
     .slice(0, HOOK_STATE_SESSIONS);
-  const state = { version: 1, sessions: Object.fromEntries(kept), in_session_offers: offers };
+  const state = { version: 1, sessions: Object.fromEntries(kept), in_session_offers: offers, command_failures: failures };
   await atomicWriteFile(join(memoryPaths(root).cache, HOOK_STATE_FILENAME), `${JSON.stringify(state, null, 2)}\n`, { fsync: false });
 }
 
@@ -77,7 +87,7 @@ export async function writeHookState(root, state, { entries = null, waitMs = WRI
     for (const key of changed) {
       if (Object.hasOwn(state.sessions, key)) sessions[key] = state.sessions[key];
     }
-    await saveSessions(root, sessions, current.in_session_offers);
+    await saveSessions(root, sessions, current.in_session_offers, current.command_failures);
     return true;
   }, { waitMs, onBusy: () => false });
 }
@@ -87,9 +97,10 @@ export async function writeHookState(root, state, { entries = null, waitMs = WRI
 // `update(entry)` gets the current entry (or null) and returns the new one,
 // or null to leave the state untouched. `updateOffers(offers)` does the same
 // for the project-wide `in_session_offers` map in the same write: it returns
-// the new map, or null to leave it. Returns the saved entry, the current one
+// the new map, or null to leave it; `updateFailures(failures)` likewise for the
+// `command_failures` map. Returns the saved entry, the current one
 // when nothing changed, or false when the lock stayed busy.
-export async function updateHookSession(root, key, update, { now = new Date(), waitMs = WRITE_LIMITS.hookLockWaitMs, updateOffers = null } = {}) {
+export async function updateHookSession(root, key, update, { now = new Date(), waitMs = WRITE_LIMITS.hookLockWaitMs, updateOffers = null, updateFailures = null } = {}) {
   const { cache } = memoryPaths(root);
   await mkdir(cache, { recursive: true });
   return withCacheLock(root, 'hook-state', async () => {
@@ -97,10 +108,11 @@ export async function updateHookSession(root, key, update, { now = new Date(), w
     const previous = current.sessions[key] ?? null;
     const next = update(previous);
     const offers = updateOffers ? updateOffers(current.in_session_offers) : null;
-    if ((next === null || next === undefined) && !offers) return previous;
+    const failures = updateFailures ? updateFailures(current.command_failures) : null;
+    if ((next === null || next === undefined) && !offers && !failures) return previous;
     const entry = next === null || next === undefined ? previous : { ...next, updated_at: now.toISOString() };
     const sessions = entry ? { ...current.sessions, [key]: entry } : current.sessions;
-    await saveSessions(root, sessions, offers ?? current.in_session_offers);
+    await saveSessions(root, sessions, offers ?? current.in_session_offers, failures ?? current.command_failures);
     return entry;
   }, { waitMs, onBusy: () => false });
 }

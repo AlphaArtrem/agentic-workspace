@@ -871,6 +871,7 @@ export async function closeSession(root, input, {
   now = new Date(),
   summaryRef = 'session-close:summary',
   tags = [],
+  extraItems = [],
   semantic = true,
   env = process.env,
   fetchImpl,
@@ -883,7 +884,7 @@ export async function closeSession(root, input, {
   if (!corpus.ok) return corpus;
 
   const git = await readSessionGitState(root, { commits: input.commits ?? 0 });
-  const report = planSessionClose(corpus.records, input, { git, summaryRef, createdBy, now, tags });
+  const report = planSessionClose(corpus.records, input, { git, summaryRef, createdBy, now, tags, extraItems });
   if (semantic) {
     const sessionRecords = [...report.candidates, ...corpus.records.filter((record) => report.already_recorded.includes(record.id))];
     const added = await semanticQuestionSuggestions(root, corpus.records, sessionRecords, { env, fetchImpl });

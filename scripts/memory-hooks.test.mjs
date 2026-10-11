@@ -9,6 +9,7 @@ import { fromRepoRoot } from './lib/paths.mjs';
 import { defaultPolicy } from './lib/memory/policy.mjs';
 import { AUTO_CAPTURE_TAG, HOOK_LOG_FILENAME } from './lib/memory/hooks.mjs';
 import { parseTranscript } from './lib/memory/transcript.mjs';
+import { errorClass, isBenignRun, normalizeFailureCommand } from './lib/memory/session-failures.mjs';
 import { selectHookFindings } from './lib/memory/hook-guard.mjs';
 import {
   CHAINED_SUFFIX,
@@ -406,6 +407,8 @@ function claudeTranscript(root) {
     claudeLine('user', 'Please fix the build.'),
     bashCall('t1', 'npm run build'),
     toolResult('t1', 'Exit code 1\nError: Cannot find module ./gen/schema.js', true),
+    bashCall('t1b', 'npm run build'),
+    toolResult('t1b', 'Exit code 1\nError: Cannot find module ./gen/schema.js', true),
     bashCall('t2', 'npm run lint'),
     toolResult('t2', 'Exit code 2\nlint: 3 problems', true),
     bashCall('t3', 'npm run lint'),
@@ -430,8 +433,8 @@ test('the transcript parser extracts commands, edits, new scripts, and lasting f
   assert.equal(claude.skipped, 1);
   assert.deepEqual(claude.files, ['scripts/new-tool.mjs', 'src/app.js']);
   assert.deepEqual(claude.scripts, ['scripts/new-tool.mjs']);
-  assert.deepEqual(claude.failures, [{ command: 'npm run build', error: 'Error: Cannot find module ./gen/schema.js' }],
-    'a later success, a routine grep, and a hook block are not failures');
+  assert.deepEqual(claude.failures, [{ command: 'npm run build', error: 'Error: Cannot find module ./gen/schema.js', key: 'npm run build', count: 2 }],
+    'a later success, a routine grep, and a hook block are not failures; the build failed twice');
   assert.ok(claude.commands.includes('npm run lint'));
 
   const codex = [
@@ -448,7 +451,7 @@ test('the transcript parser extracts commands, edits, new scripts, and lasting f
   assert.deepEqual(parsedCodex.commands, ['make test', 'ls -la']);
   assert.deepEqual(parsedCodex.files, ['bin/release.sh', 'README.md']);
   assert.deepEqual(parsedCodex.scripts, ['bin/release.sh']);
-  assert.deepEqual(parsedCodex.failures, [{ command: 'make test', error: 'FAIL test/db.test.js' }]);
+  assert.deepEqual(parsedCodex.failures, [{ command: 'make test', error: 'FAIL test/db.test.js', key: 'make test', count: 1 }]);
 
   assert.deepEqual(parseTranscript('').failures, []);
 });
@@ -465,7 +468,8 @@ test('stop captures transcript failures and new scripts as candidates only, idem
   const inbox = await readInbox(root);
   assert.equal(inbox.length, 2);
   const byType = Object.fromEntries(inbox.map((record) => [record.type, record]));
-  assert.match(byType.failure.statement, /npm run build/);
+  assert.match(byType.failure.statement, /^Command `npm run build` failed 2 time\(s\) across 1 session\(s\): Error: Cannot find module/);
+  assert.equal(byType.failure.subject, 'command failure: npm run build');
   assert.match(byType.artifact.statement, /scripts\/new-tool\.mjs/);
   for (const record of inbox) {
     assert.equal(record.status, 'candidate');
@@ -494,6 +498,155 @@ test('stop captures transcript failures and new scripts as candidates only, idem
   const relative = runHook('stop', { ...input, transcript_path: 'transcript.jsonl' });
   assert.equal(relative.code, 0);
   assert.match(await hookLog(root), /no absolute \.jsonl transcript_path/);
+});
+
+// ---------------------------------------------------------------------------
+// Only failures worth remembering (Phase 37.2)
+
+// A transcript of shell calls: [command, output, isError = true] per call.
+function shellTranscript(calls) {
+  const lines = [claudeLine('user', 'Work on the project.')];
+  calls.forEach(([command, output, isError = true], index) => {
+    lines.push(bashCall(`s${index}`, command), toolResult(`s${index}`, output, isError));
+  });
+  return `${lines.join('\n')}\n`;
+}
+
+async function stopWith(root, sessionId, calls) {
+  const transcriptPath = join(root, `${sessionId}.jsonl`);
+  await writeFile(transcriptPath, shellTranscript(calls), 'utf8');
+  const result = runHook('stop', { session_id: sessionId, transcript_path: transcriptPath, cwd: root, hook_event_name: 'Stop', stop_hook_active: false });
+  assert.equal(result.code, 0, result.stderr);
+  return result;
+}
+
+const buildFailure = ['node scripts/build.mjs', 'Exit code 1\nError: Cannot find module x\n    at require (node:internal)'];
+
+test('benign non-zero exits are never captured as failures', async () => {
+  const root = await project();
+  const calls = [
+    ['grep -r foo .', 'Exit code 1'],
+    ...Array.from({ length: 5 }, () => ['pgrep x', 'Exit code 1']),
+    ['sleep 30', 'Blocked: sleep 30 is not allowed. Use a monitor to wait for a condition instead.'],
+    ['timeout 5 rg needle src', 'Exit code 1'],
+    ['git diff --quiet HEAD -- src', 'Exit code 1'],
+    ['until pgrep -f worker; do sleep 2; done', 'Exit code 1'],
+    ['bash -c "grep -q ready status.txt"', 'Exit code 1'],
+    ['command -v shellcheck', 'Exit code 1'],
+    ['while ! curl -s localhost:3000; do sleep 1; done', 'Command timed out after 120s'],
+    ['node scripts/build.mjs', 'Exit code 1\nPermission to use Bash with command node scripts/build.mjs was denied by the sandbox'],
+  ];
+  await stopWith(root, 'benign', calls);
+  await stopWith(root, 'benign-again', calls);
+  assert.deepEqual(await readInbox(root), []);
+});
+
+test('a command that fails twice in a session becomes one candidate that carries the error', async () => {
+  const root = await project();
+  await stopWith(root, 'twice', [buildFailure, ['npm test', 'ok', false], buildFailure]);
+  const inbox = await readInbox(root);
+  assert.equal(inbox.length, 1);
+  const [record] = inbox;
+  assert.equal(record.type, 'failure');
+  assert.equal(record.subject, 'command failure: node scripts/build.mjs');
+  assert.equal(record.statement, 'Command `node scripts/build.mjs` failed 2 time(s) across 1 session(s): Error: Cannot find module x');
+  assert.deepEqual(record.tags, ['session-close', AUTO_CAPTURE_TAG]);
+  assert.ok(record.evidence.some((entry) => entry.kind === 'command' && entry.ref === 'node scripts/build.mjs'), 'cites the command');
+  assert.match(record.evidence[0].ref, /^transcript:twice/);
+});
+
+test('a repeated Stop, or more failures of the same kind, never add the same candidate again', async () => {
+  const root = await project();
+  await stopWith(root, 'again', [buildFailure, buildFailure]);
+  const first = await readFile(join(root, '.aw', 'memory', 'inbox.jsonl'), 'utf8');
+  await stopWith(root, 'again', [buildFailure, buildFailure, buildFailure]);
+  assert.equal(await readFile(join(root, '.aw', 'memory', 'inbox.jsonl'), 'utf8'), first);
+  assert.match(await hookLog(root), /captured 0 candidate\(s\), 1 already recorded/);
+  const state = await readHookStateFile(root);
+  assert.equal(state.command_failures['node scripts/build.mjs'].count, 3, 'the session count is replaced, not added to');
+});
+
+test('a command that failed once in each of two sessions is captured in the second', async () => {
+  const root = await project();
+  await stopWith(root, 'session-a', [buildFailure]);
+  assert.deepEqual(await readInbox(root), [], 'one failure alone is only remembered');
+  assert.deepEqual((await readHookStateFile(root)).command_failures['node scripts/build.mjs'].sessions, ['session-a']);
+
+  await stopWith(root, 'session-b', [buildFailure]);
+  const inbox = await readInbox(root);
+  assert.equal(inbox.length, 1);
+  assert.equal(inbox[0].statement, 'Command `node scripts/build.mjs` failed 2 time(s) across 2 session(s): Error: Cannot find module x');
+  const entry = (await readHookStateFile(root)).command_failures['node scripts/build.mjs'];
+  assert.deepEqual([entry.count, entry.sessions], [2, ['session-a', 'session-b']]);
+});
+
+test('a one-off real failure, or one that was fixed in its session, is not captured', async () => {
+  const root = await project();
+  await stopWith(root, 'one-off', [['make deploy', 'Exit code 2\nmake: *** [deploy] Error 1']]);
+  assert.deepEqual(await readInbox(root), []);
+
+  // Fixed in its own session: a later failure elsewhere does not pair with it.
+  await stopWith(root, 'fixed', [buildFailure]);
+  await stopWith(root, 'fixed', [buildFailure, ['node scripts/build.mjs', 'built', false]]);
+  assert.deepEqual((await readHookStateFile(root)).command_failures['node scripts/build.mjs'], undefined);
+  await stopWith(root, 'later', [buildFailure]);
+  assert.deepEqual(await readInbox(root), []);
+});
+
+test('secrets in the error line are redacted from the candidate and the state', async () => {
+  const root = await project();
+  const secret = 'AKIAIOSFODNN7EXAMPLE';
+  const leak = ['node scripts/deploy.mjs --key ' + secret, `Exit code 1\nError: auth failed for key ${secret}`];
+  await stopWith(root, 'secret', [leak, leak]);
+  const inbox = await readInbox(root);
+  assert.equal(inbox.length, 1);
+  assert.match(inbox[0].statement, /\[redacted\]/);
+  assert.ok(!JSON.stringify(inbox).includes(secret), 'the secret is nowhere in the candidate');
+  assert.ok(!(await readFile(join(root, '.aw', 'memory', 'cache', 'hook-state.json'), 'utf8')).includes(secret), 'nor in the hook state');
+});
+
+test('recording failures keeps the other hook-state fields and caps the map', async () => {
+  const root = await project();
+  const statePath = join(root, '.aw', 'memory', 'cache', 'hook-state.json');
+  await mkdir(join(root, '.aw', 'memory', 'cache'), { recursive: true });
+  // The offered candidate must still be in the inbox, or the Stop prunes its offer.
+  const offered = memoryRecord('mem_offered', { status: 'candidate', review: { state: 'unreviewed', reviewed_by: null, reviewed_at: null }, created_by: 'agent' });
+  await writeFile(join(root, '.aw', 'memory', 'inbox.jsonl'), toJsonl([offered]), 'utf8');
+  const offers = { mem_offered: { session: 'other', offered_at: T0, state: 'left' } };
+  const old = Object.fromEntries(Array.from({ length: 200 }, (_, index) => [`tool-${index} run`, {
+    count: 1, last_failed_at: new Date(Date.UTC(2026, 7, 1, 0, index)).toISOString(), sessions: ['old'], runs: { old: 1 },
+  }]));
+  await writeFile(statePath, JSON.stringify({
+    version: 1,
+    sessions: { captureme: { docs: { warned: ['docs/a.md'] }, guard_seen: ['mem_seen'], updated_at: T0 } },
+    in_session_offers: offers,
+    command_failures: old,
+  }), 'utf8');
+
+  await stopWith(root, 'captureme', [buildFailure]);
+  const state = await readHookStateFile(root);
+  assert.deepEqual(state.in_session_offers, offers);
+  assert.deepEqual(state.sessions.captureme.guard_seen, ['mem_seen']);
+  assert.deepEqual(state.sessions.captureme.docs, { warned: ['docs/a.md'] });
+  assert.equal(state.sessions.captureme.event, 'stop');
+  assert.equal(Object.keys(state.command_failures).length, 200, 'capped at 200 commands');
+  assert.ok(state.command_failures['node scripts/build.mjs'], 'the newest failure is kept');
+  assert.ok(!state.command_failures['tool-0 run'], 'the least recently failed is dropped');
+});
+
+test('failure noise rules classify commands the way the guard reads them', () => {
+  const run = (command, output = 'Exit code 1', exitCode = 1) => ({ command, output, exitCode, error: output.replace(/^Exit code \d+\n?/, '') });
+  assert.equal(isBenignRun(run('sudo -u app grep -q x f')), true);
+  assert.equal(isBenignRun(run('env CI=1 bash -c "test -f out.txt"')), true);
+  assert.equal(isBenignRun(run('cd app && git grep needle')), true);
+  assert.equal(isBenignRun(run('npm test && grep ok out.txt')), false, 'a real command beside the probe');
+  assert.equal(isBenignRun(run('npm run build', 'Exit code 1\nError: boom', 1)), false);
+  assert.equal(isBenignRun(run('npm run build', 'Exit code 1\nrequires approval', 1)), true);
+
+  assert.equal(normalizeFailureCommand('env A=1 sudo bash -c "node scripts/build.mjs --prod --out dist/x.js"'), 'node scripts/build.mjs dist/x.js');
+  assert.equal(normalizeFailureCommand('cd app && npm run build -- --watch'), 'npm run build');
+  assert.equal(normalizeFailureCommand('node --test scripts/a.test.mjs'), 'node --test scripts/a.test.mjs');
+  assert.equal(errorClass('Error: Cannot find module \'x\' at /tmp/a.js:12'), 'error: cannot find module');
 });
 
 // ---------------------------------------------------------------------------

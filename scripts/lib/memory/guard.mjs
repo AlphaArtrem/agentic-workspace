@@ -313,6 +313,35 @@ export function commandSegments(command) {
   return segments;
 }
 
+// The commands a shell command really runs, as word arrays in order: each
+// simple command with `env`/`sudo`/`timeout`-style wrappers and `bash -c`
+// scripts unwrapped to the innermost command (what commandSegments keeps
+// beside the wrapped forms). `command -v` stays whole: it is a probe, and
+// unwrapping it would hide that. Used to classify what a command was.
+export function commandLeaves(command) {
+  const leaves = [];
+  const visit = (text, depth) => {
+    for (const rawWords of tokenizeCommand(text).commands) {
+      let words = dropAssignments(rawWords);
+      for (let level = 0; words.length > 0 && level <= MAX_UNWRAP_DEPTH; level += 1) {
+        if (commandName(words[0]) === 'command' && /^-[vV]$/.test(words[1] ?? '')) break;
+        const script = depth < MAX_UNWRAP_DEPTH ? shellScript(words) : null;
+        if (script) {
+          visit(script, depth + 1);
+          words = [];
+          break;
+        }
+        const inner = unwrapWrapper(words);
+        if (!inner) break;
+        words = inner;
+      }
+      if (words.length > 0) leaves.push(words);
+    }
+  };
+  visit(command, 0);
+  return leaves;
+}
+
 export function normalizeAction({ command = '', paths = [], scripts = [], tags = [], preconditions = [] } = {}, { root } = {}) {
   const explicitPaths = paths.map((path) => normalizePath(path, root)).filter(Boolean);
   const segments = commandSegments(command);

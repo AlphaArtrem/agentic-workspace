@@ -118,7 +118,10 @@ export function collectSessionItems(input) {
   return { items: items.filter((item) => item.text !== ''), context };
 }
 
+// Where an item was stated. A `transcript` source (hook-built items such as a
+// recurring command failure) cites the session itself, with no line.
 function sourceLabel(source, summaryRef) {
+  if (source.kind === 'transcript') return summaryRef;
   return source.kind === 'summary' ? `${summaryRef}:${source.line}` : `session-close:${source.field}[${source.index}]`;
 }
 
@@ -265,9 +268,11 @@ function itemEvidence(item, { summaryRef, git, commands, observedAt }) {
 
 function sessionCandidate(item, options) {
   const statement = boundedStatement(item.text, SESSION_CLOSE_LIMITS.item);
-  const subject = subjectFromText(item.text);
+  const subject = item.subject ?? subjectFromText(item.text);
   return candidateRecord({
-    id: stableMemoryId('session', [item.type, item.scope, subject, statement]),
+    // Hook-built items name their own id parts so the id stays stable while
+    // the statement changes (a recurring failure's counts grow).
+    id: stableMemoryId('session', item.idParts ?? [item.type, item.scope, subject, statement]),
     type: item.type,
     scope: item.scope,
     subject,
@@ -404,15 +409,20 @@ export function projectionsToRegenerate(candidates, staleQuestions) {
 // candidates to append and what to report. Candidates that fail schema or
 // redaction checks are skipped and reported by id, source, and code only.
 // `tags` are added after `session-close` (the hooks pass `auto-capture`); they
-// do not change candidate ids, which derive from content only.
+// do not change candidate ids, which derive from content only. `extraItems`
+// are items the caller built itself (the session-capture hook's recurring
+// command failures: { type, scope, text, subject, idParts, source }); they are
+// planned after the input's own items.
 export function planSessionClose(records, input, {
+  extraItems = [],
   git,
   summaryRef = 'session-close:summary',
   createdBy = 'agent',
   now = new Date(),
   tags = [],
 } = {}) {
-  const { items, context } = collectSessionItems(input);
+  const { items: inputItems, context } = collectSessionItems(input);
+  const items = [...inputItems, ...extraItems];
   const commands = partitionSecrets(context.commands);
   const changed = partitionSecrets(context.changed);
   const regenerate = partitionSecrets(context.regenerate);

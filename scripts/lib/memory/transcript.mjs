@@ -2,7 +2,8 @@
 //
 // Reads a harness transcript (JSONL) and extracts what a session did: the
 // shell commands it ran, the files it edited, the scripts it created, and the
-// commands that failed and never later succeeded. Two line shapes are
+// commands that failed for real (not a no-match probe or a harness refusal)
+// and never later succeeded. Two line shapes are
 // understood:
 //
 // - Claude Code: `{ type: "assistant" | "user", message: { content: [...] } }`
@@ -16,6 +17,7 @@
 // and a transcript that yields nothing is not an error. Pure: no file access.
 import { open } from 'node:fs/promises';
 import { isAbsolute, relative } from 'node:path';
+import { isBenignRun, normalizeFailureCommand } from './session-failures.mjs';
 
 // Transcripts can be large; callers read at most this many trailing bytes.
 export const TRANSCRIPT_TAIL_BYTES = 16 * 1024 * 1024;
@@ -48,17 +50,6 @@ const SHELL_TOOLS = new Set(['Bash', 'exec_command', 'shell', 'local_shell', 'co
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 const SCRIPT_DIRS = /^(?:scripts|bin|tools)\//;
 
-// Commands whose non-zero exit is routine (no match, file absent, differs),
-// so a failure says nothing durable about the project.
-const ROUTINE_COMMANDS = new Set([
-  'cat', 'cd', 'cmp', 'command', 'diff', 'echo', 'false', 'find', 'grep', 'head', 'ls', 'pgrep',
-  'pwd', 'rg', 'stat', 'tail', 'test', 'type', 'wc', 'which', '[',
-]);
-
-// Tool errors that come from the harness or the user rather than the command:
-// permission refusals, interrupts, and hook blocks (including our own guard).
-const NON_COMMAND_ERRORS = /doesn't want to proceed|did not want to proceed|user rejected|was rejected|interrupted by user|\[Request interrupted|hook error|blocked by|permission denied by|aw-memory guard/i;
-
 function oneLine(text, limit) {
   const value = String(text ?? '').replace(/\s+/g, ' ').trim();
   return value.length > limit ? `${value.slice(0, limit - 3)}...` : value;
@@ -80,10 +71,6 @@ function errorLine(output) {
       && !/^(?:error: )?exit code:? \d+$/i.test(item)
       && !/^(?:chunk id|wall time|process exited with code|original token count|output):?/i.test(item));
   return line ? oneLine(line, TRANSCRIPT_LIMITS.error) : '';
-}
-
-function firstWord(command) {
-  return command.replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+/, '').split(/\s+/)[0] ?? '';
 }
 
 // Paths inside the root become root-relative; others stay absolute.
@@ -165,7 +152,13 @@ function recordEdit(state, path, { added = false } = {}) {
 function recordShellResult(state, id, { failed, output }) {
   const call = state.calls.get(id);
   if (!call || call.kind !== 'shell') return;
-  state.runs.push({ command: call.command, failed, error: failed ? errorLine(output) : '', output: failed ? String(output ?? '') : '' });
+  state.runs.push({
+    command: call.command,
+    failed,
+    exitCode: failed ? codexExitCode(output) : 0,
+    error: failed ? errorLine(output) : '',
+    output: failed ? String(output ?? '') : '',
+  });
 }
 
 function handleClaudeLine(state, line) {
@@ -215,20 +208,25 @@ function handleCodexLine(state, payload) {
   }
 }
 
-// A failure worth a candidate: not routine, not a harness or user refusal,
-// with some output beyond the exit code, and never later run successfully.
+// Failures that may be worth a candidate, grouped by normalized command
+// (session-failures.mjs): not benign (no-match probes, harness refusals, cut
+// off waits), with some output beyond the exit code, and never followed by a
+// run of the same command that succeeded. `count` is how many times the
+// command failed in this session; whether that is enough is decided where
+// the earlier sessions are known (hooks.mjs).
 function lastingFailures(runs) {
-  const lastRun = new Map();
-  runs.forEach((run) => lastRun.set(run.command, run));
-  const failures = [];
-  const seen = new Set();
+  const groups = new Map();
   for (const run of runs) {
-    if (!run.failed || seen.has(run.command)) continue;
-    seen.add(run.command);
-    if (!lastRun.get(run.command).failed) continue;
-    if (ROUTINE_COMMANDS.has(firstWord(run.command))) continue;
-    if (run.error === '' || NON_COMMAND_ERRORS.test(run.output)) continue;
-    failures.push({ command: oneLine(run.command, TRANSCRIPT_LIMITS.command), error: run.error });
+    const key = normalizeFailureCommand(run.command);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(run);
+  }
+  const failures = [];
+  for (const [key, group] of groups) {
+    if (!group.at(-1).failed) continue;
+    const real = group.filter((run) => run.failed && run.error !== '' && !isBenignRun(run));
+    if (real.length === 0) continue;
+    failures.push({ command: oneLine(real.at(-1).command, TRANSCRIPT_LIMITS.command), error: real.at(-1).error, key, count: real.length });
   }
   return failures.slice(-TRANSCRIPT_LIMITS.failures);
 }
@@ -280,16 +278,14 @@ export function parseTranscript(text, { root = null } = {}) {
   };
 }
 
-// Session-close input for a parsed transcript. Failures and new scripts are
-// written as a session summary (`## Failed`, `## Artifacts`) so the sessions
-// importer's parser turns them into candidates that cite `<ref>:<line>`.
-// Commands and edited files are context only: they let those candidates cite
-// the commands and changed files they name.
+// Session-close input for a parsed transcript. New scripts are written as a
+// session summary (`## Artifacts`) so the sessions importer's parser turns them
+// into candidates that cite `<ref>:<line>`. Commands and edited files are
+// context only: they let candidates cite the commands and changed files they
+// name. Failures are not here: only recurring ones become candidates, and
+// that needs the earlier sessions (hooks.mjs, session-failures.mjs).
 export function sessionCloseInputFromTranscript(parsed) {
   const lines = [];
-  if (parsed.failures.length > 0) {
-    lines.push('## Failed', ...parsed.failures.map((failure) => `- Command failed during an agent session and was not re-run successfully: \`${failure.command}\` (${failure.error})`), '');
-  }
   if (parsed.scripts.length > 0) {
     lines.push('## Artifacts', ...parsed.scripts.map((path) => `- New script added during an agent session: ${path}`), '');
   }

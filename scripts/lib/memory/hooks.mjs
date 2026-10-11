@@ -21,7 +21,9 @@
 //   once per session, and in warn-only mode a weak semantic match not at all
 //   (hook-guard.mjs). block and needs_human findings are always shown.
 // - stop and session-end: run close-session in non-strict mode over the
-//   transcript, adding candidates only. Skipped when the transcript has not
+//   transcript, adding candidates only: new scripts, and failed commands that
+//   recur (session-failures.mjs; a no-match probe, a harness refusal, or a
+//   one-off failure is never captured). Skipped when the transcript has not
 //   changed since the last capture for that session. Always exit 0, because a
 //   Stop hook that exits 2 would force the agent to keep going. Once per
 //   session, a Stop may instead answer {"decision": "block", "reason": ...} to
@@ -90,6 +92,7 @@ import { readDocCoverage } from './doc-coverage.mjs';
 import { listHumanDocs } from './human-docs.mjs';
 import { classifyToolCall, decideDocsAccess, detectDocsRequest, docsAccessMessage, sessionDocs, withSessionDocs } from './docs-access.mjs';
 import { planDocUpdate } from './doc-update.mjs';
+import { recordSessionFailures, recurringFailureItem } from './session-failures.mjs';
 
 const execFile = promisify(execFileCallback);
 
@@ -437,6 +440,28 @@ function transcriptRef(key) {
   return `transcript:${transcriptLabel(key)}`;
 }
 
+// Candidate items for this session's failures that recur (session-failures.mjs):
+// the failed command's run count in this session plus the earlier sessions the
+// project-wide `command_failures` map remembers. A failure seen once is only
+// remembered. When the hook state is busy the map is not updated and only this
+// session's own count decides.
+async function recurringFailureItems(root, key, failures, { now }) {
+  let totals = null;
+  const saved = await updateHookSession(root, key, () => null, {
+    now,
+    updateFailures: (current) => {
+      // Nothing failed here and nothing to forget: leave the state unwritten.
+      if (failures.length === 0 && !Object.values(current).some((entry) => entry.sessions.includes(key))) return null;
+      const recorded = recordSessionFailures(current, key, failures, now);
+      totals = recorded.totals;
+      return recorded.map;
+    },
+  });
+  return failures
+    .map((failure) => recurringFailureItem(failure, saved === false || !totals ? { count: failure.count, sessions: 1 } : totals.get(failure.key)))
+    .filter(Boolean);
+}
+
 export async function sessionCaptureHook(root, input, event, { now = new Date() } = {}) {
   const transcriptPath = input?.transcript_path;
   if (typeof transcriptPath !== 'string' || !isAbsolute(transcriptPath) || !transcriptPath.endsWith('.jsonl')) {
@@ -461,14 +486,16 @@ export async function sessionCaptureHook(root, input, event, { now = new Date() 
 
   const parsed = parseTranscript(await readTranscriptTail(transcriptPath, info.size), { root });
   const closeInput = sessionCloseInputFromTranscript(parsed);
+  const failureItems = await recurringFailureItems(root, key, parsed.failures, { now });
   let captured = 0;
   let already = 0;
   let spooled = 0;
-  if (closeInput.summary) {
+  if (closeInput.summary || failureItems.length > 0) {
     const result = await closeSession(root, closeInput, {
       createdBy: 'agent',
       summaryRef: transcriptRef(key),
       tags: [AUTO_CAPTURE_TAG],
+      extraItems: failureItems,
       now,
       // Suggestions are for a reader; the hook skips them to stay fast.
       semantic: false,
