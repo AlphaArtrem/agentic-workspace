@@ -88,6 +88,8 @@ import { inboxCandidateIds, isFollowUpStop, planInSessionReview, reconcileOffers
 import { HOOKS_DISABLED_ENV } from './ai-cli.mjs';
 import { memoryCommand } from './hook-install.mjs';
 import { normalizeContextConfig } from './context-config.mjs';
+import { buildBootCard, buildSubagentCard } from './boot-card.mjs';
+import { loadBootCardInputs } from './boot-card-data.mjs';
 import { readDocCoverage } from './doc-coverage.mjs';
 import { listHumanDocs } from './human-docs.mjs';
 import { classifyToolCall, decideDocsAccess, detectDocsRequest, docsAccessMessage, sessionDocs, withSessionDocs } from './docs-access.mjs';
@@ -96,11 +98,11 @@ import { recordSessionFailures, recurringFailureItem } from './session-failures.
 
 const execFile = promisify(execFileCallback);
 
-export const HOOK_EVENTS = Object.freeze(['session-start', 'user-prompt-submit', 'pre-tool-use', 'stop', 'session-end', 'pre-commit', 'post-commit']);
+export const HOOK_EVENTS = Object.freeze(['session-start', 'user-prompt-submit', 'pre-tool-use', 'stop', 'session-end', 'pre-commit', 'post-commit', 'subagent-start']);
 const GIT_EVENTS = new Set(['pre-commit', 'post-commit']);
 // Events that only read memory (they may update the hook-state cache); the
 // rest add candidates.
-const READ_ONLY_EVENTS = new Set(['session-start', 'user-prompt-submit', 'pre-tool-use', 'pre-commit']);
+const READ_ONLY_EVENTS = new Set(['session-start', 'user-prompt-submit', 'pre-tool-use', 'pre-commit', 'subagent-start']);
 
 // Exit code that blocks a tool call (Claude Code, Codex) or a commit (git).
 export const HOOK_BLOCK_EXIT_CODE = 2;
@@ -263,7 +265,42 @@ async function freshnessNoteEnabled(root) {
   return policy.ok && normalizeFreshnessConfig(policy.policy.freshness).enabled;
 }
 
+async function bootMode(root) {
+  const policy = await loadPolicy(root);
+  return normalizeContextConfig(policy.ok ? policy.policy.context : undefined).boot;
+}
+
+// The small card (context.boot lite): stage, handoff, a few traps and
+// decisions, the protocol, then the same notes the full output carries.
+async function sessionStartCard(root, input) {
+  const inputs = await loadBootCardInputs(root);
+  if (!inputs.ok) return respond({ log: `boot failed: ${inputs.diagnostics.map((item) => item.code).join(', ')}` });
+  const source = typeof input?.source === 'string' ? input.source : 'startup';
+  const cli = await memoryCommand(root);
+  const notes = [];
+  if (inputs.coverageNote) notes.push(inputs.coverageNote);
+  const pending = await countLines(memoryPaths(root).inbox);
+  if (pending > 0) notes.push(`${pending} candidate(s) wait for review: \`${cli} review list\`.`);
+  if (await freshnessNoteEnabled(root)) {
+    const stale = staleNote(inputs.possiblyStale);
+    if (stale) notes.push(stale);
+  }
+  const review = await upkeepReviewNote(root);
+  if (review) notes.push(`${review}.`);
+  const text = buildBootCard({ stage: inputs.stage, handoff: inputs.handoff, traps: inputs.traps, decisions: inputs.decisions, counts: inputs.counts, cli, notes, header: SESSION_START_HEADERS[source] ?? 'Project memory for this session.' });
+  return respond({ stdout: hookJson('SessionStart', text) });
+}
+
+// The subagent card: read-only, never blocks, empty without a stage or traps.
+export async function subagentStartHook(root) {
+  const inputs = await loadBootCardInputs(root);
+  if (!inputs.ok) return respond({ log: `boot failed: ${inputs.diagnostics.map((item) => item.code).join(', ')}` });
+  const text = buildSubagentCard({ stage: inputs.stage, traps: inputs.traps, cli: await memoryCommand(root) });
+  return text === '' ? respond() : respond({ stdout: hookJson('SubagentStart', text) });
+}
+
 export async function sessionStartHook(root, input) {
+  if (await bootMode(root) === 'lite') return sessionStartCard(root, input);
   const boot = await bootMemory(root, { budget: HOOK_LIMITS.bootBudget });
   if (!boot.ok) return respond({ log: `boot failed: ${boot.diagnostics.map((item) => item.code).join(', ')}` });
 
@@ -719,6 +756,7 @@ export async function runHook(event, rawInput, { root: rootOption, env = process
 
     let response;
     if (event === 'session-start') response = await sessionStartHook(root, input);
+    else if (event === 'subagent-start') response = await subagentStartHook(root);
     else if (event === 'user-prompt-submit') response = await userPromptSubmitHook(root, input, { pathRoot: target.pathRoot, now });
     else if (event === 'pre-tool-use') response = await preToolUseHook(root, input, { pathRoot: target.pathRoot, now });
     else if (event === 'stop' || event === 'session-end') response = await sessionCaptureHook(root, input, event, { now });

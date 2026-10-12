@@ -58,6 +58,7 @@ const CLAUDE_ENTRIES = Object.freeze([
   ['PreToolUse', 'Bash|Edit|Write|MultiEdit|NotebookEdit|Read|Grep|Glob', 'pre-tool-use', 10],
   ['Stop', null, 'stop', 30],
   ['SessionEnd', null, 'session-end', 30],
+  ['SubagentStart', null, 'subagent-start', 10],
 ]);
 const CODEX_ENTRIES = Object.freeze([
   ['SessionStart', 'startup|resume|clear|compact', 'session-start', 10],

@@ -77,6 +77,8 @@ import { runBackgroundAutoReview } from './lib/memory/auto-review.mjs';
 import { runBackgroundFreshness } from './lib/memory/freshness.mjs';
 import { aiStatus, resetAvailability, setKey } from './lib/memory/ai-status.mjs';
 import { readJsonlFile } from './lib/memory/store.mjs';
+import { buildBootCard } from './lib/memory/boot-card.mjs';
+import { loadBootCardInputs } from './lib/memory/boot-card-data.mjs';
 import { currentHandoff, currentStage, writeStageOrHandoff } from './lib/memory/stage-handoff.mjs';
 import {
   applyHooks,
@@ -108,8 +110,9 @@ function usage() {
     '                 supersedes and superseded_by may name records already in the project ledger',
     '  aw-memory list [--root <dir>] [--status <status[,status]>] [--all] [--json]',
     '  aw-memory show <id> [--root <dir>]       (also an archive chunk id, mem_archive_...)',
-    '  aw-memory boot [--root <dir>] [--task <text>] [--include-candidates] [--budget <chars>] [--no-rerank] [--explain] [--json]',
+    '  aw-memory boot [--root <dir>] [--task <text>] [--include-candidates] [--budget <chars>] [--no-rerank] [--explain] [--lite] [--json]',
     '                 --explain without a task reports why each briefing section chose what it did',
+    '                 --lite prints the small session card (stage, handoff, a few traps and decisions)',
     '  aw-memory search <query> [--root <dir>] [--include-candidates] [--historical] [--no-archive] [--no-rerank] [--limit <n>] [--federated [--store <dir>]] [--json]',
     '                 --federated also searches the shared store and sharing.federated_projects (off by default)',
     '                 archive docs (doc_import.classes) are searchable as dated chunks, labelled AS OF <date> (archive);',
@@ -260,7 +263,7 @@ function usage() {
     '  aw-memory hooks status [--root <dir>] [--json]',
     '                 merges hooks into .claude/settings.json or .codex/hooks.json, keeping user hooks;',
     '                 git hooks honour core.hooksPath and chain an existing hook',
-    '  aw-memory hook session-start|user-prompt-submit|pre-tool-use|stop|session-end|pre-commit|post-commit [--root <dir>]',
+    '  aw-memory hook session-start|user-prompt-submit|pre-tool-use|stop|session-end|subagent-start|pre-commit|post-commit [--root <dir>]',
     '                 harness hook entrypoint: reads hook JSON on stdin; fails open (exit 0) on errors;',
     '                 exit 2 only when the guard blocks',
   ].join('\n');
@@ -309,6 +312,11 @@ function parseArgs(argv) {
 
     if (arg === '--json') {
       options.json = true;
+      continue;
+    }
+
+    if (arg === '--lite') {
+      options.lite = true;
       continue;
     }
 
@@ -829,6 +837,15 @@ function retrievalJson(options, payload, result) {
 }
 
 async function commandBoot(options) {
+  if (options.lite) {
+    const inputs = unwrap(await loadBootCardInputs(options.root));
+    if (options.json) {
+      process.stdout.write(`${JSON.stringify({ stage: inputs.stage, handoff: inputs.handoff, traps: inputs.traps, decisions: inputs.decisions, counts: inputs.counts }, null, 2)}\n`);
+    } else {
+      process.stdout.write(buildBootCard({ stage: inputs.stage, handoff: inputs.handoff, traps: inputs.traps, decisions: inputs.decisions, counts: inputs.counts, cli: 'aw-memory' }));
+    }
+    return;
+  }
   const result = unwrap(await bootMemory(options.root, {
     task: options.task ?? options.positional.join(' '),
     includeCandidates: options.includeCandidates,

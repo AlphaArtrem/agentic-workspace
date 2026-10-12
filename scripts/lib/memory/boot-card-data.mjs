@@ -1,0 +1,37 @@
+// Loads what the session card needs: current stage and handoff plus the
+// accepted traps and decisions in the boot's own priority order
+// (projections.mjs rankBootRecords: traps by severity, decisions by recency).
+import { coverageNote } from './human-docs.mjs';
+import { countPossiblyStale, loadValidatedLedger, memoryCoverage } from './operations.mjs';
+import { projectionEligibleRecords } from './search.mjs';
+import { rankBootRecords } from './projections.mjs';
+import { currentHandoff, currentStage } from './stage-handoff.mjs';
+
+function items(groups, titlePrefix, type) {
+  const group = groups.find((entry) => entry.title.startsWith(titlePrefix));
+  return (group?.records ?? []).filter((record) => record.type === type).map((record) => ({
+    title: record.subject && record.statement ? `${record.subject}: ${record.statement}` : (record.statement || record.subject || record.id),
+    decisionTitle: record.subject || record.statement || record.id,
+    created_at: record.created_at,
+  }));
+}
+
+export async function loadBootCardInputs(root) {
+  const ledger = await loadValidatedLedger(root);
+  if (!ledger.ok) return ledger;
+  const { groups } = rankBootRecords(projectionEligibleRecords(ledger.records, { includeCandidates: false }));
+  const traps = items(groups, 'Traps', 'trap');
+  const decisions = items(groups, 'Recent Decisions', 'decision')
+    .map((item) => ({ title: item.decisionTitle, created_at: item.created_at }))
+    .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+  return {
+    ok: true,
+    stage: await currentStage(root),
+    handoff: await currentHandoff(root),
+    traps: traps.map(({ title, created_at }) => ({ title, created_at })),
+    decisions,
+    coverageNote: coverageNote(await memoryCoverage(root)),
+    possiblyStale: countPossiblyStale(ledger.records),
+    counts: { traps: traps.length, decisions: decisions.length },
+  };
+}

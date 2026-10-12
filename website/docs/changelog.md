@@ -8,6 +8,11 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-10-12: A small session card
+
+- **`SessionStart` now injects a card of at most 3,200 characters (about 800 tokens).** It leads with the stage and handoff, then up to 5 traps and 5 recent decisions, then how to fetch more. Set the new policy key `context.boot: full` for the old boot text; `aw-memory boot --lite` prints the card.
+- **New `subagent-start` hook (Claude Code only).** Subagents get an 800-character card: stage, up to 3 traps, and the search command. `aw-memory hooks install` adds it for the `claude` target; Codex has no such event.
+
 ## 2026-10-12: Stage and handoff records in project memory
 
 - **New `aw-memory stage` and `aw-memory handoff` commands, and `state` and `handoff` record types.** A stage is one line (500 characters) and a handoff is up to 6,000 characters and 80 lines; both are accepted at once, never queued for review, and latest-wins through the usual supersession links. Bare, each prints the current one; `--json` works for both. Text is redacted before it is stored, and an identical re-write is a no-op. The boot card and subagent hooks do not read them yet. See [Stage And Handoff](./project-memory/project-memory-maintenance.md#stage-and-handoff).

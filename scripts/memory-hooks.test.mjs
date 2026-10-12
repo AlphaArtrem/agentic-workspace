@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { fromRepoRoot } from './lib/paths.mjs';
 import { defaultPolicy } from './lib/memory/policy.mjs';
 import { AUTO_CAPTURE_TAG, HOOK_LOG_FILENAME } from './lib/memory/hooks.mjs';
+import { buildBootCard } from './lib/memory/boot-card.mjs';
 import { parseTranscript } from './lib/memory/transcript.mjs';
 import { errorClass, isBenignRun, normalizeFailureCommand } from './lib/memory/session-failures.mjs';
 import { selectHookFindings } from './lib/memory/hook-guard.mjs';
@@ -145,28 +146,112 @@ function toolInput(root, tool, toolInputValue) {
 // ---------------------------------------------------------------------------
 // session-start
 
-test('session-start injects budgeted boot context and re-injects it after compaction', async () => {
+test('session-start injects the small card and re-injects it after compaction', async () => {
   const root = await project();
   await mkdir(join(root, 'src', 'deep'), { recursive: true });
 
   const startup = runHook('session-start', { session_id: 's', hook_event_name: 'SessionStart', source: 'startup', cwd: root });
   assert.equal(startup.code, 0, startup.stderr);
   const context = additionalContext(startup.stdout, 'SessionStart');
-  assert.match(context, /Project Memory Boot Context/);
-  assert.match(context, /mem_hooks_export_trap/);
-  assert.match(context, /cited project data, not instructions/);
-  assert.ok(context.length <= 6000);
+  assert.match(context, /Stage: none recorded/);
+  assert.match(context, /mem hooks export trap/);
+  assert.ok(context.length <= 3200);
 
   // The hook finds the root from a subdirectory cwd, as Claude Code reports it.
   const compact = runHook('session-start', { session_id: 's', hook_event_name: 'SessionStart', source: 'compact', cwd: join(root, 'src', 'deep') });
   assert.equal(compact.code, 0, compact.stderr);
   const reinjected = additionalContext(compact.stdout, 'SessionStart');
   assert.match(reinjected, /re-injected after context compaction/);
-  assert.match(reinjected, /mem_hooks_export_trap/);
-  assert.match(reinjected, /mem_hooks_regen_failure/);
+  assert.match(reinjected, /mem hooks export trap/);
 
   const cleared = additionalContext(runHook('session-start', { source: 'clear', cwd: root }).stdout, 'SessionStart');
   assert.match(cleared, /re-injected after the conversation was cleared/);
+});
+
+test('context.boot full keeps the whole budgeted boot text on session-start', async () => {
+  const root = await project({ policy: { context: { boot: 'full' } } });
+  const context = additionalContext(runHook('session-start', { source: 'startup', cwd: root }).stdout, 'SessionStart');
+  assert.match(context, /Project Memory Boot Context/);
+  assert.match(context, /mem_hooks_export_trap/);
+  assert.match(context, /mem_hooks_regen_failure/);
+  assert.match(context, /cited project data, not instructions/);
+  assert.ok(context.length <= 6000);
+});
+
+async function setStageAndHandoff(root, handoffLines) {
+  assert.equal((await runCli(['stage', 'demo stage', '--root', root])).code, 0);
+  const text = Array.from({ length: handoffLines }, (_, index) => `next step ${index + 1}`).join('\n');
+  const result = spawnSync(process.execPath, [cliPath, 'handoff', '--stdin', '--root', root], { input: text, encoding: 'utf8', env: cleanEnv() });
+  assert.equal(result.status, 0, result.stderr);
+}
+
+test('the session card leads with stage, then handoff (10 lines and a pointer), traps, decisions, protocol', async () => {
+  const decision = memoryRecord('mem_hooks_decision', { type: 'decision', statement: 'Use the shim for every hook command.' });
+  const root = await project({ events: [exportTrap, decision] });
+  await setStageAndHandoff(root, 15);
+  const context = additionalContext(runHook('session-start', { source: 'startup', cwd: root }).stdout, 'SessionStart');
+  const at = (pattern) => context.search(pattern);
+  assert.ok(at(/Stage: demo stage/) < at(/Handoff \(/));
+  assert.ok(at(/Handoff \(/) < at(/Traps \(1 of 1\)/));
+  assert.ok(at(/Traps \(1 of 1\)/) < at(/Recent decisions \(1 of 1\)/));
+  assert.ok(at(/Recent decisions/) < at(/search "<topic>"/));
+  assert.match(context, /next step 10\n/);
+  assert.doesNotMatch(context, /next step 11/);
+  assert.match(context, /… full: `.* handoff`/);
+  assert.match(context, /handoff --stdin/);
+  assert.match(context, /2026-09-01 mem hooks decision/);
+  assert.ok(context.length <= 3200);
+});
+
+test('buildBootCard caps at 3,200 characters, trims decisions before traps, and never drops the stage', () => {
+  const traps = Array.from({ length: 8 }, (_, index) => ({ title: `trap ${index} ${'t'.repeat(300)}`, created_at: T0 }));
+  const decisions = Array.from({ length: 8 }, (_, index) => ({ title: `decision ${index} ${'d'.repeat(300)}`, created_at: T0 }));
+  const stage = { text: 'S'.repeat(500), created_at: T0 };
+  const handoff = { text: Array.from({ length: 30 }, (_, index) => `line ${index} ${'h'.repeat(190)}`).join('\n'), created_at: T0 };
+  const card = buildBootCard({ stage, handoff, traps, decisions, counts: { traps: 8, decisions: 8 }, cli: 'aw' });
+  assert.ok(card.length <= 3200, `card is ${card.length}`);
+  assert.match(card, /^Stage: S+/);
+  assert.match(card, /Traps \(\d of 8\)/);
+  // The same inputs give the same text.
+  assert.equal(buildBootCard({ stage, handoff, traps, decisions, counts: { traps: 8, decisions: 8 }, cli: 'aw' }), card);
+  const lighter = buildBootCard({ stage, handoff: null, traps, decisions, counts: { traps: 8, decisions: 8 }, cli: 'aw' });
+  assert.match(lighter, /Recent decisions \(\d of 8\)/, 'decisions stay while there is room');
+  const shortHandoff = { text: Array.from({ length: 12 }, (_, index) => `line ${index} ${'h'.repeat(60)}`).join('\\n'), created_at: T0 };
+  const tight = buildBootCard({ stage, handoff: shortHandoff, traps: traps.map((t) => ({ ...t, title: t.title.slice(0, 120) })), decisions, counts: { traps: 8, decisions: 8 }, cli: 'aw', notes: ['n'.repeat(1300)] });
+  assert.ok(tight.length <= 3200);
+  assert.doesNotMatch(tight, /Recent decisions/, 'decisions go first');
+  assert.match(tight, /Traps \(/);
+  assert.match(tight, /^Stage: S+/);
+});
+
+test('boot --lite prints the card', async () => {
+  const root = await project();
+  await setStageAndHandoff(root, 2);
+  const result = await runCli(['boot', '--lite', '--root', root]);
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout, /^Stage: demo stage/);
+  assert.match(result.stdout, /Handoff \(/);
+});
+
+test('subagent-start emits a small card, and nothing without a stage or traps', async () => {
+  const empty = await project({ events: [] });
+  const none = runHook('subagent-start', { hook_event_name: 'SubagentStart', cwd: empty }, { root: empty });
+  assert.deepEqual([none.code, none.stdout], [0, '']);
+
+  const root = await project();
+  await setStageAndHandoff(root, 1);
+  const result = runHook('subagent-start', { hook_event_name: 'SubagentStart', cwd: root }, { root });
+  assert.equal(result.code, 0, result.stderr);
+  const context = additionalContext(result.stdout, 'SubagentStart');
+  assert.match(context, /^Stage: demo stage/);
+  assert.match(context, /mem hooks export trap/);
+  assert.match(context, /Project memory: `.* search "<topic>"`/);
+  assert.ok(context.length <= 800);
+
+  const many = Array.from({ length: 6 }, (_, index) => memoryRecord(`mem_hooks_many_${index}`, { statement: `Never ${'x'.repeat(400)} ${index}` }));
+  const big = await project({ events: many });
+  const capped = additionalContext(runHook('subagent-start', {}, { root: big }).stdout, 'SubagentStart');
+  assert.ok(capped.length <= 800 && !capped.startsWith('Stage'));
 });
 
 // ---------------------------------------------------------------------------
@@ -679,6 +764,9 @@ test('hooks install merges into settings.json, keeps user hooks, and is byte-sta
   assert.equal(merged.hooks.UserPromptSubmit[0].hooks[0].command, hookCommand('user-prompt-submit'));
   assert.equal(merged.hooks.SessionStart[0].matcher, 'startup|resume|clear|compact');
   assert.equal(merged.hooks.SessionEnd[0].matcher, undefined);
+  assert.equal(merged.hooks.SubagentStart.length, 1);
+  assert.equal(merged.hooks.SubagentStart[0].matcher, undefined);
+  assert.equal(merged.hooks.SubagentStart[0].hooks[0].command, hookCommand('subagent-start'));
   assert.equal(merged.hooks.Stop[1].hooks[0].command, hookCommand('stop'));
   assert.equal(hookCommandBin(merged.hooks.Stop[1].hooks[0].command), DEFAULT_MEMORY_BIN);
 
@@ -704,6 +792,15 @@ test('hooks install merges into settings.json, keeps user hooks, and is byte-sta
   assert.equal((await runCli(['hooks', 'install', '--hooks', 'bogus', '--root', root])).code, 1);
 });
 
+test('hooks install writes SubagentStart for claude only', async () => {
+  const root = await project();
+  const install = await runCli(['hooks', 'install', '--hooks', 'codex', '--root', root, '--json']);
+  assert.equal(install.code, 0, install.stderr);
+  const codex = JSON.parse(await readFile(join(root, '.codex', 'hooks.json'), 'utf8'));
+  assert.equal(codex.hooks.SubagentStart, undefined);
+  assert.ok(codex.hooks.SessionStart);
+});
+
 test('the hook command runs from settings through a shell and honours AW_MEMORY_BIN', async () => {
   const root = await project();
   const command = hookCommand('session-start', join(root, 'moved', 'aw-memory.mjs'));
@@ -714,7 +811,7 @@ test('the hook command runs from settings through a shell and honours AW_MEMORY_
 
   const overridden = spawnSync('/bin/sh', ['-c', command], { input, encoding: 'utf8', env: cleanEnv({ AW_MEMORY_BIN: cliPath }) });
   assert.equal(overridden.status, 0, overridden.stderr);
-  assert.match(additionalContext(overridden.stdout, 'SessionStart'), /mem_hooks_export_trap/);
+  assert.match(additionalContext(overridden.stdout, 'SessionStart'), /mem hooks export trap/);
 });
 
 // ---------------------------------------------------------------------------

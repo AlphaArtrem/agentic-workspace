@@ -20,20 +20,25 @@
 // (doc-coverage.json). Agent instruction files, READMEs outside `docs/`, and
 // tool directories never count (human-docs.mjs).
 //
+// `boot` sets what the SessionStart hook injects: `lite` (default) a small
+// card (stage, handoff, a few traps and decisions, how to fetch more; at most
+// 3,200 characters), `full` the whole retrieval-ranked boot text.
+//
 // Without the section, `docs_access` is `off`, so existing projects keep
 // their behaviour until they opt in. The scaffold writes `warn` with
 // `docs/**` plus the root handoff, tracker, and traps files it found.
 
 export const DOCS_ACCESS_MODES = Object.freeze(['off', 'warn', 'block']);
+export const BOOT_MODES = Object.freeze(['lite', 'full']);
 export const DEFAULT_HUMAN_DOCS = Object.freeze(['docs/**']);
 export const SCAFFOLD_DOCS_ACCESS = 'warn';
 
-const FIELDS = Object.freeze(['docs_access', 'human_docs']);
+const FIELDS = Object.freeze(['docs_access', 'human_docs', 'boot']);
 const MAX_GLOBS = 100;
 const MAX_GLOB_LENGTH = 200;
 
 export function defaultContextConfig() {
-  return { docs_access: 'off', human_docs: [...DEFAULT_HUMAN_DOCS] };
+  return { docs_access: 'off', human_docs: [...DEFAULT_HUMAN_DOCS], boot: 'lite' };
 }
 
 // The section a new scaffold writes. `extraDocs` are root-level handoff,
@@ -60,6 +65,9 @@ export function validateContextConfig(raw, path) {
   if (raw.docs_access !== undefined && !DOCS_ACCESS_MODES.includes(raw.docs_access)) {
     diagnostics.push(diagnostic('policy.enum', `${path}.docs_access`, `must be one of: ${DOCS_ACCESS_MODES.join(', ')} (got ${JSON.stringify(raw.docs_access)})`));
   }
+  if (raw.boot !== undefined && !BOOT_MODES.includes(raw.boot)) {
+    diagnostics.push(diagnostic('policy.enum', `${path}.boot`, `must be one of: ${BOOT_MODES.join(', ')} (got ${JSON.stringify(raw.boot)})`));
+  }
   if (raw.human_docs !== undefined) {
     if (!Array.isArray(raw.human_docs) || raw.human_docs.length > MAX_GLOBS) {
       diagnostics.push(diagnostic('policy.type', `${path}.human_docs`, `must be an array of at most ${MAX_GLOBS} path globs`));
@@ -79,6 +87,7 @@ export function normalizeContextConfig(raw) {
   const config = defaultContextConfig();
   if (raw === undefined) return config;
   if (raw.docs_access !== undefined) config.docs_access = raw.docs_access;
+  if (raw.boot !== undefined) config.boot = raw.boot;
   if (raw.human_docs !== undefined) config.human_docs = raw.human_docs.map((glob) => glob.trim().replace(/^\.\//, ''));
   return config;
 }

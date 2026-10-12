@@ -413,6 +413,7 @@ What the hooks do when an agent reads a human doc the user did not ask for in th
 | --- | --- | --- | --- |
 | `docs_access` | string | `off` | `off`, `warn`, or `block`. `warn` adds a short note once per doc per session; `block` denies the read. A read is always allowed when the user asked for docs in the session or the session is updating that doc. The scaffold writes `warn`. |
 | `human_docs` | string[] | `["docs/**"]` | Up to 100 project-relative path globs (`**` any depth, `*` one segment; no leading `/` or `..`) for the docs that count, on top of every doc memory has imported. Instruction files, READMEs outside `docs/`, and tool directories never count. `aw-memory import docs` with no path argument reads exactly this set plus the root project docs. |
+| `boot` | string | `lite` | `lite` or `full`. What `SessionStart` injects. `lite` is a card of at most 3,200 characters: stage, handoff (first 10 lines), up to 5 traps and 5 recent decisions, and how to fetch more. `full` is the whole budgeted boot text (up to 6,000 characters). `aw-memory boot --lite` prints the card. |
 
 ## User config: `~/.aw-memory/config.json`
 
