@@ -71,8 +71,9 @@ $userLinks = @(
   @{ Target = (Join-Path $awHome '.cursor/references'); Source = $agentsReferencesSource },
   @{ Target = (Join-Path $awHome '.claude/skills'); Source = $agentsSkillsSource },
   @{ Target = (Join-Path $awHome '.claude/references'); Source = $agentsReferencesSource },
-  @{ Target = (Join-Path $awHome '.codex/AGENTS.md'); Source = (Join-Path $repoRoot 'AGENTS.md') },
-  @{ Target = (Join-Path $awHome '.claude/CLAUDE.md'); Source = (Join-Path $repoRoot 'CLAUDE.md') }
+  @{ Target = (Join-Path $awHome '.codex/AGENTS.md'); Source = (Join-Path $repoRoot '.agents/global/AGENTS.md') },
+  @{ Target = (Join-Path $awHome '.claude/CLAUDE.md'); Source = (Join-Path $repoRoot '.agents/global/CLAUDE.md') },
+  @{ Target = (Join-Path $awHome '.claude/rules'); Source = (Join-Path $repoRoot '.agents/rules') }
 )
 $userTargets = $userLinks | ForEach-Object { $_.Target }
 
@@ -94,6 +95,8 @@ Remove-PathIfPresent (Join-Path $repoRoot 'AGENT.md')
 Remove-PathIfPresent (Join-Path $repoRoot '.cursor/rules/agentic-workspace.mdc')
 Remove-PathIfPresent (Join-Path $repoRoot '.agents/skills')
 Remove-PathIfPresent (Join-Path $repoRoot '.agents/references')
+Remove-PathIfPresent (Join-Path $repoRoot '.agents/global')
+Remove-PathIfPresent (Join-Path $repoRoot '.agents/rules')
 
 # The installer moves pre-existing paths to <path>.aw-backup-<timestamp> rather
 # than deleting them. Backups are the user's data, so list them and leave them.

@@ -44,6 +44,7 @@ USER_TARGETS=(
   "${AW_HOME}/.claude/references"
   "${AW_HOME}/.codex/AGENTS.md"
   "${AW_HOME}/.claude/CLAUDE.md"
+  "${AW_HOME}/.claude/rules"
 )
 USER_SOURCES=(
   "${REPO_ROOT}/.agents/skills"
@@ -52,8 +53,9 @@ USER_SOURCES=(
   "${REPO_ROOT}/.agents/references"
   "${REPO_ROOT}/.agents/skills"
   "${REPO_ROOT}/.agents/references"
-  "${REPO_ROOT}/AGENTS.md"
-  "${REPO_ROOT}/CLAUDE.md"
+  "${REPO_ROOT}/.agents/global/AGENTS.md"
+  "${REPO_ROOT}/.agents/global/CLAUDE.md"
+  "${REPO_ROOT}/.agents/rules"
 )
 
 for index in "${!USER_TARGETS[@]}"; do
@@ -74,6 +76,8 @@ remove_path_if_present "${REPO_ROOT}/AGENT.md"
 remove_path_if_present "${REPO_ROOT}/.cursor/rules/agentic-workspace.mdc"
 remove_path_if_present "${REPO_ROOT}/.agents/skills"
 remove_path_if_present "${REPO_ROOT}/.agents/references"
+remove_path_if_present "${REPO_ROOT}/.agents/global"
+remove_path_if_present "${REPO_ROOT}/.agents/rules"
 
 # The installer moves pre-existing paths to <path>.aw-backup-<timestamp> rather
 # than deleting them. Backups are the user's data, so list them and leave them.

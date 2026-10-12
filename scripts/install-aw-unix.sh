@@ -62,8 +62,11 @@ node scripts/sync-skills.mjs
 
 AGENTS_SKILLS_SOURCE="${REPO_ROOT}/.agents/skills"
 AGENTS_REFERENCES_SOURCE="${REPO_ROOT}/.agents/references"
-CODEX_INSTRUCTIONS_SOURCE="${REPO_ROOT}/AGENTS.md"
-CLAUDE_INSTRUCTIONS_SOURCE="${REPO_ROOT}/CLAUDE.md"
+# User-level instructions are the small global files, not this repo's own
+# full instructions; domain rules load by file path through ~/.claude/rules.
+CODEX_INSTRUCTIONS_SOURCE="${REPO_ROOT}/.agents/global/AGENTS.md"
+CLAUDE_INSTRUCTIONS_SOURCE="${REPO_ROOT}/.agents/global/CLAUDE.md"
+CLAUDE_RULES_SOURCE="${REPO_ROOT}/.agents/rules"
 AGENTS_SKILLS_TARGET="${AW_HOME}/.agents/skills"
 AGENTS_REFERENCES_TARGET="${AW_HOME}/.agents/references"
 CURSOR_SKILLS_TARGET="${AW_HOME}/.cursor/skills"
@@ -72,6 +75,7 @@ CLAUDE_SKILLS_TARGET="${AW_HOME}/.claude/skills"
 CLAUDE_REFERENCES_TARGET="${AW_HOME}/.claude/references"
 CODEX_INSTRUCTIONS_TARGET="${AW_HOME}/.codex/AGENTS.md"
 CLAUDE_INSTRUCTIONS_TARGET="${AW_HOME}/.claude/CLAUDE.md"
+CLAUDE_RULES_TARGET="${AW_HOME}/.claude/rules"
 
 link_path "${AGENTS_SKILLS_SOURCE}" "${AGENTS_SKILLS_TARGET}"
 link_path "${AGENTS_REFERENCES_SOURCE}" "${AGENTS_REFERENCES_TARGET}"
@@ -81,6 +85,7 @@ link_path "${AGENTS_SKILLS_SOURCE}" "${CLAUDE_SKILLS_TARGET}"
 link_path "${AGENTS_REFERENCES_SOURCE}" "${CLAUDE_REFERENCES_TARGET}"
 link_path "${CODEX_INSTRUCTIONS_SOURCE}" "${CODEX_INSTRUCTIONS_TARGET}"
 link_path "${CLAUDE_INSTRUCTIONS_SOURCE}" "${CLAUDE_INSTRUCTIONS_TARGET}"
+link_path "${CLAUDE_RULES_SOURCE}" "${CLAUDE_RULES_TARGET}"
 
 # Tier the skill listing: core skills stay in full, the rest list name-only.
 node scripts/aw-skills.mjs apply --user --settings "${AW_HOME}/.claude/settings.json"
@@ -95,6 +100,7 @@ Installed Agentic Workspace links:
   ${CLAUDE_REFERENCES_TARGET} -> ${AGENTS_REFERENCES_SOURCE}
   ${CODEX_INSTRUCTIONS_TARGET} -> ${CODEX_INSTRUCTIONS_SOURCE}
   ${CLAUDE_INSTRUCTIONS_TARGET} -> ${CLAUDE_INSTRUCTIONS_SOURCE}
+  ${CLAUDE_RULES_TARGET} -> ${CLAUDE_RULES_SOURCE}
 EOF
 
 if [ "${BACKUP_COUNT}" -gt 0 ]; then

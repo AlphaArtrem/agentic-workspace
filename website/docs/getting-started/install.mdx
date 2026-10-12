@@ -22,7 +22,7 @@ The installer runs from the cloned repository and does two things.
    | Script | Writes (inside the clone) |
    | --- | --- |
    | `scripts/sync-rules.mjs` | `.aw_rules/AGENTS.md`, a readable digest of the engineering rules |
-   | `scripts/sync-instructions.mjs` | `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, and `.cursor/rules/agentic-workspace.mdc` |
+   | `scripts/sync-instructions.mjs` | `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/agentic-workspace.mdc`, `.agents/global/`, and `.agents/rules/` |
    | `scripts/sync-skills.mjs` | `.agents/skills/` (one folder per skill plus a `README.md` catalog) and `.agents/references/` |
 
    These outputs are not committed to Git, which is why a fresh clone needs this step.
@@ -37,8 +37,9 @@ The installer runs from the cloned repository and does two things.
    | `~/.claude/references` | `.agents/references` | References the skills link to |
    | `~/.cursor/skills` | `.agents/skills` | Cursor |
    | `~/.cursor/references` | `.agents/references` | References the skills link to |
-   | `~/.claude/CLAUDE.md` | `CLAUDE.md` | Claude Code user instructions |
-   | `~/.codex/AGENTS.md` | `AGENTS.md` | Codex global instructions |
+   | `~/.claude/CLAUDE.md` | `.agents/global/CLAUDE.md` | Claude Code user instructions (small, under 4,000 bytes) |
+   | `~/.claude/rules` | `.agents/rules` | Domain rules Claude Code loads only when matching files are touched |
+   | `~/.codex/AGENTS.md` | `.agents/global/AGENTS.md` | Codex global instructions (all rules, no path scoping) |
 
    Every `references` link sits next to a `skills` link because skills link to references with relative paths such as `../../references/<name>.md`.
 
@@ -131,7 +132,7 @@ Backed up /home/you/.claude/CLAUDE.md -> /home/you/.claude/CLAUDE.md.aw-backup-2
 Installed Agentic Workspace links:
   /home/you/.agents/skills -> /path/to/agentic-workspace/.agents/skills
   ...
-  /home/you/.claude/CLAUDE.md -> /path/to/agentic-workspace/CLAUDE.md
+  /home/you/.claude/CLAUDE.md -> /path/to/agentic-workspace/.agents/global/CLAUDE.md
 Moved 1 existing path(s) aside instead of deleting them (see "Backed up" lines above).
   To restore one, remove the link, then move the backup back:
     rm <path> && mv <path>.aw-backup-<timestamp> <path>

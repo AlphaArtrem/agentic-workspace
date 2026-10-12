@@ -23,7 +23,7 @@ import { buildBootContext } from './lib/memory/projections.mjs';
 import { bootMemory } from './lib/memory/operations.mjs';
 import { retireCoveredPlaceholders } from './lib/memory/placeholder-retire.mjs';
 import { applyHooks } from './lib/memory/hook-install.mjs';
-import { buildGeneratedInstructions } from './sync-instructions.mjs';
+import { buildGeneratedInstructions, buildGlobalInstructions } from './sync-instructions.mjs';
 
 process.env.AW_MEMORY_DISCOVERY = 'off';
 
@@ -140,18 +140,26 @@ function bash(session, command) {
 // Global rule
 
 test('the global Project Context rule reaches every generated instruction file', async () => {
-  const canonical = await readFile(fromRepoRoot('.aw_registry', 'workspace', 'instructions', 'agent-workspace.md'), 'utf8');
+  const canonical = await readFile(fromRepoRoot('.aw_registry', 'workspace', 'instructions', 'global.md'), 'utf8');
   assert.match(canonical, /^## Project Context$/m);
   const outputs = await buildGeneratedInstructions();
   assert.deepEqual(Object.keys(outputs).sort(), ['.cursor/rules/agentic-workspace.mdc', 'AGENT.md', 'AGENTS.md', 'CLAUDE.md']);
   for (const [path, contents] of Object.entries(outputs)) {
-    assert.match(contents, /## Project Context\n\nIn any project with AW project memory/, path);
+    assert.match(contents, /## Project Context\n\nIn any project with AW memory/, path);
     // Precedence: memory for facts, instruction files for how to work, docs
     // only on explicit request or to edit them, and both updated on change.
     assert.match(contents, /\*\*Memory for facts\.\*\*/, path);
-    assert.match(contents, /\*\*Instruction files for how to work\.\*\* The project's `AGENTS\.md` and `CLAUDE\.md` still govern working style, output format, validation, and safety rules/, path);
-    assert.match(contents, /Read them for context only when the user explicitly asks for it in this session for a task they define, or to edit them\./, path);
-    assert.match(contents, /update the related human docs concisely and to the point, and capture the learning in memory/, path);
+    assert.match(contents, /\*\*Instruction files for how to work\.\*\* The project's `AGENTS\.md`\/`CLAUDE\.md` govern working style, output, validation, and safety/, path);
+    assert.match(contents, /Read project docs \([^)]*\) for context only when the user explicitly asks for it in this session for a task they define, or to edit them\./, path);
+    assert.match(contents, /Update the related human docs concisely, record `aw-memory stage`\/`handoff` when they change, and capture learnings with `aw-memory close-session`/, path);
+  }
+});
+
+test('the user-level global files carry the Project Context rule', async () => {
+  const outputs = await buildGlobalInstructions();
+  for (const path of ['.agents/global/CLAUDE.md', '.agents/global/AGENTS.md']) {
+    assert.match(outputs[path], /## Project Context\n\nIn any project with AW memory/, path);
+    assert.match(outputs[path], /\*\*Memory for facts\.\*\*/, path);
   }
 });
 

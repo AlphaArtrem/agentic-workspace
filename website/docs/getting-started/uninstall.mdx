@@ -38,18 +38,18 @@ It prints `Removed <path>` for each path it deletes, prints `Skipped <path>: not
 
 | Where | Paths |
 | --- | --- |
-| Your home directory (only while they are links to this clone) | `~/.agents/skills`, `~/.agents/references`, `~/.cursor/skills`, `~/.cursor/references`, `~/.claude/skills`, `~/.claude/references`, `~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md` |
-| The clone | `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/agentic-workspace.mdc`, `.agents/skills/`, `.agents/references/` |
+| Your home directory (only while they are links to this clone) | `~/.agents/skills`, `~/.agents/references`, `~/.cursor/skills`, `~/.cursor/references`, `~/.claude/skills`, `~/.claude/references`, `~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md`, `~/.claude/rules` |
+| The clone | `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/agentic-workspace.mdc`, `.agents/skills/`, `.agents/references/`, `.agents/global/`, `.agents/rules/` |
 
 :::note It removes only its own links
 
-A home-directory path is removed only when it is still a link to this workspace, checked the same way the installer checks it. Anything else at one of the eight paths, such as your own `~/.claude/CLAUDE.md` or a `~/.claude/skills` folder you put there after installing, or a link to some other folder, is left in place and reported as `Skipped <path>: not a link to this workspace`. Links are removed without following them, so the folders they point to are never touched. Installer backups (`<path>.aw-backup-*`) are separate paths and are never touched either.
+A home-directory path is removed only when it is still a link to this workspace, checked the same way the installer checks it. Anything else at one of the nine paths, such as your own `~/.claude/CLAUDE.md` or a `~/.claude/skills` folder you put there after installing, or a link to some other folder, is left in place and reported as `Skipped <path>: not a link to this workspace`. Links are removed without following them, so the folders they point to are never touched. Installer backups (`<path>.aw-backup-*`) are separate paths and are never touched either.
 
 :::
 
 ## Restore your previous files
 
-When the installer found your own file, folder, or a foreign link at one of the eight paths, it renamed it to `<path>.aw-backup-<UTC timestamp>` in the same folder instead of deleting it. The uninstaller does not restore backups automatically, because you may have several and only you know which one to keep. After uninstalling, move the one you want back; the uninstaller prints the exact command for each backup it finds:
+When the installer found your own file, folder, or a foreign link at one of the nine paths, it renamed it to `<path>.aw-backup-<UTC timestamp>` in the same folder instead of deleting it. The uninstaller does not restore backups automatically, because you may have several and only you know which one to keep. After uninstalling, move the one you want back; the uninstaller prints the exact command for each backup it finds:
 
 <Tabs groupId="os">
 <TabItem value="unix" label="macOS and Linux" default>

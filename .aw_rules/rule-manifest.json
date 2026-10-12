@@ -4,6 +4,15 @@
     "MUST": "Required for merge or release readiness.",
     "SHOULD": "Recommended default; exceptions need a stated reason."
   },
+  "domainPaths": {
+    "backend": ["**/{api,server,services,routes,controllers,handlers,workers,jobs}/**", "**/*.{py,go,java,rb,cs,php}"],
+    "api-design": ["**/{api,routes,controllers,handlers}/**", "**/*.{graphql,proto}", "**/openapi*.{json,yaml,yml}"],
+    "frontend": ["**/*.{tsx,jsx,vue,svelte,css,scss,html}"],
+    "mobile": ["**/*.dart", "**/pubspec.yaml", "ios/**", "android/**", "**/*.{swift,kt}"],
+    "data": ["**/*.sql", "**/migrations/**", "**/*.prisma", "**/schema.*"],
+    "infra": ["**/*.tf", "**/Dockerfile*", "**/{k8s,helm,deploy}/**/*.{yaml,yml}", ".github/workflows/**"],
+    "qa": ["**/*.{test,spec}.*", "**/tests/**", "**/e2e/**"]
+  },
   "rules": [
     {
       "id": "universal/small-reviewable-changes",

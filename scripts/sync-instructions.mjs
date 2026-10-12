@@ -1,12 +1,18 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fromRepoRoot } from './lib/paths.mjs';
 import { loadRegistry } from './lib/registry.mjs';
-import { compileRulesDigest, loadRuleManifest } from './lib/rules.mjs';
+import { compileCompactRules, compileRulesDigest, loadRuleManifest } from './lib/rules.mjs';
 
 const sourcePath = fromRepoRoot('.aw_registry', 'workspace', 'instructions', 'agent-workspace.md');
+const globalSourcePath = fromRepoRoot('.aw_registry', 'workspace', 'instructions', 'global.md');
 const MAX_RULES_DIGEST_BYTES = 8 * 1024;
+// User-level files load into every project, so they carry a hard size cap.
+const MAX_GLOBAL_CLAUDE_BYTES = 4000;
+const MAX_GLOBAL_AGENTS_BYTES = 7000;
+const rulesDir = fromRepoRoot('.agents', 'rules');
+const RULE_FILE_PATTERN = /^aw-.+\.md$/;
 
 function buildHeader(filename) {
   return [
@@ -43,7 +49,9 @@ async function writeGeneratedFile(targetPath, contents) {
 // The generated instruction files as { relative path: contents }, without
 // writing anything (tests read this to check what every harness receives).
 export async function buildGeneratedInstructions() {
-  const instructions = (await readFile(sourcePath, 'utf8')).trim();
+  const instructions = [await readFile(sourcePath, 'utf8'), await readFile(globalSourcePath, 'utf8')]
+    .map((text) => text.trim())
+    .join('\n\n');
   const digest = compileRulesDigest(await loadRuleManifest(), await loadRegistry());
 
   if (Buffer.byteLength(digest, 'utf8') > MAX_RULES_DIGEST_BYTES) {
@@ -61,11 +69,75 @@ export async function buildGeneratedInstructions() {
   };
 }
 
+function assertWithinCap(path, contents, cap) {
+  const size = Buffer.byteLength(contents, 'utf8');
+  if (size > cap) {
+    throw new Error(`${path} is ${size} bytes, over its ${cap}-byte cap; shorten global.md or the global rule statements`);
+  }
+}
+
+// The user-level files linked into ~/.claude and ~/.codex: global.md plus a
+// compact rules digest, and one path-scoped rules file per domain with globs.
+export async function buildGlobalInstructions() {
+  const global = (await readFile(globalSourcePath, 'utf8')).trim();
+  const { globalSections, scoped } = compileCompactRules(await loadRuleManifest());
+  const generatedFrom = 'Generated from `global.md` and `rule-manifest.json`; do not edit.';
+  const rules = (sections) => `## Engineering Rules\n\n${sections}`;
+
+  const claude = [
+    `<!-- ${generatedFrom} -->`, '', global, '',
+    rules(globalSections), '',
+    'Domain rules (backend, frontend, data, ...) load by file path.', '',
+  ].join('\n');
+  const scopedSections = [...scoped.values()].map((d) => `### ${d.title}\n\n${d.lines.join('\n')}`).join('\n\n');
+  const agents = [
+    '# AGENTS.md', '', generatedFrom, '', global, '',
+    rules(`${globalSections}\n\n${scopedSections}`), '',
+  ].join('\n');
+  assertWithinCap('.agents/global/CLAUDE.md', claude, MAX_GLOBAL_CLAUDE_BYTES);
+  assertWithinCap('.agents/global/AGENTS.md', agents, MAX_GLOBAL_AGENTS_BYTES);
+
+  const outputs = { '.agents/global/CLAUDE.md': claude, '.agents/global/AGENTS.md': agents };
+  for (const [domain, { title, globs, lines }] of scoped) {
+    const frontmatter = ['---', 'paths:', ...globs.map((glob) => `  - ${JSON.stringify(glob)}`), '---'];
+    outputs[`.agents/rules/aw-${domain}.md`] = [
+      ...frontmatter, '', `# ${title} rules`, '', generatedFrom, '', ...lines, '',
+    ].join('\n');
+  }
+  return outputs;
+}
+
+async function staleRuleFiles(expected) {
+  const existing = await readdir(rulesDir).catch((error) => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  return existing.filter((name) => RULE_FILE_PATTERN.test(name) && !(`.agents/rules/${name}` in expected));
+}
+
 async function main() {
-  for (const [path, contents] of Object.entries(await buildGeneratedInstructions())) {
+  const outputs = { ...(await buildGeneratedInstructions()), ...(await buildGlobalInstructions()) };
+
+  if (process.argv.includes('--check')) {
+    const problems = [];
+    for (const [path, contents] of Object.entries(outputs)) {
+      const existing = await readFile(fromRepoRoot(...path.split('/')), 'utf8').catch(() => null);
+      if (existing !== contents) problems.push(path);
+    }
+    problems.push(...(await staleRuleFiles(outputs)).map((name) => `.agents/rules/${name} (stale)`));
+    if (problems.length > 0) {
+      process.stderr.write(`Generated instructions are out of sync: ${problems.join(', ')}. Run \`node scripts/sync-instructions.mjs\`.\n`);
+      process.exit(1);
+    }
+    process.stdout.write('Generated instructions match their canonical sources.\n');
+    return;
+  }
+
+  for (const [path, contents] of Object.entries(outputs)) {
     await writeGeneratedFile(fromRepoRoot(...path.split('/')), contents);
   }
-  process.stdout.write('Synced canonical instructions into AGENTS.md, CLAUDE.md, AGENT.md, and .cursor/rules/agentic-workspace.mdc.\n');
+  for (const name of await staleRuleFiles(outputs)) await rm(resolve(rulesDir, name));
+  process.stdout.write('Synced canonical instructions into repo instruction files, .agents/global/, and .agents/rules/.\n');
 }
 
 // Runs only as a script, so tests can import buildGeneratedInstructions.

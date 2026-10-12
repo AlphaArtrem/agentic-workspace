@@ -81,12 +81,12 @@ function referencePointer(rule, registry) {
 }
 
 function renderRule(rule, registry) {
-  return `- ${rule.severity}: ${rule.statement}${referencePointer(rule, registry)}`;
+  return `- ${rule.severity}: ${rule.statement}${registry ? referencePointer(rule, registry) : ''}`;
 }
 
-export function compileRulesDigest(manifest, registry) {
-  validateRuleReferences(manifest, registry);
-
+// Rules grouped by their primary domain: universal rules split into
+// always/never, every other domain keeps manifest order.
+function groupRules(manifest) {
   const always = [];
   const never = [];
   const byDomain = new Map();
@@ -103,6 +103,50 @@ export function compileRulesDigest(manifest, registry) {
       byDomain.get(primaryDomain).push(rule);
     }
   }
+
+  return { always, never, byDomain };
+}
+
+// Glob list for a path-scoped domain; empty means the domain loads globally.
+export function domainGlobs(manifest, domain) {
+  const globs = manifest.domainPaths?.[domain] ?? [];
+  if (!Array.isArray(globs) || globs.some((glob) => typeof glob !== 'string' || glob === '')) {
+    throw new Error(`rule-manifest: domainPaths.${domain} must be a list of glob strings`);
+  }
+  return globs;
+}
+
+// Compact rule lines (no "details" pointers) for the user-level files, split
+// into global sections and path-scoped domains.
+export function compileCompactRules(manifest) {
+  for (const domain of Object.keys(manifest.domainPaths ?? {})) {
+    if (!KNOWN_DOMAINS.includes(domain) || domain === 'universal') {
+      throw new Error(`rule-manifest: domainPaths has unknown domain "${domain}"`);
+    }
+  }
+
+  const { always, never, byDomain } = groupRules(manifest);
+  const section = (title, rules) => [`### ${title}`, '', ...rules.map((rule) => renderRule(rule)), ''];
+  const globalSections = [...section('Always', always), ...section('Never', never)];
+  const scoped = new Map();
+
+  for (const domain of KNOWN_DOMAINS) {
+    if (!byDomain.has(domain)) continue;
+    const rules = byDomain.get(domain);
+    if (domainGlobs(manifest, domain).length > 0) {
+      scoped.set(domain, { title: DOMAIN_TITLES[domain], globs: domainGlobs(manifest, domain), lines: rules.map((rule) => renderRule(rule)) });
+    } else {
+      globalSections.push(...section(DOMAIN_TITLES[domain], rules));
+    }
+  }
+
+  return { globalSections: globalSections.join('\n').trim(), scoped };
+}
+
+export function compileRulesDigest(manifest, registry) {
+  validateRuleReferences(manifest, registry);
+
+  const { always, never, byDomain } = groupRules(manifest);
 
   const sections = [
     '## Engineering Rules',

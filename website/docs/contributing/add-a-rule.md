@@ -33,7 +33,7 @@ Append an object to the `rules` array. An existing entry looks like this:
 | `never` | no | `true` lists the rule under "Never" instead. Phrase the statement as a prohibition ("Never ..."). |
 | `reference` | no | The `name` of a registered reference with the details, for example `workspace:security-checklist`. An unregistered name fails the sync. The digest adds `(details: <file name> in the installed references)`. |
 
-The compiled digest must stay under 8 KiB, or `sync-instructions` refuses to write. It is about 5.4 KiB with the current 44 rules, so prefer a short statement plus a `reference` over a long statement.
+The compiled digest must stay under 8 KiB, or `sync-instructions` refuses to write. Rules in a domain listed under `domainPaths` load only for matching files in Claude Code, so give a new domain its globs there. It is about 5.4 KiB with the current 44 rules, so prefer a short statement plus a `reference` over a long statement.
 
 ## 2. Compile and check
 

@@ -126,7 +126,7 @@ test('README documents clone-and-run installer usage for both platforms', async 
 // Link targets the installers manage, relative to the user's home directory.
 const USER_LINK_TARGETS = [
   '.agents/skills', '.agents/references', '.cursor/skills', '.cursor/references',
-  '.claude/skills', '.claude/references', '.codex/AGENTS.md', '.claude/CLAUDE.md',
+  '.claude/skills', '.claude/references', '.codex/AGENTS.md', '.claude/CLAUDE.md', '.claude/rules',
 ];
 
 // Builds a disposable clone holding the real Unix installer and uninstaller,
@@ -153,6 +153,11 @@ async function createInstallSandbox(t) {
     join(repo, 'scripts', 'aw-skills.mjs'),
     "import { appendFileSync } from 'node:fs';\nappendFileSync(new URL('../aw-skills-calls.log', import.meta.url), process.argv.slice(2).join(' ') + '\\n');\n",
   );
+  await mkdir(join(repo, '.agents', 'global'), { recursive: true });
+  await mkdir(join(repo, '.agents', 'rules'), { recursive: true });
+  await writeFile(join(repo, '.agents', 'global', 'AGENTS.md'), '# global agents\n');
+  await writeFile(join(repo, '.agents', 'global', 'CLAUDE.md'), '# global claude\n');
+  await writeFile(join(repo, '.agents', 'rules', 'aw-qa.md'), '# qa rules\n');
   await writeFile(join(repo, 'AGENTS.md'), '# generated agents\n');
   await writeFile(join(repo, 'CLAUDE.md'), '# generated claude\n');
   await writeFile(join(repo, '.agents', 'skills', 'aw-example', 'SKILL.md'), '# example\n');
@@ -215,8 +220,9 @@ test('unix installer backs up existing user paths instead of deleting them', uni
     '.cursor/references': '.agents/references',
     '.claude/skills': '.agents/skills',
     '.claude/references': '.agents/references',
-    '.codex/AGENTS.md': 'AGENTS.md',
-    '.claude/CLAUDE.md': 'CLAUDE.md',
+    '.codex/AGENTS.md': '.agents/global/AGENTS.md',
+    '.claude/CLAUDE.md': '.agents/global/CLAUDE.md',
+    '.claude/rules': '.agents/rules',
   };
   for (const [target, source] of Object.entries(expectedSources)) {
     assert.equal(await readlink(join(home, target)), join(repo, source), `${target} links into the clone`);

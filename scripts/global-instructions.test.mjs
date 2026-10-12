@@ -1,0 +1,78 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFile as execFileCallback } from 'node:child_process';
+import { readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { promisify } from 'node:util';
+import { fromRepoRoot } from './lib/paths.mjs';
+import { buildGeneratedInstructions, buildGlobalInstructions } from './sync-instructions.mjs';
+
+const execFile = promisify(execFileCallback);
+const sync = (...args) => execFile('node', [fromRepoRoot('scripts', 'sync-instructions.mjs'), ...args]);
+
+test('global CLAUDE.md is small and carries only cross-project guidance', async () => {
+  const claude = (await buildGlobalInstructions())['.agents/global/CLAUDE.md'];
+
+  assert.ok(Buffer.byteLength(claude) <= 4000, 'global CLAUDE.md must stay within 4,000 bytes');
+  for (const heading of ['## Project Context', '## Answer Shape', '### Always', '### Never', '### Security']) {
+    assert.ok(claude.includes(heading), `${heading} belongs in the global file`);
+  }
+  assert.doesNotMatch(claude, /## Validation|Workspace Contract|### Frontend|### Data/);
+  assert.doesNotMatch(claude, /details:/);
+});
+
+test('global AGENTS.md carries every rule domain without detail pointers', async () => {
+  const agents = (await buildGlobalInstructions())['.agents/global/AGENTS.md'];
+
+  assert.ok(Buffer.byteLength(agents) <= 7000);
+  for (const title of ['Always', 'Never', 'Security', 'Backend', 'API Design', 'Frontend', 'Mobile', 'Data', 'Infrastructure', 'QA']) {
+    assert.ok(agents.includes(`### ${title}`), `${title} section`);
+  }
+  assert.doesNotMatch(agents, /details:/);
+});
+
+test('each rules file has paths frontmatter and only its own domain rules', async () => {
+  const outputs = await buildGlobalInstructions();
+  const ruleFiles = Object.entries(outputs).filter(([path]) => path.startsWith('.agents/rules/'));
+  assert.ok(ruleFiles.length >= 6);
+
+  for (const [path, contents] of ruleFiles) {
+    assert.match(contents, /^---\npaths:\n(  - ".+"\n)+---\n/, `${path} frontmatter`);
+    assert.match(contents, /- (MUST|SHOULD): /, path);
+  }
+  assert.match(outputs['.agents/rules/aw-mobile.md'], /secure storage/);
+  assert.doesNotMatch(outputs['.agents/rules/aw-mobile.md'], /Handle errors explicitly|sanitize/i);
+  assert.match(outputs['.agents/rules/aw-frontend.md'], /\*\*\/\*\.\{tsx,jsx/);
+});
+
+test('repo instruction files keep the workspace sections and the full digest', async () => {
+  const outputs = await buildGeneratedInstructions();
+  for (const path of ['CLAUDE.md', 'AGENTS.md']) {
+    for (const marker of ['## Validation', '## Workspace Contract', '## Project Context', '## Answer Shape', '### Frontend', '### Mobile', 'details:']) {
+      assert.ok(outputs[path].includes(marker), `${path} keeps ${marker}`);
+    }
+  }
+});
+
+test('regenerating removes stale rule files and --check flags drift', async () => {
+  const stale = fromRepoRoot('.agents', 'rules', 'aw-stale-test.md');
+  await sync();
+  await writeFile(stale, 'stale\n');
+  try {
+    await assert.rejects(sync('--check'), /stale/);
+    await sync();
+    assert.ok(!(await readdir(fromRepoRoot('.agents', 'rules'))).includes('aw-stale-test.md'));
+    await sync('--check');
+  } finally {
+    await rm(stale, { force: true });
+  }
+  assert.ok((await readFile(fromRepoRoot('.agents', 'global', 'CLAUDE.md'), 'utf8')).length > 0);
+});
+
+test('windows installer and uninstaller handle the global files and rules link', async () => {
+  for (const script of ['install-aw-windows.ps1', 'uninstall-aw-windows.ps1']) {
+    const contents = await readFile(fromRepoRoot('scripts', script), 'utf8');
+    assert.match(contents, /\.agents\/global\/CLAUDE\.md/, script);
+    assert.match(contents, /\.agents\/global\/AGENTS\.md/, script);
+    assert.match(contents, /\.claude\/rules/, script);
+  }
+});

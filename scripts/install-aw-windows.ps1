@@ -99,8 +99,11 @@ try {
 
 $agentsSkillsSource = Join-Path $repoRoot '.agents/skills'
 $agentsReferencesSource = Join-Path $repoRoot '.agents/references'
-$codexInstructionsSource = Join-Path $repoRoot 'AGENTS.md'
-$claudeInstructionsSource = Join-Path $repoRoot 'CLAUDE.md'
+# User-level instructions are the small global files; domain rules load by
+# file path through ~/.claude/rules.
+$codexInstructionsSource = Join-Path $repoRoot '.agents/global/AGENTS.md'
+$claudeInstructionsSource = Join-Path $repoRoot '.agents/global/CLAUDE.md'
+$claudeRulesSource = Join-Path $repoRoot '.agents/rules'
 $agentsSkillsTarget = Join-Path $awHome '.agents/skills'
 $agentsReferencesTarget = Join-Path $awHome '.agents/references'
 $cursorSkillsTarget = Join-Path $awHome '.cursor/skills'
@@ -109,6 +112,7 @@ $claudeSkillsTarget = Join-Path $awHome '.claude/skills'
 $claudeReferencesTarget = Join-Path $awHome '.claude/references'
 $codexInstructionsTarget = Join-Path $awHome '.codex/AGENTS.md'
 $claudeInstructionsTarget = Join-Path $awHome '.claude/CLAUDE.md'
+$claudeRulesTarget = Join-Path $awHome '.claude/rules'
 
 New-WorkspaceLink -SourcePath $agentsSkillsSource -TargetPath $agentsSkillsTarget
 New-WorkspaceLink -SourcePath $agentsReferencesSource -TargetPath $agentsReferencesTarget
@@ -118,6 +122,7 @@ New-WorkspaceLink -SourcePath $agentsSkillsSource -TargetPath $claudeSkillsTarge
 New-WorkspaceLink -SourcePath $agentsReferencesSource -TargetPath $claudeReferencesTarget
 New-WorkspaceLink -SourcePath $codexInstructionsSource -TargetPath $codexInstructionsTarget
 New-WorkspaceLink -SourcePath $claudeInstructionsSource -TargetPath $claudeInstructionsTarget
+New-WorkspaceLink -SourcePath $claudeRulesSource -TargetPath $claudeRulesTarget
 
 # Tier the skill listing: core skills stay in full, the rest list name-only.
 Push-Location $repoRoot
@@ -137,6 +142,7 @@ Write-Host "  $claudeSkillsTarget -> $agentsSkillsSource"
 Write-Host "  $claudeReferencesTarget -> $agentsReferencesSource"
 Write-Host "  $codexInstructionsTarget -> $codexInstructionsSource"
 Write-Host "  $claudeInstructionsTarget -> $claudeInstructionsSource"
+Write-Host "  $claudeRulesTarget -> $claudeRulesSource"
 
 if ($script:backupCount -gt 0) {
   Write-Host "Moved $($script:backupCount) existing path(s) aside instead of deleting them (see ""Backed up"" lines above)."

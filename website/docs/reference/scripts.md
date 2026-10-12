@@ -20,7 +20,7 @@ bash scripts/install-aw-unix.sh
 powershell -ExecutionPolicy Bypass -File .\scripts\install-aw-windows.ps1
 ```
 
-- **Does**: requires `node`, runs `sync-rules`, `sync-instructions`, and `sync-skills`, then links eight user-level paths into the clone and prints them, plus how to register the optional memory MCP server (it does not register it).
+- **Does**: requires `node`, runs `sync-rules`, `sync-instructions`, and `sync-skills`, then links nine user-level paths into the clone and prints them, plus how to register the optional memory MCP server (it does not register it).
 - **When**: first setup, and after pulling changes to skills or instructions. See [Install](../getting-started/install.mdx).
 - **Reads**: the canonical sources; `AW_HOME` (default `$HOME`, or `%USERPROFILE%` on Windows).
 - **Also**: runs `aw-skills.mjs apply --user` to merge the skill listing overrides into `~/.claude/settings.json` (backed up first).
@@ -58,10 +58,10 @@ Each generator is deterministic: running it twice produces the same bytes. See [
 
 `node scripts/sync-instructions.mjs`
 
-- **Does**: joins the canonical instructions and the compiled rules digest into every agent's instruction file. Fails when the digest is over 8 KiB. It has no `--check` mode.
+- **Does**: joins the canonical instructions and the compiled rules digest into every repo instruction file, builds the small user-level files (`.agents/global/CLAUDE.md`, capped at 4,000 bytes, and `.agents/global/AGENTS.md`, capped at 7,000) and one path-scoped `.agents/rules/aw-<domain>.md` per domain with `domainPaths`, and removes stale rule files. Fails when the digest is over 8 KiB or a cap is exceeded. `--check` fails when any output is stale.
 - **When**: after editing the instruction source or the rule manifest (run `sync-rules` first).
-- **Reads**: `.aw_registry/workspace/instructions/agent-workspace.md`, the rule manifest, the registry.
-- **Writes**: `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/agentic-workspace.mdc`.
+- **Reads**: `.aw_registry/workspace/instructions/agent-workspace.md` and `global.md`, the rule manifest, the registry.
+- **Writes**: `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/agentic-workspace.mdc`, `.agents/global/`, `.agents/rules/` (all gitignored).
 
 ### `sync-skills.mjs`
 
@@ -123,6 +123,12 @@ Each generator is deterministic: running it twice produces the same bytes. See [
 
 - **Does**: checks `find` ranking and a routing eval (top-3 recall over `scripts/fixtures/skill-routing.json`), sibling-file mirroring, tier resolution, the generated `skill-overrides.json`, and `aw-skills` `report`, `apply`, and `use` against temporary settings files, never your real `~/.claude`.
 - **When**: after changing tiers, the registry `tier`/`stacks` fields, or `aw-skills.mjs`.
+
+### `global-instructions.test.mjs`
+
+`node --test scripts/global-instructions.test.mjs`
+
+- **Checks**: the global `CLAUDE.md` stays within 4,000 bytes and holds only cross-project guidance, the global `AGENTS.md` has every rule domain, each rules file has `paths` frontmatter and only its domain's rules, repo files keep Validation and the full digest, stale rule files are removed, and the Windows scripts link the new paths.
 
 ### `installer-setup.test.mjs`
 

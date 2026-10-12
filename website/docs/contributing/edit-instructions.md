@@ -7,7 +7,7 @@ keywords: [agent instructions, agent-workspace.md, AGENTS.md, CLAUDE.md, AGENT.m
 
 # Edit the agent instructions
 
-Every agent's instruction file is generated from one canonical file, `.aw_registry/workspace/instructions/agent-workspace.md`, followed by the compiled engineering rules.
+Instruction files are generated from two canonical files plus the rule manifest: `agent-workspace.md` (this workspace only: contract, sources, working style, validation) and `global.md` (cross-project: Project Context, Answer Shape, Skill Usage), followed by the compiled engineering rules.
 
 | Generated file | Read by | Linked to |
 | --- | --- | --- |
@@ -18,9 +18,20 @@ Every agent's instruction file is generated from one canonical file, `.aw_regist
 
 All four are gitignored. Each starts with a header saying it is generated and must not be edited.
 
+## What loads where
+
+| Where | What | Size |
+| --- | --- | --- |
+| Every project, every session | `~/.claude/CLAUDE.md` (from `.agents/global/CLAUDE.md`): `global.md` plus Always, Never, and Security rules | under 4,000 bytes, enforced |
+| Only when matching files are touched (Claude Code) | `~/.claude/rules/aw-<domain>.md`: backend, API design, frontend, mobile, data, infrastructure, QA rules | per domain |
+| Codex and other agents | `~/.codex/AGENTS.md` (from `.agents/global/AGENTS.md`): `global.md` plus every rule, since Codex has no path-scoped rules | under 7,000 bytes, enforced |
+| This repository only | `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, the Cursor rule: both sources plus the full digest | full |
+
+Which files a domain loads for is the manifest's `domainPaths` map (glob lists per domain, for example `frontend` for `**/*.{tsx,jsx,vue,svelte,css,scss,html}`). A domain with no entry loads globally. Always, Never, and Security have none. The `.agents/global/` and `.agents/rules/` outputs are gitignored.
+
 ## Change the instructions
 
-1. Edit `.aw_registry/workspace/instructions/agent-workspace.md`. Keep its sections (Workspace Contract, Rules And Sources, Skill Usage, Working Style, Project Context, Answer Shape, Validation) short: agents load the whole file at the start of every session, together with the rules digest. Put long guidance in a reference or a skill and point to it.
+1. Edit `agent-workspace.md` (Workspace Contract, Rules And Sources, Working Style, Validation) for this workspace, or `global.md` (Project Context, Answer Shape, Skill Usage) for every project. Keep them short: `global.md` is loaded in every session on the machine and the generator fails if the global `CLAUDE.md` passes 4,000 bytes. Put long guidance in a reference or a skill and point to it.
 2. Regenerate the instruction files, the mirror (the file is also a registered reference, copied to `.agents/references/`), and its catalog page:
 
    ```bash
@@ -40,13 +51,15 @@ All four are gitignored. Each starts with a header saying it is generated and mu
 
 Because the installer links the user-level files to the generated ones, the change reaches your own agents as soon as `sync-instructions` runs; new sessions pick it up. Other people get it after they pull and rerun the installer or `sync-instructions`.
 
-`sync-instructions` has no `--check` mode, because its outputs are not committed. The workspace tests verify that every generated instruction file contains the compiled rules digest, and the installer tests check that the canonical source exists.
+`node scripts/sync-instructions.mjs --check` fails when any generated instruction file or rules file is stale. The workspace tests also verify that every generated instruction file contains the compiled rules digest.
 
 ## What goes where
 
 | You want to | Edit |
 | --- | --- |
-| Change how agents behave in every session (tone, answer format, workflow expectations) | `agent-workspace.md` |
+| Change how agents behave in every project (answer format, memory use) | `global.md` |
+| Change this workspace's own contract or validation steps | `agent-workspace.md` |
+| Change which files trigger a domain's rules | `domainPaths` in `.aw_rules/rule-manifest.json` |
 | Add a checkable engineering rule | `.aw_rules/rule-manifest.json`; see [Add a rule](./add-a-rule.md) |
 | Add a step-by-step workflow agents load on demand | A skill; see [Add a skill](./add-a-skill.md) |
 | Add rules for one consuming project | That project's own `AGENTS.md` or `CLAUDE.md`; see [Customize the template](../guides/customize-the-template.md) |

@@ -8,6 +8,12 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-10-12: A small global instruction file
+
+- **`~/.claude/CLAUDE.md` is now under 4,000 bytes (about 1k tokens), down from about 10 KB.** It holds only the cross-project guidance (`global.md`: Project Context, Answer Shape, Skill Usage) and the Always, Never, and Security rules. Workspace-only sections such as Validation stay in this repository's own files.
+- **Domain rules load by file path.** Backend, API design, frontend, mobile, data, infrastructure, and QA rules are written to `.agents/rules/aw-<domain>.md` with `paths:` globs from the manifest's new `domainPaths` map, and the installer links `~/.claude/rules` to them. Codex gets one `~/.codex/AGENTS.md` with every rule, capped at 7,000 bytes.
+- **To update an existing install, re-run the installer.** The old `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` links are moved aside as `.aw-backup-*`, as for any link to somewhere else. `sync-instructions.mjs --check` now reports stale generated files.
+
 ## 2026-10-12: A small session card
 
 - **`SessionStart` now injects a card of at most 3,200 characters (about 800 tokens).** It leads with the stage and handoff, then up to 5 traps and 5 recent decisions, then how to fetch more. Set the new policy key `context.boot: full` for the old boot text; `aw-memory boot --lite` prints the card.

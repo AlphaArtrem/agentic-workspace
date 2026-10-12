@@ -1716,6 +1716,15 @@
       "reviewedAt": "2026-07-03"
     },
     {
+      "name": "workspace:global-instructions",
+      "type": "reference",
+      "path": "workspace/instructions/global.md",
+      "description": "Canonical cross-project instruction source for the small user-level Claude and Codex files.",
+      "status": "stable",
+      "domain": "workspace",
+      "reviewedAt": "2026-10-12"
+    },
+    {
       "name": "workspace:test-planning",
       "type": "skill",
       "path": "workspace/skills/test-planning/SKILL.md",
