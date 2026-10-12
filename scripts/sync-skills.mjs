@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import {
   externalSkillDirs,
@@ -32,12 +32,29 @@ async function collectSkillFiles(dir) {
       continue;
     }
 
-    if (entry.isFile() && entry.name === 'SKILL.md') {
+    // Top-level files (the README catalog) are checked separately.
+    if (entry.isFile() && dir !== generatedRoot) {
       files.push(fullPath);
     }
   }
 
   return files.sort();
+}
+
+// Files that sit next to a canonical SKILL.md (scripts, templates) travel with
+// the skill into its mirror dir, keeping relative paths.
+async function collectSiblingFiles(skill) {
+  const root = dirname(skill.canonicalPath);
+  const found = [];
+  const walk = async (dir) => {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) await walk(full);
+      else if (entry.isFile() && !(dir === root && entry.name === 'SKILL.md')) found.push(relative(root, full));
+    }
+  };
+  await walk(root);
+  return found.sort();
 }
 
 async function collectReferenceFiles(dir) {
@@ -67,7 +84,11 @@ async function ensureMirrorMatches() {
   const skillMirrorMap = buildSkillMirrorMap(registeredSkills);
   const generatedFiles = await collectSkillFiles(generatedRoot);
   const generatedReferenceFiles = await collectReferenceFiles(generatedReferencesDir);
-  const canonicalRelative = registeredSkills.map(({ slug }) => `${slug}/SKILL.md`).sort();
+  const siblingsBySlug = new Map();
+  for (const skill of registeredSkills) siblingsBySlug.set(skill.slug, await collectSiblingFiles(skill));
+  const canonicalRelative = registeredSkills
+    .flatMap(({ slug }) => [`${slug}/SKILL.md`, ...siblingsBySlug.get(slug).map((file) => `${slug}/${file}`)])
+    .sort();
   const generatedRelative = generatedFiles.map((file) => relative(generatedRoot, file)).sort();
   const expectedReferenceRelative = [...referenceMirrorMap.values()]
     .map(({ generatedName }) => generatedName)
@@ -82,9 +103,16 @@ async function ensureMirrorMatches() {
     throw new Error('generated reference paths do not match canonical registry references');
   }
 
-  for (let index = 0; index < registeredSkills.length; index += 1) {
-    const relativeSkillPath = canonicalRelative[index];
-    const matchingSkill = registeredSkills.find(({ slug }) => `${slug}/SKILL.md` === relativeSkillPath);
+  for (const skill of registeredSkills) {
+    for (const file of siblingsBySlug.get(skill.slug)) {
+      const canonical = await readFile(join(dirname(skill.canonicalPath), file));
+      const generated = await readFile(join(generatedRoot, skill.slug, file));
+      if (!canonical.equals(generated)) throw new Error(`generated skill file mismatch for ${skill.slug}/${file}`);
+    }
+  }
+
+  for (const matchingSkill of registeredSkills) {
+    const relativeSkillPath = `${matchingSkill.slug}/SKILL.md`;
     const generatedFile = join(generatedRoot, relativeSkillPath);
     const expectedContents = buildMirrorContents({
       contents: await readFile(matchingSkill.canonicalPath, 'utf8'),
@@ -145,6 +173,12 @@ async function syncSkills() {
       skillMirrorMap,
     });
     await writeFile(generatedPath, contents, 'utf8');
+    const skill = registeredSkills.find((candidate) => candidate.slug === slug);
+    for (const file of await collectSiblingFiles(skill)) {
+      const target = join(dirname(generatedPath), file);
+      await mkdir(dirname(target), { recursive: true });
+      await copyFile(join(dirname(canonicalPath), file), target);
+    }
   }
 
   for (const mirroredReference of referenceMirrorMap.values()) {

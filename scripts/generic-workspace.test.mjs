@@ -273,7 +273,9 @@ test('registry entries point to existing files and all canonical registry files 
     .map((file) => relative(registryRoot, file))
     .filter((file) => !['registry.json', 'registry.schema.json', 'fidelity-map.json', 'AW-PROTOCOL.md'].includes(file))
     .filter((file) => !file.startsWith('quality/'))
-    .filter((file) => !file.startsWith('evals/'));
+    .filter((file) => !file.startsWith('evals/'))
+    // Sibling files (launchers, templates) travel with a registered skill.
+    .filter((file) => !registeredPaths.has(`${dirname(file)}/SKILL.md`) || file.endsWith('/SKILL.md'));
 
   const missingRegisteredFiles = [];
   for (const entry of registry.entries) {

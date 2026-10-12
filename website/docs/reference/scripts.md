@@ -67,16 +67,16 @@ Each generator is deterministic: running it twice produces the same bytes. See [
 
 `node scripts/sync-skills.mjs [--check]`
 
-- **Does**: rebuilds the mirror from the registry: one `aw-<category>-<slug>/SKILL.md` per skill with its links rewritten to mirror paths, a verbatim copy of each reference, and a README catalog grouped by category and phase. Without `--check` it deletes and rewrites both directories, then verifies them.
+- **Does**: rebuilds the mirror from the registry: one `aw-<category>-<slug>/SKILL.md` per skill (plus any files beside the canonical `SKILL.md`, copied verbatim) with its links rewritten to mirror paths, a verbatim copy of each reference, and a README catalog grouped by category and phase. Without `--check` it deletes and rewrites both directories, then verifies them.
 - **When**: after adding, renaming, or editing a skill or reference.
 - **Reads**: `.aw_registry/registry.json` and every registered file.
 - **Writes**: `.agents/skills/`, `.agents/references/`, and `.agents/skill-overrides.json` (the generated Claude Code `skillOverrides`, checked by `--check`).
 
 ### `aw-skills.mjs`
 
-`node scripts/aw-skills.mjs report | apply --user | use <stack...>`
+`node scripts/aw-skills.mjs report | apply --user | find "<query>" | use <stack...>`
 
-- **Does**: `report` estimates the Claude Code skill-listing size, `apply --user [--remove]` merges or removes the generated `aw-*` `skillOverrides` in the user settings (with a backup), `use` enables stacks for one project. Details in [Skill tiers](../concepts/skills-and-naming.md#skill-tiers).
+- **Does**: `report` estimates the Claude Code skill-listing size, `apply --user [--remove]` merges or removes the generated `aw-*` `skillOverrides` in the user settings (with a backup), `find` searches skills and references by keyword (top 3 by default), `use` enables stacks for one project. Details in [Skill tiers](../concepts/skills-and-naming.md#skill-tiers).
 - **When**: run by the installers and uninstallers; run `report` to see the saving and `use` when a project needs a stack in full.
 - **Reads**: `.agents/skill-overrides.json`, the registry, and the Claude settings files.
 - **Writes**: only the settings file you point it at (default `~/.claude/settings.json`) or the project's `.claude/settings.local.json`.
@@ -121,7 +121,7 @@ Each generator is deterministic: running it twice produces the same bytes. See [
 
 `node --test scripts/aw-skills.test.mjs`
 
-- **Does**: checks tier resolution, the generated `skill-overrides.json`, and `aw-skills` `report`, `apply`, and `use` against temporary settings files, never your real `~/.claude`.
+- **Does**: checks `find` ranking and a routing eval (top-3 recall over `scripts/fixtures/skill-routing.json`), sibling-file mirroring, tier resolution, the generated `skill-overrides.json`, and `aw-skills` `report`, `apply`, and `use` against temporary settings files, never your real `~/.claude`.
 - **When**: after changing tiers, the registry `tier`/`stacks` fields, or `aw-skills.mjs`.
 
 ### `installer-setup.test.mjs`

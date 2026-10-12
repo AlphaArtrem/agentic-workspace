@@ -39,14 +39,14 @@ test('resolveSkillTier honours explicit fields and falls back to the domain map'
   assert.ok(KNOWN_STACKS.includes('flutter') && KNOWN_STACKS.includes('review'));
 });
 
-test('generated overrides: core on, deprecated off, the rest name-only, exactly 8 core', async () => {
+test('generated overrides: core on, deprecated off, the rest name-only, exactly 9 core', async () => {
   const skills = await loadRegisteredSkills();
   const overrides = buildSkillOverrides(skills);
   const onDisk = JSON.parse(await readFile(join(repo, '.agents', 'skill-overrides.json'), 'utf8'));
   assert.deepEqual(onDisk, overrides);
   assert.equal(Object.keys(overrides).length, skills.length);
   assert.deepEqual(Object.keys(overrides), Object.keys(overrides).sort());
-  assert.equal(Object.values(overrides).filter((value) => value === 'on').length, 8);
+  assert.equal(Object.values(overrides).filter((value) => value === 'on').length, 9);
   assert.equal(overrides['aw-workspace-code-review'], 'on');
   assert.equal(overrides['aw-flutter-design-system-ui'], 'name-only');
 
@@ -145,9 +145,69 @@ test('report shows effective listing smaller than the all-on baseline', async (t
   assert.equal(run(['apply', '--user', '--settings', settings]).status, 0);
   const out = JSON.parse(execFileSync('node', [cli, 'report', '--json', '--settings', settings, '--project', dir], { encoding: 'utf8' }));
   assert.ok(out.effective.chars < out.baseline.chars);
-  assert.equal(out.effective.counts.on, 8);
+  assert.equal(out.effective.counts.on, 9);
 
   const text = run(['report', '--settings', settings, '--project', dir]);
   assert.match(text.stdout, /baseline/i);
   assert.match(text.stdout, /effective/i);
+});
+
+// ---- find ----
+
+const docs = [
+  { name: 'aw-a-rate-limiting', type: 'skill', description: 'Throttle requests per client', path: 'a', body: 'limit request rate token bucket' },
+  { name: 'aw-b-logging', type: 'skill', description: 'Structured logs', path: 'b', body: 'log fields request id' },
+  { name: 'rate-notes.md', type: 'reference', description: 'Notes on rates', path: 'c', body: 'rate limiting notes' },
+];
+
+test('searchSkills ranks the obvious match first and honours limit and type', async () => {
+  const { buildSkillIndex, searchSkills } = await import('./lib/skill-find.mjs');
+  const index = buildSkillIndex(docs);
+  const hits = searchSkills(index, 'rate limiting requests');
+  assert.equal(hits[0].name, 'aw-a-rate-limiting');
+  assert.deepEqual(Object.keys(hits[0]).sort(), ['description', 'name', 'path', 'score', 'type']);
+  assert.equal(searchSkills(index, 'rate limiting requests', { limit: 1 }).length, 1);
+  assert.ok(searchSkills(index, 'rate limiting', { type: 'reference' }).every((hit) => hit.type === 'reference'));
+  assert.deepEqual(searchSkills(index, 'zzzunknown'), []);
+});
+
+test('aw-skills find prints name, description and path; --json is machine readable', () => {
+  const text = run(['find', 'add rate limiting to an api', '--limit', '2']);
+  assert.equal(text.status, 0, text.stderr);
+  assert.match(text.stdout, /^aw-services-rate-limiting — .+\n.+\.agents\/skills\/aw-services-rate-limiting\/SKILL\.md/m);
+  const json = JSON.parse(run(['find', 'rate limiting', '--json', '--type', 'reference']).stdout);
+  assert.ok(json.length > 0 && json.every((hit) => hit.type === 'reference' && hit.path.startsWith('.agents/references/')));
+});
+
+test('aw-skills find rejects an empty query', () => {
+  const result = run(['find', '   ']);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /non-empty query/);
+});
+
+test('sync-skills mirrors sibling files byte for byte and --check sees drift', async (t) => {
+  const mirrored = join(repo, '.agents', 'skills', 'aw-workspace-skill-find', 'find.mjs');
+  const canonical = join(repo, '.aw_registry', 'workspace', 'skills', 'skill-find', 'find.mjs');
+  assert.equal(await readFile(mirrored, 'utf8'), await readFile(canonical, 'utf8'));
+  const original = await readFile(mirrored, 'utf8');
+  t.after(() => writeFile(mirrored, original));
+  await writeFile(mirrored, `${original}\n// drift\n`);
+  const check = spawnSync('node', [join(repo, 'scripts', 'sync-skills.mjs'), '--check'], { encoding: 'utf8' });
+  assert.notEqual(check.status, 0);
+  assert.match(check.stderr, /mismatch for aw-workspace-skill-find\/find\.mjs/);
+});
+
+test('routing eval: top-3 recall over the fixture prompts', async () => {
+  const { cases } = JSON.parse(await readFile(join(repo, 'scripts', 'fixtures', 'skill-routing.json'), 'utf8'));
+  assert.ok(cases.length >= 20);
+  let hit = 0;
+  const misses = [];
+  for (const { prompt, expected } of cases) {
+    const names = JSON.parse(run(['find', prompt, '--json']).stdout).map((result) => result.name);
+    if (expected.some((name) => names.includes(name))) hit += 1;
+    else misses.push(`${prompt} -> ${names.join(', ')}`);
+  }
+  const recall = hit / cases.length;
+  console.log(`skill routing top-3 recall: ${hit}/${cases.length} = ${recall.toFixed(2)}`);
+  assert.ok(recall >= 0.8, `recall ${recall.toFixed(2)} below 0.8; misses:\n${misses.join('\n')}`);
 });

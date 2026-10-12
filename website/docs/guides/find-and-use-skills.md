@@ -57,6 +57,10 @@ Skills marked **Experimental** work, but their workflow may still change.
 
 Claude Code lists most skills by name without a description, to save context. They still work: ask for one by name, or run `node scripts/aw-skills.mjs use <stack>` in your project to list a whole stack in full (`use --list` shows the stacks). See [Skill tiers](../concepts/skills-and-naming.md#skill-tiers).
 
+## Search for a skill
+
+Not sure which skill fits? Run `node scripts/aw-skills.mjs find "rate limiting for an api"`. It searches every skill and reference by keyword and prints the top three with the path to read (`--limit N`, `--type skill|reference`, `--json`). Agents get the same thing from the always-listed `aw-workspace-skill-find` skill. Use the nouns and verbs a skill would use; the search is lexical, not semantic.
+
 ## When no skill fits
 
 Work without one; the engineering rules still apply. If the gap keeps coming up, a new skill can be added to the registry: see [Add a skill](../contributing/add-a-skill.md), or use the `aw-core-skills-developer` skill.

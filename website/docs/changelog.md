@@ -8,6 +8,11 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-10-12: Find a skill by keyword
+
+- **New `aw-skills find "<query>"` and an always-listed `aw-workspace-skill-find` core skill.** A local BM25 search over every skill and reference returns the top hits with the path to read, so agents can pick among the name-only skills cheaply. A routing eval of 26 task phrasings checks the top three hits (21 of 26 land an acceptable skill).
+- **Skills can ship sibling files.** `sync-skills` copies files next to a canonical `SKILL.md` into its mirror dir, and `--check` flags missing, extra, or changed ones. The new skill uses this for its `find.mjs` launcher.
+
 ## 2026-10-12: Claude Code lists only the core skills in full
 
 Claude Code lists every skill's name and description in every session and subagent, about 4,400 tokens for the 105 registry skills. Skills now have tiers, and the installer asks Claude Code to list only the core ones in full.

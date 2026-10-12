@@ -182,6 +182,10 @@ With the sample skill all of these passed: 105 skills validated, the 20 workspac
 
 "Skill quality" is `node scripts/validate-skill-quality.mjs` and "workspace tests" is `node --test scripts/generic-workspace.test.mjs`.
 
+## Sibling files
+
+A skill folder can hold more than `SKILL.md`, such as a small launcher script or a template. `sync-skills` copies each of them into the mirror folder with the same relative path, and `sync-skills --check` fails when one is missing, extra, or differs. Reference them from the skill body with `${CLAUDE_SKILL_DIR}/<file>`. The installed skills directory is a symlink, so a script there should locate the repo from its own real path, as `skill-find/find.mjs` does.
+
 ## Change, deprecate, or remove a skill
 
 - **Change**: edit the canonical `SKILL.md`, update `reviewedAt`, and run steps 5 and 6. Never edit `.agents/` or `website/docs/catalog/`; the next sync overwrites them.

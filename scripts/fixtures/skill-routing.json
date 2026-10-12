@@ -1,0 +1,31 @@
+{
+  "note": "Routing eval for `aw-skills find`. Prompts were written before the finder was run on them; do not tune them to pass.",
+  "cases": [
+    { "prompt": "my endpoint should reject clients that hammer it with too many requests", "expected": ["aw-services-rate-limiting"] },
+    { "prompt": "stop cascading failures when a downstream service keeps timing out", "expected": ["aw-services-circuit-breaker"] },
+    { "prompt": "one customer must never see another customer's rows", "expected": ["aw-services-multi-tenancy", "aw-services-tenant-isolation-audit"] },
+    { "prompt": "this pull request touches 80 files and nobody can review it", "expected": ["aw-workspace-large-pr-splitter", "aw-workspace-pr-decomposition", "aw-review-pr-scope-analysis"] },
+    { "prompt": "chain of dependent branches that merge one after another", "expected": ["aw-workspace-stacked-pr"] },
+    { "prompt": "write a blameless writeup after last night's outage", "expected": ["aw-workspace-incident-postmortem", "aw-core-incident-report"] },
+    { "prompt": "is this change safe to ship to production this week", "expected": ["aw-workspace-release-readiness", "aw-review-pr-merge-readiness"] },
+    { "prompt": "turn the changelog into customer-facing announcement text", "expected": ["aw-workspace-release-notes"] },
+    { "prompt": "the app crashes intermittently and I cannot tell why", "expected": ["aw-workspace-debugging-triage"] },
+    { "prompt": "set up a next.js app router page with server components", "expected": ["aw-frontend-nextjs-development"] },
+    { "prompt": "screen reader users cannot operate my dropdown", "expected": ["aw-frontend-accessibility", "aw-frontend-accessibility-semantic-implementation", "aw-flutter-semantics-audit"] },
+    { "prompt": "translate the interface into several languages", "expected": ["aw-frontend-i18n-review"] },
+    { "prompt": "configure unit test runner for a vite project", "expected": ["aw-frontend-vitest-setup", "aw-frontend-bdd-unit-testing"] },
+    { "prompt": "observable store with reactive state in a flutter screen", "expected": ["aw-flutter-mobx-patterns", "aw-flutter-store-integration", "aw-flutter-state-management-patterns"] },
+    { "prompt": "build a python async http backend with pydantic models", "expected": ["aw-services-fastapi-development", "aw-services-development"] },
+    { "prompt": "add an index because this sql lookup is slow", "expected": ["aw-data-indexing-basics", "aw-data-performance-review", "aw-data-query-hygiene"] },
+    { "prompt": "safely change a database table that has live traffic", "expected": ["aw-data-migration-planning"] },
+    { "prompt": "write the product requirements document for a new feature", "expected": ["aw-product-create-prd"] },
+    { "prompt": "what could go wrong with this launch, list the risks up front", "expected": ["aw-product-pre-mortem"] },
+    { "prompt": "implement this figma mockup in code", "expected": ["aw-design-figma-implement", "aw-design-pixel-fidelity-review"] },
+    { "prompt": "design the structure for a brand-new repo's docs folder", "expected": ["aw-workspace-project-docs-scaffold"] },
+    { "prompt": "notes from today's call need action items extracted", "expected": ["aw-workspace-summarize-meeting"] },
+    { "prompt": "login tokens and session handling in a single page app", "expected": ["aw-frontend-authentication"] },
+    { "prompt": "run through what a security reviewer should check for injection", "expected": ["aw-review-security-review", "aw-frontend-security-audit"] },
+    { "prompt": "end to end browser tests for the checkout flow", "expected": ["aw-sdet-testing-e2e"] },
+    { "prompt": "how should events be published between our microservices", "expected": ["aw-services-events-architecture", "aw-services-inter-service-communication"] }
+  ]
+}

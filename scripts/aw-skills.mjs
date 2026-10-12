@@ -2,11 +2,15 @@
 // Manage Claude Code `skillOverrides` for the workspace's skill listing.
 //   report  estimate the skill-listing size, baseline vs effective
 //   apply   merge/remove the generated aw-* overrides in the user settings
+//   find    search skills and references for a task
 //   use     turn whole stacks fully on for one project (settings.local.json)
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
-import { KNOWN_STACKS, loadRegisteredSkills } from './lib/registry.mjs';
+import { dirname, join, relative, resolve } from 'node:path';
+import { buildReferenceMirrorMap } from './lib/mirror.mjs';
+import { repoRoot } from './lib/paths.mjs';
+import { KNOWN_STACKS, loadRegisteredReferences, loadRegisteredSkills } from './lib/registry.mjs';
+import { buildSkillIndex, searchSkills } from './lib/skill-find.mjs';
 import {
   OVERRIDE_PREFIX,
   buildSkillOverrides,
@@ -16,6 +20,7 @@ import {
 const USAGE = `Usage:
   aw-skills report [--project <dir>] [--settings <userSettingsPath>] [--json]
   aw-skills apply --user [--settings <path>] [--dry-run] [--remove]
+  aw-skills find "<query>" [--limit N] [--type skill|reference] [--json]
   aw-skills use <stack...> [--project <dir>]
   aw-skills use --list | --clear [--project <dir>]`;
 
@@ -194,7 +199,60 @@ async function reportCommand(argv) {
   console.log(`Effective:         ${effective.chars} chars, ~${effective.tokens} tokens`);
 }
 
-const commands = { report: reportCommand, apply: applyCommand, use: useCommand };
+function stripFrontmatter(text) {
+  return text.replace(/^---\n[\s\S]*?\n---\n?/, '');
+}
+
+async function loadSearchDocs() {
+  const skills = await loadRegisteredSkills();
+  const references = buildReferenceMirrorMap(await loadRegisteredReferences());
+  const docs = [];
+  for (const skill of skills) {
+    docs.push({
+      name: skill.slug,
+      type: 'skill',
+      description: skill.description,
+      path: relative(repoRoot, skill.generatedPath),
+      body: stripFrontmatter(await readFile(skill.canonicalPath, 'utf8')),
+    });
+  }
+  for (const ref of references.values()) {
+    docs.push({
+      name: ref.generatedName,
+      type: 'reference',
+      description: ref.description,
+      path: relative(repoRoot, ref.generatedPath),
+      body: stripFrontmatter(await readFile(ref.canonicalPath, 'utf8')),
+    });
+  }
+  return docs;
+}
+
+async function findCommand(argv) {
+  const { flags, positional } = parseArgs(argv, ['--limit', '--type'], ['--json']);
+  const query = positional.join(' ').trim();
+  if (!query) throw new UsageError('find needs a non-empty query');
+  const limit = flags['--limit'] === undefined ? 3 : Number(flags['--limit']);
+  if (!Number.isInteger(limit) || limit < 1) throw new UsageError('--limit must be a positive integer');
+  const type = flags['--type'];
+  if (type !== undefined && !['skill', 'reference'].includes(type)) {
+    throw new UsageError('--type must be skill or reference');
+  }
+
+  const hits = searchSkills(buildSkillIndex(await loadSearchDocs()), query, { limit, type });
+  if (flags['--json']) {
+    console.log(JSON.stringify(hits, null, 2));
+    return;
+  }
+  if (hits.length === 0) {
+    console.log('No matching skills or references.');
+    return;
+  }
+  // Absolute paths so the hit can be opened from any working directory.
+  console.log(hits.map((hit) => `${hit.name} — ${hit.description}\n${join(repoRoot, hit.path)}`).join('\n\n'));
+}
+
+const commands = { find: findCommand, report: reportCommand, apply: applyCommand, use: useCommand };
 
 try {
   const [command, ...rest] = process.argv.slice(2);

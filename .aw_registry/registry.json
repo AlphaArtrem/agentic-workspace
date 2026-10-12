@@ -1741,6 +1741,21 @@
       "reviewedAt": "2026-07-14"
     },
     {
+      "name": "workspace:skill-find",
+      "type": "skill",
+      "path": "workspace/skills/skill-find/SKILL.md",
+      "description": "Use when no listed skill clearly fits the task or several might, to search all workspace skills and references by keyword and pick the right one.",
+      "phases": [
+        "plan",
+        "build",
+        "review"
+      ],
+      "status": "stable",
+      "domain": "workspace",
+      "reviewedAt": "2026-10-12",
+      "tier": "core"
+    },
+    {
       "name": "workspace:stacked-pr",
       "type": "skill",
       "path": "workspace/skills/stacked-pr/SKILL.md",
