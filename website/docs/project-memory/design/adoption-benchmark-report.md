@@ -77,6 +77,25 @@ The default stamp pattern now reads the pilot's heading ("verified 2026-10-06T02
 - **Result questions** were answered from imported commit messages in the old store. Commits now count as dated history and as inventory, so they rank lower for present-tense questions. The fresh adoption recovers 3/6 of these from archive chunks.
 - **Migrating cost 2 points.** The migration re-dated or re-subjected records that sat just inside the top 3. The top-1 answers did not change. Giving `section` its own search weight did not recover them.
 
+## Rerank With The Project's Own AI (Phase 39)
+
+**Settings:** `retrieval.rerank` with `provider: "ai"` and `model: "opus"`, through the Claude CLI reviewer, on the G3 store.
+
+**Credit use:**
+- **First run of the 35 questions:** 27 Opus calls. 8 searches were skipped as already clear, and 0 calls failed.
+- **Second run:** 0 new calls. All 27 rankings came from the cache.
+- **Raising `weight` from 2 to 10:** also free, because the cached rankings were reused.
+
+**Score: 18/35, unchanged at both weights.** The one answer graded "harmful" is a grading artifact. For "can I sync dist or config onto the box?", the top answer is "Never rsync `dist/` or `config/` to the box", and the test's forbidden pattern `rsync (the )?dist` matches that correct warning.
+
+Some misses are right in substance but lack the exact word or number the test requires:
+- the pausing question is answered by "'paused' does not pause, so removal is the pause";
+- the S2 question is answered by "positive but not proven (fail)".
+
+The rest are answers ranked below the 15 candidates the reranker is shown, or ones where it preferred a pre-registration over the result.
+
+**Conclusion:** the rerank is cheap and safe to leave available, but on this benchmark it did not raise the strict score. It stays off by default.
+
 ## What Changed Without Being Measured Here
 
 The switch test does not exercise these, but each has its own tests:
