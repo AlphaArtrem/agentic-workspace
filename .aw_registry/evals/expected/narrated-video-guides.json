@@ -1,0 +1,14 @@
+{
+  "requiredConcepts": [
+    "doctor",
+    "--max-chars",
+    "one language sample",
+    "claims ledger",
+    "the app",
+    "api key"
+  ],
+  "forbiddenConcepts": [
+    "commit the rendered videos",
+    "per-sentence requests sound natural"
+  ]
+}

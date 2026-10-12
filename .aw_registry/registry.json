@@ -1454,6 +1454,31 @@
       "reviewedAt": "2026-07-02"
     },
     {
+      "name": "workspace:narrated-video-guides",
+      "type": "skill",
+      "path": "workspace/skills/narrated-video-guides/SKILL.md",
+      "mirrorSlug": "video-guides",
+      "description": "Workflow for narrated screenshot training and pitch videos made with a project video CLI, with ear-first scripts, cheap-first review, spend caps and claim checks.",
+      "phases": [
+        "plan",
+        "build",
+        "review",
+        "ship"
+      ],
+      "status": "stable",
+      "domain": "workspace",
+      "reviewedAt": "2026-10-12"
+    },
+    {
+      "name": "workspace:narrated-video-contract",
+      "type": "reference",
+      "path": "workspace/references/narrated-video-contract.md",
+      "description": "Contract for a project video CLI (commands, exit codes, storyboard, narration and pitch board inputs) plus review, voice and visual lessons.",
+      "status": "stable",
+      "domain": "workspace",
+      "reviewedAt": "2026-10-12"
+    },
+    {
       "name": "workspace:ponytail",
       "type": "skill",
       "path": "workspace/skills/ponytail/SKILL.md",

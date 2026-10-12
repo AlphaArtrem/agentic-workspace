@@ -8,6 +8,10 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-10-12: A skill for narrated screenshot videos
+
+- **New `aw-workspace-video-guides` skill and `narrated-video-contract` reference teach agents to make role training videos and stakeholder pitch videos with a project's own video CLI.** The skill tells an agent to find the tool through the project's instruction file, read the tool's own `AGENTS.md`, and run `doctor` before writing anything. Narration is written to be heard. The user reviews the cheapest output first (a silent or local preview, then one paid-voice language sample), and every paid run goes through `check`, `count` and a `--max-chars` cap. The reference describes the tool contract (commands, exit codes 0 to 4, storyboard, narration override, roles and pitch board inputs) and the voice, visual and claims lessons. The tool stays private to each project: a consuming project adds a short "Videos" note to its own `AGENTS.md` or `CLAUDE.md` that names it. An eval fixture checks that the skill covers the spend cap, the one-language sample, the claims ledger, neutral product naming and key handling.
+
 ## 2026-10-12: Search can ask the project's AI to re-sort unclear results, sparingly (Phase 39)
 
 The search rerank (Phase 36) needed a local model or an endpoint, and every enabled search paid a model call even when fusion was already sure of its answer. This phase lets the owner use their Claude Code CLI as the reranker and spends calls only where they change something.
