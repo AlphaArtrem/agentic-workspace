@@ -8,6 +8,10 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-10-12: Stage and handoff records in project memory
+
+- **New `aw-memory stage` and `aw-memory handoff` commands, and `state` and `handoff` record types.** A stage is one line (500 characters) and a handoff is up to 6,000 characters and 80 lines; both are accepted at once, never queued for review, and latest-wins through the usual supersession links. Bare, each prints the current one; `--json` works for both. Text is redacted before it is stored, and an identical re-write is a no-op. The boot card and subagent hooks do not read them yet. See [Stage And Handoff](./project-memory/project-memory-maintenance.md#stage-and-handoff).
+
 ## 2026-10-12: Find a skill by keyword
 
 - **New `aw-skills find "<query>"` and an always-listed `aw-workspace-skill-find` core skill.** A local BM25 search over every skill and reference returns the top hits with the path to read, so agents can pick among the name-only skills cheaply. A routing eval of 26 task phrasings checks the top three hits (21 of 26 land an acceptable skill).

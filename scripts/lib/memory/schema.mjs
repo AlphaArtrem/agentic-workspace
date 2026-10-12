@@ -13,6 +13,8 @@ export const MEMORY_TYPES = Object.freeze([
   'workflow',
   'failure',
   'supersession',
+  'state',
+  'handoff',
 ]);
 
 export const MEMORY_SCOPES = Object.freeze([

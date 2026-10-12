@@ -38,6 +38,8 @@ const allowed = Object.freeze({
     'workflow',
     'failure',
     'supersession',
+    'state',
+    'handoff',
   ]),
   scopes: new Set(['project', 'workspace', 'repo', 'module', 'file', 'command']),
   statuses: new Set(['candidate', 'accepted', 'superseded', 'rejected', 'retired']),

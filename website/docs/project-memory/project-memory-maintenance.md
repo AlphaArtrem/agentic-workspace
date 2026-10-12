@@ -151,6 +151,23 @@ With `auto_review.trigger` set (the scaffold writes `["session-end", "post-commi
 
 When a low-risk candidate escalates only because the AI reviewer was unavailable, the Stop hook may ask the working agent to review it; see [In-Session Review](./ai-providers.mdx#in-session-review).
 
+## Stage And Handoff
+
+Two light record kinds pass "where are we" and "what is next" between sessions without a review step.
+
+```bash
+aw-memory stage "Phase 2 of the rollout: migrating the billing tables"
+aw-memory handoff --stdin < next-session.md     # or: handoff "<text>" | handoff --file notes.md
+aw-memory stage                                 # prints the current stage and when it was recorded
+aw-memory handoff --json                        # { "ok": true, "handoff": { id, text, created_at } | null }
+```
+
+- **`stage`** is one line saying where the project is now (up to 500 characters).
+- **`handoff`** is what the next session needs: state, open threads, the first thing to do (up to 6,000 characters and 80 lines).
+- Both are accepted at once (`reviewed_by: auto`) and never enter the inbox, `close-session`, or auto-review.
+- Latest wins: each write marks the previous one `superseded` with the usual backlinks, and `validate` passes. Writing the same text again changes nothing.
+- Secrets in the text are redacted before it is stored. Each record cites the git commit it was written at, when there is one.
+
 ## Evidence Freshness
 
 Accepted memory cites files, line ranges, and commits that keep changing. A freshness check compares each accepted record's evidence with the fingerprints stored when it was reviewed, so a fact whose source changed is never shown as current without a warning:

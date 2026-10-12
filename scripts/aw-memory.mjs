@@ -77,6 +77,7 @@ import { runBackgroundAutoReview } from './lib/memory/auto-review.mjs';
 import { runBackgroundFreshness } from './lib/memory/freshness.mjs';
 import { aiStatus, resetAvailability, setKey } from './lib/memory/ai-status.mjs';
 import { readJsonlFile } from './lib/memory/store.mjs';
+import { currentHandoff, currentStage, writeStageOrHandoff } from './lib/memory/stage-handoff.mjs';
 import {
   applyHooks,
   hookStatus,
@@ -179,6 +180,12 @@ function usage() {
     '                 reruns possibly stale records through auto-review: reconfirm, retire, or escalate',
     '  aw-memory freshness status [--root <dir>] [--json]',
     '                 recorded freshness plus what a check would find now; writes nothing',
+    '  aw-memory stage ["<text>"] [--root <dir>] [--json]',
+    '                 records the project stage (one line, up to 500 characters); with no text prints the current one;',
+    '                 accepted at once, latest wins, never enters the review queue',
+    '  aw-memory handoff ["<text>" | --file <path> | --stdin] [--root <dir>] [--json]',
+    '                 records what the next session needs (up to 6000 characters and 80 lines); with no input prints',
+    '                 the latest handoff; accepted at once, latest wins, never enters the review queue',
     '  aw-memory close-session [--summary <file|->] [--decision <text>]... [--learned <text>]...',
     '                  [--trap <text>]... [--failed <text>]... [--invariant <text>]... [--script <text>]...',
     '                  [--artifact <text>]... [--next <text>]... [--changed <text>]... [--regenerate <text>]...',
@@ -1177,6 +1184,34 @@ async function commandAmend(options) {
   else process.stdout.write(result.text);
 }
 
+// `stage` and `handoff`: with text (or --file/--stdin for a handoff) they
+// record it; bare, they print the current one.
+async function commandStageOrHandoff(options, kind) {
+  const name = kind === 'state' ? 'stage' : 'handoff';
+  let text;
+  if (options.positional.length > 0) text = options.positional.join(' ');
+  else if (kind === 'handoff' && options.file) text = await readFile(options.file, 'utf8');
+  else if (kind === 'handoff' && options.stdin) text = await readStdin();
+
+  if (text === undefined) {
+    const current = kind === 'state' ? await currentStage(options.root) : await currentHandoff(options.root);
+    if (options.json) process.stdout.write(`${JSON.stringify({ ok: true, [name]: current }, null, 2)}\n`);
+    else if (!current) process.stdout.write(`No ${name} recorded.\n`);
+    else process.stdout.write(`${current.text}\n(${current.created_at}, ${current.id})\n`);
+    return;
+  }
+
+  const result = await writeStageOrHandoff(options.root, kind, text);
+  if (!result.ok) printDiagnosticsAndExit(result.diagnostics);
+  if (options.json) {
+    process.stdout.write(`${JSON.stringify({ ok: true, changed: result.changed, [name]: result.record, superseded: result.superseded }, null, 2)}\n`);
+  } else if (result.changed) {
+    process.stdout.write(`Recorded ${name} ${result.record.id}${result.superseded ? ` (supersedes ${result.superseded})` : ''}.\n`);
+  } else {
+    process.stdout.write(`Unchanged: the current ${name} already says this (${result.record.id}).\n`);
+  }
+}
+
 function splitList(value) {
   return (value ?? '')
     .split(',')
@@ -1605,6 +1640,9 @@ async function commandSchedule(options) {
 // diagnostic; null for reads (review list and digest, search, boot, ...).
 function headlessWriteTarget(command, options) {
   if (['append', 'amend', 'record', 'close-session'].includes(command)) return command;
+  // stage and handoff write only when given text; bare they read.
+  if (command === 'stage' && options.positional.length > 0) return command;
+  if (command === 'handoff' && (options.positional.length > 0 || options.file || options.stdin)) return command;
   if (command === 'migrate' && options.apply) return command;
   if (command === 'review' && !['list', 'digest'].includes(options.positional[0])) return `review ${options.positional[0] ?? ''}`.trim();
   return null;
@@ -1647,6 +1685,8 @@ async function main() {
   if (command === 'record') return commandRecord(options);
   if (command === 'review') return commandReview(options);
   if (command === 'amend') return commandAmend(options);
+  if (command === 'stage') return commandStageOrHandoff(options, 'state');
+  if (command === 'handoff') return commandStageOrHandoff(options, 'handoff');
   if (command === 'close-session') return commandCloseSession(options);
   if (command === 'freshness') return commandFreshness(options);
   if (command === 'reconcile') return commandReconcile(options);
