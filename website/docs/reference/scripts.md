@@ -23,6 +23,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install-aw-windows.ps1
 - **Does**: requires `node`, runs `sync-rules`, `sync-instructions`, and `sync-skills`, then links eight user-level paths into the clone and prints them, plus how to register the optional memory MCP server (it does not register it).
 - **When**: first setup, and after pulling changes to skills or instructions. See [Install](../getting-started/install.mdx).
 - **Reads**: the canonical sources; `AW_HOME` (default `$HOME`, or `%USERPROFILE%` on Windows).
+- **Also**: runs `aw-skills.mjs apply --user` to merge the skill listing overrides into `~/.claude/settings.json` (backed up first).
 - **Writes**: the generated instruction files and mirror, and the links `~/.agents/skills`, `~/.agents/references`, `~/.cursor/skills`, `~/.cursor/references`, `~/.claude/skills`, `~/.claude/references`, `~/.codex/AGENTS.md`, and `~/.claude/CLAUDE.md`. A link that already points into the clone is left unchanged, so re-runs are idempotent. Anything else at one of those paths (a file, a directory, or a link elsewhere) is renamed to `<path>.aw-backup-<UTC timestamp>` and reported, never deleted.
 
 ### `uninstall-aw-unix.sh` and `uninstall-aw-windows.ps1`
@@ -69,7 +70,16 @@ Each generator is deterministic: running it twice produces the same bytes. See [
 - **Does**: rebuilds the mirror from the registry: one `aw-<category>-<slug>/SKILL.md` per skill with its links rewritten to mirror paths, a verbatim copy of each reference, and a README catalog grouped by category and phase. Without `--check` it deletes and rewrites both directories, then verifies them.
 - **When**: after adding, renaming, or editing a skill or reference.
 - **Reads**: `.aw_registry/registry.json` and every registered file.
-- **Writes**: `.agents/skills/`, `.agents/references/`.
+- **Writes**: `.agents/skills/`, `.agents/references/`, and `.agents/skill-overrides.json` (the generated Claude Code `skillOverrides`, checked by `--check`).
+
+### `aw-skills.mjs`
+
+`node scripts/aw-skills.mjs report | apply --user | use <stack...>`
+
+- **Does**: `report` estimates the Claude Code skill-listing size, `apply --user [--remove]` merges or removes the generated `aw-*` `skillOverrides` in the user settings (with a backup), `use` enables stacks for one project. Details in [Skill tiers](../concepts/skills-and-naming.md#skill-tiers).
+- **When**: run by the installers and uninstallers; run `report` to see the saving and `use` when a project needs a stack in full.
+- **Reads**: `.agents/skill-overrides.json`, the registry, and the Claude settings files.
+- **Writes**: only the settings file you point it at (default `~/.claude/settings.json`) or the project's `.claude/settings.local.json`.
 
 ### `sync-docs.mjs`
 
@@ -106,6 +116,13 @@ Each generator is deterministic: running it twice produces the same bytes. See [
 
 - **Checks** (20 tests): the project-neutrality and secret scan over every text file (patterns in `.aw_registry/quality/neutrality-patterns.json`); documentation entry points; the registry schema and contract (every registered file exists, every canonical file is registered, unique names, paths, and mirror slugs, domain to category mapping, no slug stutter, lifecycle metadata, phases); frontmatter names matching the registry; the mirror matching the registry; relative Markdown links in registry files, hand-written docs, and the README (links into generated pages are checked against the generator output); the rules digest in every instruction file; the restoration backlog; and skill quality.
 - **When**: before every commit; the pre-commit hook runs it.
+
+### `aw-skills.test.mjs`
+
+`node --test scripts/aw-skills.test.mjs`
+
+- **Does**: checks tier resolution, the generated `skill-overrides.json`, and `aw-skills` `report`, `apply`, and `use` against temporary settings files, never your real `~/.claude`.
+- **When**: after changing tiers, the registry `tier`/`stacks` fields, or `aw-skills.mjs`.
 
 ### `installer-setup.test.mjs`
 

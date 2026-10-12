@@ -53,6 +53,10 @@ Skills marked **Experimental** work, but their workflow may still change.
 - **Chain along phases.** A typical change goes discovery (`aw-workspace-codebase-discovery`), then planning (`aw-workspace-implementation-planning`), then build skills for the stack, then review (`aw-workspace-code-review` or a `aw-review-` lens), then ship (`aw-workspace-release-readiness`). [Your first session](../getting-started/first-session.md) walks through the first steps.
 - **Check the output against the skill.** Each skill ends with an Output section. If the agent skipped a part, ask for it.
 
+## Skills listed by name only
+
+Claude Code lists most skills by name without a description, to save context. They still work: ask for one by name, or run `node scripts/aw-skills.mjs use <stack>` in your project to list a whole stack in full (`use --list` shows the stacks). See [Skill tiers](../concepts/skills-and-naming.md#skill-tiers).
+
 ## When no skill fits
 
 Work without one; the engineering rules still apply. If the gap keeps coming up, a new skill can be added to the registry: see [Add a skill](../contributing/add-a-skill.md), or use the `aw-core-skills-developer` skill.

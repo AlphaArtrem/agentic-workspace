@@ -104,6 +104,8 @@ Add an entry to the `entries` array in `.aw_registry/registry.json`:
 | `phases` | yes for skills (tests) | One or more of `plan`, `build`, `review`, `ship`, `operate`, no duplicates. The skill is listed on each phase page. |
 | `reviewedAt` | no | The date you last checked the skill against current practice (`YYYY-MM-DD`). Shown as "Last reviewed". |
 | `mirrorSlug` | no | Replaces the folder name in the mirror slug. Use it when the folder repeats the category, for example folder `flutter-unit-tests` in the flutter category would otherwise become `aw-flutter-flutter-unit-tests`; the tests reject that stutter. |
+| `tier` | no | `core`, `stack`, or `rare`: how Claude Code lists the skill (full, name-only, name-only). Defaults from the domain; only eight skills are `core`, so leave it unset. See [Skill tiers](../concepts/skills-and-naming.md#skill-tiers). |
+| `stacks` | no | Stack ids (for example `flutter`) that `aw-skills use` enables the skill under. Defaults from the domain. |
 | `replacement` | when deprecated | The `name` of the registered entry that replaces a deprecated one. |
 
 The mirror slug, which users type in their agent, is `aw-<category>-<mirrorSlug or folder name>`; the sample became `aw-workspace-changelog-entry`. `registry.schema.json` documents these fields. No script validates the registry against the schema as a whole, so a misspelled optional field (`phase` instead of `phases`) is not reported by name; the tests catch it only indirectly, for example as a skill without phases.

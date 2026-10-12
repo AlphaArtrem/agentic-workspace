@@ -60,6 +60,13 @@ for index in "${!USER_TARGETS[@]}"; do
   remove_workspace_link "${USER_SOURCES[${index}]}" "${USER_TARGETS[${index}]}"
 done
 
+# Drop the aw-* skill overrides the installer merged into the user's settings.
+if command -v node >/dev/null 2>&1; then
+  node "${REPO_ROOT}/scripts/aw-skills.mjs" apply --user --remove --settings "${AW_HOME}/.claude/settings.json"
+else
+  echo "Skipped skill override cleanup: node not found"
+fi
+
 # Repo-local generated outputs live inside the clone, so they are always removed.
 remove_path_if_present "${REPO_ROOT}/AGENTS.md"
 remove_path_if_present "${REPO_ROOT}/CLAUDE.md"

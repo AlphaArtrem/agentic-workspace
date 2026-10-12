@@ -40,6 +40,20 @@
       ]
     },
     {
+      "id": "skill-tiers",
+      "title": "Skill tiers and Claude Code skill overrides",
+      "paths": [
+        "scripts/aw-skills.mjs",
+        "scripts/lib/skill-overrides.mjs"
+      ],
+      "docs": [
+        "website/docs/concepts/skills-and-naming.md",
+        "website/docs/guides/find-and-use-skills.md",
+        "website/docs/contributing/add-a-skill.md",
+        "website/docs/reference/scripts.md"
+      ]
+    },
+    {
       "id": "installers",
       "title": "Installers and uninstallers",
       "paths": [

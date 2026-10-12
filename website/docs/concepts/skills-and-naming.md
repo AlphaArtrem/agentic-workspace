@@ -52,6 +52,24 @@ The mirror name is what appears in your agent's skill picker and what you type t
 
 The skill counts per category are in `.agents/skills/README.md` (generated) and in the [Catalog](../catalog/skills/index.md).
 
+## Skill tiers
+
+Claude Code lists every skill's name and description in each session. To keep that listing small, each skill has a tier:
+
+| Tier | Listed as | Which skills |
+| --- | --- | --- |
+| `core` | name and description | Eight everyday workspace skills: code review, debugging triage, implementation planning, codebase discovery, docs update, project memory boot and capture, ponytail. |
+| `stack` | name only | Skills tied to a technology area (stack): flutter, frontend, services, data, design, qa, product, review. |
+| `rare` | name only | Everything else, such as most workspace and platform-core skills. |
+
+Deprecated skills are hidden. A name-only skill can still be found and loaded by the agent, and you can still invoke it by name. The tier comes from the registry `tier` and `stacks` fields, or from the skill's domain when they are absent. `node scripts/sync-skills.mjs` writes the result to `.agents/skill-overrides.json`, and the installer merges it into your Claude Code user settings as `skillOverrides`.
+
+Three commands manage this (`node scripts/aw-skills.mjs ...`):
+
+- `report [--project <dir>] [--settings <file>] [--json]` estimates the listing size (characters and about chars/4 tokens) with everything on, and with your user, project, and project-local `skillOverrides` applied (local wins).
+- `apply --user [--settings <file>] [--dry-run] [--remove]` merges the generated overrides into the user settings file. It writes `<file>.aw-backup-<timestamp>` before any change, changes nothing when already current, leaves other keys and non-`aw-` overrides alone, and refuses to touch a file that is not valid JSON. `--remove` deletes the `aw-*` overrides.
+- `use <stack...> [--project <dir>]` turns every skill in the stacks fully on in the project's `.claude/settings.local.json`. `use --list` shows stacks with skill counts and `use --clear` removes the `aw-*` entries from that file.
+
 ## Phases
 
 Each skill lists one or more task phases in the registry's `phases` field. Phases answer "what am I doing right now?", which a name prefix cannot express:

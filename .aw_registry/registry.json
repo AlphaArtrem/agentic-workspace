@@ -1350,7 +1350,8 @@
       ],
       "status": "stable",
       "domain": "workspace",
-      "reviewedAt": "2026-07-14"
+      "reviewedAt": "2026-07-14",
+      "tier": "core"
     },
     {
       "name": "workspace:codebase-discovery",
@@ -1362,7 +1363,8 @@
       ],
       "status": "stable",
       "domain": "workspace",
-      "reviewedAt": "2026-07-02"
+      "reviewedAt": "2026-07-02",
+      "tier": "core"
     },
     {
       "name": "workspace:debug-triage",
@@ -1384,7 +1386,8 @@
       ],
       "status": "stable",
       "domain": "workspace",
-      "reviewedAt": "2026-07-02"
+      "reviewedAt": "2026-07-02",
+      "tier": "core"
     },
     {
       "name": "workspace:docs-update",
@@ -1397,7 +1400,8 @@
       ],
       "status": "stable",
       "domain": "workspace",
-      "reviewedAt": "2026-07-02"
+      "reviewedAt": "2026-07-02",
+      "tier": "core"
     },
     {
       "name": "workspace:feature-planning",
@@ -1430,7 +1434,8 @@
       ],
       "status": "stable",
       "domain": "workspace",
-      "reviewedAt": "2026-07-02"
+      "reviewedAt": "2026-07-02",
+      "tier": "core"
     },
     {
       "name": "workspace:incident-postmortem",
@@ -1488,7 +1493,8 @@
       ],
       "status": "stable",
       "domain": "workspace",
-      "reviewedAt": "2026-07-03"
+      "reviewedAt": "2026-07-03",
+      "tier": "core"
     },
     {
       "name": "workspace:ponytail-audit",
@@ -1613,7 +1619,8 @@
       ],
       "status": "experimental",
       "domain": "workspace",
-      "reviewedAt": "2026-09-18"
+      "reviewedAt": "2026-09-18",
+      "tier": "core"
     },
     {
       "name": "workspace:project-memory-capture",
@@ -1626,7 +1633,8 @@
       ],
       "status": "experimental",
       "domain": "workspace",
-      "reviewedAt": "2026-09-18"
+      "reviewedAt": "2026-09-18",
+      "tier": "core"
     },
     {
       "name": "workspace:project-memory-maintenance",

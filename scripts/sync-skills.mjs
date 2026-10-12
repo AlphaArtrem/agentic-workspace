@@ -11,6 +11,7 @@ import {
   buildReferenceMirrorMap,
   buildSkillMirrorMap,
 } from './lib/mirror.mjs';
+import { buildSkillOverrides, serializeSkillOverrides, skillOverridesPath } from './lib/skill-overrides.mjs';
 import { loadRegisteredReferences, loadRegisteredSkills } from './lib/registry.mjs';
 
 const checkMode = process.argv.includes('--check');
@@ -113,6 +114,12 @@ async function ensureMirrorMatches() {
   if (buildMirrorReadme(registeredSkills) !== generatedReadme) {
     throw new Error('generated skill catalog is stale; run node scripts/sync-skills.mjs');
   }
+
+  const expectedOverrides = serializeSkillOverrides(buildSkillOverrides(registeredSkills));
+
+  if (expectedOverrides !== await readFile(skillOverridesPath, 'utf8').catch(() => '')) {
+    throw new Error('generated skill-overrides.json is stale; run node scripts/sync-skills.mjs');
+  }
 }
 
 async function syncSkills() {
@@ -147,6 +154,11 @@ async function syncSkills() {
   }
 
   await writeFile(join(generatedRoot, 'README.md'), buildMirrorReadme(registeredSkills), 'utf8');
+  await writeFile(
+    skillOverridesPath,
+    serializeSkillOverrides(buildSkillOverrides(registeredSkills)),
+    'utf8',
+  );
 }
 
 if (checkMode) {

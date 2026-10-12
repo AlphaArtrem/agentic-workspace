@@ -1,0 +1,207 @@
+#!/usr/bin/env node
+// Manage Claude Code `skillOverrides` for the workspace's skill listing.
+//   report  estimate the skill-listing size, baseline vs effective
+//   apply   merge/remove the generated aw-* overrides in the user settings
+//   use     turn whole stacks fully on for one project (settings.local.json)
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { KNOWN_STACKS, loadRegisteredSkills } from './lib/registry.mjs';
+import {
+  OVERRIDE_PREFIX,
+  buildSkillOverrides,
+  skillOverridesPath,
+} from './lib/skill-overrides.mjs';
+
+const USAGE = `Usage:
+  aw-skills report [--project <dir>] [--settings <userSettingsPath>] [--json]
+  aw-skills apply --user [--settings <path>] [--dry-run] [--remove]
+  aw-skills use <stack...> [--project <dir>]
+  aw-skills use --list | --clear [--project <dir>]`;
+
+class UsageError extends Error {}
+
+function parseArgs(argv, valueFlags, boolFlags) {
+  const flags = {};
+  const positional = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (valueFlags.includes(arg)) {
+      if (argv[i + 1] === undefined) throw new UsageError(`${arg} needs a value`);
+      flags[arg] = argv[(i += 1)];
+    } else if (boolFlags.includes(arg)) {
+      flags[arg] = true;
+    } else if (arg.startsWith('--')) {
+      throw new UsageError(`unknown option: ${arg}`);
+    } else {
+      positional.push(arg);
+    }
+  }
+  return { flags, positional };
+}
+
+// Missing file is an empty object; an unreadable or invalid file is an error so
+// callers never overwrite settings they could not parse.
+async function readSettings(path) {
+  let text;
+  try {
+    text = await readFile(path, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return {};
+    throw new Error(`cannot read ${path}: ${error.message}`);
+  }
+  if (text.trim() === '') return {};
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    throw new Error(`${path} is not valid JSON (${error.message}); leaving it untouched`);
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`${path} is not a JSON object; leaving it untouched`);
+  }
+  return parsed;
+}
+
+async function writeSettings(path, settings, { backup }) {
+  await mkdir(dirname(path), { recursive: true });
+  if (backup) {
+    const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '');
+    await copyFile(path, `${path}.aw-backup-${stamp}`).catch((error) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+  }
+  await writeFile(path, `${JSON.stringify(settings, null, 2)}\n`, 'utf8');
+}
+
+async function loadGeneratedOverrides() {
+  try {
+    return JSON.parse(await readFile(skillOverridesPath, 'utf8'));
+  } catch {
+    // Fall back to computing it so a fresh clone works before sync-skills ran.
+    return buildSkillOverrides(await loadRegisteredSkills());
+  }
+}
+
+const isAw = (key) => key.startsWith(OVERRIDE_PREFIX);
+
+// Pure: returns the settings object after merging (or removing) aw-* overrides.
+function mergeOverrides(settings, generated, remove) {
+  const next = { ...settings };
+  const kept = Object.fromEntries(
+    Object.entries(settings.skillOverrides ?? {}).filter(([key]) => !isAw(key)),
+  );
+  const merged = remove ? kept : { ...kept, ...generated };
+
+  if (Object.keys(merged).length === 0) delete next.skillOverrides;
+  else next.skillOverrides = merged;
+  return next;
+}
+
+async function applyCommand(argv) {
+  const { flags } = parseArgs(argv, ['--settings'], ['--user', '--dry-run', '--remove']);
+  if (!flags['--user']) throw new UsageError('apply needs --user');
+  const path = resolve(flags['--settings'] ?? join(homedir(), '.claude', 'settings.json'));
+  const remove = Boolean(flags['--remove']);
+  const settings = await readSettings(path);
+  const generated = remove ? {} : await loadGeneratedOverrides();
+  const next = mergeOverrides(settings, generated, remove);
+
+  if (JSON.stringify(next) === JSON.stringify(settings)) {
+    console.log(`No change: ${path}`);
+    return;
+  }
+  if (flags['--dry-run']) {
+    console.log(`Would update ${path} (${remove ? 'remove' : 'apply'} aw-* skillOverrides)`);
+    return;
+  }
+  await writeSettings(path, next, { backup: true });
+  console.log(`Updated ${path} (${remove ? 'removed' : 'applied'} aw-* skillOverrides)`);
+}
+
+async function useCommand(argv) {
+  const { flags, positional } = parseArgs(argv, ['--project'], ['--list', '--clear']);
+  const skills = await loadRegisteredSkills();
+
+  if (flags['--list']) {
+    for (const stack of KNOWN_STACKS) {
+      const count = skills.filter((skill) => skill.stacks.includes(stack)).length;
+      console.log(`${stack.padEnd(12)} ${count}`);
+    }
+    return;
+  }
+
+  const project = resolve(flags['--project'] ?? process.cwd());
+  const path = join(project, '.claude', 'settings.local.json');
+
+  if (flags['--clear']) {
+    const settings = await readSettings(path);
+    const next = mergeOverrides(settings, {}, true);
+    if (JSON.stringify(next) !== JSON.stringify(settings)) await writeSettings(path, next, { backup: false });
+    console.log(`Cleared aw-* skillOverrides in ${path}`);
+    return;
+  }
+
+  if (positional.length === 0) throw new UsageError('use needs at least one stack (or --list / --clear)');
+  const unknown = positional.filter((stack) => !KNOWN_STACKS.includes(stack));
+  if (unknown.length > 0) {
+    throw new UsageError(`Unknown stack: ${unknown.join(', ')}. Valid stacks: ${KNOWN_STACKS.join(', ')}`);
+  }
+
+  const settings = await readSettings(path);
+  const enable = Object.fromEntries(
+    skills
+      .filter((skill) => skill.stacks.some((stack) => positional.includes(stack)))
+      .map((skill) => [skill.slug, 'on']),
+  );
+  const next = { ...settings, skillOverrides: { ...(settings.skillOverrides ?? {}), ...enable } };
+  await writeSettings(path, next, { backup: false });
+  console.log(`Enabled ${Object.keys(enable).length} skills (${positional.join(', ')}) in ${path}`);
+}
+
+async function reportCommand(argv) {
+  const { flags } = parseArgs(argv, ['--project', '--settings'], ['--json']);
+  const project = resolve(flags['--project'] ?? process.cwd());
+  const userPath = resolve(flags['--settings'] ?? join(homedir(), '.claude', 'settings.json'));
+  const skills = await loadRegisteredSkills();
+
+  // Later layers win: user < project < project-local.
+  const layers = [userPath, join(project, '.claude', 'settings.json'), join(project, '.claude', 'settings.local.json')];
+  const overrides = {};
+  for (const layer of layers) Object.assign(overrides, (await readSettings(layer)).skillOverrides ?? {});
+
+  const full = (skill) => `- ${skill.slug}: ${skill.description}\n`.length;
+  const nameOnly = (skill) => `- ${skill.slug}\n`.length;
+  const baseline = { chars: skills.reduce((sum, skill) => sum + full(skill), 0), counts: { on: skills.length } };
+  const effective = { chars: 0, counts: { on: 0, 'name-only': 0, 'user-invocable-only': 0, off: 0 } };
+
+  for (const skill of skills) {
+    const value = overrides[skill.slug] ?? 'on';
+    effective.counts[value] = (effective.counts[value] ?? 0) + 1;
+    if (value === 'on') effective.chars += full(skill);
+    else if (value === 'name-only') effective.chars += nameOnly(skill);
+  }
+  baseline.tokens = Math.round(baseline.chars / 4);
+  effective.tokens = Math.round(effective.chars / 4);
+
+  if (flags['--json']) {
+    console.log(JSON.stringify({ skills: skills.length, baseline, effective }, null, 2));
+    return;
+  }
+  console.log(`Skills registered: ${skills.length}`);
+  for (const [value, count] of Object.entries(effective.counts)) console.log(`  ${value.padEnd(20)} ${count}`);
+  console.log(`Baseline (all on): ${baseline.chars} chars, ~${baseline.tokens} tokens`);
+  console.log(`Effective:         ${effective.chars} chars, ~${effective.tokens} tokens`);
+}
+
+const commands = { report: reportCommand, apply: applyCommand, use: useCommand };
+
+try {
+  const [command, ...rest] = process.argv.slice(2);
+  if (!commands[command]) throw new UsageError(command ? `unknown command: ${command}` : 'missing command');
+  await commands[command](rest);
+} catch (error) {
+  console.error(`aw-skills: ${error.message}`);
+  if (error instanceof UsageError) console.error(USAGE);
+  process.exitCode = 1;
+}

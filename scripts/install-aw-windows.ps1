@@ -119,6 +119,15 @@ New-WorkspaceLink -SourcePath $agentsReferencesSource -TargetPath $claudeReferen
 New-WorkspaceLink -SourcePath $codexInstructionsSource -TargetPath $codexInstructionsTarget
 New-WorkspaceLink -SourcePath $claudeInstructionsSource -TargetPath $claudeInstructionsTarget
 
+# Tier the skill listing: core skills stay in full, the rest list name-only.
+Push-Location $repoRoot
+try {
+  & node 'scripts/aw-skills.mjs' 'apply' '--user' '--settings' (Join-Path $awHome '.claude/settings.json')
+  if ($LASTEXITCODE -ne 0) { throw 'aw-skills apply failed' }
+} finally {
+  Pop-Location
+}
+
 Write-Host 'Installed Agentic Workspace links:'
 Write-Host "  $agentsSkillsTarget -> $agentsSkillsSource"
 Write-Host "  $agentsReferencesTarget -> $agentsReferencesSource"

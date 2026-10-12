@@ -82,6 +82,9 @@ link_path "${AGENTS_REFERENCES_SOURCE}" "${CLAUDE_REFERENCES_TARGET}"
 link_path "${CODEX_INSTRUCTIONS_SOURCE}" "${CODEX_INSTRUCTIONS_TARGET}"
 link_path "${CLAUDE_INSTRUCTIONS_SOURCE}" "${CLAUDE_INSTRUCTIONS_TARGET}"
 
+# Tier the skill listing: core skills stay in full, the rest list name-only.
+node scripts/aw-skills.mjs apply --user --settings "${AW_HOME}/.claude/settings.json"
+
 cat <<EOF
 Installed Agentic Workspace links:
   ${AGENTS_SKILLS_TARGET} -> ${AGENTS_SKILLS_SOURCE}

@@ -148,6 +148,11 @@ async function createInstallSandbox(t) {
   for (const script of ['sync-rules.mjs', 'sync-instructions.mjs', 'sync-skills.mjs']) {
     await writeFile(join(repo, 'scripts', script), '// stub: outputs are pre-created by the test\n');
   }
+  // Records its arguments so tests can assert the installers call it.
+  await writeFile(
+    join(repo, 'scripts', 'aw-skills.mjs'),
+    "import { appendFileSync } from 'node:fs';\nappendFileSync(new URL('../aw-skills-calls.log', import.meta.url), process.argv.slice(2).join(' ') + '\\n');\n",
+  );
   await writeFile(join(repo, 'AGENTS.md'), '# generated agents\n');
   await writeFile(join(repo, 'CLAUDE.md'), '# generated claude\n');
   await writeFile(join(repo, '.agents', 'skills', 'aw-example', 'SKILL.md'), '# example\n');
@@ -313,4 +318,25 @@ test('both installers back up instead of deleting, and both uninstallers mention
     assert.match(contents, /\.aw-backup-/, `${uninstaller} lists installer backups`);
     assert.match(contents, /restore/i, `${uninstaller} explains how to restore`);
   }
+});
+
+test('unix installer and uninstaller call aw-skills against the user settings', unixOnly, async (t) => {
+  const { repo, home, run } = await createInstallSandbox(t);
+  const log = join(repo, 'aw-skills-calls.log');
+  const settings = join(home, '.claude', 'settings.json');
+
+  run('install-aw-unix.sh');
+  run('uninstall-aw-unix.sh');
+
+  assert.equal(
+    await readFile(log, 'utf8'),
+    `apply --user --settings ${settings}\napply --user --remove --settings ${settings}\n`,
+  );
+});
+
+test('windows installer and uninstaller call aw-skills apply', async () => {
+  const install = await readFile(join(repoRoot, 'scripts', 'install-aw-windows.ps1'), 'utf8');
+  const uninstall = await readFile(join(repoRoot, 'scripts', 'uninstall-aw-windows.ps1'), 'utf8');
+  assert.match(install, /aw-skills\.mjs'\s+'apply'\s+'--user'/);
+  assert.match(uninstall, /aw-skills\.mjs'\)\s+'apply'\s+'--user'\s+'--remove'/);
 });

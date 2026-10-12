@@ -80,6 +80,13 @@ foreach ($link in $userLinks) {
   Remove-WorkspaceLink -SourcePath $link.Source -TargetPath $link.Target
 }
 
+# Drop the aw-* skill overrides the installer merged into the user's settings.
+if (Get-Command node -ErrorAction SilentlyContinue) {
+  & node (Join-Path $repoRoot 'scripts/aw-skills.mjs') 'apply' '--user' '--remove' '--settings' (Join-Path $awHome '.claude/settings.json')
+} else {
+  Write-Host 'Skipped skill override cleanup: node not found'
+}
+
 # Repo-local generated outputs live inside the clone, so they are always removed.
 Remove-PathIfPresent (Join-Path $repoRoot 'AGENTS.md')
 Remove-PathIfPresent (Join-Path $repoRoot 'CLAUDE.md')

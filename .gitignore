@@ -5,6 +5,7 @@ node_modules/
 .worktrees/
 .agents/references/
 .agents/skills/
+.agents/skill-overrides.json
 .cursor/rules/agentic-workspace.mdc
 AGENT.md
 AGENTS.md

@@ -42,6 +42,8 @@ The installer runs from the cloned repository and does two things.
 
    Every `references` link sits next to a `skills` link because skills link to references with relative paths such as `../../references/<name>.md`.
 
+The installer also runs `node scripts/aw-skills.mjs apply --user`, which adds `skillOverrides` for the `aw-*` skills to `~/.claude/settings.json` so Claude Code lists only the core skills in full. It writes a `settings.json.aw-backup-<timestamp>` first, leaves your other settings alone, and changes nothing on a re-run. See [Skill tiers](../concepts/skills-and-naming.md#skill-tiers).
+
 The installer does not register the optional project memory MCP server. It only prints the server path and points to [its setup page](../project-memory/project-memory-mcp.md).
 
 :::note Existing files at those eight paths are moved aside, not deleted

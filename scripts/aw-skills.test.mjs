@@ -1,0 +1,153 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtemp, readdir, readFile, rm, writeFile, mkdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { KNOWN_STACKS, loadRegisteredSkills, resolveSkillTier } from './lib/registry.mjs';
+import { buildSkillOverrides } from './lib/skill-overrides.mjs';
+
+const repo = fileURLToPath(new URL('..', import.meta.url));
+const cli = join(repo, 'scripts', 'aw-skills.mjs');
+
+function run(args, options = {}) {
+  return spawnSync('node', [cli, ...args], { encoding: 'utf8', cwd: repo, ...options });
+}
+
+async function sandbox(t) {
+  const dir = await mkdtemp(join(tmpdir(), 'aw-skills-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+const backupsOf = async (dir) => (await readdir(dir)).filter((name) => name.includes('.aw-backup-'));
+
+test('resolveSkillTier honours explicit fields and falls back to the domain map', () => {
+  assert.deepEqual(resolveSkillTier({ domain: 'mobile-core-flutter' }), { tier: 'stack', stacks: ['flutter'] });
+  assert.deepEqual(resolveSkillTier({ domain: 'mobile-core-quality' }), { tier: 'stack', stacks: ['qa'] });
+  assert.deepEqual(resolveSkillTier({ domain: 'workspace' }), { tier: 'rare', stacks: [] });
+  assert.deepEqual(resolveSkillTier({ domain: 'platform-core' }), { tier: 'rare', stacks: [] });
+  assert.deepEqual(
+    resolveSkillTier({ domain: 'workspace', tier: 'core' }),
+    { tier: 'core', stacks: [] },
+  );
+  assert.deepEqual(
+    resolveSkillTier({ domain: 'platform-data', tier: 'stack', stacks: ['x'] }),
+    { tier: 'stack', stacks: ['x'] },
+  );
+  assert.ok(KNOWN_STACKS.includes('flutter') && KNOWN_STACKS.includes('review'));
+});
+
+test('generated overrides: core on, deprecated off, the rest name-only, exactly 8 core', async () => {
+  const skills = await loadRegisteredSkills();
+  const overrides = buildSkillOverrides(skills);
+  const onDisk = JSON.parse(await readFile(join(repo, '.agents', 'skill-overrides.json'), 'utf8'));
+  assert.deepEqual(onDisk, overrides);
+  assert.equal(Object.keys(overrides).length, skills.length);
+  assert.deepEqual(Object.keys(overrides), Object.keys(overrides).sort());
+  assert.equal(Object.values(overrides).filter((value) => value === 'on').length, 8);
+  assert.equal(overrides['aw-workspace-code-review'], 'on');
+  assert.equal(overrides['aw-flutter-design-system-ui'], 'name-only');
+
+  const synthetic = buildSkillOverrides([
+    { slug: 'aw-x-a', status: 'stable', domain: 'workspace', tier: 'core' },
+    { slug: 'aw-x-b', status: 'deprecated', domain: 'workspace' },
+    { slug: 'aw-x-c', status: 'stable', domain: 'platform-data' },
+  ]);
+  assert.deepEqual(synthetic, { 'aw-x-a': 'on', 'aw-x-b': 'off', 'aw-x-c': 'name-only' });
+});
+
+test('apply merges, backs up once, is idempotent, and drops stale aw keys', async (t) => {
+  const dir = await sandbox(t);
+  const settings = join(dir, 'settings.json');
+  await writeFile(settings, JSON.stringify({
+    theme: 'dark',
+    skillOverrides: { mine: 'off', 'aw-stale-skill': 'on' },
+  }));
+
+  const first = run(['apply', '--user', '--settings', settings]);
+  assert.equal(first.status, 0, first.stderr);
+  const merged = JSON.parse(await readFile(settings, 'utf8'));
+  assert.equal(merged.theme, 'dark');
+  assert.equal(merged.skillOverrides.mine, 'off');
+  assert.equal('aw-stale-skill' in merged.skillOverrides, false);
+  assert.equal(merged.skillOverrides['aw-workspace-code-review'], 'on');
+  assert.equal((await backupsOf(dir)).length, 1);
+
+  const second = run(['apply', '--user', '--settings', settings]);
+  assert.equal(second.status, 0, second.stderr);
+  assert.equal((await backupsOf(dir)).length, 1);
+});
+
+test('apply --dry-run writes nothing and creates a missing file otherwise', async (t) => {
+  const dir = await sandbox(t);
+  const settings = join(dir, 'new', 'settings.json');
+  assert.equal(run(['apply', '--user', '--dry-run', '--settings', settings]).status, 0);
+  assert.deepEqual(await readdir(dir), []);
+  assert.equal(run(['apply', '--user', '--settings', settings]).status, 0);
+  const created = JSON.parse(await readFile(settings, 'utf8'));
+  assert.ok(Object.keys(created.skillOverrides).length > 100);
+});
+
+test('apply --remove deletes only aw keys and an emptied skillOverrides', async (t) => {
+  const dir = await sandbox(t);
+  const settings = join(dir, 'settings.json');
+  await writeFile(settings, JSON.stringify({ a: 1, skillOverrides: { 'aw-x': 'on', mine: 'off' } }));
+  assert.equal(run(['apply', '--user', '--remove', '--settings', settings]).status, 0);
+  assert.deepEqual(JSON.parse(await readFile(settings, 'utf8')), { a: 1, skillOverrides: { mine: 'off' } });
+
+  await writeFile(settings, JSON.stringify({ a: 1, skillOverrides: { 'aw-x': 'on' } }));
+  assert.equal(run(['apply', '--user', '--remove', '--settings', settings]).status, 0);
+  assert.deepEqual(JSON.parse(await readFile(settings, 'utf8')), { a: 1 });
+});
+
+test('apply leaves invalid JSON untouched and fails', async (t) => {
+  const dir = await sandbox(t);
+  const settings = join(dir, 'settings.json');
+  await writeFile(settings, '{ not json');
+  const result = run(['apply', '--user', '--settings', settings]);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /not valid JSON/);
+  assert.equal(await readFile(settings, 'utf8'), '{ not json');
+  assert.deepEqual(await backupsOf(dir), []);
+});
+
+test('use writes the project local file, rejects unknown stacks, and clears', async (t) => {
+  const dir = await sandbox(t);
+  const local = join(dir, '.claude', 'settings.local.json');
+  await mkdir(join(dir, '.claude'));
+  await writeFile(local, JSON.stringify({ keep: true, skillOverrides: { mine: 'off' } }));
+
+  const ok = run(['use', 'flutter', '--project', dir]);
+  assert.equal(ok.status, 0, ok.stderr);
+  const written = JSON.parse(await readFile(local, 'utf8'));
+  assert.equal(written.keep, true);
+  assert.equal(written.skillOverrides.mine, 'off');
+  assert.equal(written.skillOverrides['aw-flutter-design-system-ui'], 'on');
+  assert.equal('aw-workspace-code-review' in written.skillOverrides, false);
+
+  const bad = run(['use', 'nope', '--project', dir]);
+  assert.notEqual(bad.status, 0);
+  assert.match(bad.stderr, /Unknown stack.*flutter/s);
+
+  const list = run(['use', '--list']);
+  assert.match(list.stdout, /flutter\s+\d+/);
+
+  assert.equal(run(['use', '--clear', '--project', dir]).status, 0);
+  assert.deepEqual(JSON.parse(await readFile(local, 'utf8')), { keep: true, skillOverrides: { mine: 'off' } });
+});
+
+test('report shows effective listing smaller than the all-on baseline', async (t) => {
+  const dir = await sandbox(t);
+  const settings = join(dir, 'settings.json');
+  await writeFile(settings, '{}');
+  assert.equal(run(['apply', '--user', '--settings', settings]).status, 0);
+  const out = JSON.parse(execFileSync('node', [cli, 'report', '--json', '--settings', settings, '--project', dir], { encoding: 'utf8' }));
+  assert.ok(out.effective.chars < out.baseline.chars);
+  assert.equal(out.effective.counts.on, 8);
+
+  const text = run(['report', '--settings', settings, '--project', dir]);
+  assert.match(text.stdout, /baseline/i);
+  assert.match(text.stdout, /effective/i);
+});

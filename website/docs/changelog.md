@@ -8,6 +8,12 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-10-12: Claude Code lists only the core skills in full
+
+Claude Code lists every skill's name and description in every session and subagent, about 4,400 tokens for the 105 registry skills. Skills now have tiers, and the installer asks Claude Code to list only the core ones in full.
+
+- **New `tier` and `stacks` registry fields, a generated `.agents/skill-overrides.json`, and an `aw-skills` command (`report`, `apply`, `use`).** Eight skills are `core` (listed in full); the rest list name-only, and deprecated ones are hidden. The installers run `aw-skills apply --user` to merge these `skillOverrides` into `~/.claude/settings.json` (with a backup, touching only `aw-*` keys) and the uninstallers remove them. `aw-skills use <stack>` turns a stack fully on for one project. See [Skill tiers](./concepts/skills-and-naming.md#skill-tiers).
+
 ## 2026-10-12: A skill for narrated screenshot videos
 
 - **New `aw-workspace-video-guides` skill and `narrated-video-contract` reference teach agents to make role training videos and stakeholder pitch videos with a project's own video CLI.** The skill tells an agent to find the tool through the project's instruction file, read the tool's own `AGENTS.md`, and run `doctor` before writing anything. Narration is written to be heard. The user reviews the cheapest output first (a silent or local preview, then one paid-voice language sample), and every paid run goes through `check`, `count` and a `--max-chars` cap. The reference describes the tool contract (commands, exit codes 0 to 4, storyboard, narration override, roles and pitch board inputs) and the voice, visual and claims lessons. The tool stays private to each project: a consuming project adds a short "Videos" note to its own `AGENTS.md` or `CLAUDE.md` that names it. An eval fixture checks that the skill covers the spend cap, the one-language sample, the claims ledger, neutral product naming and key handling.
