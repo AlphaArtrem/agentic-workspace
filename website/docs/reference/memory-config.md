@@ -59,6 +59,7 @@ Local state in `cache/`. Never commit it: add `.aw/memory/cache/` (and `.aw/bin/
 | `cache/hook.log` | Hook errors and background-start notes, including hooks skipped in a linked worktree. | hooks |
 | `cache/schedule.log` | One start line, the output, and the exit status of each scheduled upkeep run (rotated past 256 KB). | the scheduled job |
 | `cache/embeddings/<provider>.json`, `embeddings/auto-provider.json`, `embeddings.lock` | Record and archive chunk vectors per provider, the cached `auto` provider choice, and their lock. | semantic search, `embeddings warm`, `upkeep` |
+| `cache/rerank-cache.json`, `rerank-cache.lock` | Rerank rankings already paid for (keyed by hashes, no memory text) and per-UTC-day counters of calls, cache hits, searches skipped as confident and failures. | `search`, `boot --task`, `ai status` |
 | `cache/auto-review.lock` | Keeps two auto-review runs from overlapping. | `review auto`, hooks |
 | `cache/upkeep.lock`, `upkeep-last.json` | The upkeep lock and the last run's record (times, per-step results, `needs_review`). | `upkeep` |
 
@@ -222,18 +223,21 @@ Ranking by paths and symbols named in statements and evidence.
 
 ### `retrieval.rerank`
 
-An optional relevance judgement from a model on the top candidates of `search` and `boot --task`, folded into the fused score before the currency multipliers ([Optional rerank](../project-memory/memory-and-docs.md#how-search-orders-answers)). It is not an adapter, so `--adapters` does not change it; `--no-rerank` (CLI) and `no_rerank` (MCP) turn it off for one call. It never runs in a hook, the guard, reconcile, review, `tool find`, or any cache-only path. A failure leaves the order unchanged with a note, and two failures in a row skip it for 60 seconds.
+An optional relevance judgement from a model on the top candidates of `search` and `boot --task`, folded into the fused score before the currency multipliers ([Optional rerank](../project-memory/memory-and-docs.md#how-search-orders-answers)). It is not an adapter, so `--adapters` does not change it; `--no-rerank` (CLI) and `no_rerank` (MCP) turn it off for one call. It never runs in a hook, the guard, reconcile, review, `tool find`, or any cache-only path. A failure leaves the order unchanged with a note, and two failures in a row skip it for 60 seconds. `when`, `cache_days` and `max_calls_per_day` spend calls only where they help, for every provider ([Use the Claude CLI as the reranker](../project-memory/memory-and-docs.md#how-search-orders-answers)).
 
 | Key | Type | Default | Validation and meaning |
 | --- | --- | --- | --- |
 | `enabled` | boolean | `false` | Turns the rerank on. |
-| `provider` | string | `auto-local` | `auto-local` finds a loopback LM Studio (port 1234) or Ollama (port 11434, or `OLLAMA_HOST` when it is a loopback address) and uses the first model it lists that is not an embedding or reranker model; it never contacts another machine and is skipped when `AW_MEMORY_DISCOVERY=off`. `openai-compatible` calls `POST <base_url>/chat/completions`. `command` runs `command`. |
+| `provider` | string | `auto-local` | `auto-local` finds a loopback LM Studio (port 1234) or Ollama (port 11434, or `OLLAMA_HOST` when it is a loopback address) and uses the first model it lists that is not an embedding or reranker model; it never contacts another machine and is skipped when `AW_MEMORY_DISCOVERY=off`. `openai-compatible` calls `POST <base_url>/chat/completions`. `command` runs `command`. `ai` asks the project's own AI reviewer (`auto_review.ai`: the Claude Code or Codex CLI on the owner's login, an OpenAI-compatible endpoint, ...), so it shares the reviewer's provider choice, quota protection and fallback; with it `top_n` defaults to 15, item text is cut at 220 characters, and the model is asked for at most the best 5 item numbers. |
 | `base_url` | string or null | `null` | Only for `openai-compatible`: an http(s) URL of at most 500 characters with no credentials, query, or fragment; requires `model`. When unset, `openai-compatible` uses the owner's AI endpoint (`AW_MEMORY_AI_BASE_URL` or the user config). A key goes only to an origin the owner chose and never over plain http to another host, and is never logged. |
-| `model` | string or null | `null` | Single line, at most 200 characters. For `auto-local`, the model to use instead of the first chat model listed. Not used with `command`. |
-| `top_n` | integer | `20` | How many of the top candidates are sent to the model, 5 to 50. Records beyond it keep their fused score. |
-| `timeout_ms` | integer | `20000` | Time limit for the whole call (the command included), 1000 to 120000. |
+| `model` | string or null | `null` | Single line, at most 200 characters. For `auto-local`, the model to use instead of the first chat model listed. For `ai`, the model for this call in place of the reviewer's configured one (for example `opus`); `null` uses the reviewer's model. Not used with `command`. |
+| `top_n` | integer | `20` | How many of the top candidates are sent to the model, 5 to 50 (15 with `provider: "ai"` when unset). Records beyond it keep their fused score. |
+| `timeout_ms` | integer or null | `null` | Time limit for the whole call (the command included), 1000 to 300000. Unset resolves to 120000 for `provider: "ai"` (a CLI model session is slow, and a call that times out still spends credit) and 20000 for the other providers. |
 | `weight` | number | `2` | The boost is `weight / (rrf_k + position)`, added to a candidate's fused score; 0.1 to 10. A larger weight lets the model move a record further against the fused order. |
 | `command` | argv or null | `null` | Required when `provider` is `command` and allowed only then. 1 to 20 single-line strings of at most 300 characters, run without a shell in the project root. It reads `{"version":1,"query","items":[{"n","id","text"}]}` on stdin and writes `{"ranking":[n,...]}`. |
+| `when` | string | `ambiguous` | `ambiguous` skips the call when the results are already clear: fewer than 4 candidates, the question names an exact id (`mem_...`) or a file path, the fused #1 scores at least 1.5 times the #2, or the fused #1 is also #1 in every adapter that returned results (at least two). `always` never skips. `--explain` shows the reason either way. |
+| `cache_days` | integer | `30` | Days a ranking is reused for the same question over the same candidates (same ids and same subject and statement text); 0 to 365. `0` turns the cache off. The cache is `.aw/memory/cache/rerank-cache.json`, at most 2000 rankings, oldest dropped first. |
+| `max_calls_per_day` | integer | `40` | Real provider calls per UTC day, 0 to 1000. At the limit the search runs without a rerank and says `rerank: daily cap reached (N)`; a cached ranking still applies. `0` never calls (cache only). Cache hits, skipped searches and unavailable-provider answers do not count. |
 
 ## `semantic`
 

@@ -9,6 +9,7 @@ import { discoverCli } from './ai-cli.mjs';
 import { AI_KEY_ENV, discoveryEnabled, EMBEDDINGS_KEY_ENV, isValidEnvName, loadUserConfig, machineContext, WELL_KNOWN_KEYS } from './ai-config.mjs';
 import { readKeychainSecret, writeKeychainSecret } from './keychain.mjs';
 import { resolveAutoProvider } from './retrieval-adapters/embedding-providers.mjs';
+import { countersFor, readRerankState, utcDay } from './retrieval-adapters/rerank-cache.mjs';
 import { describeReset, providerAvailability, readAiHealth, resetAiHealth } from './ai-health.mjs';
 
 function diagnostic(code, path, message) {
@@ -94,17 +95,44 @@ async function embeddingsStatus(policy, context, userConfig) {
   };
 }
 
+// The rerank (retrieval.rerank): how it is set up and what it spent today.
+// Counters are per UTC day (rerank-cache.mjs); a provider `ai` borrows the
+// reviewer, so its resolved provider is named.
+async function rerankStatus(root, policy, reviewer, context) {
+  const settings = normalizeRetrievalConfig(policy.retrieval).rerank;
+  const { state, corrupt } = await readRerankState(root);
+  const today = countersFor(state, utcDay(context.now()));
+  return {
+    enabled: settings.enabled,
+    provider: settings.provider,
+    model: settings.model,
+    reviewer_provider: settings.provider === 'ai' ? reviewer.provider : null,
+    when: settings.when,
+    top_n: settings.top_n,
+    cache_days: settings.cache_days,
+    max_calls_per_day: settings.max_calls_per_day,
+    calls_today: today.calls,
+    cache_hits_today: today.cache_hits,
+    skipped_confident_today: today.skipped_confident,
+    failed_today: today.failed,
+    cache_entries: Object.keys(state.entries).length,
+    cache_corrupt: corrupt,
+  };
+}
+
 // Builds the status. Options: context (a machineContext).
 export async function aiStatus(root, { context = machineContext() } = {}) {
   const policy = await loadPolicy(root);
   if (!policy.ok) return { ok: false, diagnostics: policy.diagnostics };
   const userConfig = await loadUserConfig(context);
+  const reviewer = await reviewerStatus(root, policy.policy, context, userConfig);
   const status = {
     ok: true,
     discovery: discoveryEnabled(context.env) ? 'on' : 'off',
     user_config: { path: userConfig.path, status: userConfig.status, problems: userConfig.diagnostics.map((item) => `${item.path}: ${item.message}`) },
-    reviewer: await reviewerStatus(root, policy.policy, context, userConfig),
+    reviewer,
     embeddings: await embeddingsStatus(policy.policy, context, userConfig),
+    rerank: await rerankStatus(root, policy.policy, reviewer, context),
     cli: {
       claude: await discoverCli('claude', context),
       codex: await discoverCli('codex', context),
@@ -131,6 +159,25 @@ function describeAutoChoice(reviewer) {
   const down = reviewer.skipped.map((item) => `${item.provider} ${reviewer.exhausted ? 'until' : 'unavailable until'} ${item.until} (${item.class})`);
   if (down.length === 0) return `auto → ${reviewer.provider}`;
   return `auto → ${reviewer.provider} (${reviewer.exhausted ? `every provider is unavailable: ${down.join(', ')}` : down.join('; ')})`;
+}
+
+function describeRerank(rerank) {
+  if (!rerank.enabled) {
+    return [`Rerank: off (retrieval.rerank.enabled is false). Provider if enabled: ${rerank.provider}.`, ...describeRerankSpend(rerank)];
+  }
+  const via = rerank.reviewer_provider ? `, through the ${rerank.reviewer_provider} reviewer` : '';
+  return [
+    `Rerank: on. Provider: ${rerank.provider}${rerank.model ? ` (${rerank.model})` : ''}${via}.`,
+    `When: ${rerank.when}${rerank.when === 'ambiguous' ? ' (skipped when the results are already clear)' : ''}. Top ${rerank.top_n} candidates.`,
+    ...describeRerankSpend(rerank),
+  ];
+}
+
+function describeRerankSpend(rerank) {
+  return [
+    `Today: ${rerank.calls_today} of ${rerank.max_calls_per_day} call(s), ${rerank.cache_hits_today} cache hit(s), ${rerank.skipped_confident_today} skipped as confident, ${rerank.failed_today} failed.`,
+    `Cache: ${rerank.cache_entries} ranking(s), kept ${rerank.cache_days} day(s)${rerank.cache_days === 0 ? ' (cache off)' : ''}${rerank.cache_corrupt ? '; the cache file is unreadable and is rebuilt by the next call' : ''}.`,
+  ];
 }
 
 export function renderAiStatus(status) {
@@ -165,6 +212,7 @@ export function renderAiStatus(status) {
   );
   if (embeddings.tiers.length > 0) lines.push('Order checked:', ...tierLines(embeddings.tiers));
   lines.push(...embeddings.notes.map((note) => `- note: ${note}`));
+  lines.push('', '## Rerank', '', ...describeRerank(status.rerank));
   lines.push('', '## CLIs', '');
   for (const [name, cli] of Object.entries(status.cli)) lines.push(`- ${name}: ${cli.found ? cli.path : 'not found'} (${cli.reason})`);
   lines.push('', '## Keys (values are never shown)', '');

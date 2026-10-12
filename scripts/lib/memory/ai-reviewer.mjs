@@ -313,13 +313,17 @@ async function callOpenAiCompatible({ endpoint, apiKey, model, userText, instruc
 
 // Returns { provider, resolution, providersUsed, switched, calls, failures,
 // review(request, { highRisk,
-// deadline, instructions, kind, schema, parseObject }) }. The provider is
+// deadline, instructions, kind, schema, parseObject, timeoutMs, model }) }. The provider is
 // resolved once, here (see ai-resolve.mjs for the order). review resolves to
 // { ok: true, verdict, model } or { ok: false, error, model }; it never throws
 // for provider failures. `instructions` and `kind` default to the candidate
 // review; the semantic judge (semantic.mjs) passes its own, with the same
 // verdict contract. Doc extraction (doc-extract-ai.mjs) also passes its own
 // `schema` and strict `parseObject`, and `verdict` is then the parsed answer.
+// The rerank (retrieval-adapters/rerank.mjs, Phase 39) does the same and also
+// passes `model`: a model name for this call in place of the configured one. It
+// is ignored once a fallback has moved to another provider (model names are
+// provider-specific) and for an `auto`-chosen Codex, which has its own.
 //
 // Provider health: a failed answer carries `failure_class` (ai-health.mjs).
 // When the provider is unavailable (recorded in `.aw/memory/cache/ai-health.json`
@@ -407,9 +411,17 @@ export async function createAiReviewer(baseAi, { root, env = process.env, fetchI
   }
 
   // One provider call (or a refusal before any call, which `track` never sees).
-  async function callProvider(request, { highRisk, deadline, instructions, kind, schema, parseObject, timeoutMs, track }) {
+  // The model a call uses: the caller's override when it fits this provider,
+  // else the provider's configured one for the risk level.
+  function modelFor(highRisk, override) {
+    const usable = override && !switched && !(provider === 'codex-cli' && baseAi.provider !== 'codex-cli');
+    if (usable) return override;
+    return resolved.models ? (highRisk ? resolved.models.escalation_model : resolved.models.model) : null;
+  }
+
+  async function callProvider(request, { highRisk, deadline, instructions, kind, schema, parseObject, timeoutMs, model, track }) {
     const ai = timeoutMs ? { ...baseAi, timeout_ms: timeoutMs, cli_timeout_ms: timeoutMs } : baseAi;
-    const configuredModel = resolved.models ? (highRisk ? resolved.models.escalation_model : resolved.models.model) : null;
+    const configuredModel = modelFor(highRisk, model);
     const userText = renderReviewData(request);
     const remaining = deadline === null ? null : deadline - Date.now();
     if (remaining !== null && remaining <= 0) return { ok: false, error: 'run time box reached', model: configuredModel };
@@ -505,7 +517,7 @@ export async function createAiReviewer(baseAi, { root, env = process.env, fetchI
   }
 
   async function reviewOnce(request, options) {
-    const { highRisk, deadline, instructions, kind, schema, parseObject, timeoutMs, onCall } = options;
+    const { highRisk, deadline, instructions, kind, schema, parseObject, timeoutMs, model, onCall } = options;
     if (provider === 'none') return { ok: false, error: 'no AI reviewer configured', model: null };
     // The provider this attempt is made on, whatever a fallback does meanwhile.
     const used = provider;
@@ -514,8 +526,7 @@ export async function createAiReviewer(baseAi, { root, env = process.env, fetchI
     // was read: ask again on the provider now in use.
     if (used !== provider) return reviewOnce(request, options);
     if (blocked) {
-      const configuredModel = resolved.models ? (highRisk ? resolved.models.escalation_model : resolved.models.model) : null;
-      return unavailableAnswer(blocked, modelLabel(provider, configuredModel));
+      return unavailableAnswer(blocked, modelLabel(provider, modelFor(highRisk, model)));
     }
     let called = false;
     const track = () => {
@@ -523,7 +534,7 @@ export async function createAiReviewer(baseAi, { root, env = process.env, fetchI
       stats.calls += 1;
       onCall?.();
     };
-    const result = await callProvider(request, { highRisk, deadline, instructions, kind, schema, parseObject, timeoutMs, track });
+    const result = await callProvider(request, { highRisk, deadline, instructions, kind, schema, parseObject, timeoutMs, model, track });
     if (result.ok) {
       failingStreak = 0;
       if (called && root) await bestEffort(() => clearAiProvider(root, used, { now: clock() }));
@@ -559,8 +570,8 @@ export async function createAiReviewer(baseAi, { root, env = process.env, fetchI
     },
     // `timeoutMs` replaces the per-call timeout for this call (doc extraction
     // answers with many facts and needs longer than a verdict).
-    async review(request, { highRisk = false, deadline = null, instructions = AI_REVIEW_INSTRUCTIONS, kind = AI_REVIEW_KIND, schema = AI_VERDICT_SCHEMA, parseObject = parseVerdictObject, timeoutMs = null, onCall = null } = {}) {
-      const options = { highRisk, deadline, instructions, kind, schema, parseObject, timeoutMs, onCall };
+    async review(request, { highRisk = false, deadline = null, instructions = AI_REVIEW_INSTRUCTIONS, kind = AI_REVIEW_KIND, schema = AI_VERDICT_SCHEMA, parseObject = parseVerdictObject, timeoutMs = null, model = null, onCall = null } = {}) {
+      const options = { highRisk, deadline, instructions, kind, schema, parseObject, timeoutMs, model, onCall };
       const answer = await reviewOnce(request, options);
       // Only an `auto` choice falls back; a pinned provider defers and stops.
       if (!answer.unavailable || resolved.via !== 'auto' || baseAi.provider !== 'auto') return answer;

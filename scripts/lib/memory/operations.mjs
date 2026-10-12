@@ -204,7 +204,8 @@ export async function loadRetrievalConfig(root, { adapters } = {}) {
 
   const policy = await loadPolicy(root);
   if (!policy.ok) return policy;
-  return { ok: true, config: applyAdapterSelection(normalizeRetrievalConfig(policy.policy.retrieval), names) };
+  // `aiPolicy` (auto_review.ai) is what the rerank's `ai` provider runs on.
+  return { ok: true, config: applyAdapterSelection(normalizeRetrievalConfig(policy.policy.retrieval), names), aiPolicy: normalizeAutoReviewConfig(policy.policy.auto_review).ai };
 }
 
 // The change-log vocabularies a project uses (`reconcile.applied_words`,
@@ -260,6 +261,7 @@ export async function bootMemory(root, {
   adapters,
   explain = false,
   rerank = true,
+  rerankRuntime = {},
 } = {}) {
   const ledger = await loadValidatedLedger(root);
   if (!ledger.ok) return ledger;
@@ -272,7 +274,7 @@ export async function bootMemory(root, {
     // Boot reads the ledger only, so it does not rebuild the corpus index.
     // A task is a question, so archive chunks (dated report text, never
     // reviewed) may answer it; a briefing without a task never lists them.
-    const session = createRetrievalSession({ root, corpus: ledger.records, config: retrievalConfig.config, useIndex: false });
+    const session = createRetrievalSession({ root, corpus: ledger.records, config: retrievalConfig.config, useIndex: false, rerankRuntime: { aiPolicy: retrievalConfig.aiPolicy, ...rerankRuntime } });
     const archive = await archiveCandidates(root);
     // A task is a question, so the same ordering search uses applies, on a
     // pool before the limit: trusted live state before dated history, the
@@ -344,6 +346,7 @@ export async function searchMemory(root, query, {
   sharedStore,
   includeArchive = true,
   rerank = true,
+  rerankRuntime = {},
 } = {}) {
   if (typeof query !== 'string' || query.trim() === '') {
     return failure([diagnostic('input.required', 'query', 'search requires a non-empty query')]);
@@ -358,7 +361,7 @@ export async function searchMemory(root, query, {
   // The archive index is read once here, not by each adapter. The session's
   // corpus (what the FTS5 index is built from) stays the ledger and inbox.
   const archive = includeArchive ? await archiveCandidates(root) : { records: [], skipped: 0 };
-  const session = createRetrievalSession({ root, corpus: corpus.records, config: retrievalConfig.config, useIndex });
+  const session = createRetrievalSession({ root, corpus: corpus.records, config: retrievalConfig.config, useIndex, rerankRuntime: { aiPolicy: retrievalConfig.aiPolicy, ...rerankRuntime } });
   // Where two records about one setting both make the pool, the one that is
   // about now is read first: the applied change before the pending line, the
   // current fact before the fact about a dated day, and the newer of two

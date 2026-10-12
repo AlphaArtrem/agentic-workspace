@@ -10,7 +10,9 @@
 //      limit x 5 is reordered by currency (currency-rank.mjs), then the limit
 //   6a. optionally, before the currency step, a model's relevance judgement on
 //      the top N of the pool (rerank.mjs), only when the caller asks for it
-//      (`rerank: true`) and `retrieval.rerank.enabled` is set
+//      (`rerank: true`) and `retrieval.rerank.enabled` is set, and then only
+//      when the results are unclear, not already answered by the cache, and
+//      within the daily cap (rerank-guarded.mjs)
 //
 // The filter runs here, before any adapter sees a record, and adapters only
 // receive the filtered candidates. A hit whose id is not a candidate (a
@@ -40,7 +42,8 @@ import { LEXICAL_ADAPTER, OPTIONAL_ADAPTERS, defaultRetrievalConfig } from './co
 import { createCodeGraphAdapter } from './code-graph.mjs';
 import { createEmbeddingsAdapter } from './embeddings.mjs';
 import { createSqliteFtsAdapter } from './sqlite-fts.mjs';
-import { rerankPositions, runRerank } from './rerank.mjs';
+import { guardedRerank } from './rerank-guarded.mjs';
+import { rerankPositions } from './rerank.mjs';
 import { applyCurrency, chainHeadsFirst, poolSize, poolWithHeads } from '../currency-rank.mjs';
 import { queryIntent } from '../query-intent.mjs';
 
@@ -170,20 +173,32 @@ export function createRetrievalSession({
     }
   }
 
-  // The rerank step (rerank.mjs) on the pool's chain heads: one model call on
-  // the top `top_n`, then `fused + weight / (rrf_k + position)` for those
+  // The rerank step (rerank-guarded.mjs) on the pool's chain heads: when the
+  // results are unclear and the cache and the daily cap allow it, one model call
+  // on the top `top_n`, then `fused + weight / (rrf_k + position)` for those
   // entries. Returns the pool in its new order and the explain report. Any
   // failure returns the pool as it came, with a `warning` for the caller.
-  async function rerankPool(query, pool, settings, { keepSuperseded }) {
-    const base = { provider: settings.provider, top_n: settings.top_n, weight: settings.weight };
+  async function rerankPool(query, pool, settings, runs, { keepSuperseded }) {
+    const base = { provider: settings.provider, top_n: settings.top_n, weight: settings.weight, when: settings.when };
     const top = chainHeadsFirst(pool, { keepSuperseded }).slice(0, settings.top_n);
     if (top.length < 2) return { pool, report: { ...base, status: 'skipped', detail: 'fewer than 2 candidates' } };
-    const result = await runRerank(settings, query, top.map((entry) => entry.record), { root, ...rerankRuntime });
+    const result = await guardedRerank(settings, query, top, runs, { root, ...rerankRuntime });
+    const extra = { ...(result.why ? { why: result.why } : {}), ...(result.note ? { note: result.note } : {}), ...(result.notes?.length > 0 ? { notes: result.notes } : {}) };
     if (!result.ok) {
-      const verb = result.skipped ? 'skipped' : 'failed';
+      if (result.status === 'off') return { pool, report: { ...base, status: 'off', detail: result.detail, ...extra } };
+      const verb = result.status;
       return {
         pool,
-        report: { ...base, status: verb, model: result.model ?? settings.model, ...(result.latency_ms === undefined ? {} : { latency_ms: result.latency_ms }), detail: result.reason, warning: `rerank: ${settings.provider} ${verb} (${result.reason}); results not reranked` },
+        report: {
+          ...base,
+          status: verb,
+          model: result.model ?? settings.model,
+          ...(result.latency_ms === undefined ? {} : { latency_ms: result.latency_ms }),
+          detail: result.detail,
+          ...extra,
+          ...(result.warning ? { warning: result.warning } : {}),
+          ...(result.warning || result.note ? {} : { warning: `rerank: ${settings.provider} ${verb} (${result.detail}); results not reranked` }),
+        },
       };
     }
     const positions = rerankPositions(result.order, top.length);
@@ -195,7 +210,10 @@ export function createRetrievalSession({
       .map((entry, index) => ({ entry: boosted.get(entry.record.id) ?? entry, index }))
       .sort((left, right) => (right.entry.fused - left.entry.fused) || (left.index - right.index))
       .map((item) => item.entry);
-    return { pool: reordered, report: { ...base, status: 'used', model: result.model, latency_ms: result.latency_ms, candidates: top.length } };
+    return {
+      pool: reordered,
+      report: { ...base, status: 'used', model: result.model, ...(result.cached ? { cached: true } : { latency_ms: result.latency_ms }), candidates: top.length, ...extra },
+    };
   }
 
   // Filters, ranks, and fuses. `filter` is the exact eligibility predicate;
@@ -234,7 +252,7 @@ export function createRetrievalSession({
       if (rerankSettings.enabled && !rerank) {
         rerankReport = { status: 'off', provider: rerankSettings.provider, detail: 'turned off for this call' };
       } else if (rerankSettings.enabled) {
-        ({ pool, report: rerankReport } = await rerankPool(query, pool, rerankSettings, { keepSuperseded }));
+        ({ pool, report: rerankReport } = await rerankPool(query, pool, rerankSettings, runs, { keepSuperseded }));
       }
       ordered = chainHeadsFirst(applyCurrency(pool, intent, { ...defaultRetrievalConfig().currency, ...config.currency }, { query }), { keepSuperseded });
       if (refine) {
@@ -277,11 +295,20 @@ function describeAdapter(report) {
 }
 
 function describeRerank(report) {
+  const label = `${report.provider}${report.model ? ` (${report.model})` : ''}`;
+  let line;
   if (report.status === 'used') {
-    return `Rerank: ${report.provider}${report.model ? ` (${report.model})` : ''}, ${report.latency_ms} ms, ${report.candidates} candidate(s) of top ${report.top_n}, weight ${report.weight}.`;
+    const timing = report.cached ? report.note : `${report.latency_ms} ms`;
+    line = `Rerank: ${label}, ${timing}, ${report.candidates} candidate(s) of top ${report.top_n}, weight ${report.weight}.`;
+  } else if (report.status === 'off') {
+    line = `Rerank: ${report.provider} is enabled in policy but ${report.detail}.`;
+  } else if (report.note) {
+    line = `Rerank: ${label}: ${report.note}.`;
+  } else {
+    line = `Rerank: ${label} ${report.status}${report.detail ? `, ${report.detail}` : ''}${report.latency_ms === undefined ? '' : ` after ${report.latency_ms} ms`}.`;
   }
-  if (report.status === 'off') return `Rerank: ${report.provider} is enabled in policy but ${report.detail}.`;
-  return `Rerank: ${report.provider}${report.model ? ` (${report.model})` : ''} ${report.status}${report.detail ? `, ${report.detail}` : ''}${report.latency_ms === undefined ? '' : ` after ${report.latency_ms} ms`}.`;
+  const extra = [...(report.why && !(report.note ?? '').includes(report.why) ? [`Why: ${report.why}.`] : []), ...(report.notes ?? []).map((note) => `Note: ${note}.`)];
+  return [line, ...extra].join(' ');
 }
 
 function describeResult(result) {

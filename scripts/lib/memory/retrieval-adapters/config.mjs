@@ -18,6 +18,10 @@
 // `rerank` is not an adapter: it is a relevance judgement on the top candidates
 // of a finished fusion, for `search` and `boot --task` only (rerank.mjs). It is
 // off unless enabled here. Like the other providers it never holds a key.
+// Provider `ai` runs it through the project's AI reviewer (`auto_review.ai`)
+// with `model` as an override, for example "opus". `when` (ambiguous | always),
+// `cache_days` and `max_calls_per_day` spend model calls only where they help:
+// rerank-gate.mjs, rerank-cache.mjs, rerank-guarded.mjs.
 //
 // Embedding providers: `local` (built-in, offline), `command` (a project argv),
 // `openai` (an OpenAI-compatible endpoint: `base_url` and `model` here or in
@@ -33,10 +37,20 @@ export const LEXICAL_ADAPTER = 'sqlite-fts';
 export const OPTIONAL_ADAPTERS = Object.freeze(['embeddings', 'code-graph']);
 export const EMBEDDING_PROVIDERS = Object.freeze(['auto', 'local', 'command', 'openai', 'lmstudio', 'ollama', 'voyage']);
 export const CODE_GRAPH_FILE_SOURCES = Object.freeze(['records', 'git']);
-export const RERANK_PROVIDERS = Object.freeze(['auto-local', 'openai-compatible', 'command']);
+export const RERANK_PROVIDERS = Object.freeze(['auto-local', 'openai-compatible', 'command', 'ai']);
+export const RERANK_WHEN = Object.freeze(['ambiguous', 'always']);
+// The rerank time limit when `timeout_ms` is unset.
+export const RERANK_TIMEOUT_MS = Object.freeze({ ai: 120000, other: 20000 });
+
+export function resolveRerankTimeout(settings) {
+  return settings.timeout_ms ?? (settings.provider === 'ai' ? RERANK_TIMEOUT_MS.ai : RERANK_TIMEOUT_MS.other);
+}
+
+// With provider `ai` the default candidate count is smaller (each call is a CLI session).
+export const RERANK_AI_TOP_N = 15;
 
 const RETRIEVAL_FIELDS = Object.freeze(['rrf_k', 'currency', 'adapters', 'rerank']);
-const RERANK_FIELDS = Object.freeze(['enabled', 'provider', 'base_url', 'model', 'top_n', 'timeout_ms', 'weight', 'command']);
+const RERANK_FIELDS = Object.freeze(['enabled', 'provider', 'base_url', 'model', 'top_n', 'timeout_ms', 'weight', 'command', 'when', 'cache_days', 'max_calls_per_day']);
 // Score multipliers that order answers by currency (currency-rank.mjs).
 export const CURRENCY_FIELDS = Object.freeze(['trusted', 'era', 'dated_row_only', 'archive', 'inventory']);
 const CURRENCY_RANGE = Object.freeze({ min: 0.1, max: 3 });
@@ -84,9 +98,19 @@ export function defaultRetrievalConfig() {
       base_url: null,
       model: null,
       top_n: 20,
-      timeout_ms: 20000,
+      // null: 120000 for provider `ai` (a CLI model session is slow, and a
+      // timed-out call still spends credit), 20000 for the others.
+      timeout_ms: null,
       weight: 2,
       command: null,
+      // 'ambiguous' skips the call when the results are already clear
+      // (rerank-gate.mjs); 'always' never skips.
+      when: 'ambiguous',
+      // Days a ranking is reused for the same question over the same
+      // candidates; 0 turns the cache off (rerank-cache.mjs).
+      cache_days: 30,
+      // Real provider calls per UTC day; 0 never calls, cache only.
+      max_calls_per_day: 40,
     },
   };
 }
@@ -218,8 +242,11 @@ function validateRerank(diagnostics, value, path) {
     }
   }
   checkNumber(diagnostics, value.top_n, `${path}.top_n`, { min: 5, max: 50, integer: true });
-  checkNumber(diagnostics, value.timeout_ms, `${path}.timeout_ms`, { min: 1000, max: 120000, integer: true });
+  checkNumber(diagnostics, value.timeout_ms, `${path}.timeout_ms`, { min: 1000, max: 300000, integer: true });
   checkNumber(diagnostics, value.weight, `${path}.weight`, { min: 0.1, max: 10 });
+  checkEnum(diagnostics, value.when, RERANK_WHEN, `${path}.when`);
+  checkNumber(diagnostics, value.cache_days, `${path}.cache_days`, { min: 0, max: 365, integer: true });
+  checkNumber(diagnostics, value.max_calls_per_day, `${path}.max_calls_per_day`, { min: 0, max: 1000, integer: true });
 }
 
 function validateCurrency(diagnostics, value, path) {
@@ -271,7 +298,10 @@ export function normalizeRetrievalConfig(raw) {
   if (raw === undefined) return config;
   if (raw.rrf_k !== undefined) config.rrf_k = raw.rrf_k;
   if (raw.currency !== undefined) config.currency = { ...config.currency, ...raw.currency };
-  if (raw.rerank !== undefined) config.rerank = { ...config.rerank, ...raw.rerank, command: raw.rerank.command ? [...raw.rerank.command] : null };
+  if (raw.rerank !== undefined) {
+    config.rerank = { ...config.rerank, ...raw.rerank, command: raw.rerank.command ? [...raw.rerank.command] : null };
+    if (raw.rerank.provider === 'ai' && raw.rerank.top_n === undefined) config.rerank.top_n = RERANK_AI_TOP_N;
+  }
   for (const name of OPTIONAL_ADAPTERS) {
     const value = raw.adapters?.[name];
     if (!value) continue;
