@@ -124,6 +124,15 @@ New-WorkspaceLink -SourcePath $codexInstructionsSource -TargetPath $codexInstruc
 New-WorkspaceLink -SourcePath $claudeInstructionsSource -TargetPath $claudeInstructionsTarget
 New-WorkspaceLink -SourcePath $claudeRulesSource -TargetPath $claudeRulesTarget
 
+# Subagents link file by file: ~/.claude/agents may hold the user's own agents.
+$agentDefsSource = Join-Path $repoRoot '.agents/agents'
+$claudeAgentsTarget = Join-Path $awHome '.claude/agents'
+if (Test-Path -LiteralPath $agentDefsSource) {
+  foreach ($agentFile in Get-ChildItem -LiteralPath $agentDefsSource -Filter '*.md' -File) {
+    New-WorkspaceLink -SourcePath $agentFile.FullName -TargetPath (Join-Path $claudeAgentsTarget $agentFile.Name)
+  }
+}
+
 # Tier the skill listing: core skills stay in full, the rest list name-only.
 Push-Location $repoRoot
 try {
@@ -157,6 +166,7 @@ Write-Host "  $claudeReferencesTarget -> $agentsReferencesSource"
 Write-Host "  $codexInstructionsTarget -> $codexInstructionsSource"
 Write-Host "  $claudeInstructionsTarget -> $claudeInstructionsSource"
 Write-Host "  $claudeRulesTarget -> $claudeRulesSource"
+Write-Host "  $claudeAgentsTarget\<name>.md -> $agentDefsSource\<name>.md (scout, runner, implementer)"
 
 if ($script:backupCount -gt 0) {
   Write-Host "Moved $($script:backupCount) existing path(s) aside instead of deleting them (see ""Backed up"" lines above)."

@@ -12,6 +12,8 @@ const MAX_RULES_DIGEST_BYTES = 8 * 1024;
 const MAX_GLOBAL_CLAUDE_BYTES = 4300;
 const MAX_GLOBAL_AGENTS_BYTES = 7000;
 const rulesDir = fromRepoRoot('.agents', 'rules');
+const agentsSourceDir = fromRepoRoot('.aw_registry', 'workspace', 'agents');
+const agentsDir = fromRepoRoot('.agents', 'agents');
 const RULE_FILE_PATTERN = /^aw-.+\.md$/;
 
 function buildHeader(filename) {
@@ -107,16 +109,30 @@ export async function buildGlobalInstructions() {
   return outputs;
 }
 
-async function staleRuleFiles(expected) {
-  const existing = await readdir(rulesDir).catch((error) => {
+// Canonical subagent definitions, mirrored verbatim so the installer can link
+// each file into ~/.claude/agents without touching the user's other agents.
+export async function buildAgentMirrors() {
+  const names = (await readdir(agentsSourceDir)).filter((name) => name.endsWith('.md')).sort();
+  const outputs = {};
+  for (const name of names) {
+    outputs[`.agents/agents/${name}`] = await readFile(resolve(agentsSourceDir, name), 'utf8');
+  }
+  return outputs;
+}
+
+async function staleFiles(dir, relativeDir, pattern, expected) {
+  const existing = await readdir(dir).catch((error) => {
     if (error.code === 'ENOENT') return [];
     throw error;
   });
-  return existing.filter((name) => RULE_FILE_PATTERN.test(name) && !(`.agents/rules/${name}` in expected));
+  return existing.filter((name) => pattern.test(name) && !(`${relativeDir}/${name}` in expected));
 }
 
+const staleRuleFiles = (expected) => staleFiles(rulesDir, '.agents/rules', RULE_FILE_PATTERN, expected);
+const staleAgentFiles = (expected) => staleFiles(agentsDir, '.agents/agents', /\.md$/, expected);
+
 async function main() {
-  const outputs = { ...(await buildGeneratedInstructions()), ...(await buildGlobalInstructions()) };
+  const outputs = { ...(await buildGeneratedInstructions()), ...(await buildGlobalInstructions()), ...(await buildAgentMirrors()) };
 
   if (process.argv.includes('--check')) {
     const problems = [];
@@ -125,6 +141,7 @@ async function main() {
       if (existing !== contents) problems.push(path);
     }
     problems.push(...(await staleRuleFiles(outputs)).map((name) => `.agents/rules/${name} (stale)`));
+    problems.push(...(await staleAgentFiles(outputs)).map((name) => `.agents/agents/${name} (stale)`));
     if (problems.length > 0) {
       process.stderr.write(`Generated instructions are out of sync: ${problems.join(', ')}. Run \`node scripts/sync-instructions.mjs\`.\n`);
       process.exit(1);
@@ -137,7 +154,8 @@ async function main() {
     await writeGeneratedFile(fromRepoRoot(...path.split('/')), contents);
   }
   for (const name of await staleRuleFiles(outputs)) await rm(resolve(rulesDir, name));
-  process.stdout.write('Synced canonical instructions into repo instruction files, .agents/global/, and .agents/rules/.\n');
+  for (const name of await staleAgentFiles(outputs)) await rm(resolve(agentsDir, name));
+  process.stdout.write('Synced canonical instructions into repo instruction files, .agents/global/, .agents/rules/, and .agents/agents/.\n');
 }
 
 // Runs only as a script, so tests can import buildGeneratedInstructions.

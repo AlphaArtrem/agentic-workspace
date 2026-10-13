@@ -15,6 +15,6 @@ Full technical answer first, then a short plain-language summary: "and", never "
 - **Answer, in full.** Measurements with sample size and window, the command, verified vs assumed, what failed and why.
 - **Then `---` and `Summary`.** Ordinary words: what changed (cost, risk, behaviour), what did not work stated outright, the one decision now the reader's. No repeated numbers, unexplained shorthand, or hedging.
 
-## Skill Usage
+## Skills And Agents
 
-Use a relevant skill before acting. Core skills list in full, others by name; if unsure, use `aw-workspace-skill-find`.
+Use a relevant skill before acting. Core skills list in full, others by name; if unsure, use `aw-workspace-skill-find`. Delegate broad searches to `scout`, noisy commands to `runner`, and planned slices to `implementer`, giving each only the facts it needs.

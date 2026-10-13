@@ -8,6 +8,11 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-10-13: Subagents ship with the workspace
+
+- **`scout`, `runner`, and `implementer` are now canonical** in `.aw_registry/workspace/agents/`: a cheap read-only searcher, a test and build runner that reports only failures, and an executor for planned slices. `sync-instructions.mjs` mirrors them to `.agents/agents/` (checked by `--check`), and the installers link each file into `~/.claude/agents`, backing up a same-named file and leaving your other agents alone. The uninstallers remove only links into the clone.
+- **The global `CLAUDE.md` says when to delegate.** "Skill Usage" is now "Skills And Agents", with one sentence pointing broad searches at `scout`, noisy commands at `runner`, and planned slices at `implementer`.
+
 ## 2026-10-13: Project-memory hooks installed once, at user level
 
 - **`aw-memory hooks install --user` puts the Claude Code hooks in `~/.claude/settings.json`, and the installer runs it.** Every project gets them, including sessions started in a subfolder. Each command first checks for `.aw/memory` in the git root and exits otherwise, so other projects never start `node`. `hooks uninstall --user` removes them; a backup is written first.

@@ -81,6 +81,14 @@ foreach ($link in $userLinks) {
   Remove-WorkspaceLink -SourcePath $link.Source -TargetPath $link.Target
 }
 
+# Agents are linked file by file; remove only the links that point into this clone.
+$agentDefsSource = Join-Path $repoRoot '.agents/agents'
+if (Test-Path -LiteralPath $agentDefsSource) {
+  foreach ($agentFile in Get-ChildItem -LiteralPath $agentDefsSource -Filter '*.md' -File) {
+    Remove-WorkspaceLink -SourcePath $agentFile.FullName -TargetPath (Join-Path $awHome ".claude/agents/$($agentFile.Name)")
+  }
+}
+
 # Drop the aw-* skill overrides the installer merged into the user's settings.
 if (Get-Command node -ErrorAction SilentlyContinue) {
   & node (Join-Path $repoRoot 'scripts/aw-skills.mjs') 'apply' '--user' '--remove' '--settings' (Join-Path $awHome '.claude/settings.json')
@@ -106,6 +114,7 @@ Remove-PathIfPresent (Join-Path $repoRoot '.agents/skills')
 Remove-PathIfPresent (Join-Path $repoRoot '.agents/references')
 Remove-PathIfPresent (Join-Path $repoRoot '.agents/global')
 Remove-PathIfPresent (Join-Path $repoRoot '.agents/rules')
+Remove-PathIfPresent (Join-Path $repoRoot '.agents/agents')
 
 # The installer moves pre-existing paths to <path>.aw-backup-<timestamp> rather
 # than deleting them. Backups are the user's data, so list them and leave them.

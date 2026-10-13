@@ -7,7 +7,7 @@ keywords: [agent instructions, agent-workspace.md, AGENTS.md, CLAUDE.md, AGENT.m
 
 # Edit the agent instructions
 
-Instruction files are generated from two canonical files plus the rule manifest: `agent-workspace.md` (this workspace only: contract, sources, working style, validation) and `global.md` (cross-project: Project Context, Answer Shape, Skill Usage), followed by the compiled engineering rules.
+Instruction files are generated from two canonical files plus the rule manifest: `agent-workspace.md` (this workspace only: contract, sources, working style, validation) and `global.md` (cross-project: Project Context, Answer Shape, Skills And Agents), followed by the compiled engineering rules.
 
 | Generated file | Read by | Linked to |
 | --- | --- | --- |
@@ -31,7 +31,7 @@ Which files a domain loads for is the manifest's `domainPaths` map (glob lists p
 
 ## Change the instructions
 
-1. Edit `agent-workspace.md` (Workspace Contract, Rules And Sources, Working Style, Validation) for this workspace, or `global.md` (Project Context, Answer Shape, Skill Usage) for every project. Keep them short: `global.md` is loaded in every session on the machine and the generator fails if the global `CLAUDE.md` passes 4,300 bytes. Put long guidance in a reference or a skill and point to it.
+1. Edit `agent-workspace.md` (Workspace Contract, Rules And Sources, Working Style, Validation) for this workspace, or `global.md` (Project Context, Answer Shape, Skills And Agents) for every project. Keep them short: `global.md` is loaded in every session on the machine and the generator fails if the global `CLAUDE.md` passes 4,300 bytes. Put long guidance in a reference or a skill and point to it.
 2. Regenerate the instruction files, the mirror (the file is also a registered reference, copied to `.agents/references/`), and its catalog page:
 
    ```bash
@@ -65,3 +65,7 @@ Because the installer links the user-level files to the generated ones, the chan
 | Add rules for one consuming project | That project's own `AGENTS.md` or `CLAUDE.md`; see [Customize the template](../guides/customize-the-template.md) |
 
 The instructions, like everything in this template, must stay project-neutral: the neutrality scan covers the canonical file.
+
+## Subagents
+
+The `scout`, `runner`, and `implementer` subagent definitions live in `.aw_registry/workspace/agents/`. Edit them there and run `node scripts/sync-instructions.mjs`, which mirrors them to `.agents/agents/` (gitignored). The installer links each file into `~/.claude/agents`; your own agents in that folder are never replaced.

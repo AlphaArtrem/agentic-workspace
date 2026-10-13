@@ -107,6 +107,7 @@
       "title": "Agent instructions",
       "paths": [
         ".aw_registry/workspace/instructions/**",
+        ".aw_registry/workspace/agents/**",
         "scripts/sync-instructions.mjs"
       ],
       "docs": [

@@ -25,6 +25,9 @@ import { retireCoveredPlaceholders } from './lib/memory/placeholder-retire.mjs';
 import { applyHooks } from './lib/memory/hook-install.mjs';
 import { buildGeneratedInstructions, buildGlobalInstructions } from './sync-instructions.mjs';
 
+// Keep project-level installs independent of any real user-level hooks.
+process.env.AW_USER_SETTINGS = '/nonexistent/aw-user-settings.json';
+
 process.env.AW_MEMORY_DISCOVERY = 'off';
 
 const execFile = promisify(execFileCallback);

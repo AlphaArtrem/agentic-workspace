@@ -162,6 +162,10 @@ async function createInstallSandbox(t) {
   await writeFile(join(repo, '.agents', 'global', 'AGENTS.md'), '# global agents\n');
   await writeFile(join(repo, '.agents', 'global', 'CLAUDE.md'), '# global claude\n');
   await writeFile(join(repo, '.agents', 'rules', 'aw-qa.md'), '# qa rules\n');
+  await mkdir(join(repo, '.agents', 'agents'), { recursive: true });
+  for (const name of ['scout', 'runner', 'implementer']) {
+    await writeFile(join(repo, '.agents', 'agents', `${name}.md`), `# ${name}\n`);
+  }
   await writeFile(join(repo, 'AGENTS.md'), '# generated agents\n');
   await writeFile(join(repo, 'CLAUDE.md'), '# generated claude\n');
   await writeFile(join(repo, '.agents', 'skills', 'aw-example', 'SKILL.md'), '# example\n');
@@ -383,4 +387,40 @@ test('windows installers wire the user-level hooks and .cmd shims', async () => 
   assert.match(install, /\.cmd/);
   assert.match(uninstall, /aw-memory\.mjs'\)\s+'hooks'\s+'uninstall'\s+'--user'/);
   assert.match(uninstall, /\.cmd/);
+});
+
+test('unix installer links each agent file and leaves the user\'s other agents alone', unixOnly, async (t) => {
+  const { repo, home, run } = await createInstallSandbox(t);
+  await mkdir(join(home, '.claude', 'agents'), { recursive: true });
+  await writeFile(join(home, '.claude', 'agents', 'luxe-package.md'), 'project agent\n');
+  await writeFile(join(home, '.claude', 'agents', 'scout.md'), 'my own scout\n');
+
+  run('install-aw-unix.sh');
+
+  for (const name of ['scout', 'runner', 'implementer']) {
+    assert.equal(await readlink(join(home, '.claude', 'agents', `${name}.md`)), join(repo, '.agents', 'agents', `${name}.md`));
+  }
+  assert.equal((await lstat(join(home, '.claude', 'agents'))).isSymbolicLink(), false, 'directory stays real');
+  assert.equal(await readFile(join(home, '.claude', 'agents', 'luxe-package.md'), 'utf8'), 'project agent\n');
+  const backups = (await readdir(join(home, '.claude', 'agents'))).filter((n) => n.startsWith('scout.md.aw-backup-'));
+  assert.equal(backups.length, 1);
+  assert.equal(await readFile(join(home, '.claude', 'agents', backups[0]), 'utf8'), 'my own scout\n');
+
+  const inode = (await lstat(join(home, '.claude', 'agents', 'runner.md'))).ino;
+  run('install-aw-unix.sh');
+  assert.equal((await lstat(join(home, '.claude', 'agents', 'runner.md'))).ino, inode, 'correct link is unchanged');
+});
+
+test('unix uninstaller removes only agent links into this clone', unixOnly, async (t) => {
+  const { home, run } = await createInstallSandbox(t);
+  run('install-aw-unix.sh');
+  const agents = join(home, '.claude', 'agents');
+  await writeFile(join(agents, 'luxe-package.md'), 'project agent\n');
+  await rm(join(agents, 'runner.md'));
+  await writeFile(join(agents, 'runner.md'), 'my own runner\n');
+
+  run('uninstall-aw-unix.sh');
+
+  assert.deepEqual((await readdir(agents)).sort(), ['luxe-package.md', 'runner.md']);
+  assert.equal(await readFile(join(agents, 'runner.md'), 'utf8'), 'my own runner\n');
 });

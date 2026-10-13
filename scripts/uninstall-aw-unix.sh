@@ -62,6 +62,12 @@ for index in "${!USER_TARGETS[@]}"; do
   remove_workspace_link "${USER_SOURCES[${index}]}" "${USER_TARGETS[${index}]}"
 done
 
+# Agents are linked file by file; remove only the links that point into this clone.
+for agent_source in "${REPO_ROOT}/.agents/agents"/*.md; do
+  [ -e "${agent_source}" ] || continue
+  remove_workspace_link "${agent_source}" "${AW_HOME}/.claude/agents/$(basename "${agent_source}")"
+done
+
 # Drop the aw-* skill overrides the installer merged into the user's settings.
 if command -v node >/dev/null 2>&1; then
   node "${REPO_ROOT}/scripts/aw-skills.mjs" apply --user --remove --settings "${AW_HOME}/.claude/settings.json"
@@ -88,6 +94,7 @@ remove_path_if_present "${REPO_ROOT}/.agents/skills"
 remove_path_if_present "${REPO_ROOT}/.agents/references"
 remove_path_if_present "${REPO_ROOT}/.agents/global"
 remove_path_if_present "${REPO_ROOT}/.agents/rules"
+remove_path_if_present "${REPO_ROOT}/.agents/agents"
 
 # The installer moves pre-existing paths to <path>.aw-backup-<timestamp> rather
 # than deleting them. Backups are the user's data, so list them and leave them.

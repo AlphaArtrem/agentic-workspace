@@ -4,7 +4,7 @@ import { execFile as execFileCallback } from 'node:child_process';
 import { readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { fromRepoRoot } from './lib/paths.mjs';
-import { buildGeneratedInstructions, buildGlobalInstructions } from './sync-instructions.mjs';
+import { buildAgentMirrors, buildGeneratedInstructions, buildGlobalInstructions } from './sync-instructions.mjs';
 
 const execFile = promisify(execFileCallback);
 const sync = (...args) => execFile('node', [fromRepoRoot('scripts', 'sync-instructions.mjs'), ...args]);
@@ -18,6 +18,36 @@ test('global CLAUDE.md is small and carries only cross-project guidance', async 
   }
   assert.doesNotMatch(claude, /## Validation|Workspace Contract|### Frontend|### Data/);
   assert.doesNotMatch(claude, /details:/);
+});
+
+test('global CLAUDE.md names the delegation agents under Skills And Agents', async () => {
+  const claude = (await buildGlobalInstructions())['.agents/global/CLAUDE.md'];
+
+  assert.ok(claude.includes('## Skills And Agents'));
+  assert.doesNotMatch(claude, /## Skill Usage/);
+  for (const agent of ['scout', 'runner', 'implementer']) assert.ok(claude.includes(`\`${agent}\``), agent);
+});
+
+test('canonical agents are mirrored verbatim, with required frontmatter, and drift is detected', async () => {
+  const mirrors = await buildAgentMirrors();
+  assert.deepEqual(Object.keys(mirrors).sort(), ['.agents/agents/implementer.md', '.agents/agents/runner.md', '.agents/agents/scout.md']);
+  for (const [path, text] of Object.entries(mirrors)) {
+    const frontmatter = text.split('---')[1];
+    assert.match(frontmatter, /^model: \w+$/m, path);
+    assert.match(frontmatter, /^tools: .+$/m, path);
+    if (!path.endsWith('implementer.md')) assert.match(frontmatter, /^omitClaudeMd: true$/m, path);
+  }
+
+  await sync();
+  const scout = fromRepoRoot('.agents', 'agents', 'scout.md');
+  const original = await readFile(scout, 'utf8');
+  await writeFile(scout, `${original}drift\n`);
+  try {
+    await assert.rejects(sync('--check'), /scout\.md/);
+  } finally {
+    await writeFile(scout, original);
+  }
+  await sync('--check');
 });
 
 test('global AGENTS.md carries every rule domain without detail pointers', async () => {

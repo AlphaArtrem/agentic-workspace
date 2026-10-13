@@ -76,6 +76,8 @@ CLAUDE_REFERENCES_TARGET="${AW_HOME}/.claude/references"
 CODEX_INSTRUCTIONS_TARGET="${AW_HOME}/.codex/AGENTS.md"
 CLAUDE_INSTRUCTIONS_TARGET="${AW_HOME}/.claude/CLAUDE.md"
 CLAUDE_RULES_TARGET="${AW_HOME}/.claude/rules"
+AGENT_DEFS_SOURCE="${REPO_ROOT}/.agents/agents"
+CLAUDE_AGENTS_TARGET="${AW_HOME}/.claude/agents"
 
 link_path "${AGENTS_SKILLS_SOURCE}" "${AGENTS_SKILLS_TARGET}"
 link_path "${AGENTS_REFERENCES_SOURCE}" "${AGENTS_REFERENCES_TARGET}"
@@ -86,6 +88,12 @@ link_path "${AGENTS_REFERENCES_SOURCE}" "${CLAUDE_REFERENCES_TARGET}"
 link_path "${CODEX_INSTRUCTIONS_SOURCE}" "${CODEX_INSTRUCTIONS_TARGET}"
 link_path "${CLAUDE_INSTRUCTIONS_SOURCE}" "${CLAUDE_INSTRUCTIONS_TARGET}"
 link_path "${CLAUDE_RULES_SOURCE}" "${CLAUDE_RULES_TARGET}"
+
+# Subagents link file by file: ~/.claude/agents may hold the user's own agents.
+for agent_source in "${AGENT_DEFS_SOURCE}"/*.md; do
+  [ -e "${agent_source}" ] || continue
+  link_path "${agent_source}" "${CLAUDE_AGENTS_TARGET}/$(basename "${agent_source}")"
+done
 
 # Tier the skill listing: core skills stay in full, the rest list name-only.
 node scripts/aw-skills.mjs apply --user --settings "${AW_HOME}/.claude/settings.json"
@@ -117,6 +125,7 @@ Installed Agentic Workspace links:
   ${CODEX_INSTRUCTIONS_TARGET} -> ${CODEX_INSTRUCTIONS_SOURCE}
   ${CLAUDE_INSTRUCTIONS_TARGET} -> ${CLAUDE_INSTRUCTIONS_SOURCE}
   ${CLAUDE_RULES_TARGET} -> ${CLAUDE_RULES_SOURCE}
+  ${CLAUDE_AGENTS_TARGET}/<name>.md -> ${AGENT_DEFS_SOURCE}/<name>.md (scout, runner, implementer)
 EOF
 
 if [ "${BACKUP_COUNT}" -gt 0 ]; then
