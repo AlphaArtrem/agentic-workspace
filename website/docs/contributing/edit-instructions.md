@@ -29,6 +29,8 @@ All four are gitignored. Each starts with a header saying it is generated and mu
 
 Which files a domain loads for is the manifest's `domainPaths` map (glob lists per domain, for example `frontend` for `**/*.{tsx,jsx,vue,svelte,css,scss,html}`). A domain with no entry loads globally. Always, Never, and Security have none. The `.agents/global/` and `.agents/rules/` outputs are gitignored.
 
+`global.md` names commands by their short name (`aw-memory`) and gives the installed fallback `~/.agents/bin/aw-memory`, because a Claude Code session does not always inherit the PATH line from your shell profile.
+
 ## Change the instructions
 
 1. Edit `agent-workspace.md` (Workspace Contract, Rules And Sources, Working Style, Validation) for this workspace, or `global.md` (Project Context, Answer Shape, Skills And Agents) for every project. Keep them short: `global.md` is loaded in every session on the machine and the generator fails if the global `CLAUDE.md` passes 4,300 bytes. Put long guidance in a reference or a skill and point to it.

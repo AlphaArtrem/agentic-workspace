@@ -20,6 +20,7 @@ Notable changes, newest first. Each milestone lists the commits that made it (`g
 - **No double firing.** Project-level `hooks install` skips the claude target when user-level hooks exist; `hooks uninstall --targets claude` removes a project's entries and deletes `.claude/settings.json` if it is left empty.
 - **Command wrappers.** The installer writes `aw-memory` and `aw-skills` to `~/.agents/bin` (`.cmd` on Windows) and prints a PATH line if needed; the uninstallers remove them.
 - **The global `CLAUDE.md` cap is now 4,300 bytes (about 1.07k tokens).** The new "start memory" line used the last of the 4,000-byte room; the extra 300 bytes leave space for one more short global line without trimming the memory-first wording.
+- **Agents fall back to `~/.agents/bin/aw-memory` when `aw-memory` is not on PATH.** A live check showed a Claude Code session started from a shell without the PATH line could not run `aw-memory stage`; the global instructions now name the full path.
 
 ## 2026-10-12: A small global instruction file
 
