@@ -12,7 +12,7 @@ const sync = (...args) => execFile('node', [fromRepoRoot('scripts', 'sync-instru
 test('global CLAUDE.md is small and carries only cross-project guidance', async () => {
   const claude = (await buildGlobalInstructions())['.agents/global/CLAUDE.md'];
 
-  assert.ok(Buffer.byteLength(claude) <= 4000, 'global CLAUDE.md must stay within 4,000 bytes');
+  assert.ok(Buffer.byteLength(claude) <= 4300, 'global CLAUDE.md must stay within 4,300 bytes');
   for (const heading of ['## Project Context', '## Answer Shape', '### Always', '### Never', '### Security']) {
     assert.ok(claude.includes(heading), `${heading} belongs in the global file`);
   }

@@ -82,6 +82,7 @@ import { loadBootCardInputs } from './lib/memory/boot-card-data.mjs';
 import { currentHandoff, currentStage, writeStageOrHandoff } from './lib/memory/stage-handoff.mjs';
 import {
   applyHooks,
+  applyUserHooks,
   hookStatus,
   normalizeHookTargets,
   renderHookChanges,
@@ -259,7 +260,8 @@ function usage() {
     '                 proposes agent instructions, installs hooks (default claude,git) and the nightly upkeep',
     '                 schedule (default local; user-level, printed with how to remove it); never overwrites',
     '                 an existing file except to merge aw-memory hooks into .claude/settings.json',
-    '  aw-memory hooks install|uninstall [--hooks <claude,codex,git,pre-commit>] [--dry-run] [--root <dir>] [--json]',
+    '  aw-memory hooks install|uninstall [--targets <claude,codex,git,pre-commit>] [--dry-run] [--root <dir>] [--json]',
+    '  aw-memory hooks install|uninstall --user [--settings <path>]   (gated Claude hooks for every project; default ~/.claude/settings.json)',
     '  aw-memory hooks status [--root <dir>] [--json]',
     '                 merges hooks into .claude/settings.json or .codex/hooks.json, keeping user hooks;',
     '                 git hooks honour core.hooksPath and chain an existing hook',
@@ -588,7 +590,18 @@ function parseArgs(argv) {
       continue;
     }
 
-    if (arg === '--hooks') {
+    if (arg === '--user') {
+      options.user = true;
+      continue;
+    }
+
+    if (arg === '--settings') {
+      options.settings = rest[++index];
+      if (options.settings === undefined) throw new Error('--settings requires a settings.json path');
+      continue;
+    }
+
+    if (arg === '--hooks' || arg === '--targets') {
       options.hooks = rest[++index];
       if (options.hooks === undefined) throw new Error('--hooks requires a list, like claude,git or none');
       continue;
@@ -1521,6 +1534,12 @@ async function commandHooks(options) {
     const status = await hookStatus(options.root);
     if (options.json) writeStructured(status);
     else process.stdout.write(renderHookStatus(status));
+    return;
+  }
+  if (options.user) {
+    const result = await applyUserHooks({ action, settingsPath: options.settings, dryRun: Boolean(options.dryRun) });
+    if (options.json) writeStructured(result);
+    else process.stdout.write(renderHookChanges(result, { heading: `# User-level Memory Hooks (${action}${result.dry_run ? ', dry run' : ''})` }));
     return;
   }
   const targets = unwrap(normalizeHookTargets(options.hooks)).targets;

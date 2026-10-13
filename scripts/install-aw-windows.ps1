@@ -129,8 +129,22 @@ Push-Location $repoRoot
 try {
   & node 'scripts/aw-skills.mjs' 'apply' '--user' '--settings' (Join-Path $awHome '.claude/settings.json')
   if ($LASTEXITCODE -ne 0) { throw 'aw-skills apply failed' }
+  # Gated, user-level Claude Code hooks: they only start node where .aw/memory exists.
+  & node 'scripts/aw-memory.mjs' 'hooks' 'install' '--user' '--settings' (Join-Path $awHome '.claude/settings.json')
+  if ($LASTEXITCODE -ne 0) { throw 'aw-memory hooks install failed' }
 } finally {
   Pop-Location
+}
+
+# Command shims so aw-memory and aw-skills run without editing the PATH by hand.
+$binDir = Join-Path $awHome '.agents/bin'
+New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+foreach ($tool in 'aw-memory', 'aw-skills') {
+  $shim = "@echo off`r`nrem aw command shim (agentic-workspace)`r`nnode `"$repoRoot\scripts\$tool.mjs`" %*`r`n"
+  Set-Content -Path (Join-Path $binDir "$tool.cmd") -Value $shim -NoNewline -Encoding ASCII
+}
+if (($env:PATH -split ';') -notcontains $binDir) {
+  Write-Host "Add $binDir to your PATH to use aw-memory and aw-skills."
 }
 
 Write-Host 'Installed Agentic Workspace links:'

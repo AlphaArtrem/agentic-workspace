@@ -86,7 +86,7 @@ test('export writes a checksummed bundle without cache or projections, and impor
   for (const file of ['events.jsonl', 'inbox.jsonl', 'policy.yaml', 'schemas.lock.json']) {
     assert.equal(await readFile(memoryFile(target, file), 'utf8'), await readFile(memoryFile(source, file), 'utf8'), `${file} round-trips byte-for-byte`);
   }
-  assert.deepEqual(await readdir(memoryFile(target, 'cache')), [], 'no cache is restored');
+  assert.deepEqual(await readdir(memoryFile(target, 'cache')), ['.gitignore'], 'no cache is restored (only the ignore file init writes)');
   assert.deepEqual(await readdir(memoryFile(target, 'projections')), [], 'no projections are restored');
   assert.equal((await runCli(['validate', '--root', target])).code, 0);
 

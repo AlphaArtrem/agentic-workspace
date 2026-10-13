@@ -2,7 +2,7 @@
 // the pilot setup log). Each test names its bug. Hermetic: discovery is off,
 // AI providers are scripted commands, HOME and scheduler binaries are fakes.
 import { execFile as execFileCallback, spawnSync } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -23,6 +23,8 @@ import { inspectProject } from './lib/memory/scaffold.mjs';
 import { runDocImport } from './lib/memory/doc-import.mjs';
 
 process.env.AW_MEMORY_DISCOVERY = 'off';
+// Keep project-level installs independent of any real user-level hooks.
+process.env.AW_USER_SETTINGS = '/nonexistent/aw-user-settings.json';
 
 const execFile = promisify(execFileCallback);
 const cliPath = fromRepoRoot('scripts', 'aw-memory.mjs');
@@ -378,6 +380,9 @@ test('B9: a commit in a linked worktree never writes the main checkout memory', 
 
 test('B10: session-start names the project shim by absolute path, and the shim runs', async () => {
   const root = await project();
+  // init now writes the shim itself; remove it to cover the node fallback.
+  assert.ok((await stat(join(root, SHIM_PATH))).isFile());
+  await rm(join(root, SHIM_PATH));
   const before = await runHook('session-start', JSON.stringify({ source: 'startup', cwd: root }), { env: cleanEnv(), cwd: root, now: NOW, spawnImpl: () => ({}) });
   assert.ok(before.stdout.includes(`node ${DEFAULT_MEMORY_BIN}`) || before.stdout.includes(`node \\"${DEFAULT_MEMORY_BIN}\\"`));
 

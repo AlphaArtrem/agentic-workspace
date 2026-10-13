@@ -32,7 +32,8 @@
 // absolute path (memoryCommand). It is machine-specific: the scaffold
 // excludes `.aw/bin/` in .git/info/exclude.
 import { execFile as execFileCallback } from 'node:child_process';
-import { chmod, lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -89,8 +90,18 @@ function fallbackBin(text) {
 
 // The command a harness runs for one hook event. `bin` is baked in as the
 // fallback; AW_MEMORY_BIN wins when set.
-export function hookCommand(event, bin = DEFAULT_MEMORY_BIN) {
-  return `f=${binShellWord(bin)}; [ -f "$f" ] || exit 0; exec node "$f" hook ${event}`;
+export function hookCommand(event, bin = DEFAULT_MEMORY_BIN, { gate = false } = {}) {
+  return `${gate ? `${USER_GATE}; ` : ''}f=${binShellWord(bin)}; [ -f "$f" ] || exit 0; exec node "$f" hook ${event}`;
+}
+
+// User-level hooks run for every project, so a cheap shell gate comes first:
+// node starts only when the session's git root (else its start dir) already
+// has `.aw/memory`.
+export const USER_GATE = 'd="${CLAUDE_PROJECT_DIR:-$PWD}"; r=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null || printf \'%s\' "$d"); [ -d "$r/.aw/memory" ] || exit 0';
+
+// The user-level Claude settings file; AW_USER_SETTINGS overrides it (tests).
+export function userSettingsPath(env = process.env) {
+  return env.AW_USER_SETTINGS || join(homedir(), '.claude', 'settings.json');
 }
 
 export function isAwHookCommand(command) {
@@ -136,8 +147,8 @@ async function readJsonObject(path) {
   }
 }
 
-function hookEntry(event, timeout, bin) {
-  return { type: 'command', command: hookCommand(event, bin), timeout };
+function hookEntry(event, timeout, bin, gate = false) {
+  return { type: 'command', command: hookCommand(event, bin, { gate }), timeout };
 }
 
 // Removes our hooks from every group of one event and drops a group only when
@@ -153,7 +164,7 @@ function withoutOurHooks(groups) {
 
 // Pure: settings with our entries added or updated. Our hook stays in the
 // group it is already in; otherwise a new group is appended after the user's.
-export function mergeHookSettings(settings, entries, bin) {
+export function mergeHookSettings(settings, entries, bin, { gate = false } = {}) {
   const next = structuredClone(settings);
   if (next.hooks === undefined) next.hooks = {};
   if (next.hooks === null || typeof next.hooks !== 'object' || Array.isArray(next.hooks)) {
@@ -164,7 +175,7 @@ export function mergeHookSettings(settings, entries, bin) {
     if (next.hooks[eventName] !== undefined && !Array.isArray(next.hooks[eventName])) {
       throw new TypeError(`"hooks.${eventName}" is not an array`);
     }
-    const wanted = hookEntry(event, timeout, bin);
+    const wanted = hookEntry(event, timeout, bin, gate);
     const owner = groups.find((group) => Array.isArray(group?.hooks) && group.hooks.some((hook) => isAwHookCommand(hook?.command) && hook.command.includes(`hook ${event}`)));
     if (owner) {
       owner.hooks = owner.hooks.map((hook) => (isAwHookCommand(hook?.command) && hook.command.includes(`hook ${event}`) ? { ...hook, ...wanted } : hook));
@@ -221,10 +232,54 @@ async function applyJsonTarget(root, target, relativePath, entries, { action, bi
   else result = 'removed';
   const events = entries.map(([eventName]) => eventName).join(', ');
   if (!dryRun) {
+    if (action === 'uninstall' && target === 'claude' && Object.keys(next).length === 0) {
+      await rm(path);
+    } else {
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, renderJson(next), 'utf8');
+    }
+  }
+  return { target, path: relativePath, result, reason: action === 'install' ? `aw-memory hooks for ${events}; other settings and hooks kept` : 'aw-memory hooks removed; other settings and hooks kept' };
+}
+
+// True when the user-level settings file carries our hooks.
+export async function userHooksInstalled(settingsPath = userSettingsPath()) {
+  const current = await readJsonObject(settingsPath);
+  if (current.invalid || !current.exists) return false;
+  const groups = current.value.hooks && typeof current.value.hooks === 'object' ? Object.values(current.value.hooks) : [];
+  return groups.some((list) => Array.isArray(list) && list.some((group) => Array.isArray(group?.hooks) && group.hooks.some((hook) => isAwHookCommand(hook?.command))));
+}
+
+// Installs or removes the gated hooks in the user-level Claude settings file.
+// A timestamped backup is taken before any change; an unchanged file is not
+// touched. Returns { ok, action, dry_run, bin, changes }.
+export async function applyUserHooks({ action = 'install', settingsPath = userSettingsPath(), bin = DEFAULT_MEMORY_BIN, dryRun = false } = {}) {
+  const path = resolve(settingsPath);
+  const base = { target: 'claude', path };
+  const done = (change) => ({ ok: true, action, dry_run: dryRun, bin, changes: [{ ...base, ...change }] });
+  const current = await readJsonObject(path);
+  if (current.invalid) return done({ result: 'skipped', reason: `${current.invalid}; fix it or add the hooks by hand` });
+  if (action === 'uninstall' && !current.exists) return done({ result: 'unchanged', reason: 'not installed' });
+  let next;
+  try {
+    next = action === 'install' ? mergeHookSettings(current.value, CLAUDE_ENTRIES, bin, { gate: true }) : removeHookSettings(current.value);
+  } catch (error) {
+    return done({ result: 'skipped', reason: `${error.message}; fix it or add the hooks by hand` });
+  }
+  if (JSON.stringify(next) === JSON.stringify(current.value)) {
+    return done({ result: 'unchanged', reason: action === 'install' ? 'hooks already installed' : 'no aw-memory hooks' });
+  }
+  let backup;
+  if (!dryRun) {
+    if (current.exists) {
+      backup = `${path}.aw-backup-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+      await copyFile(path, backup);
+    }
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, renderJson(next), 'utf8');
   }
-  return { target, path: relativePath, result, reason: action === 'install' ? `aw-memory hooks for ${events}; other settings and hooks kept` : 'aw-memory hooks removed; other settings and hooks kept' };
+  const result = action === 'install' ? (current.exists ? 'updated' : 'created') : 'removed';
+  return done({ result, ...(backup ? { backup } : {}), reason: action === 'install' ? 'gated aw-memory hooks for every project; other settings and hooks kept' : 'aw-memory hooks removed; other settings and hooks kept' });
 }
 
 async function jsonTargetStatus(root, target, relativePath, entries) {
@@ -417,6 +472,11 @@ async function applyShim(root, { action, bin, dryRun }) {
   return { path: SHIM_PATH, result: existing === null ? 'created' : 'updated', reason: 'runs aw-memory for this project without a PATH entry' };
 }
 
+// Writes the project shim when missing or stale; leaves a foreign file alone.
+export async function ensureShim(root, { bin = DEFAULT_MEMORY_BIN } = {}) {
+  return applyShim(resolve(root), { action: 'install', bin, dryRun: false });
+}
+
 // How an agent runs aw-memory in this project: the absolute path of the
 // installed shim, else node on this workspace's CLI.
 export async function memoryCommand(root, { bin = DEFAULT_MEMORY_BIN } = {}) {
@@ -436,13 +496,17 @@ const JSON_TARGETS = Object.freeze({
 // Installs or removes hooks for `targets`. Returns { ok, changes } where each
 // change is { target, path, result, reason } and result is created, updated,
 // chained, removed, unchanged, or skipped. `dryRun` reports without writing.
-export async function applyHooks(root, { action = 'install', targets = DEFAULT_HOOK_TARGETS, bin = DEFAULT_MEMORY_BIN, dryRun = false } = {}) {
+export async function applyHooks(root, { action = 'install', targets = DEFAULT_HOOK_TARGETS, bin = DEFAULT_MEMORY_BIN, dryRun = false, userSettings = userSettingsPath() } = {}) {
   const projectRoot = resolve(root);
   const changes = [];
   let hooksDir;
   for (const target of targets) {
     if (JSON_TARGETS[target]) {
       const [path, entries] = JSON_TARGETS[target];
+      if (action === 'install' && target === 'claude' && await userHooksInstalled(userSettings)) {
+        changes.push({ target, path, result: 'skipped', reason: 'user-level hooks cover this project' });
+        continue;
+      }
       changes.push(await applyJsonTarget(projectRoot, target, path, entries, { action, bin, dryRun }));
       continue;
     }

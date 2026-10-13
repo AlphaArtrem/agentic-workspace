@@ -151,7 +151,8 @@ test('the global Project Context rule reaches every generated instruction file',
     assert.match(contents, /\*\*Memory for facts\.\*\*/, path);
     assert.match(contents, /\*\*Instruction files for how to work\.\*\* The project's `AGENTS\.md`\/`CLAUDE\.md` govern working style, output, validation, and safety/, path);
     assert.match(contents, /Read project docs \([^)]*\) for context only when the user explicitly asks for it in this session for a task they define, or to edit them\./, path);
-    assert.match(contents, /Update the related human docs concisely, record `aw-memory stage`\/`handoff` when they change, and capture learnings with `aw-memory close-session`/, path);
+    assert.match(contents, /Update the related human docs concisely and capture learnings with `aw-memory close-session`/, path);
+    assert.match(contents, /record `aw-memory stage` when the stage changes and `aw-memory handoff` before ending unfinished work; the first write starts project memory/, path);
   }
 });
 
@@ -345,7 +346,7 @@ test('warn mode: a note once per doc per session, never for code, instruction fi
   const root = await docsProject();
   const first = await hook(root, 'pre-tool-use', read('s1', join(root, 'docs', 'traps.md')));
   assert.equal(first.exitCode, 0);
-  assert.match(first.context, /`docs\/traps\.md` is a human doc\. Project context comes from memory: run `node .*aw-memory\.mjs search "<topic>"`/);
+  assert.match(first.context, /`docs\/traps\.md` is a human doc\. Project context comes from memory: run `(node .*aw-memory\.mjs|.*\/\.aw\/bin\/aw-memory) search "<topic>"`/);
   assert.match(first.context, /Reading a doc to update it for humans is fine\./);
   assert.equal((await hook(root, 'pre-tool-use', read('s1', join(root, 'docs', 'traps.md')))).stdout, '', 'at most once per doc');
   const other = await hook(root, 'pre-tool-use', read('s1', join(root, 'docs', 'handoff.md')));

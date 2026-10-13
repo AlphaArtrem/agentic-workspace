@@ -28,6 +28,21 @@ The scaffold installs the Claude Code and git hooks and the nightly schedule. Co
 Hooks are written inside the project: `.claude/settings.json`, `.codex/hooks.json`, and the git hooks directory. Only the nightly schedule lives in your home directory, and `aw-memory schedule uninstall` removes it. See [Local Schedule](./project-memory-maintenance.md#local-schedule).
 :::
 
+## User-Level Hooks
+
+The installer puts the Claude Code hooks in `~/.claude/settings.json` once, so every project gets them (even a session started in a subfolder). Each command begins with a shell check that exits at once unless the session's git root already has `.aw/memory`, so projects without memory never start `node`. To do it by hand:
+
+```bash
+aw-memory hooks install --user [--settings <path>]    # default ~/.claude/settings.json
+aw-memory hooks uninstall --user [--settings <path>]
+```
+
+A backup `settings.json.aw-backup-<timestamp>` is written before any change, other settings and hooks are kept, and a re-run changes nothing.
+
+Memory starts itself: the first `aw-memory stage` or `aw-memory handoff` in a git project creates `.aw/memory/`. Commit `.aw/memory/*.jsonl` and `policy.yaml`. The generated `.aw/memory/cache/` and `.aw/bin/` carry their own `.gitignore` (`*`), so your project's `.gitignore` needs no change.
+
+**Moving a project off project-level hooks:** run `aw-memory hooks uninstall --targets claude` in it. This removes its aw-memory entries from `.claude/settings.json` and deletes the file if nothing else is left. Until then, `hooks install` in a project reports the claude target as `skipped: user-level hooks cover this project` while still installing the git hook and shim. Codex hooks stay per project.
+
 ## Automatic Hooks
 
 `aw-memory scaffold` installs hooks by default. For a project that already has memory:

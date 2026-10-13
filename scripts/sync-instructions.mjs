@@ -9,7 +9,7 @@ const sourcePath = fromRepoRoot('.aw_registry', 'workspace', 'instructions', 'ag
 const globalSourcePath = fromRepoRoot('.aw_registry', 'workspace', 'instructions', 'global.md');
 const MAX_RULES_DIGEST_BYTES = 8 * 1024;
 // User-level files load into every project, so they carry a hard size cap.
-const MAX_GLOBAL_CLAUDE_BYTES = 4000;
+const MAX_GLOBAL_CLAUDE_BYTES = 4300;
 const MAX_GLOBAL_AGENTS_BYTES = 7000;
 const rulesDir = fromRepoRoot('.agents', 'rules');
 const RULE_FILE_PATTERN = /^aw-.+\.md$/;

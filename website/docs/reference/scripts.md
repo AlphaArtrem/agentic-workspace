@@ -23,7 +23,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install-aw-windows.ps1
 - **Does**: requires `node`, runs `sync-rules`, `sync-instructions`, and `sync-skills`, then links nine user-level paths into the clone and prints them, plus how to register the optional memory MCP server (it does not register it).
 - **When**: first setup, and after pulling changes to skills or instructions. See [Install](../getting-started/install.mdx).
 - **Reads**: the canonical sources; `AW_HOME` (default `$HOME`, or `%USERPROFILE%` on Windows).
-- **Also**: runs `aw-skills.mjs apply --user` to merge the skill listing overrides into `~/.claude/settings.json` (backed up first).
+- **Also**: runs `aw-skills.mjs apply --user` to merge the skill listing overrides into `~/.claude/settings.json` (backed up first), runs `aw-memory.mjs hooks install --user` to add the gated project-memory hooks to the same file, and writes `aw-memory` and `aw-skills` wrappers to `~/.agents/bin` (it prints a PATH line if needed and never edits shell profiles). The uninstallers undo these.
 - **Writes**: the generated instruction files and mirror, and the links `~/.agents/skills`, `~/.agents/references`, `~/.cursor/skills`, `~/.cursor/references`, `~/.claude/skills`, `~/.claude/references`, `~/.codex/AGENTS.md`, and `~/.claude/CLAUDE.md`. A link that already points into the clone is left unchanged, so re-runs are idempotent. Anything else at one of those paths (a file, a directory, or a link elsewhere) is renamed to `<path>.aw-backup-<UTC timestamp>` and reported, never deleted.
 
 ### `uninstall-aw-unix.sh` and `uninstall-aw-windows.ps1`
@@ -116,6 +116,13 @@ Each generator is deterministic: running it twice produces the same bytes. See [
 
 - **Checks** (20 tests): the project-neutrality and secret scan over every text file (patterns in `.aw_registry/quality/neutrality-patterns.json`); documentation entry points; the registry schema and contract (every registered file exists, every canonical file is registered, unique names, paths, and mirror slugs, domain to category mapping, no slug stutter, lifecycle metadata, phases); frontmatter names matching the registry; the mirror matching the registry; relative Markdown links in registry files, hand-written docs, and the README (links into generated pages are checked against the generator output); the rules digest in every instruction file; the restoration backlog; and skill quality.
 - **When**: before every commit; the pre-commit hook runs it.
+
+### `memory-user-hooks.test.mjs`
+
+`node --test scripts/memory-user-hooks.test.mjs`
+
+- **Does**: checks the user-level hook install and uninstall (merge, backup, idempotence, invalid JSON, other hooks kept), the shell gate, the project-level skip, and that `init` writes the shim and `.gitignore` files, all in temporary directories.
+- **When**: after changing `hook-install.mjs` or `initMemoryProject`.
 
 ### `aw-skills.test.mjs`
 

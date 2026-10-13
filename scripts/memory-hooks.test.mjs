@@ -23,6 +23,8 @@ import {
 // on the machine running the tests (ai-config.mjs). Tests that exercise
 // discovery pass their own environment.
 process.env.AW_MEMORY_DISCOVERY = 'off';
+// Keep project-level installs independent of any real user-level hooks.
+process.env.AW_USER_SETTINGS = '/nonexistent/aw-user-settings.json';
 
 const execFile = promisify(execFileCallback);
 const cliPath = fromRepoRoot('scripts', 'aw-memory.mjs');

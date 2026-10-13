@@ -22,7 +22,7 @@ All four are gitignored. Each starts with a header saying it is generated and mu
 
 | Where | What | Size |
 | --- | --- | --- |
-| Every project, every session | `~/.claude/CLAUDE.md` (from `.agents/global/CLAUDE.md`): `global.md` plus Always, Never, and Security rules | under 4,000 bytes, enforced |
+| Every project, every session | `~/.claude/CLAUDE.md` (from `.agents/global/CLAUDE.md`): `global.md` plus Always, Never, and Security rules | under 4,300 bytes (about 1k tokens), enforced |
 | Only when matching files are touched (Claude Code) | `~/.claude/rules/aw-<domain>.md`: backend, API design, frontend, mobile, data, infrastructure, QA rules | per domain |
 | Codex and other agents | `~/.codex/AGENTS.md` (from `.agents/global/AGENTS.md`): `global.md` plus every rule, since Codex has no path-scoped rules | under 7,000 bytes, enforced |
 | This repository only | `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, the Cursor rule: both sources plus the full digest | full |
@@ -31,7 +31,7 @@ Which files a domain loads for is the manifest's `domainPaths` map (glob lists p
 
 ## Change the instructions
 
-1. Edit `agent-workspace.md` (Workspace Contract, Rules And Sources, Working Style, Validation) for this workspace, or `global.md` (Project Context, Answer Shape, Skill Usage) for every project. Keep them short: `global.md` is loaded in every session on the machine and the generator fails if the global `CLAUDE.md` passes 4,000 bytes. Put long guidance in a reference or a skill and point to it.
+1. Edit `agent-workspace.md` (Workspace Contract, Rules And Sources, Working Style, Validation) for this workspace, or `global.md` (Project Context, Answer Shape, Skill Usage) for every project. Keep them short: `global.md` is loaded in every session on the machine and the generator fails if the global `CLAUDE.md` passes 4,300 bytes. Put long guidance in a reference or a skill and point to it.
 2. Regenerate the instruction files, the mirror (the file is also a registered reference, copied to `.agents/references/`), and its catalog page:
 
    ```bash

@@ -90,6 +90,22 @@ link_path "${CLAUDE_RULES_SOURCE}" "${CLAUDE_RULES_TARGET}"
 # Tier the skill listing: core skills stay in full, the rest list name-only.
 node scripts/aw-skills.mjs apply --user --settings "${AW_HOME}/.claude/settings.json"
 
+# Gated, user-level Claude Code hooks: every project gets them, and they only
+# start node where .aw/memory exists.
+node scripts/aw-memory.mjs hooks install --user --settings "${AW_HOME}/.claude/settings.json"
+
+# Command shims so `aw-memory` and `aw-skills` run without editing shell rc files.
+BIN_DIR="${AW_HOME}/.agents/bin"
+mkdir -p "${BIN_DIR}"
+for tool in aw-memory aw-skills; do
+  printf '#!/bin/sh\n# aw command shim (agentic-workspace)\nexec node "%s/scripts/%s.mjs" "$@"\n' "${REPO_ROOT}" "${tool}" > "${BIN_DIR}/${tool}"
+  chmod +x "${BIN_DIR}/${tool}"
+done
+case ":${PATH}:" in
+  *":${BIN_DIR}:"*) ;;
+  *) echo "Add to your shell profile to use aw-memory and aw-skills: export PATH=\"${BIN_DIR}:\$PATH\"" ;;
+esac
+
 cat <<EOF
 Installed Agentic Workspace links:
   ${AGENTS_SKILLS_TARGET} -> ${AGENTS_SKILLS_SOURCE}

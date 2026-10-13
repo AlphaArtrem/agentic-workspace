@@ -153,6 +153,10 @@ async function createInstallSandbox(t) {
     join(repo, 'scripts', 'aw-skills.mjs'),
     "import { appendFileSync } from 'node:fs';\nappendFileSync(new URL('../aw-skills-calls.log', import.meta.url), process.argv.slice(2).join(' ') + '\\n');\n",
   );
+  await writeFile(
+    join(repo, 'scripts', 'aw-memory.mjs'),
+    "import { appendFileSync } from 'node:fs';\nappendFileSync(new URL('../aw-memory-calls.log', import.meta.url), process.argv.slice(2).join(' ') + '\\n');\n",
+  );
   await mkdir(join(repo, '.agents', 'global'), { recursive: true });
   await mkdir(join(repo, '.agents', 'rules'), { recursive: true });
   await writeFile(join(repo, '.agents', 'global', 'AGENTS.md'), '# global agents\n');
@@ -345,4 +349,38 @@ test('windows installer and uninstaller call aw-skills apply', async () => {
   const uninstall = await readFile(join(repoRoot, 'scripts', 'uninstall-aw-windows.ps1'), 'utf8');
   assert.match(install, /aw-skills\.mjs'\s+'apply'\s+'--user'/);
   assert.match(uninstall, /aw-skills\.mjs'\)\s+'apply'\s+'--user'\s+'--remove'/);
+});
+
+test('unix installer runs the user-level hook install and writes ~/.agents/bin shims; uninstaller removes both', unixOnly, async (t) => {
+  const { repo, home, run } = await createInstallSandbox(t);
+  const log = join(repo, 'aw-memory-calls.log');
+  const settings = join(home, '.claude', 'settings.json');
+
+  run('install-aw-unix.sh');
+  for (const tool of ['aw-memory', 'aw-skills']) {
+    const shim = join(home, '.agents', 'bin', tool);
+    assert.equal(
+      await readFile(shim, 'utf8'),
+      `#!/bin/sh\n# aw command shim (agentic-workspace)\nexec node "${repo}/scripts/${tool}.mjs" "$@"\n`,
+    );
+    assert.ok(((await stat(shim)).mode & 0o111) !== 0, `${tool} shim is executable`);
+  }
+
+  run('uninstall-aw-unix.sh');
+  assert.equal(
+    await readFile(log, 'utf8'),
+    `hooks install --user --settings ${settings}\nhooks uninstall --user --settings ${settings}\n`,
+  );
+  for (const tool of ['aw-memory', 'aw-skills']) {
+    await assert.rejects(stat(join(home, '.agents', 'bin', tool)));
+  }
+});
+
+test('windows installers wire the user-level hooks and .cmd shims', async () => {
+  const install = await readFile(join(repoRoot, 'scripts', 'install-aw-windows.ps1'), 'utf8');
+  const uninstall = await readFile(join(repoRoot, 'scripts', 'uninstall-aw-windows.ps1'), 'utf8');
+  assert.match(install, /aw-memory\.mjs'\s+'hooks'\s+'install'\s+'--user'/);
+  assert.match(install, /\.cmd/);
+  assert.match(uninstall, /aw-memory\.mjs'\)\s+'hooks'\s+'uninstall'\s+'--user'/);
+  assert.match(uninstall, /\.cmd/);
 });

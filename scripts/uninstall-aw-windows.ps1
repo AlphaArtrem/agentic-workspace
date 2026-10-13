@@ -84,8 +84,17 @@ foreach ($link in $userLinks) {
 # Drop the aw-* skill overrides the installer merged into the user's settings.
 if (Get-Command node -ErrorAction SilentlyContinue) {
   & node (Join-Path $repoRoot 'scripts/aw-skills.mjs') 'apply' '--user' '--remove' '--settings' (Join-Path $awHome '.claude/settings.json')
+  & node (Join-Path $repoRoot 'scripts/aw-memory.mjs') 'hooks' 'uninstall' '--user' '--settings' (Join-Path $awHome '.claude/settings.json')
 } else {
   Write-Host 'Skipped skill override cleanup: node not found'
+}
+
+# Remove the command shims the installer wrote (only files carrying its marker).
+foreach ($tool in 'aw-memory', 'aw-skills') {
+  $shim = Join-Path $awHome ".agents/bin/$tool.cmd"
+  if ((Test-Path $shim) -and (Select-String -Path $shim -Pattern 'aw command shim' -Quiet)) {
+    Remove-PathIfPresent $shim
+  }
 }
 
 # Repo-local generated outputs live inside the clone, so they are always removed.

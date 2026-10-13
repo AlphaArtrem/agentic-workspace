@@ -65,9 +65,19 @@ done
 # Drop the aw-* skill overrides the installer merged into the user's settings.
 if command -v node >/dev/null 2>&1; then
   node "${REPO_ROOT}/scripts/aw-skills.mjs" apply --user --remove --settings "${AW_HOME}/.claude/settings.json"
+  node "${REPO_ROOT}/scripts/aw-memory.mjs" hooks uninstall --user --settings "${AW_HOME}/.claude/settings.json"
 else
   echo "Skipped skill override cleanup: node not found"
 fi
+
+# Remove the command shims the installer wrote (only files carrying its marker).
+for tool in aw-memory aw-skills; do
+  shim="${AW_HOME}/.agents/bin/${tool}"
+  if [ -f "${shim}" ] && grep -q "aw command shim" "${shim}"; then
+    remove_path_if_present "${shim}"
+  fi
+done
+rmdir "${AW_HOME}/.agents/bin" 2>/dev/null || true
 
 # Repo-local generated outputs live inside the clone, so they are always removed.
 remove_path_if_present "${REPO_ROOT}/AGENTS.md"

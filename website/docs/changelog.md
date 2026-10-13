@@ -8,6 +8,14 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-10-13: Project-memory hooks installed once, at user level
+
+- **`aw-memory hooks install --user` puts the Claude Code hooks in `~/.claude/settings.json`, and the installer runs it.** Every project gets them, including sessions started in a subfolder. Each command first checks for `.aw/memory` in the git root and exits otherwise, so other projects never start `node`. `hooks uninstall --user` removes them; a backup is written first.
+- **Memory starts on the first write.** `aw-memory stage` or `handoff` in a git project creates `.aw/memory/`, the `.aw/bin/aw-memory` shim, and `.gitignore` files (`*`) inside `cache/` and `bin/`, so nothing generated needs committing or a project `.gitignore` edit. The global instructions now tell agents to record the stage and a handoff.
+- **No double firing.** Project-level `hooks install` skips the claude target when user-level hooks exist; `hooks uninstall --targets claude` removes a project's entries and deletes `.claude/settings.json` if it is left empty.
+- **Command wrappers.** The installer writes `aw-memory` and `aw-skills` to `~/.agents/bin` (`.cmd` on Windows) and prints a PATH line if needed; the uninstallers remove them.
+- **The global `CLAUDE.md` cap is now 4,300 bytes (about 1.07k tokens).** The new "start memory" line used the last of the 4,000-byte room; the extra 300 bytes leave space for one more short global line without trimming the memory-first wording.
+
 ## 2026-10-12: A small global instruction file
 
 - **`~/.claude/CLAUDE.md` is now under 4,000 bytes (about 1k tokens), down from about 10 KB.** It holds only the cross-project guidance (`global.md`: Project Context, Answer Shape, Skill Usage) and the Always, Never, and Security rules. Workspace-only sections such as Validation stay in this repository's own files.

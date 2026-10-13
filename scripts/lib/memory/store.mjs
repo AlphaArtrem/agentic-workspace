@@ -3,6 +3,7 @@ import { join, relative, resolve } from 'node:path';
 import { MEMORY_LAYOUT, MEMORY_SCHEMA_VERSION } from './schema.mjs';
 import { validateAppendRecords, validateMemoryRecords } from './validate.mjs';
 import { renderDefaultPolicyFile } from './policy.mjs';
+import { ensureShim } from './hook-install.mjs';
 import { appendDurably, atomicWriteFile } from './atomic-file.mjs';
 import { commitJournaled, JOURNAL_FILENAME } from './journal.mjs';
 import { appendText, parseJsonl, parseMemoryInput, pathExists, readJsonlFile, renderJsonl } from './jsonl.mjs';
@@ -68,6 +69,16 @@ export async function initMemoryProject(root = process.cwd(), { now = new Date()
       if (error.code !== 'EEXIST') throw error;
     }
   }
+
+  // Generated files are ignored in every clone by their own `.gitignore`, so
+  // the project's .gitignore never needs editing. The shim lets agents run
+  // aw-memory here without a PATH entry.
+  for (const dir of [paths.cache, join(paths.root, '.aw', 'bin')]) {
+    await mkdir(dir, { recursive: true });
+    const ignore = join(dir, '.gitignore');
+    if (!await pathExists(ignore)) await writeFile(ignore, '*\n', 'utf8');
+  }
+  await ensureShim(paths.root);
 
   return paths;
 }
