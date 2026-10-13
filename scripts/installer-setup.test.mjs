@@ -392,7 +392,7 @@ test('windows installers wire the user-level hooks and .cmd shims', async () => 
 test('unix installer links each agent file and leaves the user\'s other agents alone', unixOnly, async (t) => {
   const { repo, home, run } = await createInstallSandbox(t);
   await mkdir(join(home, '.claude', 'agents'), { recursive: true });
-  await writeFile(join(home, '.claude', 'agents', 'luxe-package.md'), 'project agent\n');
+  await writeFile(join(home, '.claude', 'agents', 'other-project-agent.md'), 'project agent\n');
   await writeFile(join(home, '.claude', 'agents', 'scout.md'), 'my own scout\n');
 
   run('install-aw-unix.sh');
@@ -401,7 +401,7 @@ test('unix installer links each agent file and leaves the user\'s other agents a
     assert.equal(await readlink(join(home, '.claude', 'agents', `${name}.md`)), join(repo, '.agents', 'agents', `${name}.md`));
   }
   assert.equal((await lstat(join(home, '.claude', 'agents'))).isSymbolicLink(), false, 'directory stays real');
-  assert.equal(await readFile(join(home, '.claude', 'agents', 'luxe-package.md'), 'utf8'), 'project agent\n');
+  assert.equal(await readFile(join(home, '.claude', 'agents', 'other-project-agent.md'), 'utf8'), 'project agent\n');
   const backups = (await readdir(join(home, '.claude', 'agents'))).filter((n) => n.startsWith('scout.md.aw-backup-'));
   assert.equal(backups.length, 1);
   assert.equal(await readFile(join(home, '.claude', 'agents', backups[0]), 'utf8'), 'my own scout\n');
@@ -415,12 +415,12 @@ test('unix uninstaller removes only agent links into this clone', unixOnly, asyn
   const { home, run } = await createInstallSandbox(t);
   run('install-aw-unix.sh');
   const agents = join(home, '.claude', 'agents');
-  await writeFile(join(agents, 'luxe-package.md'), 'project agent\n');
+  await writeFile(join(agents, 'other-project-agent.md'), 'project agent\n');
   await rm(join(agents, 'runner.md'));
   await writeFile(join(agents, 'runner.md'), 'my own runner\n');
 
   run('uninstall-aw-unix.sh');
 
-  assert.deepEqual((await readdir(agents)).sort(), ['luxe-package.md', 'runner.md']);
+  assert.deepEqual((await readdir(agents)).sort(), ['other-project-agent.md', 'runner.md']);
   assert.equal(await readFile(join(agents, 'runner.md'), 'utf8'), 'my own runner\n');
 });
