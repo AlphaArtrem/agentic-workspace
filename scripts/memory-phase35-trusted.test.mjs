@@ -786,7 +786,8 @@ test('import: a stale section\'s sub-headings stay metadata, and a doc with no t
   const stale = await fixtureProject({ files: { [STATE]: rosterDoc({ rows: ['| 2026-04-01 | DEPLOYED | worker pool size 12 → 16 |'] }) } });
   await importDocs(stale);
   const staleInbox = await jsonl(stale, 'inbox.jsonl');
-  assert.ok(staleInbox.every((record) => !record.trusted));
+  // Only change-row records (Phase 41) are trusted in a stale section: the section's own facts are not.
+  assert.ok(staleInbox.every((record) => !record.trusted || record.trusted.row_day));
   assert.ok(!statements(staleInbox).includes(ROSTER));
 
   const plain = await fixtureProject({ trusted: null, files: { [STATE]: rosterDoc() } });

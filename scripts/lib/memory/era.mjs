@@ -158,6 +158,9 @@ export function commitDay(record) {
 // (raised 2026-09-19)" is a claim about today that mentions a day, and reading
 // it as an era fact would demote the project's own current value.
 export function recordEra(record) {
+  // A change row after a stale trusted stamp (trusted.row_day, Phase 41) is the
+  // newest word on its setting: its dated quote is where it was read, not an era.
+  if (record?.trusted?.row_day) return '';
   const stored = storedAsOf(record);
   if (stored !== '') return stored;
   const commit = commitDay(record);

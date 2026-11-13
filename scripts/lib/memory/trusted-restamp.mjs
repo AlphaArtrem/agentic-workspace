@@ -165,7 +165,8 @@ export async function demoteStaleTrusted(root, docs, { trustedSections, dryRun =
     if (entries.length === 0) continue;
     const sections = await currentSections(root, doc, entries);
     for (const record of corpus.records) {
-      if (!record.trusted || record.trusted.doc !== doc || !isCurrent(record)) continue;
+      // A change-row record is in a stale section because of its own row: not demoted.
+      if (!record.trusted || record.trusted.row_day !== undefined || record.trusted.doc !== doc || !isCurrent(record)) continue;
       const latest = sections.get(headingIdentity(record.trusted.heading, entries));
       if (!latest || latest.state !== 'stale' || latest.stamp !== record.trusted.stamp || latest.verified_at !== record.trusted.verified_at) continue;
       const key = JSON.stringify([doc, latest.heading, latest.stamp]);

@@ -21,6 +21,7 @@ import {
   RISK_TIERS,
   SECTION_MAX_CHARS,
   TRUSTED_FIELDS,
+  TRUSTED_OPTIONAL_FIELDS,
   TRUSTED_LIMITS,
   VERIFICATION_STATUSES,
 } from './schema.mjs';
@@ -263,7 +264,7 @@ function validateTrusted(errors, trusted, path) {
     errors.push(diagnostic('schema.type', path, 'must be an object'));
     return;
   }
-  checkKnownFields(errors, trusted, TRUSTED_FIELDS, path);
+  checkKnownFields(errors, trusted, [...TRUSTED_FIELDS, ...TRUSTED_OPTIONAL_FIELDS], path);
   for (const field of TRUSTED_FIELDS) {
     const value = trusted[field];
     const limit = TRUSTED_LIMITS[field];
@@ -273,6 +274,14 @@ function validateTrusted(errors, trusted, path) {
   }
   if (typeof trusted.verified_at === 'string' && !(/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}Z)?$/.test(trusted.verified_at) && !Number.isNaN(Date.parse(trusted.verified_at)))) {
     errors.push(diagnostic('schema.trusted', fieldPath(path, 'verified_at'), 'must be a day like 2026-01-10 or a UTC timestamp like 2026-01-10T08:00:00Z'));
+  }
+  validateTrustedRowDay(errors, trusted, path);
+}
+
+function validateTrustedRowDay(errors, trusted, path) {
+  if (trusted.row_day === undefined) return;
+  if (typeof trusted.row_day !== 'string' || !AS_OF_PATTERN.test(trusted.row_day) || Number.isNaN(Date.parse(`${trusted.row_day}T00:00:00Z`))) {
+    errors.push(diagnostic('schema.trusted', fieldPath(path, 'row_day'), 'must be a day like 2026-01-12'));
   }
 }
 

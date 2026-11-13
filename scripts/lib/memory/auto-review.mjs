@@ -516,7 +516,7 @@ async function aiStage(reviewer, request, { tier, config, deadline, budget, thre
 // falls back to ordinary review.
 async function trustedStage(root, candidate, { trustedSections, docTexts }) {
   const { trusted } = candidate;
-  const day = trusted.verified_at.slice(0, 10);
+  const day = trusted.row_day ?? trusted.verified_at.slice(0, 10);
   const ref = parseFileRef(trusted.doc);
   if (!ref || ref.path !== trusted.doc || ref.start !== null) return { current: false, reason: `${oneLine(trusted.doc, 80)} is not a project-relative doc path`, asOf: day };
   if (!docTexts.has(trusted.doc)) docTexts.set(trusted.doc, await readRootFile(root, trusted.doc));

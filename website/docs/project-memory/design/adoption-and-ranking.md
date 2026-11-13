@@ -52,6 +52,7 @@ The design has four parts:
   - A renamed heading is re-anchored on re-import.
   - A heading whose date or stamp changed is reported as `sections_restamped`.
 - **`trusted`** (Phase 35): `{ doc, heading, stamp, verified_at }` on facts read from a trusted section while that section is current. Its `as_of` is empty, which means current.
+  - **`row_day`** (Phase 41, optional, `YYYY-MM-DD`): set on a fact read from an applied change row dated after a *stale* section's stamp. Such a record is current while that row still stands after the same stamp.
 
 ## Trusted Live-State Sections (Phase 35)
 
@@ -62,7 +63,7 @@ The design has four parts:
 
 **When a section is current.** It is current while its stamp `at` is newer than every dated change row in the same doc:
 - A dated change row is a line that starts with a date (`DATED_ROW`) and says the change took effect: APPLIED, DEPLOYED, DEPLOY, CHANGED, SET or LIVE.
-- Rows that only say PENDING, STAGED or PLANNED never outrank a stamp.
+- The first status word on the row decides it: a row whose first one is PENDING, STAGED or PLANNED never outranks a stamp; an APPLIED row whose prose mentions staged work still does (Phase 41).
 - An applied row newer than the stamp makes the section stale.
 
 **Effects:**
@@ -74,6 +75,8 @@ The design has four parts:
   - **Ids:** a trusted fact's id includes the doc and stamp, so an unchanged value under a new stamp is a new record rather than a duplicate of the retired one.
   - **Scope:** only `Key: value` list items, lines and table rows (and sub-sections under the stamped heading) are live values, typed `result` and tagged `live` so the briefing's Current State group and reconciliation select them. Everything else in the section follows the ordinary rules.
   - **Value-stating sub-headings (Phase 36.5):** headings are metadata, so in a *current* section a sub-heading (the stamped heading excluded) with a digit and a word besides any date is also a live fact: the statement is the heading text, cited at the heading line, with the section's `trusted` mark. "Roster — 11 workers since 2026-02-02T06:50Z: four hand-managed plus 7 of pool B" therefore answers "how many workers are on the roster now". A "since <date>" in it does not date it (36.3 treats trusted records as current). A stale section's headings stay metadata.
+  - **Change rows (Phase 41):** while a section is stale, each applied change row of the doc dated on a later day than the stamp becomes a live `result` (tags `live`, `change-row`, no `as_of`) with `trusted` plus `row_day`. Statement: date, kind, lead sentence, then the shortest sentences that state a value change with an arrow, skipping id-to-id arrows, bounded to 400 characters. At most 50 per doc, newest first, outside the doc's fact cap. Auto-review accepts them without AI while `recheckTrusted` finds the row still applied after the same stamp; `demoteStaleTrusted` skips them; a re-stamp retires them with the old group. The boot card derives one "stale since <day>; re-verify" line per section from accepted `row_day` records, so it reads no doc.
+  - **Rules version (Phase 41):** `doc-coverage.json` records `rules.version`. A doc read at an older version is read again once by rules only, even if unchanged, so an extractor change reaches docs already imported without re-sending AI sections.
   - **Review:** auto-review re-reads the doc before accepting. If the section is no longer current, the `trusted` mark is removed, `as_of` is set to the stamp's day, and the candidate is reviewed as an ordinary fact.
 
 ## Review Queue And Batches (Phase 35)

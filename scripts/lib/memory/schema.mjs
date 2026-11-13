@@ -115,8 +115,11 @@ export const SECTION_MAX_CHARS = 200;
 // that section is current (Phase 35.4, trusted-sections.mjs): where it was
 // read and which verification stamp it carried. The record is current: it has
 // no `as_of`. Every value is one line; `verified_at` is the stamp's day or UTC
-// timestamp.
+// timestamp. A change-row record (Phase 41, importers/change-rows.mjs) also has
+// the optional `row_day` (YYYY-MM-DD): the day of the applied change row it was
+// read from, in a section that is stale because of that row.
 export const TRUSTED_FIELDS = Object.freeze(['doc', 'heading', 'stamp', 'verified_at']);
+export const TRUSTED_OPTIONAL_FIELDS = Object.freeze(['row_day']);
 export const TRUSTED_LIMITS = Object.freeze({ doc: 300, heading: SECTION_MAX_CHARS, stamp: 120, verified_at: 40 });
 
 // A read-time copy back to its stored shape, so code that validates or hashes

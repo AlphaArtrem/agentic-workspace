@@ -108,11 +108,26 @@ function mergeDrafts(aiDrafts, ruleDrafts) {
   });
   // A live value read from a trusted section is the rule's: an AI fact that
   // overlaps one is dropped, so the value keeps its stamp and its short wording.
-  const trusted = ruleDrafts.filter((rule) => rule.trusted_section);
+  const trusted = ruleDrafts.filter(isTrustedDraft);
   const aiKept = ai.filter((fact) => !trusted.some((rule) => overlaps(rule, fact)));
-  const rules = ruleDrafts.filter((rule) => rule.trusted_section || !aiKept.some((fact) => sameKind(rule, fact) && overlaps(rule, fact)));
+  const rules = ruleDrafts.filter((rule) => isTrustedDraft(rule) || !aiKept.some((fact) => sameKind(rule, fact) && overlaps(rule, fact)));
   return { ai: aiKept, rules };
 }
+
+// A draft read from a trusted section's live value or from a change row after its stamp.
+const isTrustedDraft = (draft) => Boolean(draft.trusted_section || draft.trusted_row);
+
+// { change_row_facts } for the import report when a section has any, else nothing.
+function changeRowCount(drafts, info) {
+  const count = drafts.filter((draft) => draft.trusted_row?.info === info).length;
+  return count > 0 ? { change_row_facts: count } : {};
+}
+
+// The version of the deterministic extraction rules (doc-rules.mjs and the
+// importers it calls). Raise it when a rules change can find facts in a doc
+// that has not changed: every doc recorded at an older version is read again
+// once, by rules only. 41: change rows after a stale trusted section's stamp.
+export const RULES_VERSION = 41;
 
 function wordSet(statement) {
   return new Set(normalizeText(statement).toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
@@ -139,11 +154,11 @@ export function mergeNearDuplicates(drafts) {
     const words = wordSet(draft.statement);
     // Each row of a trusted section is its own live value: "Limit A: 5" and
     // "Limit B: 5" are not one fact said twice.
-    if (draft.trusted_section) {
+    if (isTrustedDraft(draft)) {
       kept.push({ draft, words });
       continue;
     }
-    const index = kept.findIndex((item) => !item.draft.trusted_section && item.draft.type === draft.type && (item.draft.section ?? '') === (draft.section ?? '') && jaccard(item.words, words) >= NEAR_DUPLICATE_JACCARD);
+    const index = kept.findIndex((item) => !isTrustedDraft(item.draft) && item.draft.type === draft.type && (item.draft.section ?? '') === (draft.section ?? '') && jaccard(item.words, words) >= NEAR_DUPLICATE_JACCARD);
     if (index < 0) {
       kept.push({ draft, words });
       continue;
@@ -165,7 +180,9 @@ export function mergeNearDuplicates(drafts) {
 }
 
 function factKey(draft, file) {
-  const stamp = draft.trusted_section?.state === 'current' ? `\u0000${file}\u0000${draft.trusted_section.stamp}\u0000${draft.trusted_section.verified_at}` : '';
+  const section = draft.trusted_section?.state === 'current' ? draft.trusted_section : draft.trusted_row?.info;
+  const row = draft.trusted_row ? `\u0000${draft.trusted_row.day}` : '';
+  const stamp = section ? `\u0000${file}\u0000${section.stamp}\u0000${section.verified_at}${row}` : '';
   return `${draft.type}\u0000${normalizeText(draft.statement).toLowerCase()}${stamp}`;
 }
 
@@ -191,10 +208,11 @@ export function docFactRecord(file, draft, now) {
   // A fact read from a current trusted section carries its stamp (and the id
   // does too: the same value under a new stamp is a new record, so a re-stamp
   // is not swallowed as a duplicate of the record it retires).
-  const live = draft.trusted_section?.state === 'current' ? draft.trusted_section : null;
-  const trusted = live ? { doc: file, heading: live.heading, stamp: live.stamp, verified_at: live.verified_at } : null;
+  // A change-row draft (change-rows.mjs) is trusted too, with the row's day.
+  const live = draft.trusted_section?.state === 'current' ? draft.trusted_section : draft.trusted_row?.info ?? null;
+  const trusted = live ? { doc: file, heading: live.heading, stamp: live.stamp, verified_at: live.verified_at, ...(draft.trusted_row ? { row_day: draft.trusted_row.day } : {}) } : null;
   return candidateRecord({
-    id: stableMemoryId('import_doc', [draft.type, normalizeText(draft.statement).toLowerCase(), ...(trusted ? [file, trusted.stamp, trusted.verified_at] : [])]),
+    id: stableMemoryId('import_doc', [draft.type, normalizeText(draft.statement).toLowerCase(), ...(trusted ? [file, trusted.stamp, trusted.verified_at, ...(trusted.row_day ? [trusted.row_day] : [])] : [])]),
     type: draft.type,
     scope: COMMAND_TYPES.has(draft.type) ? 'command' : 'project',
     // Never the section heading: that is `section`, metadata (Phase 34.9).
@@ -374,9 +392,11 @@ export async function extractDocFacts(root, files, { config, reviewer = null, ai
     const previous = coverage.docs[file];
     const aiWanted = reviewer !== null;
     // A doc cut off at the fact cap is read again even when nothing changed
-    // (the cap may have been raised); its candidates have stable ids, so a
-    // read that finds the same facts appends nothing.
-    if (previous && previous.sha256 === hash && !previous.rules?.truncated && (previous.complete || (!aiWanted && ['unavailable', 'off'].includes(previous.ai.state)))) {
+    // (the cap may have been raised), and so is one the rules read at an older
+    // RULES_VERSION (they may now find facts they missed); its candidates have
+    // stable ids, so a read that finds the same facts appends nothing, and AI
+    // sections already done are never sent again.
+    if (previous && previous.sha256 === hash && !previous.rules?.truncated && previous.rules?.version === RULES_VERSION && (previous.complete || (!aiWanted && ['unavailable', 'off'].includes(previous.ai.state)))) {
       docs.push({ path: file, ...classTag(docClassName), state: 'unchanged', facts: previous.fact_ids.length, ai: previous.ai.state });
       continue;
     }
@@ -417,11 +437,12 @@ export async function extractDocFacts(root, files, { config, reviewer = null, ai
       state: info.state,
       stamp: info.stamp,
       facts: [...aiDrafts, ...ruleDrafts].filter((draft) => draft.trusted_section === info).length,
+      ...changeRowCount(ruleDrafts, info),
     }));
     entries[file] = {
       sha256: hash,
       lines: rules.lines.length,
-      rules: { facts: rules.drafts.length, ...(rules.truncated ? { truncated: rules.truncated } : {}) },
+      rules: { version: RULES_VERSION, facts: rules.drafts.length, ...(rules.truncated ? { truncated: rules.truncated } : {}) },
       ai: aiResult.ai,
       fact_ids: [],
       // A truncated doc has facts the rules did not read: not complete.

@@ -29,6 +29,7 @@
 import { normalizeText } from '../evidence-verify.mjs';
 import { analyzeTrustedSections } from '../trusted-sections.mjs';
 import { parseMarkdownDoc, sectionLabel } from './doc-parse.mjs';
+import { changeRowDrafts } from './change-rows.mjs';
 
 export const QUOTE_WORDS = 25;
 const MAX_STATEMENT = 400;
@@ -518,6 +519,8 @@ export function extractRuleFacts(text, { hints = [], maxFacts = 80, trustedEntri
   const cap = effectiveFactCap(maxFacts, parsed.lines.length);
   const trusted = analyzeTrustedSections(parsed, trustedEntries);
   const drafts = [];
+  // Change-row facts (Phase 41) follow the ordinary pass and have their own cap.
+  const finish = (found, truncated) => ({ drafts: [...found, ...changeRowDrafts(parsed, trusted.sections)], sections: parsed.sections, lines: parsed.lines, trusted: trusted.sections, truncated });
   // The stamped heading of each trusted section is the first section it owns.
   const stamped = new Set();
   for (const section of parsed.sections) {
@@ -526,7 +529,7 @@ export function extractRuleFacts(text, { hints = [], maxFacts = 80, trustedEntri
     if (live && live.state === 'current' && stamped.has(live)) {
       const heading = liveHeadingFact(section, live);
       if (heading) {
-        if (drafts.length >= cap) return { drafts, sections: parsed.sections, lines: parsed.lines, trusted: trusted.sections, truncated: { at_line: heading.start, cap } };
+        if (drafts.length >= cap) return finish(drafts, { at_line: heading.start, cap });
         drafts.push({ ...heading, section: sectionLabel(section.path) });
       }
     }
@@ -536,10 +539,10 @@ export function extractRuleFacts(text, { hints = [], maxFacts = 80, trustedEntri
       // In a trusted section a block with live values is read only as those.
       const found = (live ? liveFacts(block, live) : null) ?? ordinaryFacts(block, section, hint);
       for (const draft of found) {
-        if (drafts.length >= cap) return { drafts, sections: parsed.sections, lines: parsed.lines, trusted: trusted.sections, truncated: { at_line: draft.start, cap } };
+        if (drafts.length >= cap) return finish(drafts, { at_line: draft.start, cap });
         drafts.push({ ...draft, section: sectionLabel(section.path) });
       }
     }
   }
-  return { drafts, sections: parsed.sections, lines: parsed.lines, trusted: trusted.sections, truncated: null };
+  return finish(drafts, null);
 }

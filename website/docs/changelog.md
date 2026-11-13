@@ -8,6 +8,14 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-11-13: Change rows after a stale stamp are the current word (Phase 41.1)
+
+- **When a trusted live-state section goes stale, memory now serves the newer change rows as current facts.** Each applied change row dated after the stamp becomes its own live fact (date, kind, lead sentence, and short value-change sentences such as `Workers 11 → 9`), accepted without an AI call while the row stands and retired with the old stamp's group on a re-stamp. The session card says which section is stale and asks for a re-verify. Before, the section's values were only dated history and the newer rows were in no fact, so "what is X now?" got the old snapshot or nothing.
+- **A row's first status word decides it.** An `APPLIED` row whose prose mentions a staged follow-up now counts as applied; before, the word "staged" anywhere in the row hid it.
+- **Search serves these rows as the present.** A change-row fact has no era (its dated quote is where it was read, not when it applied) and no dated-row penalty, so it keeps the ×1.3 trusted boost.
+- **Measured on a copy of a live store (35-question switch test, top 3):** 22 → 23 correct, 0 harmful; the question about a setting changed by a row after the stamp is now answered first. Values that no later row changed (a ticket, a bid) and a count that only a row's prose states still miss: memory does not yet carry unchanged values forward as current.
+- **Docs are read again once after a rules change.** `doc-coverage.json` records the rules version; a doc read at an older one is re-read by rules only on the next `import docs`, with no AI section sent twice.
+
 ## 2026-11-13: Memory docs describe the current system
 
 - **The project-memory pages now describe Phases 34 to 40 as one adoption path.** The overview lists the lifecycle (plan, import, review, search and boot, upkeep) with links to doc classes, trusted live-state sections, parallel review and provider health, era-aware search and rerank, the quiet guard, `amend`, and `migrate`. The adoption page gives the recommended end-to-end path with the measured cost, the design plan's status covers Phases 34 to 40, and the benchmark report adds the live-store results after upgrade (22 of 35, 0 harmful; the bar of 34 is not met).

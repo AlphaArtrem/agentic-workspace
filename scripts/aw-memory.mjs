@@ -856,7 +856,7 @@ async function commandBoot(options) {
     if (options.json) {
       process.stdout.write(`${JSON.stringify({ stage: inputs.stage, handoff: inputs.handoff, traps: inputs.traps, decisions: inputs.decisions, counts: inputs.counts }, null, 2)}\n`);
     } else {
-      process.stdout.write(buildBootCard({ stage: inputs.stage, handoff: inputs.handoff, traps: inputs.traps, decisions: inputs.decisions, counts: inputs.counts, cli: 'aw-memory' }));
+      process.stdout.write(buildBootCard({ stage: inputs.stage, handoff: inputs.handoff, traps: inputs.traps, decisions: inputs.decisions, counts: inputs.counts, cli: 'aw-memory', notes: inputs.liveStateNotes }));
     }
     return;
   }

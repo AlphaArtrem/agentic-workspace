@@ -16,10 +16,29 @@ function items(groups, titlePrefix, type) {
   }));
 }
 
+// One line per trusted section that is stale because of change rows, derived
+// from the accepted change-row records (`trusted.row_day`), so the boot reads
+// no doc. The identity is the heading without its "verified ..." stamp.
+export function staleLiveStateNotes(records) {
+  const sections = new Map();
+  for (const { trusted } of records) {
+    if (!trusted?.row_day) continue;
+    const key = JSON.stringify([trusted.doc, trusted.heading, trusted.stamp]);
+    const seen = sections.get(key);
+    if (!seen) sections.set(key, { trusted, newest: trusted.row_day });
+    else if (trusted.row_day > seen.newest) seen.newest = trusted.row_day;
+  }
+  return [...sections.values()].map(({ trusted, newest }) => {
+    const identity = trusted.heading.replace(/[\s—–:|,(-]*verified\b.*$/i, '').trim() || trusted.heading;
+    return `Live-state section "${identity}" in ${trusted.doc} is stale since ${newest} (stamp ${trusted.verified_at.slice(0, 10)}): change rows after the stamp are served as current; re-verify.`;
+  });
+}
+
 export async function loadBootCardInputs(root) {
   const ledger = await loadValidatedLedger(root);
   if (!ledger.ok) return ledger;
-  const { groups } = rankBootRecords(projectionEligibleRecords(ledger.records, { includeCandidates: false }));
+  const eligible = projectionEligibleRecords(ledger.records, { includeCandidates: false });
+  const { groups } = rankBootRecords(eligible);
   const traps = items(groups, 'Traps', 'trap');
   const decisions = items(groups, 'Recent Decisions', 'decision')
     .map((item) => ({ title: item.decisionTitle, created_at: item.created_at }))
@@ -31,6 +50,7 @@ export async function loadBootCardInputs(root) {
     traps: traps.map(({ title, created_at }) => ({ title, created_at })),
     decisions,
     coverageNote: coverageNote(await memoryCoverage(root)),
+    liveStateNotes: staleLiveStateNotes(eligible),
     possiblyStale: countPossiblyStale(ledger.records),
     counts: { traps: traps.length, decisions: decisions.length },
   };

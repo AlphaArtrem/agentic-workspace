@@ -46,7 +46,7 @@ export const DEFAULT_STAMP = [
   String.raw`)(?<id>${STAMP_TOKEN})\x60?\)?`,
 ].join('');
 
-const APPLIED_WORDS = /\b(?:APPLIED|DEPLOYED|DEPLOY|CHANGED|SET|LIVE)\b/i;
+export const APPLIED_WORDS = /\b(?:APPLIED|DEPLOYED|DEPLOY|CHANGED|SET|LIVE)\b/i;
 const PENDING_WORDS = /\b(?:PENDING|STAGED|PLANNED)\b/i;
 // Headings are short; a longer one is never tested, so a policy regex cannot
 // be handed an arbitrarily long line.
@@ -77,14 +77,31 @@ export function normalizeStampAt(at) {
   return { day, verified_at: `${day}T${hour}:${minute}:${second}Z` };
 }
 
-// The days of the doc's change rows that say the change took effect.
+// The first status word of a row decides it: "APPLIED ... a fix is staged for
+// later" took effect, "PENDING (applied by hand once ready)" did not. A row's
+// status is written before its prose (a kind cell, or right after the date),
+// while the prose may mention any status of other work.
+const STATUS_WORDS = new RegExp(`${APPLIED_WORDS.source}|${PENDING_WORDS.source}`, 'i');
+
+function isAppliedRow(text) {
+  const first = STATUS_WORDS.exec(text);
+  return first !== null && APPLIED_WORDS.test(first[0]);
+}
+
+// The doc's change rows that say the change took effect: dated, and the first
+// status word is an applied one. Each is { line (1-based), day, text }.
+export function appliedChangeRows(lines) {
+  const rows = [];
+  lines.forEach((text, index) => {
+    const day = datedRowDate(text);
+    if (day !== '' && isAppliedRow(text)) rows.push({ line: index + 1, day, text });
+  });
+  return rows;
+}
+
+// The days of those rows.
 export function appliedChangeDays(lines) {
-  const days = [];
-  for (const line of lines) {
-    const day = datedRowDate(line);
-    if (day !== '' && APPLIED_WORDS.test(line) && !PENDING_WORDS.test(line)) days.push(day);
-  }
-  return days;
+  return appliedChangeRows(lines).map((row) => row.day);
 }
 
 // The stamp in a heading under one entry, or null.
@@ -147,12 +164,20 @@ export function analyzeTrustedSections(parsed, entries = []) {
 }
 
 // Is the section a record trusted still current in `text`? `trusted` is the
-// record's `trusted` object. Returns { current, reason }.
+// record's `trusted` object (with `row_day` for a change-row record). Returns { current, reason }.
 export function recheckTrusted(text, entries, trusted) {
   const parsed = parseMarkdownDoc(text);
   const found = analyzeTrustedSections(parsed, entries).sections
     .find((info) => info.heading === trusted.heading && info.stamp === trusted.stamp && info.verified_at === trusted.verified_at);
   if (!found) return { current: false, reason: `${trusted.doc} no longer carries the stamp "${trusted.stamp}" on "${trusted.heading}"` };
+  // A change-row record (Phase 41) is current while its own row still stands
+  // after the stamp; its section being stale is the reason it exists.
+  if (trusted.row_day !== undefined) {
+    const row = appliedChangeRows(parsed.lines).some((item) => item.day === trusted.row_day && item.day > found.day);
+    return row
+      ? { current: true, reason: `the ${trusted.row_day} change row is still applied after the ${found.day} stamp in ${trusted.doc}` }
+      : { current: false, reason: `${trusted.doc} no longer has an applied change row dated ${trusted.row_day} after the ${found.day} stamp` };
+  }
   if (found.state !== 'current') return { current: false, reason: `${trusted.doc} has a change applied on ${found.newest_applied}, after the ${found.day} stamp` };
   return { current: true, reason: `stamp ${found.stamp} of ${found.day} is the newest word in ${trusted.doc}` };
 }

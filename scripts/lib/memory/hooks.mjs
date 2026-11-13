@@ -279,6 +279,7 @@ async function sessionStartCard(root, input) {
   const cli = await memoryCommand(root);
   const notes = [];
   if (inputs.coverageNote) notes.push(inputs.coverageNote);
+  notes.push(...inputs.liveStateNotes);
   const pending = await countLines(memoryPaths(root).inbox);
   if (pending > 0) notes.push(`${pending} candidate(s) wait for review: \`${cli} review list\`.`);
   if (await freshnessNoteEnabled(root)) {
