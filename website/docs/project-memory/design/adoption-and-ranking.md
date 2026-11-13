@@ -79,6 +79,10 @@ The design has four parts:
   - **Rules version (Phase 41):** `doc-coverage.json` records `rules.version`. A doc read at an older version is read again once by rules only, even if unchanged, so an extractor change reaches docs already imported without re-sending AI sections.
   - **Review:** auto-review re-reads the doc before accepting. If the section is no longer current, the `trusted` mark is removed, `as_of` is set to the stamp's day, and the candidate is reviewed as an ordinary fact.
 
+## Plans Yield To Their Results (Phase 41.2)
+
+`doc-role.mjs` reads a record's doc title (the first segment of `section`) as a `plan` (pre-registration, pre-registered, proposal, plan) or a `result` (results, verdict, findings, outcome, standalone PASS/FAIL; a title with both is a result). Two titles are on one topic when they share an identifier with a letter and a digit, or two tokens of 4+ characters, after stopwords and role words are removed. In `applyCurrency`, a plan with a same-topic result from another doc in the pool takes `retrieval.currency.plan` (0.5) at full strength for every intent, unless `asksForPlan(query)`. Body text is never read, so the rule is cheap and predictable; it cannot help when the result is outside the pool.
+
 ## Review Queue And Batches (Phase 35)
 
 **Deterministic decisions come first, with no AI:**

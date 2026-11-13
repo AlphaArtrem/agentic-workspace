@@ -69,3 +69,12 @@ export function inventoryExemptions(query) {
     commit: file || COMMIT_WORD.test(text),
   };
 }
+
+// A question that asks for the plan itself ("what was pre-registered for F5",
+// "the proposal for X"), so a plan doc must not step back behind its results
+// (currency-rank.mjs, `plan`).
+const PLAN_REQUEST = edge('pre-?registration|pre-?registered|pre-?register|plan|plans|planned|proposal|proposals|what\\s+was\\s+registered');
+
+export function asksForPlan(query) {
+  return PLAN_REQUEST.test(String(query ?? ''));
+}

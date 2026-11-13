@@ -25,6 +25,8 @@
 //      record is an era fact on its commit day, and a "since <date>" record
 //      is one too once another record about the same thing states a newer day
 //      (since-currency.mjs);
+//      A plan doc (doc-role.mjs) is also stepped back when a result doc on the
+//      same topic is in the pool, unless the question asks for the plan;
 //   3. the caller's last step (projections.mjs preferCurrentAnswers) swaps
 //      pairs about one setting where the older era still leads.
 //
@@ -33,7 +35,8 @@
 import { datedRowDate, isCommitOnly, recordEra, storedAsOf } from './era.mjs';
 import { supersededSince } from './since-currency.mjs';
 import { isImportedCommitArtifact, isImportedScriptInventory } from './auto-review-config.mjs';
-import { inventoryExemptions } from './query-intent.mjs';
+import { asksForPlan, inventoryExemptions } from './query-intent.mjs';
+import { docRole, docTitleOf, sameTopic } from './doc-role.mjs';
 
 export const POOL_FACTOR = 5;
 export const POOL_MIN = 25;
@@ -94,6 +97,23 @@ export function recordMultipliers(record, currency, outdated = null, query = '')
   return applied;
 }
 
+// Plan records that have a result on the same topic in the pool, as a Map of
+// record id to the result doc's title. A plan and a result from one doc never
+// pair (a doc is not superseded by itself). The first result in pool order names
+// the reason.
+function plansWithResults(entries) {
+  const titled = entries.map((entry) => ({ id: entry.record.id, title: docTitleOf(entry.record) }))
+    .map((item) => ({ ...item, role: docRole(item.title) }));
+  const results = titled.filter((item) => item.role === 'result');
+  const superseded = new Map();
+  if (results.length === 0) return superseded;
+  for (const plan of titled.filter((item) => item.role === 'plan')) {
+    const result = results.find((item) => item.title !== plan.title && sameTopic(plan.title, item.title));
+    if (result) superseded.set(plan.id, result.title);
+  }
+  return superseded;
+}
+
 function scaled(factor, strength) {
   return 1 + (factor - 1) * strength;
 }
@@ -107,9 +127,15 @@ export function applyCurrency(entries, intent, currency, { query = '' } = {}) {
   // The "since" judgement compares records with each other, so it is made on
   // the whole pool; a past question applies no multiplier and skips it.
   const outdated = strength === 0 ? new Map() : supersededSince(entries.map((entry) => entry.record));
+  // A plan yields to its results unless the question asks for the plan. That is
+  // not a judgement about time (a past question about what a check found still
+  // wants its results), so it applies at full strength whatever the intent.
+  const planned = asksForPlan(query) ? new Map() : plansWithResults(entries);
   return entries
     .map((entry, index) => {
-      const applied = strength === 0 ? [] : recordMultipliers(entry.record, currency, outdated.get(entry.record.id) ?? null, query)
+      const resultTitle = planned.get(entry.record.id);
+      const planMultiplier = resultTitle === undefined ? [] : [{ name: 'plan_superseded_by_result', factor: currency.plan, fullStrength: true, reason: `plan; results in ${resultTitle.slice(0, 60)}` }];
+      const applied = [...(strength === 0 ? [] : recordMultipliers(entry.record, currency, outdated.get(entry.record.id) ?? null, query)), ...planMultiplier]
         .map(({ name, factor, reason, fullStrength }) => ({ name, factor: Number(scaled(factor, fullStrength ? 1 : strength).toFixed(4)), ...(reason ? { reason } : {}) }));
       const multiplier = applied.reduce((product, item) => product * item.factor, 1);
       const reasons = applied.filter((item) => item.reason).map((item) => item.reason);

@@ -52,7 +52,7 @@ export const RERANK_AI_TOP_N = 15;
 const RETRIEVAL_FIELDS = Object.freeze(['rrf_k', 'currency', 'adapters', 'rerank']);
 const RERANK_FIELDS = Object.freeze(['enabled', 'provider', 'base_url', 'model', 'top_n', 'timeout_ms', 'weight', 'command', 'when', 'cache_days', 'max_calls_per_day']);
 // Score multipliers that order answers by currency (currency-rank.mjs).
-export const CURRENCY_FIELDS = Object.freeze(['trusted', 'era', 'dated_row_only', 'archive', 'inventory']);
+export const CURRENCY_FIELDS = Object.freeze(['trusted', 'era', 'dated_row_only', 'archive', 'inventory', 'plan']);
 const CURRENCY_RANGE = Object.freeze({ min: 0.1, max: 3 });
 const ADAPTER_FIELDS = Object.freeze({
   embeddings: Object.freeze(['enabled', 'provider', 'command', 'model', 'base_url', 'timeout_ms', 'batch_size', 'batch_max_chars', 'max_retries', 'weight', 'min_score', 'archive']),
@@ -64,7 +64,7 @@ const MAX_ARG_LENGTH = 300;
 export function defaultRetrievalConfig() {
   return {
     rrf_k: 60,
-    currency: { trusted: 1.3, era: 0.6, dated_row_only: 0.7, archive: 0.5, inventory: 0.6 },
+    currency: { trusted: 1.3, era: 0.6, dated_row_only: 0.7, archive: 0.5, inventory: 0.6, plan: 0.5 },
     adapters: {
       embeddings: {
         enabled: false,

@@ -69,6 +69,7 @@ That is the honest answer, and it is better than the nearest older record: say m
    | Evidence is only dated rows, with no `as_of` | ×0.7 |
    | Archive chunk | ×0.5 |
    | Imported inventory: a script record from the scripts importer, or a commit record from the git importer | ×0.6, in full for a present or neutral question (not halved), not for a past one |
+| A plan whose results are also candidates: its doc title reads as a plan (pre-registration, proposal, plan) and a record from another doc titled as its result (results, verdict, findings, PASS, FAIL) on the same topic is in the pool | ×0.5, in full for every question, past ones included, unless the question asks for the plan |
 
    Inventory is one record per repo script (`Script \`node scripts/x.mjs\`: <one-line purpose>`) and one per imported commit. Both match the words of nearly any natural-language question about the project, so on a store with hundreds of them they filled the top of the list and pushed down the accepted rule that answered ("Which RPC do the analysis scripts use?" listed six script records before the invariant that names the provider). The multiplier steps them back, and does not apply when the question is plausibly asking for the item itself: it names a path or a file ("scripts/x.mjs", "check.sh"), starts with "run" or "how do I run" followed by a script-like name, or, for commit records, contains the word "commit" or "commits". Hand-recorded scripts and commits, and retired scripts (which are warnings), are never demoted.
 

@@ -8,6 +8,11 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-11-13: A plan yields to its own results (Phase 41.2)
+
+- **Search steps a plan back when its results are also a candidate.** A record whose doc title reads as a plan (pre-registration, proposal, plan) is multiplied by `retrieval.currency.plan` (default 0.5) when a record from another doc whose title reads as a result (results, verdict, findings, PASS, FAIL) on the same topic is in the pool. Same topic means a shared identifier such as `F5` or two shared longer words. It applies in full to every question, because it is not a judgement about time, and not at all when the question asks for the plan. `--explain` names it (`plan_superseded_by_result`) and the results doc it yielded to.
+- **Measured on a copy of a live store (35-question switch test, top 3):** 23 → 25 correct, 0 harmful. Two result questions that were answered by a plan's chunks now get the results doc. A result whose doc never reaches the 25-record pool still misses.
+
 ## 2026-11-13: Change rows after a stale stamp are the current word (Phase 41.1)
 
 - **When a trusted live-state section goes stale, memory now serves the newer change rows as current facts.** Each applied change row dated after the stamp becomes its own live fact (date, kind, lead sentence, and short value-change sentences such as `Workers 11 → 9`), accepted without an AI call while the row stands and retired with the old stamp's group on a re-stamp. The session card says which section is stale and asks for a re-verify. Before, the section's values were only dated history and the newer rows were in no fact, so "what is X now?" got the old snapshot or nothing.

@@ -188,6 +188,7 @@ Score multipliers that order search and task-boot answers by what is true now, a
 | `era` | number | `0.6` | An era fact: it has an `as_of`, or its subject or a quoted row names a day. Not applied to a trusted fact. |
 | `dated_row_only` | number | `0.7` | Every evidence quote opens with a date and the record has no `as_of`. |
 | `archive` | number | `0.5` | An archive chunk. |
+| `plan` | number | `0.5` | A plan whose results are also candidates: a record whose doc title reads as a plan (pre-registration, pre-registered, proposal, plan) while a record from another doc whose title reads as its result (results, verdict, findings, outcome, PASS, FAIL) on the same topic is in the pool. Same topic means the two titles share an identifier with a letter and a digit (`F5`, `S2`) or at least two words of four letters or more. Applies in full to every question, past ones included (it is not about time), except one that asks for the plan (plan, planned, proposal, pre-registered). |
 | `inventory` | number | `0.6` | Imported inventory: a `script` record created by the scripts importer (not retired) or an `artifact` record created by the git importer, with no other evidence. Applies in full to a present or neutral question, not at half strength, and not to a past one. Not applied when the question names a path or a file, starts with "run" and a script-like name, or (commit records) contains "commit". Hand-recorded records are never demoted. |
 
 ### `retrieval.adapters.embeddings`
