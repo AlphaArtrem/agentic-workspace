@@ -309,6 +309,7 @@ The automatic reviewer (`aw-memory review auto`) and the hooks that start it. Wi
 | `allow_auto_block` | boolean | `false` | When false, the guard caps every record accepted by reviewer `auto` at `warn`. |
 | `limit` | integer | `25` | Candidates per run on the reviewed path, 1 to 500. It does not limit the deterministic path (see `free_limit`). |
 | `free_limit` | integer | `500` | Most candidates one run decides on the deterministic path, 1 to 5000: a quote that is gone (reject), an exact duplicate (merge), a trusted live-state section (accept), and imported inventory. They cost no reviewer call, so neither `limit` nor the AI budget applies; this bounds a run on a very large inbox. The run's time box still applies. |
+| `min_interval_minutes` | integer | `10` | A hook-started background run is skipped when one started less than this many minutes ago, 0 to 1440; 0 turns the debounce off. Hooks also skip a run when nothing it depends on (inbox, policy, AI provider health) changed since the last one, or when the AI provider is down and the deterministic checks already ran; each skip is one line in `hook.log`. |
 | `timeout_ms` | integer | `120000` | Time box of a background run, 1000 to 600000. |
 | `in_session_review` | boolean | `true` | At Stop, ask the working agent once per session to review low-risk candidates that escalated only because no AI reviewer answered. |
 | `in_session_limit` | integer | `5` | Most candidates offered in one in-session review, 1 to 20. |

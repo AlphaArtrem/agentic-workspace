@@ -8,6 +8,11 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-11-14: Backlog triage and quieter background review (Phase 43.4)
+
+- **`aw-memory review triage` makes every machine decision over the whole inbox, with no AI and no limit.** It rejects candidates that cite only `archive` or `transient` docs (those are never reviewed as facts), rejects those whose quote is gone, and merges exact duplicates of accepted memory. Upkeep runs it first. On a copy of a live store it closed 631 of 3,925 candidates (583 cited archive reports).
+- **Hooks stop starting background reviews that cannot decide anything.** A post-commit or session-end trigger is skipped, with the reason in `hook.log`, when nothing changed since the last run, when the AI provider is still down and nothing else changed, or within `auto_review.min_interval_minutes` (default 10) of the last run. Before, a live project started a two-minute run after every commit and session end for a day while its AI provider was failing, and each decided nothing. A run during an outage makes only machine decisions and does not re-warm embeddings when it changed nothing.
+
 ## 2026-11-14: A smaller session card and one-line search results (Phase 43.1, 43.2)
 
 - **The session card is about half the size.** It names the `aw-memory` command once, keeps the stage, the handoff's first three next steps, one line of commands, any stale live-state warning, and a single status line (doc coverage with archive and transient docs counted apart, candidates, items that need you, possibly stale). On a copy of a live project: 3,311 → 1,752 characters (about 830 → 440 tokens), injected at every session start.

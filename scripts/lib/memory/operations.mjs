@@ -105,7 +105,7 @@ import { memoryGapNote } from './reconcile-state.mjs';
 // Automatic review and the escalation digest live in auto-review.mjs and
 // follow the same { ok, ..., text } contract; they are re-exported here so the
 // CLI and MCP reach them through one module.
-export { autoReviewPayload, reviewDigest, runAutoReview } from './auto-review.mjs';
+export { autoReviewPayload, reviewDigest, runAutoReview, runTriage } from './auto-review.mjs';
 // Evidence freshness (freshness.mjs) follows the same contract.
 export { checkFreshness, freshnessPayload, freshnessStatus, recheckFreshness } from './freshness.mjs';
 

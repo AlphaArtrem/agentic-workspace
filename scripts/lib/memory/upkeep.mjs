@@ -68,6 +68,7 @@ import {
   reportPayload,
   reviewDigest,
   runAutoReview,
+  runTriage,
   syncDocBlocks,
   writeReportHtml,
 } from './operations.mjs';
@@ -221,6 +222,13 @@ async function autoReviewUpkeep(ctx) {
   let provider = null;
   let unavailable = null;
   let switched = null;
+  // Triage first: the deterministic checks over the whole inbox, no reviewer
+  // call, so the passes below start from what only a reviewer can decide.
+  const triage = await runTriage(ctx.root, { dryRun: ctx.dryRun, now: ctx.now });
+  if (!triage.ok) throw new Error(`triage failed: ${codes(triage)}`);
+  total.rejected += triage.rejected ?? 0;
+  total.merged += triage.merged ?? 0;
+  const triaged = triage.skipped ? '' : `triage: ${triage.rejected} rejected, ${triage.merged} merged; `;
   for (;;) {
     const result = await runAutoReview(ctx.root, {
       dryRun: ctx.dryRun,
@@ -251,7 +259,7 @@ async function autoReviewUpkeep(ctx) {
   if (skipped) return { status: 'skipped', detail: oneLine(skipped, 160), counts: {} };
   return {
     status: ctx.dryRun ? 'previewed' : 'reviewed',
-    detail: `${provider === 'none' ? 'machine checks only' : provider}: ${total.accepted} accepted, ${total.merged} merged, ${total.rejected} rejected, ${total.escalated} escalated, ${total.deferred} deferred, ${total.failed} failed${total.skipped_changed > 0 ? `, ${total.skipped_changed} skipped (changed)` : ''}${switched ? `; ${describeProviderSwitch(switched)}` : ''}${unavailable ? `; AI unavailable until ${unavailable.until} (${unavailable.class})` : ''}`,
+    detail: `${triaged}${provider === 'none' ? 'machine checks only' : provider}: ${total.accepted} accepted, ${total.merged} merged, ${total.rejected} rejected, ${total.escalated} escalated, ${total.deferred} deferred, ${total.failed} failed${total.skipped_changed > 0 ? `, ${total.skipped_changed} skipped (changed)` : ''}${switched ? `; ${describeProviderSwitch(switched)}` : ''}${unavailable ? `; AI unavailable until ${unavailable.until} (${unavailable.class})` : ''}`,
     counts: total,
     wrote: !ctx.dryRun,
   };

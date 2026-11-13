@@ -83,7 +83,7 @@ export const DEFAULT_LOW_RISK_TYPES = Object.freeze(['script', 'workflow', 'resu
 export const DEFAULT_AI_MODEL = 'claude-haiku-4-5-20251001';
 export const DEFAULT_AI_ESCALATION_MODEL = 'claude-opus-5';
 
-const AUTO_REVIEW_FIELDS = Object.freeze(['trigger', 'low_risk_types', 'low_risk_commit_artifacts', 'min_confidence', 'high_risk_min_confidence', 'verified_evidence_min_confidence', 'allow_auto_block', 'limit', 'free_limit', 'timeout_ms', 'in_session_review', 'in_session_limit', 'inventory_without_ai', 'verbatim_without_ai', 'priority', 'ai']);
+const AUTO_REVIEW_FIELDS = Object.freeze(['trigger', 'low_risk_types', 'low_risk_commit_artifacts', 'min_confidence', 'high_risk_min_confidence', 'verified_evidence_min_confidence', 'allow_auto_block', 'limit', 'free_limit', 'min_interval_minutes', 'timeout_ms', 'in_session_review', 'in_session_limit', 'inventory_without_ai', 'verbatim_without_ai', 'priority', 'ai']);
 const PRIORITY_FIELDS = Object.freeze(['types', 'sources']);
 
 // Where a candidate came from, for review order (see candidateSource).
@@ -128,6 +128,9 @@ export function defaultAutoReviewConfig() {
     // gone, exact duplicate, trusted section, imported inventory, verbatim rule fact. They cost no
     // reviewer call, so `limit` does not apply to them; this bounds the run.
     free_limit: 500,
+    // A background run (hook trigger) is skipped when one started less than
+    // this many minutes ago; 0 turns the debounce off (auto-review-quiet.mjs).
+    min_interval_minutes: 10,
     timeout_ms: 120000,
     // At Stop, ask the working agent (once per session) to review up to
     // in_session_limit low-risk candidates that escalated only because the AI
@@ -322,6 +325,7 @@ export function validateAutoReviewConfig(raw, path) {
   }
   checkInteger(diagnostics, raw.limit, `${path}.limit`, 1, 500);
   checkInteger(diagnostics, raw.free_limit, `${path}.free_limit`, 1, 5000);
+  checkInteger(diagnostics, raw.min_interval_minutes, `${path}.min_interval_minutes`, 0, 1440);
   checkInteger(diagnostics, raw.in_session_limit, `${path}.in_session_limit`, 1, 20);
   checkInteger(diagnostics, raw.timeout_ms, `${path}.timeout_ms`, 1000, 600000);
   validateAi(diagnostics, raw.ai, `${path}.ai`);
@@ -332,7 +336,7 @@ export function validateAutoReviewConfig(raw, path) {
 export function normalizeAutoReviewConfig(raw) {
   const config = defaultAutoReviewConfig();
   if (raw === undefined) return config;
-  for (const field of ['min_confidence', 'high_risk_min_confidence', 'verified_evidence_min_confidence', 'allow_auto_block', 'low_risk_commit_artifacts', 'limit', 'free_limit', 'timeout_ms', 'in_session_review', 'in_session_limit', 'inventory_without_ai', 'verbatim_without_ai']) {
+  for (const field of ['min_confidence', 'high_risk_min_confidence', 'verified_evidence_min_confidence', 'allow_auto_block', 'low_risk_commit_artifacts', 'limit', 'free_limit', 'min_interval_minutes', 'timeout_ms', 'in_session_review', 'in_session_limit', 'inventory_without_ai', 'verbatim_without_ai']) {
     if (raw[field] !== undefined) config[field] = raw[field];
   }
   if (raw.priority !== undefined) {

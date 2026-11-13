@@ -149,6 +149,12 @@ Step 5 uses the owner's own AI when one is available: an OpenAI-compatible endpo
 
 With `auto_review.trigger` set (the scaffold writes `["session-end", "post-commit"]`), the Stop, SessionEnd, and git post-commit hooks start `review auto --background` detached after capturing, so the hook returns at once. The run is time-boxed by `auto_review.timeout_ms`, never overlaps another run, refreshes `review-digest.md`, and logs a summary line to `.aw/memory/cache/hook.log`. Set `"trigger": []` to run auto-review only by hand or from a schedule.
 
+A hook does not start a run that cannot decide anything. It skips, and logs why to `hook.log`, when nothing changed since the last background run (the inbox file, the AI provider's health and the policy file are fingerprinted in `cache/auto-review-state.json`), when the AI provider is still unavailable and nothing else changed, or when the last run started less than `auto_review.min_interval_minutes` ago (default 10; 0 turns the debounce off). A run that starts while the provider is down makes only machine decisions, and a run that changed nothing does not re-warm embeddings.
+
+### Triage
+
+`aw-memory review triage` makes every decision a machine can make over the whole inbox, with no AI and no limit: it rejects candidates whose only file evidence is a doc classed `archive` or `transient` (`doc_import.classes`; those docs are searched as dated chunks or skipped, never reviewed as facts), rejects candidates whose quote is gone from the cited file, and merges exact duplicates of accepted memory. `--dry-run` reports the counts and writes nothing; `--json` gives `before`, `after`, `rejected`, `merged` and `reasons`. Upkeep runs it first in its auto-review step. On a copy of a live store it closed 631 of 3,925 candidates (583 citing archive reports).
+
 When a low-risk candidate escalates only because the AI reviewer was unavailable, the Stop hook may ask the working agent to review it; see [In-Session Review](./ai-providers.mdx#in-session-review).
 
 ## Stage And Handoff

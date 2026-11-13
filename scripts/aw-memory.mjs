@@ -73,7 +73,7 @@ import { docImportPlanPayload, planDocImport, renderDocImportPlan } from './lib/
 import { applyInstructions, instructionsStatus, proposeInstructions } from './lib/memory/instructions.mjs';
 import { runHookCli, writeHookLog } from './lib/memory/hooks.mjs';
 import { headlessWriteRefusal } from './lib/memory/headless-guard.mjs';
-import { runBackgroundAutoReview } from './lib/memory/auto-review.mjs';
+import { runBackgroundAutoReview, runTriage } from './lib/memory/auto-review.mjs';
 import { runBackgroundFreshness } from './lib/memory/freshness.mjs';
 import { aiStatus, resetAvailability, setKey } from './lib/memory/ai-status.mjs';
 import { readJsonlFile } from './lib/memory/store.mjs';
@@ -164,6 +164,9 @@ function usage() {
     '  aw-memory review auto [--dry-run] [--limit <n>] [--no-ai] [--retry-escalated] [--root <dir>] [--json]',
     '                 verifies evidence, merges duplicates, tiers risk, optionally asks the AI reviewer, and',
     '                 accepts, rejects, merges, or escalates each unreviewed candidate as reviewer auto',
+    '  aw-memory review triage [--dry-run] [--root <dir>] [--json]',
+    '                 no AI, whole inbox: rejects candidates that cite only archive or transient docs (doc_import.classes),',
+    '                 then the deterministic checks (quote gone: reject, exact duplicate: merge); prints counts per reason',
     '  aw-memory review digest [--since <iso|24h|7d>] [--root <dir>] [--json]',
     '                 escalated items and what auto-review did; writes .aw/memory/projections/review-digest.md',
     '  aw-memory reconcile [--doc <path>]... [--fact <id>]... [--ai auto|off] [--dry-run] [--root <dir>] [--json]',
@@ -1102,6 +1105,14 @@ async function commandReviewAuto(options) {
   return undefined;
 }
 
+async function commandReviewTriage(options) {
+  const result = unwrap(await runTriage(options.root, { dryRun: Boolean(options.dryRun) }));
+  if (options.json) {
+    const { text: _text, ...payload } = result;
+    process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
+  } else process.stdout.write(result.text);
+}
+
 async function commandReviewDigest(options) {
   const result = unwrap(await reviewDigest(options.root, { since: options.since }));
   if (options.json) writeStructured(result);
@@ -1180,6 +1191,7 @@ async function commandReview(options) {
   const action = options.positional[0];
   if (action === 'amend') throw new Error('amend is its own command: aw-memory amend <accepted-id> --statement <text> --reviewer agent|human');
   if (action === 'auto') return commandReviewAuto(options);
+  if (action === 'triage') return commandReviewTriage(options);
   if (action === 'digest') return commandReviewDigest(options);
   const edits = { ...options.fields };
   if (edits.tags !== undefined) edits.tags = splitList(edits.tags);

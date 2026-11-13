@@ -690,7 +690,7 @@ export async function postCommitHook(root, { now = new Date() } = {}) {
 async function startAutoReview(root, event, { env, now, spawnImpl }) {
   try {
     const started = await triggerAutoReview(root, event, { env, ...(spawnImpl ? { spawnImpl } : {}) });
-    if (started.triggered) await writeHookLog(root, event, 'info', started.reason, { now });
+    if (started.triggered || started.quiet) await writeHookLog(root, event, 'info', started.reason, { now });
   } catch (error) {
     await writeHookLog(root, event, 'warn', `auto-review trigger failed: ${error.message}`, { now });
   }

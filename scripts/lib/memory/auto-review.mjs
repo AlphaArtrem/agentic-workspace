@@ -118,6 +118,8 @@ import { loadCandidateRecency } from './review-recency.mjs';
 import { correctingCandidateIds, findMemoryConflicts, MEMORY_DATA_NOTICE } from './projections.mjs';
 import { currentAcceptedRecords, searchMemoryRecords, sortMemoryRecords } from './search.mjs';
 import { readHookState } from './hook-state.mjs';
+import { currentFingerprint, downProvider, quietDecision, writeQuietState } from './auto-review-quiet.mjs';
+import { docClass } from './doc-scan.mjs';
 import { foldFreshness, loadFreshnessEvents } from './freshness-state.mjs';
 import {
   applyAutoReview,
@@ -939,13 +941,14 @@ async function findDeterministic(root, entries, context, { cap, deadline }) {
 // a threshold change can now decide), deadline (epoch ms after
 // which no new candidate starts and AI calls are cut short), aiBudget (a
 // createAiBudget object shared across runs; default one per run), now, env,
-// fetchImpl and sleep (AI provider injection for tests), and context (a
+// freeOnly (decide only what needs no reviewer call), fetchImpl and sleep (AI provider injection for tests), and context (a
 // machineContext, for tests).
 export async function runAutoReview(root, {
   dryRun = false,
   limit,
   noAi = false,
   retryEscalated = false,
+  freeOnly = false,
   deadline = null,
   now = new Date(),
   env = process.env,
@@ -965,7 +968,7 @@ export async function runAutoReview(root, {
     return { ...result, text: renderAutoReview(result) };
   }
   try {
-    return await runAutoReviewLocked(root, { dryRun, limit, noAi, retryEscalated, deadline, now, env, fetchImpl, sleep, context, aiBudget });
+    return await runAutoReviewLocked(root, { dryRun, limit, noAi, retryEscalated, freeOnly, deadline, now, env, fetchImpl, sleep, context, aiBudget });
   } finally {
     if (lock) await releaseLock(lock);
   }
@@ -988,6 +991,7 @@ async function reviewRun(root, {
   limit,
   noAi,
   retryEscalated,
+  freeOnly,
   deadline,
   now,
   env,
@@ -1042,7 +1046,8 @@ async function reviewRun(root, {
   // later item that reaches the AI stage is deferred without a call, while
   // items decided by machine checks alone carry on.
   const aiState = { unavailable: null };
-  const max = limit ?? config.limit;
+  // freeOnly: the deterministic path alone, no reviewer call (provider down).
+  const max = freeOnly ? 0 : (limit ?? config.limit);
 
   // At most this many provider calls at once (parked batch and fallback calls,
   // and the question-closing check a write may make).
@@ -1604,6 +1609,9 @@ export async function triggerAutoReview(root, event, { spawnImpl = spawn, env = 
   }
   if (!/"state"\s*:\s*"unreviewed"/.test(inboxText)) return { triggered: false, reason: 'no unreviewed candidates' };
   if (await lockIsHeld(root)) return { triggered: false, reason: 'an auto-review run is in progress' };
+  // Nothing new, provider down, or a run too recent (auto-review-quiet.mjs).
+  const quiet = await quietDecision(root, config, { env });
+  if (quiet.skip) return { triggered: false, reason: quiet.skip, quiet: true };
 
   const child = spawnImpl(process.execPath, [CLI_PATH, 'review', 'auto', '--root', root, '--background'], {
     cwd: root,
@@ -1617,24 +1625,154 @@ export async function triggerAutoReview(root, event, { spawnImpl = spawn, env = 
 }
 
 // The background run behind the trigger: time-boxed, then refreshes the
-// digest. Returns a one-line summary for hook.log.
+// digest. Returns a one-line summary for hook.log. While the configured AI
+// provider is down it decides only what needs no reviewer call. It records a
+// fingerprint afterwards so the trigger can tell when nothing new has come in
+// (auto-review-quiet.mjs), and re-warms embeddings only when it changed records.
 export async function runBackgroundAutoReview(root, { now = new Date(), env = process.env } = {}) {
   const policy = await loadPolicy(root);
   if (!policy.ok) return { ok: false, summary: `policy invalid: ${policy.diagnostics.map((item) => item.code).join(', ')}` };
   const config = normalizeAutoReviewConfig(policy.policy.auto_review);
-  const result = await runAutoReview(root, { deadline: Date.now() + config.timeout_ms, now, env });
+  const startedAt = now.toISOString();
+  const down = await downProvider(root, config, { now, env });
+  const result = await runAutoReview(root, { deadline: Date.now() + config.timeout_ms, now, env, freeOnly: down !== null });
   if (!result.ok) return { ok: false, summary: `auto-review failed: ${result.diagnostics.map((item) => item.code).join(', ')}` };
   if (result.skipped) return { ok: true, summary: 'auto-review skipped: another run is in progress' };
   const digest = await reviewDigest(root, { now });
-  // Embed accepted records now, so the pre-tool-use hook's semantic guard
-  // finds cached vectors and stays inside its time budget.
-  const ledger = await readMemoryLedger(root);
-  const warm = ledger.diagnostics.length === 0 ? await warmSemanticCache(root, policy.policy, { env, ledger: ledger.records }) : { status: 'skipped' };
   const { counts } = result;
   const closedCount = (result.closed ?? []).filter((item) => item.written).length;
-  const tail = `${closedCount > 0 ? `, ${closedCount} question(s) closed` : ''}${digest.ok ? '; digest refreshed' : '; digest not written'}${warm.status === 'used' ? '; embeddings warm' : warm.status === 'failed' ? '; embeddings warm failed' : ''}`;
+  const changed = counts.accepted + counts.merged + counts.rejected + counts.escalated + closedCount > 0;
+  // Embed accepted records now, so the pre-tool-use hook's semantic guard
+  // finds cached vectors and stays inside its time budget. A run that changed
+  // no record has nothing new to embed.
+  let warm = { status: 'skipped' };
+  if (changed) {
+    const ledger = await readMemoryLedger(root);
+    if (ledger.diagnostics.length === 0) warm = await warmSemanticCache(root, policy.policy, { env, ledger: ledger.records });
+  }
+  await writeQuietState(root, { version: 1, started_at: startedAt, finished_at: new Date().toISOString(), fingerprint: await currentFingerprint(root, config) });
+  const tail = `${closedCount > 0 ? `, ${closedCount} question(s) closed` : ''}${digest.ok ? '; digest refreshed' : '; digest not written'}${down ? `; AI provider ${down.provider} unavailable until ${down.until ?? 'further notice'}, deterministic checks only` : ''}${warm.status === 'used' ? '; embeddings warm' : warm.status === 'failed' ? '; embeddings warm failed' : ''}`;
   return {
     ok: true,
     summary: `auto-review (${result.provider}): ${counts.accepted} accepted, ${counts.merged} merged, ${counts.rejected} rejected, ${counts.escalated} escalated, ${counts.deferred} deferred, ${counts.failed} failed, ${counts.skipped_changed} skipped (changed)${tail}`,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Triage (`aw-memory review triage`): the deterministic checks over the whole
+// inbox, no reviewer, no limit. A candidate whose every evidence entry is a
+// file in an `archive` or `transient` doc (doc_import.classes) can never be
+// accepted: archive docs are searchable chunks and transient docs are not
+// imported, so it is rejected. Then the usual machine decisions (quote gone,
+// exact duplicate) run for every remaining candidate. Same journaled writes as
+// auto-review, in batches, one candidate at a time under the review lock.
+
+const TRIAGE_BATCH = 100;
+const NEVER_REVIEWED_CLASSES = new Set(['archive', 'transient']);
+
+// The class (archive or transient) that keeps a candidate from ever being
+// reviewed as a fact, or null: every evidence entry must be a file in such a
+// doc. One non-file entry (commit, transcript) leaves the candidate alone.
+function neverReviewedClass(candidate, classes) {
+  const evidence = candidate.evidence ?? [];
+  if (evidence.length === 0) return null;
+  const found = [];
+  for (const entry of evidence) {
+    if (entry.kind !== 'file') return null;
+    const ref = parseFileRef(entry.ref);
+    if (!ref) return null;
+    const name = docClass(ref.path, classes);
+    if (!NEVER_REVIEWED_CLASSES.has(name)) return null;
+    found.push(name);
+  }
+  return found[0];
+}
+
+function triageReject(hash, name) {
+  const reason = `doc class ${name}: never reviewed as a fact`;
+  return { decision: 'reject', reason, stages: [stage('evidence', 'fail', reason)], tier: null, model: null, ai: null, aiMs: null, verification: null, hash, retry: 0 };
+}
+
+function renderTriage(result) {
+  const lines = [`Triage${result.dry_run ? ' (dry run, nothing written)' : ''}: ${result.before} unreviewed candidate(s) in the inbox`];
+  for (const [reason, count] of Object.entries(result.reasons)) lines.push(`  ${reason}: ${count}`);
+  if (Object.keys(result.reasons).length === 0) lines.push('  nothing to decide deterministically');
+  if (result.failed > 0) lines.push(`  failed writes: ${result.failed}`);
+  if (result.skipped_changed > 0) lines.push(`  skipped (changed meanwhile): ${result.skipped_changed}`);
+  lines.push(`Remaining unreviewed: ${result.after}`);
+  return `${lines.join('\n')}\n`;
+}
+
+// Options: dryRun, now, env. Returns { ok, dry_run, before, after, reasons
+// (count per reason), failed, skipped_changed, text } or a failure.
+export async function runTriage(root, { dryRun = false, now = new Date() } = {}) {
+  const lock = dryRun ? null : await acquireLock(root);
+  if (!dryRun && !lock) {
+    const result = { ok: true, dry_run: dryRun, before: 0, after: 0, reasons: {}, failed: 0, skipped_changed: 0, skipped: 'Another auto-review run is in progress; nothing was done.' };
+    return { ...result, text: `${result.skipped}\n` };
+  }
+  try {
+    return await triageLocked(root, { dryRun, now });
+  } finally {
+    if (lock) await releaseLock(lock);
+  }
+}
+
+async function triageLocked(root, { dryRun, now }) {
+  const inputs = await loadInputs(root);
+  if (!inputs.ok) return inputs;
+  const config = normalizeAutoReviewConfig(inputs.policy.auto_review);
+  const docConfig = normalizeDocImportConfig(inputs.policy.doc_import);
+  const pending = inputs.inbox.filter((candidate) => candidate.status === 'candidate' && candidate.review?.state === 'unreviewed');
+  const git = createGitRunner(root);
+  const context = {
+    policy: inputs.policy,
+    config,
+    reviewer: { provider: 'none' },
+    git,
+    reanchor: createReanchorContext(root, { git }),
+    hookState: await readHookState(root),
+    now,
+    deadline: null,
+    semantic: null,
+    aiState: {},
+    trustedSections: docConfig.trusted_sections,
+    docTexts: new Map(),
+    ledger: inputs.ledger,
+  };
+  const reasons = {};
+  const tally = (key) => { reasons[key] = (reasons[key] ?? 0) + 1; };
+  let failed = 0;
+  let skippedChanged = 0;
+  let decided = 0;
+
+  const decide = async (candidate) => {
+    const hash = reviewInputHash(candidate, config, 'none');
+    const name = neverReviewedClass(candidate, docConfig.classes);
+    if (name) return { result: triageReject(hash, name), key: `rejected, doc class ${name}` };
+    const result = await decideCandidate(root, candidate, { ...context, hash, retry: 0, deterministicOnly: true });
+    if (result.decision === 'reject') return { result, key: 'rejected, evidence contradicted (quote gone)' };
+    if (result.decision === 'merge') return { result, key: 'merged, exact duplicate of accepted memory' };
+    return null;
+  };
+
+  for (let start = 0; start < pending.length; start += TRIAGE_BATCH) {
+    for (const candidate of pending.slice(start, start + TRIAGE_BATCH)) {
+      const outcome = await decide(candidate);
+      if (!outcome) continue;
+      if (!dryRun) {
+        const written = await commitDecision(root, candidate, outcome.result, now, { contentHash: candidateContentHash(candidate) });
+        if (!written.ok) {
+          if (candidateChanged(written.diagnostics)) skippedChanged += 1;
+          else failed += 1;
+          continue;
+        }
+      }
+      decided += 1;
+      tally(outcome.key);
+    }
+  }
+  const countOf = (prefix) => Object.entries(reasons).filter(([key]) => key.startsWith(prefix)).reduce((sum, [, count]) => sum + count, 0);
+  const result = { ok: true, dry_run: dryRun, before: pending.length, after: pending.length - decided, rejected: countOf('rejected'), merged: countOf('merged'), reasons, failed, skipped_changed: skippedChanged };
+  return { ...result, text: renderTriage(result) };
 }
