@@ -569,14 +569,16 @@ A store made before Phases 34 to 36 keeps its old shape: doc-fact subjects with 
 ```bash
 aw-memory migrate                         # dry run: what would change, nothing written
 aw-memory migrate --apply                 # backs up, then changes it in one journaled operation
-aw-memory migrate --only as_of            # one step; subjects, as_of, links, comma-separated
+aw-memory migrate --only subjects         # opt in to the subjects step (alone or with as_of, links)
 ```
+
+By default `migrate` runs `as_of` and `links`. The `subjects` step is opt-in: on a real store, rewriting heading-prefixed subjects lowered a retrieval benchmark (21 of 35 questions answered, down to 19), because the heading words in the old subject help search. The dry run still prints "would change N" for it, so you can decide; name it with `--only subjects` (or `--only subjects,as_of,links`) to run it.
 
 Run the dry run first. It prints, per step, "would change N", up to 10 examples, and what it skips and why. It takes no lock and writes nothing. The steps change metadata only, never an id, statement, status, review, or evidence:
 
 | Step | What it does | What it leaves alone |
 | --- | --- | --- |
-| `subjects` | On a doc-imported record (`mem_import_doc_*`) whose subject is `<heading>: <rest>` and whose prefix is the heading its cited line sits under now (or its own `section`), sets the subject to the statement's lead, as the importer writes it today, and fills `section` with the heading path if it has none. | A subject whose prefix is not that heading, and a record whose document or line is gone. Both are counted. |
+| `subjects` (opt-in) | On a doc-imported record (`mem_import_doc_*`) whose subject is `<heading>: <rest>` and whose prefix is the heading its cited line sits under now (or its own `section`), sets the subject to the statement's lead, as the importer writes it today, and fills `section` with the heading path if it has none. | A subject whose prefix is not that heading, and a record whose document or line is gone. Both are counted. |
 | `as_of` | Gives a doc fact the day its cited lines state (a dated row or heading, a "written" note), and a commit-only record its commit's author day from git (one `git log` per 200 commits). | A fact whose lines carry no date, whose quote is no longer near the cited lines, or that is a current live-state fact (undated on purpose); a commit git does not know. |
 | `links` | Where one side of a supersession link is missing, adds the other side when the older record is `superseded` and the newer one is accepted or superseded. | Anything else is listed with both ids for a person to decide. No link is ever deleted. |
 

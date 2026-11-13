@@ -3,7 +3,7 @@
 // Three repairs, all metadata only. Ids, statements, status, review, evidence,
 // and every other field are never touched:
 //
-//   subjects  a doc fact imported before Phase 34.9 has the subject
+//   subjects  (opt-in: only with --only subjects) a doc fact imported before Phase 34.9 has the subject
 //             `<heading>: <lead>`. When the prefix is the heading the cited
 //             line sits under NOW (or the record's own `section`), the subject
 //             becomes the statement's lead, as the importer writes it today,
@@ -42,6 +42,10 @@ import { logRecovery, projectWriteTarget, withMemoryLock } from './write-layer.m
 const execFile = promisify(execFileCallback);
 
 export const MIGRATE_STEPS = Object.freeze(['subjects', 'as_of', 'links']);
+// `subjects` is opt-in: on a real store, rewriting heading-prefixed subjects
+// lowered a retrieval benchmark (the heading words help search), while as_of
+// and links alone gave the best result. Name it with --only to run it.
+export const DEFAULT_MIGRATE_STEPS = Object.freeze(['as_of', 'links']);
 export const MIGRATE_LIMITS = Object.freeze({
   // Examples printed per step.
   examples: 10,
@@ -79,7 +83,7 @@ function failure(message, diagnostics = []) {
 // Options
 
 export function parseOnly(value) {
-  if (value === undefined || value === null) return [...MIGRATE_STEPS];
+  if (value === undefined || value === null) return [...DEFAULT_MIGRATE_STEPS];
   const wanted = String(value).split(',').map((item) => item.trim()).filter(Boolean);
   const unknown = wanted.filter((item) => !MIGRATE_STEPS.includes(item));
   if (wanted.length === 0 || unknown.length > 0) {
@@ -491,7 +495,14 @@ export async function migrateMemory(root, { apply = false, only, now = new Date(
 
   if (!apply) {
     const plan = await planMigration(root, steps);
-    return { applied: false, dry_run: true, total: plan.total, steps: summarize(plan, steps), validation: { new_issues: plan.issues } };
+    const summary = summarize(plan, steps);
+    // The opt-in step is counted on its own copy of the store so the owner sees
+    // what naming it would do; its count stays out of `total` and nothing is written.
+    if (!steps.includes('subjects')) {
+      const optIn = await planMigration(root, ['subjects']);
+      summary.subjects = { ...optIn.reports.subjects, not_run: true };
+    }
+    return { applied: false, dry_run: true, total: plan.total, steps: summary, validation: { new_issues: plan.issues } };
   }
 
   return withMemoryLock(root, async () => {
@@ -525,6 +536,10 @@ export function renderMigration(result) {
   const verb = result.dry_run ? 'would change' : 'changed';
   const lines = [`# Project Memory Migration${result.dry_run ? ' (dry run)' : ''}`, ''];
   for (const [step, report] of Object.entries(result.steps)) {
+    if (report.not_run) {
+      lines.push(`${step}: not run (opt-in: --only ${step} ...); would change ${report.changes}`);
+      continue;
+    }
     lines.push(`${step}: ${verb} ${report.changes}`);
     for (const example of report.examples) lines.push(`  - ${example}`);
     if (report.changes > report.examples.length) lines.push(`  - ... and ${report.changes - report.examples.length} more`);

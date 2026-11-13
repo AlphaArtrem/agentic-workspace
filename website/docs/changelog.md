@@ -8,6 +8,10 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-11-13: Migration keeps old subjects unless asked (Phase 40)
+
+- **`aw-memory migrate` now runs only `as_of` and `links` by default; the `subjects` step runs only with `--only subjects`.** On a real store, the full migration lowered a 35-question retrieval benchmark (21 to 19 correct, decision questions 5 to 3), measured twice, while `as_of` and `links` alone gave the best result: the heading words in old subjects help search. The dry run still lists `subjects` as "not run (opt-in)" with its count, and backup, validation, and rollback are unchanged.
+
 ## 2026-10-13: Subagents ship with the workspace
 
 - **`scout`, `runner`, and `implementer` are now canonical** in `.aw_registry/workspace/agents/`: a cheap read-only searcher, a test and build runner that reports only failures, and an executor for planned slices. `sync-instructions.mjs` mirrors them to `.agents/agents/` (checked by `--check`), and the installers link each file into `~/.claude/agents`, backing up a same-named file and leaving your other agents alone. The uninstallers remove only links into the clone.

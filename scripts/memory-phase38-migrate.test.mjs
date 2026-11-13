@@ -230,7 +230,10 @@ test('a dry run reports every defect and writes nothing', async () => {
   assert.equal(code, 0, stdout);
   assert.equal(report.applied, false);
   // The ledger prefixed fact and the inbox candidate.
+  // Opt-in: counted, never run.
   assert.equal(report.steps.subjects.changes, 2);
+  assert.equal(report.steps.subjects.not_run, true);
+  assert.equal(report.total, 4, 'the opt-in subjects count is not part of the total');
   // The undated doc fact and the two commits whose sha git knows.
   assert.equal(report.steps.as_of.changes, 3);
   assert.equal(report.steps.as_of.skipped.unknown_commit, 1);
@@ -242,7 +245,7 @@ test('a dry run reports every defect and writes nothing', async () => {
 
   const text = await cli(root, ['migrate']);
   assert.equal(text.code, 0);
-  assert.match(text.stdout, /subjects: would change 2/);
+  assert.match(text.stdout, /subjects: not run \(opt-in: --only subjects .*\); would change 2/);
   assert.match(text.stdout, /as_of: would change 3/);
   assert.match(text.stdout, /links: would change 1/);
   assert.match(text.stdout, /Dry run/);
@@ -250,12 +253,12 @@ test('a dry run reports every defect and writes nothing', async () => {
   assert.equal(shas.length, 2);
 });
 
-test('--apply fixes the three defects, keeps ids, statements, status and review, and a second run does nothing', async () => {
+test('--apply with every step named fixes the three defects, keeps ids, statements, status and review, and a second run does nothing', async () => {
   const { root, shas } = await fixtureProject({ records: (list) => defectiveStore(list).records, inbox: (list) => defectiveStore(list).inbox });
   const ledgerBefore = await jsonlOf(root, 'events.jsonl');
   const inboxBefore = await jsonlOf(root, 'inbox.jsonl');
 
-  const applied = await migrate(root, ['--apply']);
+  const applied = await migrate(root, ['--apply', '--only', 'subjects,as_of,links']);
   assert.equal(applied.code, 0, applied.stderr);
   assert.equal(applied.report.applied, true);
   assert.equal(applied.report.steps.subjects.changed, 2);
@@ -294,7 +297,7 @@ test('--apply fixes the three defects, keeps ids, statements, status and review,
   assert.equal(entry.steps.subjects, 2);
 
   const settled = await treeHash(memoryDir(root));
-  const again = await migrate(root, ['--apply']);
+  const again = await migrate(root, ['--apply', '--only', 'subjects,as_of,links']);
   assert.equal(again.code, 0);
   assert.equal(again.report.applied, false);
   assert.equal(again.report.total, 0);
@@ -303,12 +306,54 @@ test('--apply fixes the three defects, keeps ids, statements, status and review,
   assert.equal(shas.length, 2);
 });
 
+test('a default --apply leaves subjects alone, fixes as_of and links, and a re-run does nothing', async () => {
+  const { root } = await fixtureProject({ records: (list) => defectiveStore(list).records, inbox: (list) => defectiveStore(list).inbox });
+  const before = await jsonlOf(root, 'events.jsonl');
+  const inboxBefore = await readText(root, 'inbox.jsonl');
+
+  const applied = await migrate(root, ['--apply']);
+  assert.equal(applied.code, 0, applied.stderr);
+  assert.equal(applied.report.applied, true);
+  assert.deepEqual(Object.keys(applied.report.steps).sort(), ['as_of', 'links']);
+  assert.equal(applied.report.steps.as_of.changed, 3);
+  assert.equal(applied.report.steps.links.changed, 1);
+
+  const after = await jsonlOf(root, 'events.jsonl');
+  const byId = Object.fromEntries(after.map((record) => [record.id, record]));
+  const prefixedBefore = before.find((record) => record.id === 'mem_import_doc_prefixed');
+  assert.equal(byId.mem_import_doc_prefixed.subject, prefixedBefore.subject, 'the heading-prefixed subject is kept');
+  assert.equal(Object.hasOwn(byId.mem_import_doc_prefixed, 'section'), Object.hasOwn(prefixedBefore, 'section'));
+  assert.equal(await readText(root, 'inbox.jsonl'), inboxBefore);
+  assert.equal(byId.mem_import_doc_undated.as_of, '2026-09-19');
+  assert.deepEqual(byId.mem_old_answer.superseded_by, ['mem_new_answer']);
+
+  // Still on offer, still not run.
+  const rest = await migrate(root);
+  assert.equal(rest.report.steps.subjects.changes, 2);
+  assert.equal(rest.report.total, 0);
+
+  const settled = await treeHash(memoryDir(root));
+  const again = await migrate(root, ['--apply']);
+  assert.equal(again.report.applied, false);
+  assert.equal(await treeHash(memoryDir(root)), settled);
+
+  // Named, the step runs.
+  const named = await migrate(root, ['--apply', '--only', 'subjects']);
+  assert.equal(named.report.applied, true);
+  assert.equal(named.report.steps.subjects.changed, 2);
+  const renamed = await jsonlOf(root, 'events.jsonl');
+  assert.equal(renamed.find((record) => record.id === 'mem_import_doc_prefixed').subject, factSubject('The retry limit is 5 attempts.'));
+  const last = await migrate(root, ['--apply', '--only', 'subjects']);
+  assert.equal(last.report.applied, false);
+  assert.equal(last.report.total, 0);
+});
+
 test('the backup restores the original ledger and inbox byte for byte, and the rollback command is printed', async () => {
   const { root } = await fixtureProject({ records: (list) => defectiveStore(list).records, inbox: (list) => defectiveStore(list).inbox });
   const eventsBefore = await readText(root, 'events.jsonl');
   const inboxBefore = await readText(root, 'inbox.jsonl');
 
-  const result = await cli(root, ['migrate', '--apply']);
+  const result = await cli(root, ['migrate', '--apply', '--only', 'subjects,as_of,links']);
   assert.equal(result.code, 0, result.stderr);
   const [backup] = await backupDirs(root);
   assert.ok(backup, 'a migrate-backup-<timestamp> directory exists');
@@ -416,12 +461,12 @@ test('a result that would not validate aborts with no change at all', async () =
   });
   const before = await treeHash(memoryDir(root));
 
-  const planned = await migrate(root);
+  const planned = await migrate(root, ['--only', 'subjects,as_of']);
   assert.equal(planned.code, 0);
   assert.ok(planned.report.validation.new_issues.length > 0, 'a dry run already says the result would not validate');
   assert.equal(await treeHash(memoryDir(root)), before);
 
-  const result = await migrate(root, ['--apply']);
+  const result = await migrate(root, ['--apply', '--only', 'subjects,as_of']);
   assert.equal(result.code, 1);
   assert.equal(result.report.applied, false);
   assert.equal(result.report.aborted, 'validation');
