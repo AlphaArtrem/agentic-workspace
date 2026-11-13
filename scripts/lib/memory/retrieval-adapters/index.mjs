@@ -44,6 +44,7 @@ import { createEmbeddingsAdapter } from './embeddings.mjs';
 import { createSqliteFtsAdapter } from './sqlite-fts.mjs';
 import { guardedRerank } from './rerank-guarded.mjs';
 import { rerankPositions } from './rerank.mjs';
+import { diversifyWithReasons } from '../diversify.mjs';
 import { applyCurrency, chainHeadsFirst, poolSize, poolWithHeads } from '../currency-rank.mjs';
 import { queryIntent } from '../query-intent.mjs';
 
@@ -244,6 +245,7 @@ export function createRetrievalSession({
     let intent = null;
     let ordered;
     let rerankReport = null;
+    let diversityDemoted = [];
     if (currency) {
       intent = queryIntent(query);
       const byId = new Map(fusedAll.map((entry) => [entry.record.id, entry]));
@@ -259,6 +261,10 @@ export function createRetrievalSession({
         const entries = new Map(ordered.map((entry) => [entry.record.id, entry]));
         ordered = refine(ordered.map((entry) => entry.record), intent).map((record) => entries.get(record.id));
       }
+      // Last step before the limit: a second statement of one cited passage,
+      // or a third chunk of one doc, steps below the cut (diversify.mjs).
+      const settings = { ...defaultRetrievalConfig().diversity, ...config.diversity };
+      ({ order: ordered, demoted: diversityDemoted } = diversifyWithReasons(ordered, { limit, perSource: settings.per_source, sameLines: settings.same_lines, recordOf: (entry) => entry.record }));
     } else {
       ordered = fusedAll;
     }
@@ -270,6 +276,7 @@ export function createRetrievalSession({
         candidates: candidates.length,
         ...(currency ? { intent, pool: ordered.length } : {}),
         ...(rerankReport ? { rerank: rerankReport } : {}),
+        ...(diversityDemoted.length > 0 ? { diversity: diversityDemoted.map((item) => ({ id: item.entry.record.id, reason: item.reason })) } : {}),
         adapters: [...reports, ...disabled.map((name) => ({ name, status: 'disabled' }))],
         results: fused.map((entry) => ({
           id: entry.record.id,
@@ -284,6 +291,8 @@ export function createRetrievalSession({
 
   return { rank, adapters: names };
 }
+
+const DIVERSITY_LINES = 20;
 
 function describeAdapter(report) {
   if (report.status === 'disabled') return `- ${report.name}: disabled`;
@@ -330,6 +339,7 @@ export function renderRetrievalExplain(sections) {
     if (explain.intent) lines.push(`Query intent: ${explain.intent}. Currency multipliers apply ${{ present: 'in full', neutral: 'at half strength', past: 'not at all' }[explain.intent]} to a pool of ${explain.pool}.`, '');
     if (explain.rerank) lines.push(describeRerank(explain.rerank), '');
     lines.push(...explain.adapters.map(describeAdapter), '');
+    if (explain.diversity) lines.push(...explain.diversity.slice(0, DIVERSITY_LINES).map((item) => `- ${item.id}: demoted by diversity: ${item.reason}`), ...(explain.diversity.length > DIVERSITY_LINES ? [`- ... and ${explain.diversity.length - DIVERSITY_LINES} more demoted by diversity`] : []), '');
     if (explain.results.length > 0) lines.push(...explain.results.map(describeResult), '');
   }
   return `${lines.join('\n').trimEnd()}\n`;

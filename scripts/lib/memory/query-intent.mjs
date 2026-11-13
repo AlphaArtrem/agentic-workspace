@@ -64,8 +64,11 @@ export function inventoryExemptions(query) {
   const text = String(query ?? '');
   const file = NAMES_FILE.test(text);
   const run = RUN_REQUEST.exec(text);
+  const script = file || (run !== null && SCRIPT_LIKE.test(run[1]));
   return {
-    script: file || (run !== null && SCRIPT_LIKE.test(run[1])),
+    script,
+    // An archived code dump is wanted exactly when a script is.
+    code: script,
     commit: file || COMMIT_WORD.test(text),
   };
 }

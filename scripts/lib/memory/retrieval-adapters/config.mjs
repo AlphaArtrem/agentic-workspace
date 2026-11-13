@@ -11,6 +11,7 @@
 //       "embeddings": { "enabled": true, "provider": "auto", "weight": 0.5, "min_score": 0.2, "archive": true },
 //       "code-graph": { "enabled": true, "files": "git", "weight": 0.5 }
 //     },
+//     "diversity": { "per_source": 3, "same_lines": true },
 //     "rerank": { "enabled": true, "provider": "auto-local", "top_n": 20 }
 //   }
 // }
@@ -49,7 +50,8 @@ export function resolveRerankTimeout(settings) {
 // With provider `ai` the default candidate count is smaller (each call is a CLI session).
 export const RERANK_AI_TOP_N = 15;
 
-const RETRIEVAL_FIELDS = Object.freeze(['rrf_k', 'currency', 'adapters', 'rerank']);
+const RETRIEVAL_FIELDS = Object.freeze(['rrf_k', 'currency', 'adapters', 'rerank', 'diversity']);
+const DIVERSITY_FIELDS = Object.freeze(['per_source', 'same_lines']);
 const RERANK_FIELDS = Object.freeze(['enabled', 'provider', 'base_url', 'model', 'top_n', 'timeout_ms', 'weight', 'command', 'when', 'cache_days', 'max_calls_per_day']);
 // Score multipliers that order answers by currency (currency-rank.mjs).
 export const CURRENCY_FIELDS = Object.freeze(['trusted', 'era', 'dated_row_only', 'archive', 'inventory', 'plan']);
@@ -92,6 +94,9 @@ export function defaultRetrievalConfig() {
         weight: 0.5,
       },
     },
+    // The last step before the limit (diversify.mjs). A large per_source
+    // effectively turns the per-source cap off.
+    diversity: { per_source: 3, same_lines: true },
     rerank: {
       enabled: false,
       provider: 'auto-local',
@@ -258,6 +263,16 @@ function validateCurrency(diagnostics, value, path) {
   for (const field of CURRENCY_FIELDS) checkNumber(diagnostics, value[field], `${path}.${field}`, CURRENCY_RANGE);
 }
 
+function validateDiversity(diagnostics, value, path) {
+  if (!isPlainObject(value)) {
+    diagnostics.push(diagnostic('policy.type', path, `must be an object with: ${DIVERSITY_FIELDS.join(', ')}`));
+    return;
+  }
+  checkKnownFields(diagnostics, value, DIVERSITY_FIELDS, path);
+  checkNumber(diagnostics, value.per_source, `${path}.per_source`, { min: 1, max: 10, integer: true });
+  if (value.same_lines !== undefined && typeof value.same_lines !== 'boolean') diagnostics.push(diagnostic('policy.type', `${path}.same_lines`, 'must be a boolean'));
+}
+
 // Returns policy-style diagnostics for the `retrieval` section. `path` is the
 // JSON path of the section, for example `policy.yaml:$.retrieval`.
 export function validateRetrievalConfig(raw, path) {
@@ -269,6 +284,7 @@ export function validateRetrievalConfig(raw, path) {
   checkNumber(diagnostics, raw.rrf_k, `${path}.rrf_k`, { min: 1, max: 1000, integer: true });
   if (raw.currency !== undefined) validateCurrency(diagnostics, raw.currency, `${path}.currency`);
   if (raw.rerank !== undefined) validateRerank(diagnostics, raw.rerank, `${path}.rerank`);
+  if (raw.diversity !== undefined) validateDiversity(diagnostics, raw.diversity, `${path}.diversity`);
 
   if (raw.adapters !== undefined) {
     if (!isPlainObject(raw.adapters)) {
@@ -298,6 +314,7 @@ export function normalizeRetrievalConfig(raw) {
   if (raw === undefined) return config;
   if (raw.rrf_k !== undefined) config.rrf_k = raw.rrf_k;
   if (raw.currency !== undefined) config.currency = { ...config.currency, ...raw.currency };
+  if (raw.diversity !== undefined) config.diversity = { ...config.diversity, ...raw.diversity };
   if (raw.rerank !== undefined) {
     config.rerank = { ...config.rerank, ...raw.rerank, command: raw.rerank.command ? [...raw.rerank.command] : null };
     if (raw.rerank.provider === 'ai' && raw.rerank.top_n === undefined) config.rerank.top_n = RERANK_AI_TOP_N;

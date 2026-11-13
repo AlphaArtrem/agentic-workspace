@@ -37,6 +37,7 @@ import { supersededSince } from './since-currency.mjs';
 import { isImportedCommitArtifact, isImportedScriptInventory } from './auto-review-config.mjs';
 import { asksForPlan, inventoryExemptions } from './query-intent.mjs';
 import { docRole, docTitleOf, sameTopic } from './doc-role.mjs';
+import { basename, extname } from 'node:path';
 
 export const POOL_FACTOR = 5;
 export const POOL_MIN = 25;
@@ -64,12 +65,31 @@ function evidenceIsDatedRowsOnly(record) {
     && evidence.every((entry) => datedRowDate(entry?.quote) !== '');
 }
 
+// Extensions that make an archived doc a code dump rather than prose.
+export const CODE_EXTENSIONS = Object.freeze(['.py', '.sh', '.bash', '.mjs', '.js', '.cjs', '.ts', '.tsx', '.sql', '.rb', '.go', '.rs', '.java', '.ps1']);
+
+// True for an archive chunk of a code file kept as text: `run.sh.txt` and
+// `eval.py` alike (one trailing `.txt` is a storage suffix, not the language).
+function isArchivedCode(record) {
+  if (record.kind !== 'archive' || typeof record.doc !== 'string') return false;
+  const path = record.doc.toLowerCase();
+  return CODE_EXTENSIONS.includes(extname(path.endsWith('.txt') ? path.slice(0, -4) : path));
+}
+
 // The kind of imported inventory a record is, or null. Only what an importer
-// wrote qualifies: a script or commit recorded by hand is knowledge.
+// wrote qualifies: a script or commit recorded by hand is knowledge. `code` is
+// an archived code dump, which answers "where does check C4 stand" with
+// source text instead of the prose results doc.
 export function inventoryKind(record) {
+  if (isArchivedCode(record)) return 'code';
   if (isImportedScriptInventory(record)) return 'script';
   if (isImportedCommitArtifact(record)) return 'commit';
   return null;
+}
+
+function inventoryReason(kind, record) {
+  if (kind === 'code') return `archived code (${basename(record.doc)})`;
+  return `imported ${kind === 'script' ? 'script inventory' : 'commit'}`;
 }
 
 // The multipliers that apply to a record, as [{ name, factor, reason?,
@@ -92,7 +112,7 @@ export function recordMultipliers(record, currency, outdated = null, query = '')
   if (record.kind === 'archive') applied.push({ name: 'archive', factor: currency.archive });
   const inventory = inventoryKind(record);
   if (inventory && !inventoryExemptions(query)[inventory]) {
-    applied.push({ name: 'inventory', factor: currency.inventory, fullStrength: true, reason: `imported ${inventory === 'script' ? 'script inventory' : 'commit'}` });
+    applied.push({ name: 'inventory', factor: currency.inventory, fullStrength: true, reason: inventoryReason(inventory, record) });
   }
   return applied;
 }

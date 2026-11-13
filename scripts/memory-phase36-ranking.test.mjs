@@ -587,7 +587,7 @@ test('the newer "since" record leads and the older one takes the era multiplier'
   const result = await search(root, query, { explain: true });
   assert.deepEqual(ids(result.records), ['mem_roster_now', 'mem_roster_29']);
   const stale = result.records[1];
-  assert.deepEqual(stale.rank_reasons, ['intent present', 'currency x0.6 (era)', 'since-superseded by mem_roster_now (2026-02-02)']);
+  assert.deepEqual(stale.rank_reasons, ['intent present', 'currency x0.6 (era)', 'since-superseded by mem_roster_now (2026-02-02)', 'demoted by diversity: same lines as mem_roster_now']);
   assert.deepEqual(result.records[0].rank_reasons, ['intent present']);
   // The stored record is untouched: the judgement lives in the ranking only.
   assert.equal(stale.as_of, undefined);

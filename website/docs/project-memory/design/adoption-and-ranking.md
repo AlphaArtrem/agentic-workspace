@@ -83,6 +83,12 @@ The design has four parts:
 
 `doc-role.mjs` reads a record's doc title (the first segment of `section`) as a `plan` (pre-registration, pre-registered, proposal, plan) or a `result` (results, verdict, findings, outcome, standalone PASS/FAIL; a title with both is a result). Two titles are on one topic when they share an identifier with a letter and a digit, or two tokens of 4+ characters, after stopwords and role words are removed. In `applyCurrency`, a plan with a same-topic result from another doc in the pool takes `retrieval.currency.plan` (0.5) at full strength for every intent, unless `asksForPlan(query)`. Body text is never read, so the rule is cheap and predictable; it cannot help when the result is outside the pool.
 
+## One Answer Per Idea (Phase 41.3)
+
+- **Archived code:** `inventoryKind` returns `code` for an archive chunk whose doc, after one trailing `.txt`, has a code extension; it takes `inventory` (full strength) unless `inventoryExemptions(query).code` (same test as `script`).
+- **Diversity (`diversify.mjs`):** after currency, chain heads and refine, before the limit. *Same lines*: an entry whose citation (archive `ref`, else first `path:lines` evidence) overlaps a kept entry's lines in the same file moves below the limit; adjacency does not count. *Per source*: at most `per_source` (default 3) entries per source file in the first `limit` positions. Stable and lossless: demoted entries follow in their order.
+- **Measured:** no change at top 3 on the pilot set with cap 3; cap 2 swapped one correct answer for another.
+
 ## Review Queue And Batches (Phase 35)
 
 **Deterministic decisions come first, with no AI:**

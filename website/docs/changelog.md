@@ -8,6 +8,12 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-11-13: Archived code ranks as inventory, and the top results stop repeating (Phase 41.3)
+
+- **Archive chunks of code files are inventory.** A report folder's scripts kept as text (`run.sh.txt`, `eval.py`) now take the `inventory` multiplier, like imported scripts, unless the question names a file or asks to run a script. On a live store they had filled the top 8 for "where does check F4 stand?"; the results section moved from rank 32 to rank 7.
+- **A diversity pass runs just before the limit** (`retrieval.diversity`): a record citing lines that overlap a higher result's moves below the cut, and at most `per_source` results (default 3) come from one file. Nothing is removed. `--explain` and `rank_reasons` name each demotion.
+- **Measured on a copy of a live store (35-question switch test, top 3):** 25 → 25, 0 harmful. A cap of 2 per file gained one question and lost another (a results doc that needs its third chunk), so the default is 3; it changes nothing at the top 3 and keeps one doc from filling a longer list.
+
 ## 2026-11-13: A plan yields to its own results (Phase 41.2)
 
 - **Search steps a plan back when its results are also a candidate.** A record whose doc title reads as a plan (pre-registration, proposal, plan) is multiplied by `retrieval.currency.plan` (default 0.5) when a record from another doc whose title reads as a result (results, verdict, findings, PASS, FAIL) on the same topic is in the pool. Same topic means a shared identifier such as `F5` or two shared longer words. It applies in full to every question, because it is not a judgement about time, and not at all when the question asks for the plan. `--explain` names it (`plan_superseded_by_result`) and the results doc it yielded to.

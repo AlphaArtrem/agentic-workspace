@@ -247,10 +247,11 @@ function currentFirst(changeLog) {
 // (<date>)`), and the rerank position when the rerank ran. Never added otherwise, so the default result shape is unchanged.
 function withRankReasons(records, explain) {
   const byId = new Map(explain.results.map((result) => [result.id, result]));
+  const demoted = new Map((explain.diversity ?? []).map((item) => [item.id, item.reason]));
   return records.map((record) => {
     const result = byId.get(record.id);
     const applied = (result?.applied ?? []).map((name) => `${name} x${result.multiplier}`);
-    return { ...record, rank_reasons: [`intent ${explain.intent}`, ...(result?.rerank ? [`rerank #${result.rerank.position}`] : []), ...(applied.length > 0 ? [`currency x${result.multiplier} (${result.applied.join(', ')})`, ...(result.reasons ?? [])] : [])] };
+    return { ...record, rank_reasons: [`intent ${explain.intent}`, ...(result?.rerank ? [`rerank #${result.rerank.position}`] : []), ...(applied.length > 0 ? [`currency x${result.multiplier} (${result.applied.join(', ')})`, ...(result.reasons ?? [])] : []), ...(demoted.has(record.id) ? [`demoted by diversity: ${demoted.get(record.id)}`] : [])] };
   });
 }
 

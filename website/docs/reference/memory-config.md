@@ -189,7 +189,16 @@ Score multipliers that order search and task-boot answers by what is true now, a
 | `dated_row_only` | number | `0.7` | Every evidence quote opens with a date and the record has no `as_of`. |
 | `archive` | number | `0.5` | An archive chunk. |
 | `plan` | number | `0.5` | A plan whose results are also candidates: a record whose doc title reads as a plan (pre-registration, pre-registered, proposal, plan) while a record from another doc whose title reads as its result (results, verdict, findings, outcome, PASS, FAIL) on the same topic is in the pool. Same topic means the two titles share an identifier with a letter and a digit (`F5`, `S2`) or at least two words of four letters or more. Applies in full to every question, past ones included (it is not about time), except one that asks for the plan (plan, planned, proposal, pre-registered). |
-| `inventory` | number | `0.6` | Imported inventory: a `script` record created by the scripts importer (not retired) or an `artifact` record created by the git importer, with no other evidence. Applies in full to a present or neutral question, not at half strength, and not to a past one. Not applied when the question names a path or a file, starts with "run" and a script-like name, or (commit records) contains "commit". Hand-recorded records are never demoted. |
+| `inventory` | number | `0.6` | Imported inventory: a `script` record created by the scripts importer (not retired) or an `artifact` record created by the git importer, with no other evidence. Applies in full to a present or neutral question, not at half strength, and not to a past one. An archived chunk of a code file (`run.sh.txt`, `eval.py`) counts as inventory too. Not applied when the question names a path or a file, starts with "run" and a script-like name, or (commit records) contains "commit". Hand-recorded records are never demoted. |
+
+### `retrieval.diversity`
+
+The last step before the limit, for `search` and task `boot`: a result that only repeats the top is moved below the limit, never dropped, and `--explain` names each one.
+
+| Key | Type | Default | Validation and meaning |
+| --- | --- | --- | --- |
+| `per_source` | integer | `3` | Most results from one source file (an archive chunk's doc, else the first evidence path) in the first `limit` positions, 1 to 10. A large value effectively turns the cap off. A cap of 2 cost as many answers as it gained on a measured question set, because a results doc often needs its third chunk. |
+| `same_lines` | boolean | `true` | A result citing the same lines of a file as a result above it, or lines within 2 of them, moves below the limit. Results without a line reference are never collapsed. |
 
 ### `retrieval.adapters.embeddings`
 
