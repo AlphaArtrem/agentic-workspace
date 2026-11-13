@@ -126,7 +126,9 @@ test('import: only applied rows dated after the stamp day become change-row fact
   // The stale section's own values are history, not trusted.
   const values = inbox.filter((record) => /^(Workers|Queue depth limit):/.test(record.statement));
   assert.equal(values.length, 2);
-  assert.ok(values.every((record) => !record.trusted && record.as_of === '2026-01-10'));
+  // Phase 41.1b: "Workers" is touched by the 01-12 row (history); the untouched queue limit is carried.
+  assert.ok(values.filter((record) => /^Workers:/.test(record.statement)).every((record) => !record.trusted && record.as_of === '2026-01-10'));
+  assert.ok(values.filter((record) => /^Queue depth/.test(record.statement)).every((record) => record.trusted.carried === true));
   const report = result.docs.find((doc) => doc.path === STATE).trusted_sections[0];
   assert.equal(report.state, 'stale');
   assert.equal(report.change_row_facts, 2);

@@ -117,6 +117,14 @@ function mergeDrafts(aiDrafts, ruleDrafts) {
 // A draft read from a trusted section's live value or from a change row after its stamp.
 const isTrustedDraft = (draft) => Boolean(draft.trusted_section || draft.trusted_row);
 
+// { carried_facts, touched_facts } for the import report when a stale section has carried or touched values.
+function carriedCounts(drafts, info) {
+  const own = drafts.filter((draft) => draft.trusted_section === info && info.state === 'stale' && !draft.trusted_row);
+  const carried = own.filter((draft) => draft.carried).length;
+  const touched = own.filter((draft) => draft.touched_by).length;
+  return carried + touched > 0 ? { carried_facts: carried, touched_facts: touched } : {};
+}
+
 // { change_row_facts } for the import report when a section has any, else nothing.
 function changeRowCount(drafts, info) {
   const count = drafts.filter((draft) => draft.trusted_row?.info === info).length;
@@ -127,7 +135,8 @@ function changeRowCount(drafts, info) {
 // importers it calls). Raise it when a rules change can find facts in a doc
 // that has not changed: every doc recorded at an older version is read again
 // once, by rules only. 41: change rows after a stale trusted section's stamp.
-export const RULES_VERSION = 41;
+// 42: untouched values of a stale trusted section carried forward as current.
+export const RULES_VERSION = 42;
 
 function wordSet(statement) {
   return new Set(normalizeText(statement).toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
@@ -180,8 +189,8 @@ export function mergeNearDuplicates(drafts) {
 }
 
 function factKey(draft, file) {
-  const section = draft.trusted_section?.state === 'current' ? draft.trusted_section : draft.trusted_row?.info;
-  const row = draft.trusted_row ? `\u0000${draft.trusted_row.day}` : '';
+  const section = draft.trusted_section?.state === 'current' || draft.carried ? draft.trusted_section : draft.trusted_row?.info;
+  const row = draft.trusted_row ? `\u0000${draft.trusted_row.day}` : draft.carried ? '\u0000carried' : '';
   const stamp = section ? `\u0000${file}\u0000${section.stamp}\u0000${section.verified_at}${row}` : '';
   return `${draft.type}\u0000${normalizeText(draft.statement).toLowerCase()}${stamp}`;
 }
@@ -209,10 +218,10 @@ export function docFactRecord(file, draft, now) {
   // does too: the same value under a new stamp is a new record, so a re-stamp
   // is not swallowed as a duplicate of the record it retires).
   // A change-row draft (change-rows.mjs) is trusted too, with the row's day.
-  const live = draft.trusted_section?.state === 'current' ? draft.trusted_section : draft.trusted_row?.info ?? null;
-  const trusted = live ? { doc: file, heading: live.heading, stamp: live.stamp, verified_at: live.verified_at, ...(draft.trusted_row ? { row_day: draft.trusted_row.day } : {}) } : null;
+  const live = draft.trusted_section?.state === 'current' ? draft.trusted_section : draft.carried ? draft.trusted_section : draft.trusted_row?.info ?? null;
+  const trusted = live ? { doc: file, heading: live.heading, stamp: live.stamp, verified_at: live.verified_at, ...(draft.trusted_row ? { row_day: draft.trusted_row.day } : {}), ...(draft.carried ? { carried: true } : {}) } : null;
   return candidateRecord({
-    id: stableMemoryId('import_doc', [draft.type, normalizeText(draft.statement).toLowerCase(), ...(trusted ? [file, trusted.stamp, trusted.verified_at, ...(trusted.row_day ? [trusted.row_day] : [])] : [])]),
+    id: stableMemoryId('import_doc', [draft.type, normalizeText(draft.statement).toLowerCase(), ...(trusted ? [file, trusted.stamp, trusted.verified_at, ...(trusted.row_day ? [trusted.row_day] : []), ...(trusted.carried ? ['carried'] : [])] : [])]),
     type: draft.type,
     scope: COMMAND_TYPES.has(draft.type) ? 'command' : 'project',
     // Never the section heading: that is `section`, metadata (Phase 34.9).
@@ -438,6 +447,7 @@ export async function extractDocFacts(root, files, { config, reviewer = null, ai
       stamp: info.stamp,
       facts: [...aiDrafts, ...ruleDrafts].filter((draft) => draft.trusted_section === info).length,
       ...changeRowCount(ruleDrafts, info),
+      ...carriedCounts(ruleDrafts, info),
     }));
     entries[file] = {
       sha256: hash,

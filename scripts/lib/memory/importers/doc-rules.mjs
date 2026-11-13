@@ -27,9 +27,10 @@
 // fail evidence verification is never produced. The heading path is `section`,
 // metadata; it is never part of the subject or of a statement (Phase 34.9).
 import { normalizeText } from '../evidence-verify.mjs';
-import { analyzeTrustedSections } from '../trusted-sections.mjs';
+import { analyzeTrustedSections, appliedChangeRows, trustedSectionLines } from '../trusted-sections.mjs';
 import { parseMarkdownDoc, sectionLabel } from './doc-parse.mjs';
 import { changeRowDrafts } from './change-rows.mjs';
+import { sectionEntities, touchingDays } from './carry-forward.mjs';
 
 export const QUOTE_WORDS = 25;
 const MAX_STATEMENT = 400;
@@ -497,6 +498,19 @@ function liveFacts(block, live) {
   return null;
 }
 
+// A live value of a stale trusted section that no applied row after the stamp
+// touches is still the live state (Phase 41.1b, carry-forward.mjs): it is read
+// like a current value, tagged `carried`. A touched one stays dated history and
+// notes the days of the rows that touched it.
+function carryForward(draft, rows, entitiesOf) {
+  const live = draft.trusted_section;
+  if (!live || live.state !== 'stale' || draft.trusted_row) return draft;
+  const value = { statement: draft.statement, evidence: [{ quote: draft.quote }] };
+  const touched = touchingDays(rows.filter((row) => row.day > live.day), value, entitiesOf(live));
+  if (touched.length > 0) return { ...draft, touched_by: touched };
+  return { ...draft, as_of: '', tags: ['live', 'carried'], carried: true };
+}
+
 // ---------------------------------------------------------------------------
 // Entry point
 
@@ -520,7 +534,14 @@ export function extractRuleFacts(text, { hints = [], maxFacts = 80, trustedEntri
   const trusted = analyzeTrustedSections(parsed, trustedEntries);
   const drafts = [];
   // Change-row facts (Phase 41) follow the ordinary pass and have their own cap.
-  const finish = (found, truncated) => ({ drafts: [...found, ...changeRowDrafts(parsed, trusted.sections)], sections: parsed.sections, lines: parsed.lines, trusted: trusted.sections, truncated });
+  const rows = appliedChangeRows(parsed.lines);
+  // The entities of each stale trusted section, read once (carry-forward.mjs sectionEntities).
+  const entities = new Map();
+  const entitiesOf = (info) => {
+    if (!entities.has(info)) entities.set(info, sectionEntities(trustedSectionLines(parsed, trusted.owner, info)));
+    return entities.get(info);
+  };
+  const finish = (found, truncated) => ({ drafts: [...found.map((draft) => carryForward(draft, rows, entitiesOf)), ...changeRowDrafts(parsed, trusted.sections)], sections: parsed.sections, lines: parsed.lines, trusted: trusted.sections, truncated });
   // The stamped heading of each trusted section is the first section it owns.
   const stamped = new Set();
   for (const section of parsed.sections) {

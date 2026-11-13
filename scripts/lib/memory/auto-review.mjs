@@ -524,7 +524,7 @@ async function trustedStage(root, candidate, { trustedSections, docTexts }) {
   if (read.problem) return { current: false, reason: `${trusted.doc}: ${read.problem}`, asOf: day };
   const entries = trustedEntriesFor(trusted.doc, trustedSections);
   if (entries.length === 0) return { current: false, reason: `${trusted.doc} is no longer listed in doc_import.trusted_sections`, asOf: day };
-  return { ...recheckTrusted(read.text, entries, trusted), asOf: day };
+  return { ...recheckTrusted(read.text, entries, trusted, candidate), asOf: day };
 }
 
 // The verbatim check for a low-risk fact the doc importer's rules read

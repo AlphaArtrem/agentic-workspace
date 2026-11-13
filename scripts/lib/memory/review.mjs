@@ -790,7 +790,7 @@ async function demoteRecordsLocked(queue, updates) {
       continue;
     }
     const { trusted: _trusted, ...rest } = record;
-    const changed = { ...rest, as_of: asOf, tags: (record.tags ?? []).filter((tag) => tag !== 'live') };
+    const changed = { ...rest, as_of: asOf, tags: (record.tags ?? []).filter((tag) => tag !== 'live' && tag !== 'carried') };
     const validation = validateMemoryRecord(changed, { path: id });
     if (validation.length > 0) return failure(...validation);
     (inboxRecord ? inboxChanges : ledgerChanges).set(id, changed);

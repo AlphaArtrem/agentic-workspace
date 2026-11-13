@@ -283,7 +283,7 @@ function describeDoc(doc) {
   if (doc.near_duplicates_merged > 0) notes.push(`${doc.near_duplicates_merged} near-duplicate(s) merged`);
   const noted = notes.length > 0 ? `; ${notes.join('; ')}` : '';
   // One line per trusted live-state section (Phase 35.4).
-  const trusted = (doc.trusted_sections ?? []).map((item) => `\n  - trusted section "${item.heading}": ${item.state}, stamp ${item.stamp}, ${item.facts} fact(s)${item.state === 'stale' ? ' (dated by the stamp; ordinary review)' : ' (accepted without AI review)'}${item.change_row_facts > 0 ? `, ${item.change_row_facts} change-row fact(s) served as current` : ''}`).join('');
+  const trusted = (doc.trusted_sections ?? []).map((item) => `\n  - trusted section "${item.heading}": ${item.state}, stamp ${item.stamp}, ${item.facts} fact(s)${item.state === 'stale' ? ' (dated by the stamp; ordinary review)' : ' (accepted without AI review)'}${item.change_row_facts > 0 ? `, ${item.change_row_facts} change-row fact(s) served as current` : ''}${item.carried_facts > 0 ? `, ${item.carried_facts} value(s) carried forward as current, ${item.touched_facts} touched by later rows` : ''}`).join('');
   if (ai.state === 'planned') {
     return `- \`${doc.path}\`: ${doc.facts} fact(s) from rules; a real run would make ${ai.planned_calls} AI call(s) over ${ai.sections_total} section(s) through ${ai.provider}${noted}${trusted}`;
   }

@@ -117,9 +117,11 @@ export const SECTION_MAX_CHARS = 200;
 // no `as_of`. Every value is one line; `verified_at` is the stamp's day or UTC
 // timestamp. A change-row record (Phase 41, importers/change-rows.mjs) also has
 // the optional `row_day` (YYYY-MM-DD): the day of the applied change row it was
-// read from, in a section that is stale because of that row.
+// read from, in a section that is stale because of that row. A value of a
+// stale section that no later row touched (Phase 41.1b) has `carried: true`
+// instead (never with `row_day`).
 export const TRUSTED_FIELDS = Object.freeze(['doc', 'heading', 'stamp', 'verified_at']);
-export const TRUSTED_OPTIONAL_FIELDS = Object.freeze(['row_day']);
+export const TRUSTED_OPTIONAL_FIELDS = Object.freeze(['row_day', 'carried']);
 export const TRUSTED_LIMITS = Object.freeze({ doc: 300, heading: SECTION_MAX_CHARS, stamp: 120, verified_at: 40 });
 
 // A read-time copy back to its stored shape, so code that validates or hashes

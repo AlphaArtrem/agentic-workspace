@@ -347,12 +347,14 @@ test('import: a section made stale by an applied change is imported as ordinary 
   const inbox = await jsonl(root, 'inbox.jsonl');
   const live = inbox.filter((record) => /^(Worker pool size|Request limit per minute|Cache TTL):/.test(record.statement));
   assert.equal(live.length, 3);
-  for (const record of live) {
-    assert.ok(!('trusted' in record), 'a stale section confers no trust');
+  // Phase 41.1b: only the value the later row touches is history; the others are carried forward.
+  for (const record of live.filter((item) => /^Worker pool size:/.test(item.statement))) {
+    assert.ok(!('trusted' in record), 'a touched value confers no trust');
     assert.equal(record.as_of, '2026-01-10', 'dated by the stamp');
     assert.equal(record.type, 'result');
     assert.ok(!record.tags.includes('live'));
   }
+  for (const record of live.filter((item) => !/^Worker pool size:/.test(item.statement))) assert.equal(record.trusted.carried, true);
   assert.equal(result.docs.find((doc) => doc.path === STATE).trusted_sections[0].state, 'stale');
   assert.match(result.text, /trusted section "Service limits[^"]*": stale/);
 });
@@ -406,7 +408,8 @@ test('auto-review: a stale section\'s facts go through ordinary review, dated by
   await importDocs(root);
   const run = await review(root);
   assert.ok(run.ai_calls > 0 && await requestCount(root) > 0, 'ordinary review asks the model');
-  for (const record of (await jsonl(root, 'events.jsonl')).filter((item) => /^(Worker pool size|Request limit per minute|Cache TTL):/.test(item.statement))) {
+  // Phase 41.1b: only the value the later row touches goes through ordinary review.
+  for (const record of (await jsonl(root, 'events.jsonl')).filter((item) => /^Worker pool size:/.test(item.statement))) {
     assert.ok(!('trusted' in record));
     assert.equal(record.as_of, '2026-01-10');
     assert.doesNotMatch(record.review.auto_review.reason, /trusted_section/);

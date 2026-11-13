@@ -27,8 +27,9 @@
 // A section whose heading no longer exists, or lost its stamp, is not a
 // re-stamp; those records fall to the ordinary evidence checks.
 import { createHash } from 'node:crypto';
-import { analyzeTrustedSections, headingIdentity, trustedEntriesFor } from './trusted-sections.mjs';
+import { analyzeTrustedSections, appliedChangeRows, headingIdentity, trustedEntriesFor, trustedSectionLines } from './trusted-sections.mjs';
 import { parseMarkdownDoc } from './importers/doc-parse.mjs';
+import { sectionEntities, touchingDays } from './importers/carry-forward.mjs';
 import { isoNow, readProjectFile, stableMemoryId } from './importers/common.mjs';
 import { demoteTrustedRecords, projectReviewQueue, retireRecordGroup } from './review.mjs';
 import { readMemoryCorpus } from './store.mjs';
@@ -90,10 +91,18 @@ async function currentSections(root, doc, entries) {
     if (error.code === 'ENOENT') return new Map();
     throw error;
   }
+  const parsed = parseMarkdownDoc(text);
   const byIdentity = new Map();
-  for (const info of analyzeTrustedSections(parseMarkdownDoc(text), entries).sections) {
-    if (!byIdentity.has(info.identity)) byIdentity.set(info.identity, info);
+  const analysis = analyzeTrustedSections(parsed, entries);
+  // Each section's entities ride along too: a carried value naming an entity a row changed is demoted.
+  byIdentity.entities = new Map();
+  for (const info of analysis.sections) {
+    if (byIdentity.has(info.identity)) continue;
+    byIdentity.set(info.identity, info);
+    byIdentity.entities.set(info.identity, sectionEntities(trustedSectionLines(parsed, analysis.owner, info)));
   }
+  // The doc's applied change rows ride along: a carried value is demoted by them.
+  byIdentity.rows = appliedChangeRows(parsed.lines);
   return byIdentity;
 }
 
@@ -169,6 +178,8 @@ export async function demoteStaleTrusted(root, docs, { trustedSections, dryRun =
       if (!record.trusted || record.trusted.row_day !== undefined || record.trusted.doc !== doc || !isCurrent(record)) continue;
       const latest = sections.get(headingIdentity(record.trusted.heading, entries));
       if (!latest || latest.state !== 'stale' || latest.stamp !== record.trusted.stamp || latest.verified_at !== record.trusted.verified_at) continue;
+      // A carried value stays current until a later row touches it (Phase 41.1b).
+      if (record.trusted.carried && touchingDays((sections.rows ?? []).filter((row) => row.day > latest.day), record, sections.entities?.get(latest.identity)).length === 0) continue;
       const key = JSON.stringify([doc, latest.heading, latest.stamp]);
       if (!groups.has(key)) groups.set(key, { doc, heading: latest.heading, stamp: latest.stamp, newest_applied: latest.newest_applied, as_of: latest.day, facts: [] });
       groups.get(key).facts.push(record.id);

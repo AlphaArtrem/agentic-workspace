@@ -161,6 +161,8 @@ export function recordEra(record) {
   // A change row after a stale trusted stamp (trusted.row_day, Phase 41) is the
   // newest word on its setting: its dated quote is where it was read, not an era.
   if (record?.trusted?.row_day) return '';
+  // A value carried forward (Phase 41.1b) is current: a date in its quote is not an era.
+  if (record?.trusted?.carried) return '';
   const stored = storedAsOf(record);
   if (stored !== '') return stored;
   const commit = commitDay(record);

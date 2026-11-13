@@ -276,6 +276,12 @@ function validateTrusted(errors, trusted, path) {
     errors.push(diagnostic('schema.trusted', fieldPath(path, 'verified_at'), 'must be a day like 2026-01-10 or a UTC timestamp like 2026-01-10T08:00:00Z'));
   }
   validateTrustedRowDay(errors, trusted, path);
+  if (trusted.carried !== undefined && trusted.carried !== true) {
+    errors.push(diagnostic('schema.trusted', fieldPath(path, 'carried'), 'must be true when present'));
+  }
+  if (trusted.carried !== undefined && trusted.row_day !== undefined) {
+    errors.push(diagnostic('schema.trusted', fieldPath(path, 'carried'), 'cannot be combined with row_day'));
+  }
 }
 
 function validateTrustedRowDay(errors, trusted, path) {

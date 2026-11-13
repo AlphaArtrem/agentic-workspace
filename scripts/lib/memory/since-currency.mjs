@@ -53,7 +53,8 @@ const isHead = (record) => !(Array.isArray(record?.superseded_by) && record.supe
 
 // A "since" record has no era of its own and no trust, and is still a head.
 function isSinceCandidate(record) {
-  return !record?.trusted && isHead(record) && recordEra(record) === '' && sinceDate(record) !== '';
+  return !record?.trusted && // a carried value (trusted.carried) is trusted: "since <date>" in it is not outdated
+ isHead(record) && recordEra(record) === '' && sinceDate(record) !== '';
 }
 
 // Which records of `records` are outdated "since" statements: a Map from id to

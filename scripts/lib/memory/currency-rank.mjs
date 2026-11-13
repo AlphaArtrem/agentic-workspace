@@ -108,7 +108,7 @@ export function recordMultipliers(record, currency, outdated = null, query = '')
   }
   // A change row after a stale stamp (trusted.row_day, Phase 41) is cited by
   // its dated row on purpose: it is the newest word, not history.
-  if (!record.trusted?.row_day && evidenceIsDatedRowsOnly(record)) applied.push({ name: 'dated_row_only', factor: currency.dated_row_only });
+  if (!record.trusted?.row_day && !record.trusted?.carried && evidenceIsDatedRowsOnly(record)) applied.push({ name: 'dated_row_only', factor: currency.dated_row_only });
   if (record.kind === 'archive') applied.push({ name: 'archive', factor: currency.archive });
   const inventory = inventoryKind(record);
   if (inventory && !inventoryExemptions(query)[inventory]) {

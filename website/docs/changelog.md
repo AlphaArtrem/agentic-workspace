@@ -8,6 +8,12 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-11-13: Unchanged values of a stale section stay current (Phase 41.1b)
+
+- **A stale live-state section no longer turns every value into history.** A value that no applied change row after the stamp touches is carried forward as current (`trusted.carried`, tags `live` and `carried`), accepted without an AI call, and demoted on the next import once a newer row touches it. A row touches a value when it names the value's label, an id-like part of it, one of its config keys, or a section entity the value also names (a row retiring one table entry touches every value that lists it). Matching errs towards "touched": a touched value is still served, dated by the stamp.
+- **Rules version 42.** Docs imported earlier are read again once, by rules only, so existing stores pick this up.
+- **Measured on a copy of a live store (35-question switch test, top 3):** 25 → 25 correct, 0 harmful; 20 values carried, 21 touched, every carried value checked by hand against the later rows. One question that a stale line had answered now misses, because that line also listed an entry a later row retired.
+
 ## 2026-11-13: Archived code ranks as inventory, and the top results stop repeating (Phase 41.3)
 
 - **Archive chunks of code files are inventory.** A report folder's scripts kept as text (`run.sh.txt`, `eval.py`) now take the `inventory` multiplier, like imported scripts, unless the question names a file or asks to run a script. On a live store they had filled the top 8 for "where does check F4 stand?"; the results section moved from rank 32 to rank 7.

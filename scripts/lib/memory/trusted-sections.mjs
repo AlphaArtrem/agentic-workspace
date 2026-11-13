@@ -21,6 +21,7 @@ import { datedRowDate, isAsOfDate } from './era.mjs';
 import { classGlobMatches } from './doc-scan.mjs';
 import { parseMarkdownDoc } from './importers/doc-parse.mjs';
 import { SECTION_MAX_CHARS } from './schema.mjs';
+import { sectionEntities, touchingDays } from './importers/carry-forward.mjs';
 
 // "verified <date> against <what>", where the id is the first of these found
 // after "against" on the heading line (real headings say "against cfg a1b2c3d",
@@ -163,11 +164,36 @@ export function analyzeTrustedSections(parsed, entries = []) {
   return result;
 }
 
+// The raw lines of a trusted section and the sub-sections it owns
+// (analyzeTrustedSections `owner`).
+export function trustedSectionLines(parsed, owner, info) {
+  return parsed.sections.filter((section) => owner.get(section) === info)
+    .flatMap((section) => parsed.lines.slice(section.start - 1, section.end));
+}
+
+// A carried value (Phase 41.1b) is current while its quote is still in the
+// section and no applied row after the stamp touches it.
+function recheckCarried(parsed, owner, found, trusted, record) {
+  if (!record) return { current: false, reason: 'a carried value needs its record to be rechecked' };
+  const quotes = (record.evidence ?? []).map((item) => String(item.quote ?? '').replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const lines = trustedSectionLines(parsed, owner, found);
+  const sectionText = lines.join(' ').replace(/\s+/g, ' ');
+  if (quotes.length === 0 || !quotes.some((quote) => sectionText.includes(quote))) {
+    return { current: false, reason: `${trusted.doc} no longer has the quoted value in "${trusted.heading}"` };
+  }
+  const later = appliedChangeRows(parsed.lines).filter((row) => row.day > found.day);
+  const touched = touchingDays(later, record, sectionEntities(lines));
+  return touched.length > 0
+    ? { current: false, reason: `${trusted.doc} has a change applied on ${touched.at(-1)} that touches this value, after the ${found.day} stamp` }
+    : { current: true, reason: `stamp ${found.stamp} of ${found.day} still vouches for this value in ${trusted.doc}; no later change row touches it` };
+}
+
 // Is the section a record trusted still current in `text`? `trusted` is the
 // record's `trusted` object (with `row_day` for a change-row record). Returns { current, reason }.
-export function recheckTrusted(text, entries, trusted) {
+export function recheckTrusted(text, entries, trusted, record = null) {
   const parsed = parseMarkdownDoc(text);
-  const found = analyzeTrustedSections(parsed, entries).sections
+  const analysis = analyzeTrustedSections(parsed, entries);
+  const found = analysis.sections
     .find((info) => info.heading === trusted.heading && info.stamp === trusted.stamp && info.verified_at === trusted.verified_at);
   if (!found) return { current: false, reason: `${trusted.doc} no longer carries the stamp "${trusted.stamp}" on "${trusted.heading}"` };
   // A change-row record (Phase 41) is current while its own row still stands
@@ -178,6 +204,7 @@ export function recheckTrusted(text, entries, trusted) {
       ? { current: true, reason: `the ${trusted.row_day} change row is still applied after the ${found.day} stamp in ${trusted.doc}` }
       : { current: false, reason: `${trusted.doc} no longer has an applied change row dated ${trusted.row_day} after the ${found.day} stamp` };
   }
+  if (trusted.carried) return recheckCarried(parsed, analysis.owner, found, trusted, record);
   if (found.state !== 'current') return { current: false, reason: `${trusted.doc} has a change applied on ${found.newest_applied}, after the ${found.day} stamp` };
   return { current: true, reason: `stamp ${found.stamp} of ${found.day} is the newest word in ${trusted.doc}` };
 }
