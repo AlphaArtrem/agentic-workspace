@@ -15,6 +15,20 @@ It is a pair of Node.js scripts in this workspace, `scripts/aw-memory.mjs` (the 
 To try it on a project, follow the [Quickstart](./quickstart.mdx). It is one scaffold command plus a short review.
 :::
 
+## Lifecycle
+
+| Step | What happens | Read more |
+| --- | --- | --- |
+| Adopt | `import docs --plan` prices an adoption before anything is spent: candidates per doc class, AI calls, time, provider. | [Adopting A Running Project](./project-memory-adoption.md#adopting-a-running-project) |
+| Import | Rules read docs into typed, cited facts; AI extraction is optional. Dated reports become searchable archive chunks and handoff notes are skipped. | [Doc classes](./project-memory-adoption.md#doc-classes) |
+| Live state | A section stamped `verified <date> against <id>` is trusted without a model call and retired when it is re-stamped or overtaken. | [Trusted live-state sections](./project-memory-adoption.md#trusted-live-state-sections) |
+| Review | Candidates are reviewed most valuable first, one call per doc section, several calls at once. `ai status` and `ai reset` show provider health; a spent provider falls back and defers the rest. | [Automatic review](./project-memory-maintenance.md#automatic-review), [Which AI It Uses](./ai-providers.mdx#when-a-provider-runs-out) |
+| Search and boot | Search ranks by what the question asks about and by era (a fact dated to a past day does not read as current). An optional rerank, local or through your AI, is cached and capped per day. | [How search orders answers](./memory-and-docs.md#how-search-orders-answers) |
+| Guard | Speaks only on a specific match, once per session. | [Pre-Action Guard](./hooks-and-guard.md#pre-action-guard) |
+| Upkeep | Correct an accepted record with `amend`; bring an older store up to date with `migrate` (the `subjects` step is opt-in); nightly upkeep does the rest. | [Correcting an accepted record](./project-memory-maintenance.md#correcting-an-accepted-record), [Migrating an existing store](./project-memory-maintenance.md#migrating-an-existing-store) |
+
+Measured results of the adoption path, including what it still gets wrong, are in the [Adoption Benchmark Report](./design/adoption-benchmark-report.md). Memory is not yet the default over reading docs.
+
 ## Why It Exists
 
 Long-running AI-assisted projects accumulate knowledge faster than prose files can stay coherent:
@@ -107,7 +121,7 @@ The full record contract, status transitions, and evidence kinds are in the [`wo
 
 ## What Works Today
 
-Phases 0 through 18 and 20 of the [design plan](./design/project-memory-system-plan.md) are implemented and covered by the memory test suite (229 tests, run in CI). Every command shown with output on these pages was run in a scratch Git repository while writing them (September 2026, macOS, AI discovery off): the scaffold, record and review, auto-review and the digest, boot, the guard in both modes, hooks fed with sample hook input, the git `post-commit` hook on real commits with its background auto-review and freshness runs, `close-session`, `doctor`, `maintain --check`, upkeep, `schedule install --dry-run` and `schedule status`, federation between two local projects, and export and import. The launchd agent was also installed, loaded, and removed once on a Mac; a nightly run was not observed.
+Phases 0 through 18 and 20 to 40 of the [design plan](./design/project-memory-system-plan.md) are implemented and covered by the memory test suite (run in CI). Every command shown with output on these pages was run in a scratch Git repository while writing them (September 2026, macOS, AI discovery off): the scaffold, record and review, auto-review and the digest, boot, the guard in both modes, hooks fed with sample hook input, the git `post-commit` hook on real commits with its background auto-review and freshness runs, `close-session`, `doctor`, `maintain --check`, upkeep, `schedule install --dry-run` and `schedule status`, federation between two local projects, and export and import. The launchd agent was also installed, loaded, and removed once on a Mac; a nightly run was not observed.
 
 ## Current Limitations
 
@@ -124,7 +138,8 @@ These parts have only been tested with fakes, stubs, or fixtures. The real pilot
 ## Pages In This Section
 
 - [Quickstart](./quickstart.mdx): scaffold a project, see boot and the guard, review, and close a session.
-- [Adopting Project Memory](./project-memory-adoption.md): move an existing documentation set into memory in stages.
+- [Adopting Project Memory](./project-memory-adoption.md): adopt a running project (plan, classes, import, review, measure), then move docs into memory in stages.
+- [Design notes](./design/adoption-and-ranking.md): adoption and ranking contracts, and the [benchmark report](./design/adoption-benchmark-report.md).
 - [Hooks And The Guard](./hooks-and-guard.md): what runs automatically at session start, before tools, at stop, and on commits, and how the guard decides.
 - [MCP Server](./project-memory-mcp.md): register the server with Claude Code, Codex, or Cursor.
 - [Maintenance](./project-memory-maintenance.md): automatic review, the digest, freshness, the health report, nightly upkeep, self-repair, compaction, and moving memory.

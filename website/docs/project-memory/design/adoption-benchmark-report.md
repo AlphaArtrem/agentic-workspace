@@ -96,6 +96,19 @@ The rest are answers ranked below the 15 candidates the reranker is shown, or on
 
 **Conclusion:** the rerank is cheap and safe to leave available, but on this benchmark it did not raise the strict score. It stays off by default.
 
+## Live Store, After Upgrade
+
+The same switch test, refreshed to a 35-question set dated 2026-11-13, run on the pilot's live store (a scratch copy; the original was not written):
+
+| Run | Correct | Harmful | Note |
+| --- | --- | --- | --- |
+| Before upgrade | 18/35 | 2 | |
+| Full migration plus import | 19/35 | 1 | Decision questions fell from 5/8 to 3/8. This made the `subjects` step of `migrate` opt-in. |
+| Dates-only migration plus import (`as_of`, `links`) | 21/35 | 1 | |
+| After correcting one stale accepted record and one grading pattern | **22/35** | **0** | |
+
+**Bar: not met.** 22 of 35 against 34, with 0 harmful answers. Memory is not yet the default over reading docs.
+
 ## What Changed Without Being Measured Here
 
 The switch test does not exercise these, but each has its own tests:

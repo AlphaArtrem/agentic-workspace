@@ -8,6 +8,10 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-11-13: Memory docs describe the current system
+
+- **The project-memory pages now describe Phases 34 to 40 as one adoption path.** The overview lists the lifecycle (plan, import, review, search and boot, upkeep) with links to doc classes, trusted live-state sections, parallel review and provider health, era-aware search and rerank, the quiet guard, `amend`, and `migrate`. The adoption page gives the recommended end-to-end path with the measured cost, the design plan's status covers Phases 34 to 40, and the benchmark report adds the live-store results after upgrade (22 of 35, 0 harmful; the bar of 34 is not met).
+
 ## 2026-11-13: Migration keeps old subjects unless asked (Phase 40)
 
 - **`aw-memory migrate` now runs only `as_of` and `links` by default; the `subjects` step runs only with `--only subjects`.** On a real store, the full migration lowered a 35-question retrieval benchmark (21 to 19 correct, decision questions 5 to 3), measured twice, while `as_of` and `links` alone gave the best result: the heading words in old subjects help search. The dry run still lists `subjects` as "not run (opt-in)" with its count, and backup, validation, and rollback are unchanged.
