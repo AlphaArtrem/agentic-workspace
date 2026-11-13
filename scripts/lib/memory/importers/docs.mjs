@@ -137,7 +137,8 @@ function changeRowCount(drafts, info) {
 // once, by rules only. 41: change rows after a stale trusted section's stamp.
 // 42: untouched values of a stale trusted section carried forward as current.
 // 43: bold-led sentences inside paragraphs.
-export const RULES_VERSION = 43;
+// 44: undated records citing a stale trusted section get the carry-forward test.
+export const RULES_VERSION = 44;
 
 function wordSet(statement) {
   return new Set(normalizeText(statement).toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);

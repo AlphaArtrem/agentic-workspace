@@ -34,6 +34,21 @@ import { isoNow, readProjectFile, stableMemoryId } from './importers/common.mjs'
 import { demoteTrustedRecords, projectReviewQueue, retireRecordGroup } from './review.mjs';
 import { readMemoryCorpus } from './store.mjs';
 
+// The record's stored date (`as_of`), '' when none.
+function storedDate(record) {
+  return typeof record.as_of === 'string' ? record.as_of : '';
+}
+
+// Does any file evidence of the record cite `doc` at a line inside `range`?
+function citesLines(record, doc, range) {
+  return (record.evidence ?? []).some((entry) => {
+    const match = /^(.+):(\d+)(?:-(\d+))?$/.exec(String(entry?.ref ?? ''));
+    if (!match || match[1] !== doc) return false;
+    const start = Number(match[2]);
+    return start >= range.start && start <= range.end;
+  });
+}
+
 function sha256(text) {
   return `sha256:${createHash('sha256').update(text, 'utf8').digest('hex')}`;
 }
@@ -96,10 +111,14 @@ async function currentSections(root, doc, entries) {
   const analysis = analyzeTrustedSections(parsed, entries);
   // Each section's entities ride along too: a carried value naming an entity a row changed is demoted.
   byIdentity.entities = new Map();
+  // And each section's line range, for records that cite it without a trusted mark (Phase 41.1c).
+  byIdentity.ranges = new Map();
   for (const info of analysis.sections) {
     if (byIdentity.has(info.identity)) continue;
     byIdentity.set(info.identity, info);
     byIdentity.entities.set(info.identity, sectionEntities(trustedSectionLines(parsed, analysis.owner, info)));
+    const owned = parsed.sections.filter((section) => analysis.owner.get(section) === info);
+    if (owned.length > 0) byIdentity.ranges.set(info.identity, { start: Math.min(...owned.map((section) => section.start)), end: Math.max(...owned.map((section) => section.end)) });
   }
   // The doc's applied change rows ride along: a carried value is demoted by them.
   byIdentity.rows = appliedChangeRows(parsed.lines);
@@ -186,15 +205,38 @@ export async function demoteStaleTrusted(root, docs, { trustedSections, dryRun =
     }
   }
 
+  // Records accepted before the section was trusted (or read by another importer) cite its lines
+  // but carry no `trusted` mark and no date, so the pass above never saw them, and a value a later
+  // row changed was still served as current. They get the carry-forward test: touched by a later
+  // applied row → dated by the stamp; untouched → left as they are (Phase 41.1c).
+  for (const doc of docs) {
+    const entries = trustedEntriesFor(doc, trustedSections);
+    if (entries.length === 0) continue;
+    const sections = await currentSections(root, doc, entries);
+    for (const [identity, latest] of sections) {
+      const range = sections.ranges?.get(identity);
+      if (!range || latest.state !== 'stale') continue;
+      const later = (sections.rows ?? []).filter((row) => row.day > latest.day);
+      for (const record of corpus.records) {
+        if (record.trusted || !isCurrent(record) || storedDate(record) !== '' || !citesLines(record, doc, range)) continue;
+        if (touchingDays(later, record, sections.entities?.get(identity)).length === 0) continue;
+        const key = JSON.stringify([doc, latest.heading, latest.stamp]);
+        if (!groups.has(key)) groups.set(key, { doc, heading: latest.heading, stamp: latest.stamp, newest_applied: latest.newest_applied, as_of: latest.day, facts: [] });
+        groups.get(key).facts.push(record.id);
+        (groups.get(key).untrusted ??= new Set()).add(record.id);
+      }
+    }
+  }
+
   const report = [...groups.values()];
-  if (dryRun || report.length === 0) return { ok: true, trusted_demoted: report.map(({ as_of: _day, ...item }) => item) };
-  const written = await demoteTrustedRecords(projectReviewQueue(root), report.flatMap((group) => group.facts.map((id) => ({ id, stamp: group.stamp, as_of: group.as_of }))));
+  if (dryRun || report.length === 0) return { ok: true, trusted_demoted: report.map(({ as_of: _day, untrusted: _set, ...item }) => item) };
+  const written = await demoteTrustedRecords(projectReviewQueue(root), report.flatMap((group) => group.facts.map((id) => ({ id, stamp: group.untrusted?.has(id) ? null : group.stamp, as_of: group.as_of }))));
   if (!written.ok) return written;
   const done = new Set(written.applied);
   return {
     ok: true,
     trusted_demoted: report
-      .map(({ as_of: _day, ...item }) => ({ ...item, facts: item.facts.filter((id) => done.has(id)) }))
+      .map(({ as_of: _day, untrusted: _set, ...item }) => ({ ...item, facts: item.facts.filter((id) => done.has(id)) }))
       .filter((item) => item.facts.length > 0),
   };
 }

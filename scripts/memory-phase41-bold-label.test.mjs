@@ -66,5 +66,5 @@ test('a list item and a table row are unaffected', () => {
 });
 
 test('RULES_VERSION covers bold-led sentences', () => {
-  assert.equal(RULES_VERSION, 43);
+  assert.ok(RULES_VERSION >= 43, `rules version ${RULES_VERSION} predates bold-led sentences (43)`);
 });

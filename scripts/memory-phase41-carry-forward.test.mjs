@@ -222,3 +222,29 @@ test('carry-forward: a row that changes an entity of the section touches every v
   assert.deepEqual(touchingDays(rows, overrides), [], 'without the section entities only the label counts');
   assert.deepEqual(touchingDays(rows, timeout, entities), []);
 });
+
+test('an undated accepted record that cites a stale section is dated once a later row touches what it names', async () => {
+  // Records accepted before the section was trusted carry no `trusted` mark and no date. One that
+  // names an entity a later row changed (service-07-ab12cd, retired 2026-01-13) is history now;
+  // one that names nothing a row touched stays current.
+  const { appendMemoryRecords } = await import('./lib/memory/store.mjs');
+  const root = await fixtureProject();
+  const base = (id, statement, line) => ({
+    schema_version: 'project-memory.event.v1', id, type: 'invariant', scope: 'project', subject: id.replace(/^mem_/, '').replace(/_/g, ' '),
+    statement, status: 'accepted', valid_from: '2026-01-11T00:00:00Z', valid_until: null, supersedes: [], superseded_by: [],
+    evidence: [{ kind: 'file', ref: `${STATE}:${line}`, quote: 'service-07-ab12cd', observed_at: '2026-01-11T00:00:00Z' }],
+    confidence: 'high', review: { state: 'reviewed', reviewed_by: 'human', reviewed_at: '2026-01-11T00:00:00Z' }, tags: [], created_by: 'agent', created_at: '2026-01-11T00:00:00Z',
+  });
+  const appended = await appendMemoryRecords(root, [
+    base('mem_legacy_pool', 'The edge pool runs service-07-ab12cd beside the scheduler.', 11),
+    { ...base('mem_legacy_rule', 'Re-read the state section before acting on any value.', 5), evidence: [{ kind: 'file', ref: `${STATE}:5`, quote: 'key', observed_at: '2026-01-11T00:00:00Z' }] },
+    { ...base('mem_legacy_outside', 'The edge pool runs service-07-ab12cd beside the scheduler.', 20), id: 'mem_legacy_outside' },
+  ]);
+  assert.deepEqual(appended.diagnostics, []);
+  await importDocs(root);
+  const events = await jsonl(root, 'events.jsonl');
+  const latest = (id) => events.filter((record) => record.id === id).at(-1);
+  assert.equal(latest('mem_legacy_pool').as_of, '2026-01-10', 'touched by the 2026-01-13 row: dated by the stamp');
+  assert.ok(!latest('mem_legacy_rule').as_of, 'names nothing a later row touched: still current');
+  assert.ok(!latest('mem_legacy_outside').as_of, 'cites a line outside the trusted section: left alone');
+});

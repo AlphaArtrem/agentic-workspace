@@ -785,8 +785,11 @@ async function demoteRecordsLocked(queue, updates) {
     const inboxRecord = findCandidate(state.inbox, id);
     const ledgerRecord = state.ledger.find((record) => record.id === id && record.status === 'accepted' && (record.superseded_by ?? []).length === 0);
     const record = inboxRecord ?? ledgerRecord;
-    if (!record || record.trusted?.stamp !== stamp) {
-      skipped.push({ id, reason: 'no longer a current record with that trusted stamp' });
+    // `stamp: null` dates a record that cites a stale trusted section without a trusted mark
+    // (Phase 41.1c): it must still have no mark and no date of its own.
+    const matches = stamp === null ? record && !record.trusted && !record.as_of : record?.trusted?.stamp === stamp;
+    if (!matches) {
+      skipped.push({ id, reason: stamp === null ? 'no longer an undated record without a trusted mark' : 'no longer a current record with that trusted stamp' });
       continue;
     }
     const { trusted: _trusted, ...rest } = record;

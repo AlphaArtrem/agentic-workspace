@@ -8,6 +8,10 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-11-14: Older records citing a stale section are dated when a later change touches them (Phase 41.1c)
+
+- **A record that cites a stale trusted section without a trusted mark now gets the carry-forward test.** Records accepted before the section was trusted kept no date, so a value a later change row replaced was still served as current. On a live project the AI-judged switch test found one: "roster — 11 wallets since 2026-10-02 … the kept 7 were funded", answered as current after a 10-09 row retired two of them. Such records are now dated by the stamp when a later applied row names their label, a config key, or a section entity they mention; untouched ones stay current. Rules version 44.
+
 ## 2026-11-14: Embeddings stored at half precision (Phase 42.5)
 
 - **The embeddings cache keeps vectors as 16-bit floats, half the size.** Scores stay within 1e-3 of 32-bit floats and rankings were unchanged; existing caches are read as before and converted by the next `aw-memory embeddings warm` or rewrite. On a copy of a live store after the full upgrade the cache went from 46 MB to 24 MB and the whole store from 81 MB to 59 MB (207 MB at the start of this work), with identical search answers.
