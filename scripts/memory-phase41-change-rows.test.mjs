@@ -253,3 +253,14 @@ test('ranking: a change-row record has no era and no dated-row penalty; it keeps
   assert.equal(recordEra(plain), '2026-01-14');
   assert.deepEqual(recordMultipliers(plain, currency).map((item) => item.name), ['era', 'dated_row_only']);
 });
+
+test('import: in a table, a short kind cell decides the status; prose saying "live" does not', async () => {
+  const root = await fixtureProject(stateDoc({ rows: [
+    '| 2026-01-12 | OPS | **Weekly live read started (read-only, no config change).** |',
+    '| 2026-01-13 | APPLIED, then CRASHED | **Service E gets a 10% cap.** |',
+    '| 2026-01-14 | APPLIED (recovery) | **Service F restarted at 2 workers.** |',
+  ] }));
+  await importDocs(root);
+  const rows = rowRecords(await jsonl(root, 'inbox.jsonl'));
+  assert.deepEqual(rows.map((record) => record.trusted.row_day).sort(), ['2026-01-13', '2026-01-14']);
+});

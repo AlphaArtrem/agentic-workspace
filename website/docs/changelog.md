@@ -8,6 +8,10 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-11-14: A change log's kind column decides what took effect
+
+- **In a change table, the short cell after the date is the row's status.** An `OPS | Weekly live read started` row no longer counts as an applied change because its prose says "live"; `APPLIED, then CRASHED` and `APPLIED (recovery)` still do. Found on a live project, where a read-only `OPS` row had been treated as a change, making its trusted section stale and marking unrelated values as touched.
+
 ## 2026-11-14: Bold-led sentences are their own facts (Phase 41.4)
 
 - **A sentence that opens with a bold label inside a paragraph (`**Label**: …`, `**Label.** …`, `**Label** — …`) is now read on its own.** Before, sentence splitting did not break after a period followed by `**`, so a bold-led rule was merged into the sentence before it and cited the wrong lines. The fact is typed by the existing wording rules; a sentence they do not type still yields no fact. Rules version 43: docs are re-read once by rules only.

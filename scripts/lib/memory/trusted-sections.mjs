@@ -84,8 +84,21 @@ export function normalizeStampAt(at) {
 // while the prose may mention any status of other work.
 const STATUS_WORDS = new RegExp(`${APPLIED_WORDS.source}|${PENDING_WORDS.source}`, 'i');
 
+// In a table row whose cell after the date is short (a kind column: "APPLIED",
+// "OPS", "DEPLOY", "APPLIED, then CRASHED"), that cell alone is the status:
+// an "OPS | Weekly live read started" row is not a change because its prose
+// says "live". A row without such a cell is read from its first status word.
+const MAX_KIND_CELL = 40;
+
+function statusText(text) {
+  const line = String(text).trim();
+  if (!line.startsWith('|')) return line;
+  const kind = line.replace(/^\|/, '').split('|')[1]?.trim() ?? '';
+  return kind !== '' && kind.length <= MAX_KIND_CELL ? kind : line;
+}
+
 function isAppliedRow(text) {
-  const first = STATUS_WORDS.exec(text);
+  const first = STATUS_WORDS.exec(statusText(text));
   return first !== null && APPLIED_WORDS.test(first[0]);
 }
 
