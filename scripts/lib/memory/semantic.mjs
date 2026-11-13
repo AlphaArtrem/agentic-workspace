@@ -25,7 +25,9 @@ import {
   archiveEmbeddingText,
   cosineSimilarity,
   embedUncached,
+  createVectorBuffer,
   embedWithCache,
+  removeStaleProviderCaches,
   recordEmbeddingText,
   resolveEmbeddingProvider,
   stemWord,
@@ -87,8 +89,10 @@ export function lexicalAgreement(left, right) {
 // Opens semantic judgement for one operation, or returns { off: reason }.
 // Options: mode ('full', or 'cache-only' for the pre-tool-use hook), env and
 // fetchImpl (tests), reviewer (an ai-reviewer, optional), persist (false: never
-// write the embedding cache or the auto resolution; dry runs).
-export async function openSemantic(root, policy, { mode = 'full', env = process.env, fetchImpl, reviewer = null, persist = true } = {}) {
+// write the embedding cache or the auto resolution; dry runs), batch (true: new
+// vectors are held and appended in a few writes; the caller must `await
+// context.flush()` when done).
+export async function openSemantic(root, policy, { mode = 'full', env = process.env, fetchImpl, reviewer = null, persist = true, batch = false } = {}) {
   const settings = normalizeRetrievalConfig(policy.retrieval).adapters.embeddings;
   if (!settings.enabled) return { off: 'retrieval.adapters.embeddings is disabled' };
   const config = normalizeSemanticConfig(policy.semantic);
@@ -105,6 +109,7 @@ export async function openSemantic(root, policy, { mode = 'full', env = process.
   }
   if (!provider) return { off: 'the auto provider has not been resolved yet in this project' };
 
+  const buffer = batch && persist && mode !== 'cache-only' ? createVectorBuffer({ root, notes }) : null;
   const context = {
     root,
     mode,
@@ -122,9 +127,13 @@ export async function openSemantic(root, policy, { mode = 'full', env = process.
     // `missing` counts texts without a cached vector.
     async documents(texts, { deadline = null } = {}) {
       if (mode === 'cache-only') return embedWithCache(context.provider, texts, null, { root, notes, cacheOnly: true, deadline });
-      const run = await withFallback(context.provider, notes, (active) => embedWithCache(active, texts, null, { root, notes, deadline, persist }));
+      const run = await withFallback(context.provider, notes, (active) => embedWithCache(active, texts, null, { root, notes, deadline, persist, buffer }));
       context.provider = run.provider;
       return run.value;
+    },
+    // Writes the vectors a batched run still holds (a no-op otherwise).
+    async flush() {
+      if (buffer) await buffer.flush();
     },
     // Uncached vectors (queries, doc passages, actions).
     async queries(texts, { inputType = 'query', deadline = null } = {}) {
@@ -225,6 +234,23 @@ function deferred(answer) {
 // Checks a candidate against current accepted records of the same type and
 // scope. Returns { decision: 'merge' | 'escalate' | 'pass' | 'defer', detail,
 // mergedInto?, model, ai }. `exclude` lists ids the candidate supersedes.
+// Embeds, in one batched request series, the texts the duplicate check will
+// ask for for each of `candidates` (their claims and subjects), so the check
+// then finds them cached. A review run that embedded one candidate at a time
+// spent most of its time on per-request overhead (about 1 s a request on a
+// local provider). A failure is a note, never an error: each candidate's own
+// check embeds what is still missing, as before. Returns the number of texts.
+export async function prefetchCandidateVectors(context, candidates, { deadline = null } = {}) {
+  const texts = [...new Set(candidates.flatMap((candidate) => [claimText(candidate), candidate.subject].filter((text) => typeof text === 'string' && text.trim() !== '')))];
+  if (texts.length === 0) return 0;
+  try {
+    await context.documents(texts, { deadline });
+  } catch (error) {
+    context.notes.push(`candidate vectors not prefetched (${oneLine(error.message, 160)}); each check embeds its own`);
+  }
+  return texts.length;
+}
+
 export async function semanticDuplicateCheck(context, candidate, ledger, { minConfidence, deadline = null, exclude = [] } = {}) {
   const peers = sortMemoryRecords(currentAcceptedRecords(ledger))
     .filter((record) => record.type === candidate.type && record.scope === candidate.scope && record.id !== candidate.id && !exclude.includes(record.id));
@@ -595,10 +621,14 @@ export async function warmSemanticCache(root, policy, { env = process.env, fetch
     if (context.archive) chunks = (await readArchiveIndex(root)).chunks;
     // One call, so the cache keeps the records and the chunks together.
     const texts = [...records.map(recordEmbeddingText), ...chunks.map(archiveEmbeddingText)];
-    const docs = await embedWithCache(context.provider, texts, null, { root, notes: context.notes, deadline });
+    const docs = await embedWithCache(context.provider, texts, null, { root, notes: context.notes, deadline, pruneToUsed: true });
     const pruned = await syncArchiveCache(context.provider, chunks, { root, notes: context.notes });
-    const detail = `${context.provider.name}: ${records.length} record(s), ${chunks.length} archive chunk(s), ${docs.computed} embedded${pruned > 0 ? `, ${pruned} pruned` : ''}`;
-    return { ok: true, status: 'used', provider: context.provider.name, detail, records: records.length, archive_chunks: chunks.length, embedded: docs.computed, pruned, notes: [...context.notes] };
+    // The provider is known and usable here, so caches of other providers that
+    // nobody has touched for two weeks can go.
+    const stale = await removeStaleProviderCaches(root, context.provider, { notes: context.notes });
+    const converted = context.notes.find((note) => note.startsWith('embedding cache converted'));
+    const detail = `${context.provider.name}: ${records.length} record(s), ${chunks.length} archive chunk(s), ${docs.computed} embedded${pruned > 0 ? `, ${pruned} pruned` : ''}${converted ? `; ${converted}` : ''}${stale.length > 0 ? `; removed stale cache of ${stale.join(', ')} (unused for 14+ days)` : ''}`;
+    return { ok: true, status: 'used', provider: context.provider.name, detail, records: records.length, archive_chunks: chunks.length, embedded: docs.computed, pruned, stale_removed: stale, notes: [...context.notes] };
   } catch (error) {
     return failed(error.message, { provider: context.provider.name, chunks: chunks.length, kept: error.keptVectors ?? 0 });
   }

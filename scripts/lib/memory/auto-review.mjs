@@ -129,7 +129,7 @@ import {
   reanchorCandidateEvidence,
   retireAcceptedRecord,
 } from './review.mjs';
-import { buildQuestionClosure, findClosableQuestions, openSemantic, semanticDuplicateCheck, warmSemanticCache } from './semantic.mjs';
+import { buildQuestionClosure, findClosableQuestions, openSemantic, prefetchCandidateVectors, semanticDuplicateCheck, warmSemanticCache } from './semantic.mjs';
 
 export const REVIEW_DIGEST_FILENAME = 'review-digest.md';
 export const AUTO_REVIEW_LOCK_FILENAME = 'auto-review.lock';
@@ -971,7 +971,19 @@ export async function runAutoReview(root, {
   }
 }
 
-async function runAutoReviewLocked(root, {
+// Embeds one candidate at a time, so the run holds new vectors and appends them
+// in a few writes (openSemantic `batch`); they are flushed even when the run
+// throws, since computed vectors are real work.
+async function runAutoReviewLocked(root, options) {
+  const closers = [];
+  try {
+    return await reviewRun(root, options, closers);
+  } finally {
+    for (const close of closers) await close();
+  }
+}
+
+async function reviewRun(root, {
   dryRun,
   limit,
   noAi,
@@ -983,7 +995,7 @@ async function runAutoReviewLocked(root, {
   sleep,
   context,
   aiBudget,
-}) {
+}, closers) {
   const inputs = await loadInputs(root);
   if (!inputs.ok) return inputs;
 
@@ -993,7 +1005,8 @@ async function runAutoReviewLocked(root, {
   const provider = reviewer.provider;
   const budget = aiBudget ?? createAiBudget(config);
   const base = { ok: true, dry_run: dryRun, provider, items: [], counts: emptyCounts() };
-  const opened = await openSemantic(root, inputs.policy, { env, ...(fetchImpl ? { fetchImpl } : {}), reviewer, persist: !dryRun });
+  const opened = await openSemantic(root, inputs.policy, { env, ...(fetchImpl ? { fetchImpl } : {}), reviewer, persist: !dryRun, batch: true });
+  if (!opened.off) closers.push(() => opened.flush());
   const semantic = opened.off ? null : opened;
   const semanticHashContext = semantic ? { provider: semantic.provider.key, config: semantic.config } : null;
   base.semantic = semantic ? semantic.provider.description : `off (${opened.off})`;
@@ -1075,6 +1088,9 @@ async function runAutoReviewLocked(root, {
   const freeQueued = freeAll.slice(0, config.free_limit);
   const queued = [...freeQueued, ...reviewed.filter((entry) => !found.has(entry)).slice(0, max)];
   counts.deferred = pending.length - queued.length;
+  // The reviewed path's candidates reach the semantic check; their vectors are
+  // embedded together up front instead of one request per candidate.
+  if (semantic) await prefetchCandidateVectors(semantic, queued.filter((entry) => !freeSet.has(entry)).map((entry) => entry.candidate), { deadline });
 
   const closed = [];
   // `retried` counts the escalations this run actually re-ran, not the ones

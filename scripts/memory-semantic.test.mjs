@@ -399,7 +399,8 @@ test('API keys never reach errors, notes, cache files, or results', async () => 
   const ok = await withEnv(env, () => withGlobalFetch(working.fetchImpl, () => searchMemory(root, 'cache invalidation', { explain: true })));
   assert.match(ok.retrieval.adapters.find((adapter) => adapter.name === 'embeddings').detail, /^auto: voyage provider \(voyage-4\)/);
   const failed = await withEnv(env, () => withGlobalFetch(echo.fetchImpl, async () => {
-    await rm(join(root, '.aw', 'memory', 'cache', 'embeddings', 'voyage.json'));
+    await rm(join(root, '.aw', 'memory', 'cache', 'embeddings', 'voyage.idx.json'));
+    await rm(join(root, '.aw', 'memory', 'cache', 'embeddings', 'voyage.vec'));
     return searchMemory(root, 'cache invalidation', { explain: true });
   }));
   assert.match(failed.retrieval.adapters.find((adapter) => adapter.name === 'embeddings').notes.join(' '), /voyage failed .*fell back to the local provider/);
@@ -421,7 +422,7 @@ test('the embedding cache is keyed by provider, model, and text, and a model cha
   assert.equal((await embedWithCache(modelA, texts, null, { root })).computed, 3);
   assert.equal((await embedWithCache(modelA, texts, null, { root })).computed, 0, 'unchanged texts are embedded once');
   assert.equal(embedded(), 3);
-  const cachePath = join(root, '.aw', 'memory', 'cache', 'embeddings', 'ollama.json');
+  const cachePath = join(root, '.aw', 'memory', 'cache', 'embeddings', 'ollama.idx.json');
   assert.equal(JSON.parse(await readFile(cachePath, 'utf8')).provider, 'ollama:embed-a');
 
   const notes = [];
@@ -436,7 +437,7 @@ test('the embedding cache is keyed by provider, model, and text, and a model cha
   const only = await embedWithCache(modelA, ['fifth record', 'first record'], null, { root, cacheOnly: true });
   assert.equal(only.missing, 1);
   assert.equal(only.vectors[0], null);
-  assert.ok(Array.isArray(only.vectors[1]));
+  assert.ok(only.vectors[1] instanceof Float32Array);
   assert.doesNotMatch(await readFile(cachePath, 'utf8'), /first record/, 'record text is not stored, only its hash');
 });
 
@@ -501,8 +502,9 @@ test('embeddings warm stops with the provider error and a hint, keeps the cache,
   const first = await warmSemanticCache(root, { version: 1, ...policy }, { env: NO_DISCOVERY, fetchImpl: working.fetchImpl, ledger: WARM_RECORDS.slice(0, 1) });
   assert.equal(first.ok, true);
   assert.equal(first.embedded, 1);
-  const cachePath = join(embeddingsDir(root), 'ollama.json');
-  const before = await readFile(cachePath, 'utf8');
+  const cachePaths = ['ollama.idx.json', 'ollama.vec'].map((name) => join(embeddingsDir(root), name));
+  const readBoth = async () => Promise.all(cachePaths.map((path) => readFile(path)));
+  const before = await readBoth();
 
   const hanging = mockFetch(ollamaRoutes({ embed: hangingFetch }));
   const failed = await warmSemanticCache(root, { version: 1, ...policy }, { env: NO_DISCOVERY, fetchImpl: hanging.fetchImpl, ledger: WARM_RECORDS });
@@ -512,8 +514,8 @@ test('embeddings warm stops with the provider error and a hint, keeps the cache,
   assert.match(failed.detail, /ollama: request timed out after 100ms after 1 attempt/);
   assert.match(failed.detail, /lower retrieval\.adapters\.embeddings\.batch_size \/ batch_max_chars or raise timeout_ms/);
   assert.equal(failed.embedded, 0);
-  assert.equal(await readFile(cachePath, 'utf8'), before, 'the existing cache is untouched');
-  assert.deepEqual(await readdir(embeddingsDir(root)), ['ollama.json'], 'nothing was embedded with the local provider');
+  assert.deepEqual(await readBoth(), before, 'the existing cache is untouched');
+  assert.deepEqual((await readdir(embeddingsDir(root))).sort(), ['ollama.idx.json', 'ollama.vec'], 'nothing was embedded with the local provider');
 });
 
 test('embeddings warm with auto stops when the resolved provider fails instead of falling back to local', async () => {
@@ -527,8 +529,8 @@ test('embeddings warm with auto stops when the resolved provider fails instead o
   assert.equal(failed.status, 'failed');
   assert.match(failed.detail, /ollama: status 500/);
   assert.match(failed.detail, /raise timeout_ms/);
-  assert.equal((await readdir(embeddingsDir(root))).includes('local.json'), false);
-  assert.equal((await readdir(embeddingsDir(root))).includes('ollama.json'), false, 'nothing was computed, so nothing was written');
+  assert.equal((await readdir(embeddingsDir(root))).some((name) => name.startsWith('local.')), false);
+  assert.equal((await readdir(embeddingsDir(root))).some((name) => name.startsWith('ollama.')), false, 'nothing was computed, so nothing was written');
 });
 
 test('embeddings warm keeps the vectors computed before the provider failed', async () => {
@@ -545,7 +547,7 @@ test('embeddings warm keeps the vectors computed before the provider failed', as
   assert.equal(failed.ok, false);
   assert.equal(failed.embedded, 1, 'one vector was computed and kept');
   assert.match(failed.detail, /1 vector\(s\) computed before the failure were kept/);
-  assert.equal(Object.keys(JSON.parse(await readFile(join(embeddingsDir(root), 'ollama.json'), 'utf8')).vectors).length, 1);
+  assert.equal(Object.keys(JSON.parse(await readFile(join(embeddingsDir(root), 'ollama.idx.json'), 'utf8')).slots).length, 1);
 
   // The next warm only embeds what is missing.
   const working = mockFetch(ollamaRoutes());

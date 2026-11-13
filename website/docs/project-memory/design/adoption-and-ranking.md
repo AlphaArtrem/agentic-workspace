@@ -132,6 +132,15 @@ Auto-review's duplicate check looks up the related records of each candidate ove
 - `search.mjs` caches the filtered list and prepared corpus, and `currentAcceptedRecords`, per record list (checked by length).
 - Measured on a copy of a live store (no AI, limit 50): the duplicate stage went from 166 s to 30 s and the run now finishes (230 s, 54 items). The rest is the semantic stage, which rewrites the whole embeddings cache file per new vector (next slice). Search answers are unchanged (35/35 identical ranks on the switch set).
 
+## Embeddings Store (Phase 42.2)
+
+- **Format:** `<provider>.vec` is a 16-byte header (magic `AWEV`, version, dimension, a generation id) then little-endian Float32 rows; `<provider>.idx.json` holds `{ schema, provider, dim, generation, rows, garbage, slots: key → row, archive }`. New vectors are appended (the file is first truncated to the index's row count, so a torn append never misaligns rows) and the index is rewritten; pruned rows count as garbage, and the file is compacted when garbage passes half the rows. Reads are memoized per process by path, mtime and size.
+- **Migration:** an existing `<provider>.json` is converted once under the lock and deleted; a conversion that fails keeps the JSON and its old code path.
+- **Pruning is opt-in:** only `embeddings warm`, which passes every text the project needs, may prune to its set when the store passes `MAX_CACHE_ENTRIES` (20,000). Any other write only adds. Before this, a batched review run pruned the whole search cache once one write pushed the total over the old 10,000 cap.
+- **Batching:** auto-review opens the semantic context with a buffer that appends every 100 new vectors and at the end of the run, and embeds the queued candidates' claims and subjects in one batched call before the loop.
+- **Stale providers:** `warm` and upkeep delete another provider's cache untouched for 14 days, only while the current provider is available.
+- **Measured on a copy of a live store:** embeddings 136 MB → 24 MB (5,894 vectors, plus a 13.7 MB stale provider cache removed); the whole store 207 MB → 94 MB; search answers identical; a no-AI review run 230 s → 170 s, and 99 s on the next run once the semantic vectors are cached (it was spending 1 s per small embeddings request).
+
 ## Ranking (Phase 36)
 
 **Query intent** comes from `queryIntent(query)`:

@@ -58,7 +58,7 @@ Local state in `cache/`. Never commit it: add `.aw/memory/cache/` (and `.aw/bin/
 | `cache/hook-state.json`, `hook-state.lock` | Per-session hook capture state and its lock. | hooks |
 | `cache/hook.log` | Hook errors and background-start notes, including hooks skipped in a linked worktree. | hooks |
 | `cache/schedule.log` | One start line, the output, and the exit status of each scheduled upkeep run (rotated past 256 KB). | the scheduled job |
-| `cache/embeddings/<provider>.json`, `embeddings/auto-provider.json`, `embeddings.lock` | Record and archive chunk vectors per provider, the cached `auto` provider choice, and their lock. | semantic search, `embeddings warm`, `upkeep` |
+| `cache/embeddings/<provider>.vec` and `<provider>.idx.json`, `embeddings/auto-provider.json`, `embeddings.lock` | Record and archive chunk vectors per provider (Float32 rows appended to `.vec`, keys and the archive map in the small index; an older `<provider>.json` cache is converted once on the next write or `embeddings warm`), the cached `auto` provider choice, and their lock. `embeddings warm` and upkeep delete another provider's cache that has not been touched for 14 days. | semantic search, `embeddings warm`, `upkeep` |
 | `cache/rerank-cache.json`, `rerank-cache.lock` | Rerank rankings already paid for (keyed by hashes, no memory text) and per-UTC-day counters of calls, cache hits, searches skipped as confident and failures. | `search`, `boot --task`, `ai status` |
 | `cache/auto-review.lock` | Keeps two auto-review runs from overlapping. | `review auto`, hooks |
 | `cache/upkeep.lock`, `upkeep-last.json` | The upkeep lock and the last run's record (times, per-step results, `needs_review`). | `upkeep` |

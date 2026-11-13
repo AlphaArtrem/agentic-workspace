@@ -208,7 +208,7 @@ test('upkeep runs every step in order and writes projections, docs blocks, diges
   }
   assert.match(await readFile(join(memory, 'projections', 'current-state.md'), 'utf8'), /scripts\/build\.mjs/);
   assert.match(await readFile(join(memory, 'projections', 'review-digest.md'), 'utf8'), /mem_candidate_talk/);
-  assert.ok(await exists(join(memory, 'cache', 'embeddings', 'local.json')));
+  assert.ok(await exists(join(memory, 'cache', 'embeddings', 'local.idx.json')));
   assert.equal(await exists(join(memory, 'cache', 'upkeep.lock')), false, 'lock released');
 
   const ledger = (await readFile(join(memory, 'events.jsonl'), 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
@@ -403,8 +403,8 @@ test('embeddings warm fills the local cache and is incremental', async () => {
   assert.equal(body.status, 'used');
   assert.equal(body.records, 2);
   assert.equal(body.embedded, 2);
-  const cache = JSON.parse(await readFile(join(root, '.aw', 'memory', 'cache', 'embeddings', 'local.json'), 'utf8'));
-  assert.equal(Object.keys(cache.vectors).length, 2);
+  const cache = JSON.parse(await readFile(join(root, '.aw', 'memory', 'cache', 'embeddings', 'local.idx.json'), 'utf8'));
+  assert.equal(Object.keys(cache.slots).length, 2);
 
   const second = JSON.parse((await runCli(['embeddings', 'warm', '--root', root, '--json'])).stdout);
   assert.equal(second.embedded, 0);

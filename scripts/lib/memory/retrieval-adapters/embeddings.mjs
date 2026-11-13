@@ -19,8 +19,10 @@
 //   the error, so the cache is never filled with vectors of a model nobody
 //   chose.
 //
-// Record vectors are cached under .aw/memory/cache/embeddings/<provider>.json.
-// The file is stamped with the provider key (provider and model, plus the argv
+// Record vectors are cached under .aw/memory/cache/embeddings/ in a binary
+// store per provider (<provider>.vec and <provider>.idx.json, see
+// embeddings-store.mjs; a <provider>.json from before is converted once).
+// The store is stamped with the provider key (provider and model, plus the argv
 // for `command`), and each entry is keyed by a hash of that key and the
 // embedded text, so a model change invalidates the whole file and an unchanged
 // record is embedded once. The cache is disposable: a missing, corrupt, or
@@ -36,12 +38,14 @@
 // (`lmstudio:<model>@http://127.0.0.1:1234`), so switching model or server
 // invalidates the file too.
 import { createHash } from 'node:crypto';
-import { mkdir, readFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { memoryPaths } from '../store.mjs';
 import { atomicWriteFile } from '../atomic-file.mjs';
 import { withCacheLock } from '../write-layer.mjs';
 import { runJsonCommand } from './command.mjs';
+import { binaryStoreExists, readBinaryStore, updateBinaryStore } from './embeddings-store.mjs';
+import { convertLegacyJson, legacyJsonExists, readLegacyJson, updateLegacyJson } from './embeddings-legacy-json.mjs';
 import {
   checkVectors,
   createOllamaProvider,
@@ -64,10 +68,12 @@ export const LOCAL_DIMENSIONS = 512;
 // v2: the stopword list gained the question auxiliaries (lexical.mjs), which
 // changes the local vectors of texts that contain them.
 const LOCAL_PROVIDER_VERSION = 'local-v2';
-const CACHE_SCHEMA = 'project-memory.embeddings.v2';
 const AUTO_SCHEMA = 'project-memory.embeddings-auto.v1';
 export const AUTO_RESOLUTION_FILENAME = 'auto-provider.json';
-const MAX_CACHE_ENTRIES = 10000;
+// Search vectors (records and archive chunks) plus the claim and subject
+// vectors the semantic checks use: a store of 3,300 records and 1,900 chunks
+// needs about 11,700. At 1,024 dimensions 20,000 rows are 80 MB of Float32.
+const MAX_CACHE_ENTRIES = 20000;
 // The command provider's timeout when `timeout_ms` is not set.
 const COMMAND_TIMEOUT_MS = 10000;
 
@@ -111,8 +117,10 @@ export function localEmbedding(text) {
   return norm === 0 ? vector : vector.map((value) => Number((value / norm).toFixed(6)));
 }
 
+const isVector = (value) => Array.isArray(value) || ArrayBuffer.isView(value);
+
 export function cosineSimilarity(left, right) {
-  if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length || left.length === 0) return 0;
+  if (!isVector(left) || !isVector(right) || left.length !== right.length || left.length === 0) return 0;
   let dot = 0;
   let leftNorm = 0;
   let rightNorm = 0;
@@ -308,8 +316,10 @@ export async function resolveEmbeddingProvider(settings, { root, env = process.e
   };
 }
 
-function cachePath(root, provider) {
-  return join(memoryPaths(root).cache, 'embeddings', `${provider.name}.json`);
+// The base path of a provider's cache files (embeddings-store.mjs adds the
+// extensions).
+function cacheBase(root, provider) {
+  return join(memoryPaths(root).cache, 'embeddings', provider.name);
 }
 
 // Entry key: the provider key plus the text, so entries never cross models.
@@ -318,64 +328,44 @@ export function cacheEntryKey(provider, text) {
   return sha256(`${provider.key}\n${text}`);
 }
 
-// The cache file as { vectors, archive }: entry key -> vector, and chunk id ->
-// entry key. A missing, foreign, or corrupt file is empty (and noted).
-async function readCacheFile(path, providerKey, notes) {
-  const empty = () => ({ vectors: new Map(), archive: new Map() });
-  let text;
-  try {
-    text = await readFile(path, 'utf8');
-  } catch (error) {
-    if (error.code !== 'ENOENT') notes.push(`embedding cache unreadable (${error.code ?? error.message}); recomputing`);
-    return empty();
-  }
-  try {
-    const parsed = JSON.parse(text);
-    if (parsed.schema !== CACHE_SCHEMA || parsed.provider !== providerKey || typeof parsed.vectors !== 'object') {
-      notes.push('embedding cache has a different format, provider, or model; recomputing');
-      return empty();
-    }
-    const archive = parsed.archive !== null && typeof parsed.archive === 'object' && !Array.isArray(parsed.archive) ? parsed.archive : {};
-    return { vectors: new Map(Object.entries(parsed.vectors)), archive: new Map(Object.entries(archive).filter(([, key]) => typeof key === 'string')) };
-  } catch (error) {
-    notes.push(`embedding cache is not valid JSON (${error.message}); recomputing`);
-    return empty();
-  }
+// The cache as { vectors, archive }: entry key -> Float32Array, and chunk id ->
+// entry key. A missing, foreign, or corrupt store is empty (and noted). The
+// result is shared by memoized reads: never mutate it. A JSON cache from before
+// the binary store is converted first; when that fails the JSON is read as is.
+async function readCacheFile(root, base, providerKey, notes) {
+  const binary = await readBinaryStore(base, providerKey, notes);
+  if (binary.state !== 'missing' || !(await legacyJsonExists(base))) return binary.store;
+  const migrated = await withCacheLock(root, 'embeddings', () => convertLegacyJson(base, notes), { onBusy: () => 'busy' });
+  if (migrated === 'migrated' || migrated === 'none') return (await readBinaryStore(base, providerKey, notes)).store;
+  return readLegacyJson(base, providerKey, notes);
 }
 
-const readCache = async (path, providerKey, notes) => (await readCacheFile(path, providerKey, notes)).vectors;
+const readCache = async (root, base, providerKey, notes) => (await readCacheFile(root, base, providerKey, notes)).vectors;
 
-const byKey = ([left], [right]) => (left < right ? -1 : left > right ? 1 : 0);
-
-// Writes through a temp file and rename, under the embeddings cache lock.
-// Vectors another process cached since this one read the file are kept (same
-// provider key only), so concurrent warm-ups never drop each other's work.
-// Keys are sorted so the file is stable. A busy or failed write is a note.
+// Merges `entries` (Map key -> vector) into the cache under the embeddings
+// cache lock. Vectors another process cached since this one read are kept (the
+// store is re-read under the lock, same provider key only), so concurrent
+// warm-ups never drop each other's work. New vectors are appended; the vector
+// file is not rewritten (embeddings-store.mjs). A busy or failed write is a note.
 //
 // `archive` (a Map of chunk id -> entry key) replaces the archive map; left
-// out, the file's own map is kept. Vectors the old map held that the new one
+// out, the store's own map is kept. Vectors the old map held that the new one
 // does not are dropped (`pruned` counts them, the return value reports it).
 // Past MAX_CACHE_ENTRIES only `keep` and the archive vectors survive.
-async function writeCache(root, path, providerKey, entries, notes, { keep = null, archive = null } = {}) {
+async function writeCache(root, base, providerKey, entries, notes, { keep = null, archive = null } = {}) {
   let pruned = 0;
   try {
-    await mkdir(join(path, '..'), { recursive: true });
+    await mkdir(join(base, '..'), { recursive: true });
     const written = await withCacheLock(root, 'embeddings', async () => {
-      const current = await readCacheFile(path, providerKey, []);
-      const merged = current.vectors;
-      for (const [key, vector] of entries) merged.set(key, vector);
-      const nextArchive = archive ?? current.archive;
-      if (archive) {
-        const live = new Set(archive.values());
-        for (const key of new Set(current.archive.values())) {
-          if (!live.has(key) && merged.delete(key)) pruned += 1;
-        }
+      const options = { keep, archive, maxEntries: MAX_CACHE_ENTRIES };
+      const binaryExists = (await binaryStoreExists(base)) || !(await legacyJsonExists(base)) || (await convertLegacyJson(base, notes)) !== 'failed';
+      if (binaryExists) {
+        const result = await updateBinaryStore(base, providerKey, entries, options);
+        pruned = result.pruned;
+        if (result.dropped > 0) notes.push(`${result.dropped} vector(s) of a different dimension were not cached`);
+      } else {
+        pruned = await updateLegacyJson(base, providerKey, entries, options);
       }
-      const archiveKeys = new Set(nextArchive.values());
-      const kept = keep && merged.size > MAX_CACHE_ENTRIES ? [...merged].filter(([key]) => keep.has(key) || archiveKeys.has(key)) : [...merged];
-      const vectors = Object.fromEntries(kept.sort(byKey));
-      const archiveField = nextArchive.size > 0 ? { archive: Object.fromEntries([...nextArchive].sort(byKey)) } : {};
-      await atomicWriteFile(path, `${JSON.stringify({ schema: CACHE_SCHEMA, provider: providerKey, vectors, ...archiveField })}\n`, { fsync: false });
       return true;
     }, { onBusy: () => false });
     if (!written) notes.push('embedding cache not written (another process holds the cache lock)');
@@ -383,6 +373,48 @@ async function writeCache(root, path, providerKey, entries, notes, { keep = null
     notes.push(`embedding cache not written (${error.code ?? error.message})`);
   }
   return pruned;
+}
+
+// Vectors are held as Float32 whether freshly computed or read back, so a run
+// scores the same numbers before and after they are cached.
+const toFloat32 = (vector) => (vector instanceof Float32Array ? vector : Float32Array.from(vector));
+
+// How many new vectors a batched run holds before it appends them.
+export const FLUSH_EVERY_VECTORS = 100;
+
+// New vectors a run holds in memory and appends in a few batches instead of one
+// write per call (auto-review embeds candidates one at a time). Reads through
+// `embedWithCache` see the buffered vectors. `flush()` writes what is held; the
+// run's owner must call it when done.
+export function createVectorBuffer({ root, notes = [], flushEvery = FLUSH_EVERY_VECTORS }) {
+  const pending = new Map();
+  let held = 0;
+  const buffer = {
+    get: (provider, key) => pending.get(provider.name)?.entries.get(key),
+    async add(provider, entries, used) {
+      const slot = pending.get(provider.name) ?? { provider, entries: new Map(), used: new Set() };
+      pending.set(provider.name, slot);
+      for (const [key, vector] of entries) {
+        if (!slot.entries.has(key)) held += 1;
+        slot.entries.set(key, vector);
+      }
+      for (const key of used) slot.used.add(key);
+      if (held >= flushEvery) await buffer.flush();
+    },
+    async flush() {
+      const slots = [...pending.values()];
+      pending.clear();
+      held = 0;
+      // A run only adds: pruning to a `keep` set belongs to `embeddings warm`,
+      // which knows every vector search needs. Pruning here to the keys one
+      // review run used dropped the whole search cache once a batched write
+      // pushed the total past MAX_CACHE_ENTRIES.
+      for (const { provider, entries } of slots) {
+        await writeCache(root, cacheBase(root, provider), provider.key, entries, notes);
+      }
+    },
+  };
+  return buffer;
 }
 
 // One vector per document text (cache hits plus one provider call for the
@@ -395,23 +427,32 @@ async function writeCache(root, path, providerKey, entries, notes, { keep = null
 // `persist: false` computes missing vectors without writing the cache (dry runs).
 // `lookupTexts` are looked up in the same read and never computed: `lookup` has
 // the cached vector for each, or null (archive chunks at query time).
-export async function embedWithCache(provider, texts, query, { root, notes = [], cacheOnly = false, deadline = null, persist = true, lookupTexts = [] } = {}) {
-  const path = cachePath(root, provider);
-  const cache = await readCache(path, provider.key, notes);
+// `pruneToUsed`: when the cache is past MAX_CACHE_ENTRIES, keep only the
+// vectors this call used (and archive vectors). Only a caller that passes
+// every text the project needs (`embeddings warm`) may ask for it; any other
+// call only adds, or one search would evict every vector it did not touch.
+export async function embedWithCache(provider, texts, query, { root, notes = [], cacheOnly = false, deadline = null, persist = true, lookupTexts = [], buffer = null, pruneToUsed = false } = {}) {
+  const base = cacheBase(root, provider);
+  const cache = await readCache(root, base, provider.key, notes);
+  // Vectors computed in this call, then those a batched run holds, then the store.
+  const fresh = new Map();
+  const find = (key) => fresh.get(key) ?? buffer?.get(provider, key) ?? cache.get(key);
   const keys = texts.map((text) => cacheEntryKey(provider, text));
-  const missing = [...new Set(keys.filter((key) => !cache.has(key)))];
+  const missing = [...new Set(keys.filter((key) => find(key) === undefined))];
   const textByKey = new Map(keys.map((key, index) => [key, texts[index]]));
   const lookupKeys = lookupTexts.map((text) => cacheEntryKey(provider, text));
+  const lookedUp = () => lookupKeys.map((key) => find(key) ?? null);
 
   if (cacheOnly && missing.length > 0) {
-    return { vectors: keys.map((key) => cache.get(key) ?? null), lookup: lookupKeys.map((key) => cache.get(key) ?? null), queryVector: null, computed: 0, missing: missing.length };
+    return { vectors: keys.map((key) => find(key) ?? null), lookup: lookedUp(), queryVector: null, computed: 0, missing: missing.length };
   }
 
   const missingTexts = missing.map((key) => textByKey.get(key));
   const used = new Set([...keys, ...lookupKeys]);
+  // A batched run hands the vectors to its buffer; otherwise they are appended now.
   const save = async () => {
-    const entries = cache.size > MAX_CACHE_ENTRIES ? [...cache].filter(([key]) => used.has(key)) : [...cache];
-    await writeCache(root, path, provider.key, entries, notes, { keep: used });
+    if (buffer) await buffer.add(provider, fresh, used);
+    else await writeCache(root, base, provider.key, fresh, notes, pruneToUsed ? { keep: used } : {});
   };
   let computed = [];
   let queryVector = null;
@@ -433,16 +474,16 @@ export async function embedWithCache(provider, texts, query, { root, notes = [],
     const completed = documentsDone ? computed : error?.partialVectors;
     const partial = Array.isArray(completed) ? completed.slice(0, missing.length) : [];
     if (partial.length > 0 && persist) {
-      partial.forEach((vector, index) => cache.set(missing[index], vector));
+      partial.forEach((vector, index) => fresh.set(missing[index], toFloat32(vector)));
       await save();
     }
     if (error && typeof error === 'object') error.keptVectors = persist ? partial.length : 0;
     throw error;
   }
-  missing.forEach((key, index) => cache.set(key, computed[index]));
+  missing.forEach((key, index) => fresh.set(key, toFloat32(computed[index])));
 
   if (missing.length > 0 && persist) await save();
-  return { vectors: keys.map((key) => cache.get(key)), lookup: lookupKeys.map((key) => cache.get(key) ?? null), queryVector, computed: missing.length, missing: 0 };
+  return { vectors: keys.map((key) => find(key)), lookup: lookedUp(), queryVector, computed: missing.length, missing: 0 };
 }
 
 // The text embedded for an archive chunk: the same shape as a record's.
@@ -454,12 +495,51 @@ export const archiveEmbeddingText = recordEmbeddingText;
 // when archive embedding is off). Returns the number of vectors pruned. Does
 // nothing, and writes nothing, when there is nothing to remember or forget.
 export async function syncArchiveCache(provider, chunks, { root, notes = [] } = {}) {
-  const path = cachePath(root, provider);
-  const current = await readCacheFile(path, provider.key, []);
+  const base = cacheBase(root, provider);
+  const current = await readCacheFile(root, base, provider.key, []);
   const archive = new Map(chunks.map((chunk) => [chunk.id, cacheEntryKey(provider, archiveEmbeddingText(chunk))]));
   const unchanged = archive.size === current.archive.size && [...archive].every(([id, key]) => current.archive.get(id) === key);
   if (unchanged) return 0;
-  return writeCache(root, path, provider.key, [], notes, { archive });
+  return writeCache(root, base, provider.key, new Map(), notes, { archive });
+}
+
+// A cache of a provider other than the current one is dead weight once nobody
+// has used it for this long.
+export const STALE_PROVIDER_CACHE_MS = 14 * 24 * 60 * 60 * 1000;
+const CACHE_FILE_SUFFIXES = ['.idx.json', '.vec', '.json'];
+
+// Deletes the cache files (binary and JSON) of providers other than `provider`
+// that were last modified more than STALE_PROVIDER_CACHE_MS ago. Returns the
+// removed provider names. The caller passes the provider only when it is known
+// and usable: with no current provider nothing is deleted. A failure is a note,
+// never thrown (the files are disposable).
+export async function removeStaleProviderCaches(root, provider, { notes = [], now = Date.now() } = {}) {
+  const dir = join(memoryPaths(root).cache, 'embeddings');
+  const removed = [];
+  try {
+    await withCacheLock(root, 'embeddings', async () => {
+      const groups = new Map();
+      for (const file of await readdir(dir)) {
+        const suffix = CACHE_FILE_SUFFIXES.find((candidate) => file.endsWith(candidate));
+        if (!suffix || file === AUTO_RESOLUTION_FILENAME) continue;
+        const name = file.slice(0, -suffix.length);
+        if (name === provider.name) continue;
+        const { mtimeMs } = await stat(join(dir, file));
+        const group = groups.get(name) ?? { files: [], newest: 0 };
+        group.files.push(file);
+        group.newest = Math.max(group.newest, mtimeMs);
+        groups.set(name, group);
+      }
+      for (const [name, group] of groups) {
+        if (now - group.newest <= STALE_PROVIDER_CACHE_MS) continue;
+        for (const file of group.files) await rm(join(dir, file), { force: true });
+        removed.push(name);
+      }
+    }, { onBusy: () => undefined });
+  } catch (error) {
+    if (error.code !== 'ENOENT') notes.push(`stale embedding caches not removed (${error.code ?? error.message})`);
+  }
+  return removed;
 }
 
 // Embeds texts that are not worth caching (doc passages, guard actions).

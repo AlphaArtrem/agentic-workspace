@@ -152,7 +152,9 @@ async function warm(root) {
 }
 
 async function readCache(root) {
-  return JSON.parse(await readFile(join(root, '.aw', 'memory', 'cache', 'embeddings', 'command.json'), 'utf8'));
+  // The binary store's index: `slots` is the entry keys, `archive` the chunk map.
+  const index = JSON.parse(await readFile(join(root, '.aw', 'memory', 'cache', 'embeddings', 'command.idx.json'), 'utf8'));
+  return { vectors: index.slots, archive: index.archive };
 }
 
 const contributions = (result, id) => result.retrieval.results.find((item) => item.id === id)?.contributions.map((item) => item.adapter) ?? [];
