@@ -8,6 +8,10 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-11-13: Auto-review stops re-reading the whole corpus per candidate (Phase 42.1)
+
+- **The duplicate check is about five times faster on a large store, and a review run finishes again.** Tokenized records, the prepared corpus and the accepted list are cached for the run, lexical ranking scores only records that hold a query term, keeps the best matches without sorting all of them, and auto-review looks up related records by the candidate's 12 rarest terms. On a copy of a live store (about 5,000 records, 4,400 candidates) a no-AI review of 50 items had not finished after 12 minutes; it now finishes in under 4 minutes, with the duplicate stage down from 166 s to 30 s. Search answers are unchanged. Most of the remaining time is the embeddings cache, which is rewritten whole for each new vector.
+
 ## 2026-11-13: Unchanged values of a stale section stay current (Phase 41.1b)
 
 - **A stale live-state section no longer turns every value into history.** A value that no applied change row after the stamp touches is carried forward as current (`trusted.carried`, tags `live` and `carried`), accepted without an AI call, and demoted on the next import once a newer row touches it. A row touches a value when it names the value's label, an id-like part of it, one of its config keys, or a section entity the value also names (a row retiring one table entry touches every value that lists it). Matching errs towards "touched": a touched value is still served, dated by the stamp.

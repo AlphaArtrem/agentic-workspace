@@ -124,6 +124,14 @@ Within a tier, the newest source doc comes first (its last git commit, one `git 
 - provider availability;
 - an estimated time.
 
+## Review Speed (Phase 42.1)
+
+Auto-review's duplicate check looks up the related records of each candidate over the same ledger list. On a store of about 5,000 records and 4,400 candidates each lookup re-tokenized and scored the whole corpus, so a 50-item run did not finish in 12 minutes.
+- `lexical.mjs` caches each record's tokenized document per record object, keyed by its field text (a changed record is tokenized again), and `prepareCorpus` keeps postings so `rankLexical` scores only records holding a query term (exact: the others score 0).
+- `rankLexical(records, query, corpus, { maxTerms, limit })`: `limit` selects the best matches without sorting all of them (same order as a full sort); `maxTerms` keeps the rarest query terms. Auto-review asks with its candidate's 12 rarest terms (`RELATED_QUERY_TERMS`).
+- `search.mjs` caches the filtered list and prepared corpus, and `currentAcceptedRecords`, per record list (checked by length).
+- Measured on a copy of a live store (no AI, limit 50): the duplicate stage went from 166 s to 30 s and the run now finishes (230 s, 54 items). The rest is the semantic stage, which rewrites the whole embeddings cache file per new vector (next slice). Search answers are unchanged (35/35 identical ranks on the switch set).
+
 ## Ranking (Phase 36)
 
 **Query intent** comes from `queryIntent(query)`:

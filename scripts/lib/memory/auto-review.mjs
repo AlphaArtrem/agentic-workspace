@@ -136,6 +136,10 @@ export const AUTO_REVIEW_LOCK_FILENAME = 'auto-review.lock';
 export const DEFAULT_DIGEST_DAYS = 7;
 
 const RELATED_LIMIT = 5;
+// The rarest terms of a candidate's subject and statement that find its
+// related records: they decide the ranking, and the full statement as a
+// query matched most of a large ledger (seconds per candidate).
+const RELATED_QUERY_TERMS = 12;
 const DETAIL_CHARS = 300;
 const DIGEST_REJECTED_LIMIT = 10;
 const CLI_PATH = fileURLToPath(new URL('../../aw-memory.mjs', import.meta.url));
@@ -333,7 +337,7 @@ function duplicateStage(candidate, ledger) {
   const duplicate = current.find((record) => record.type === candidate.type
     && record.scope === candidate.scope
     && normalizeText(record.statement).toLowerCase() === statement);
-  const related = searchMemoryRecords(ledger, `${candidate.subject} ${candidate.statement}`, { limit: RELATED_LIMIT })
+  const related = searchMemoryRecords(ledger, `${candidate.subject} ${candidate.statement}`, { limit: RELATED_LIMIT, maxTerms: RELATED_QUERY_TERMS })
     .filter((record) => record.id !== candidate.id);
   if (duplicate) return { result: stage('duplicates', 'pass', `exact duplicate of ${duplicate.id}`), duplicateOf: duplicate.id, related };
 

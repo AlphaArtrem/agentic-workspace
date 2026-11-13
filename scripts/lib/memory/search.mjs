@@ -4,7 +4,7 @@
 // (retrieval-adapters/index.mjs), which applies these same filters before any
 // adapter ranks a record; with only the default lexical adapter, fusion
 // returns exactly the in-memory ranking.
-import { rankLexical, sortMemoryRecords } from './lexical.mjs';
+import { prepareCorpus, rankLexical, sortMemoryRecords } from './lexical.mjs';
 import { isLegacyScriptPlaceholder } from './auto-review-config.mjs';
 import { createRetrievalSession } from './retrieval-adapters/index.mjs';
 
@@ -18,7 +18,21 @@ export function isStillValid(record) {
   return record.valid_until === null || record.valid_until === undefined;
 }
 
+// Cached per record list (checked by length, like `prepared` below): auto-review
+// asks once per candidate over the same ledger list, and sorting thousands of
+// records each time was a large share of a review run. Callers must not
+// mutate the returned array.
+const acceptedLists = new WeakMap();
+
 export function currentAcceptedRecords(records) {
+  const cached = acceptedLists.get(records);
+  if (cached && cached.length === records.length) return cached.result;
+  const result = computeCurrentAccepted(records);
+  acceptedLists.set(records, { length: records.length, result });
+  return result;
+}
+
+function computeCurrentAccepted(records) {
   return sortMemoryRecords(records)
     .filter((record) => record.status === 'accepted')
     .filter(hasNoSupersession)
@@ -110,20 +124,45 @@ export const TOOL_GROUPS = Object.freeze({
   retiredWarnings: new Set(['retired']),
 });
 
-function lexicalTop(records, query, filter, limit) {
-  return rankLexical(records.filter(filter), query).slice(0, limit).map((match) => match.record);
+// The filtered records and their prepared corpus, per record list and filter.
+// Auto-review asks for related records once per candidate over the same
+// ledger list (it builds a new list only when it accepts one), and preparing
+// the corpus each time made a large review run for many minutes. The cached
+// entry is checked against the list's length, so a list grown in place is
+// prepared again; a list no longer referenced is collected with its entry.
+const preparedLists = new WeakMap();
+
+function prepared(records, filterKey, filter) {
+  let byFilter = preparedLists.get(records);
+  if (!byFilter) {
+    byFilter = new Map();
+    preparedLists.set(records, byFilter);
+  }
+  const cached = byFilter.get(filterKey);
+  if (cached && cached.length === records.length) return cached;
+  const filtered = records.filter(filter);
+  const entry = { length: records.length, filtered, corpus: prepareCorpus(filtered) };
+  byFilter.set(filterKey, entry);
+  return entry;
 }
 
+function lexicalTop(records, query, filter, limit, filterKey, maxTerms = 0) {
+  const { filtered, corpus } = prepared(records, filterKey, filter);
+  return rankLexical(filtered, query, corpus, { maxTerms, limit }).slice(0, limit).map((match) => match.record);
+}
+
+// `maxTerms` (see rankLexical) is for a query that is a whole statement.
 export function searchMemoryRecords(records, query, {
   includeCandidates = false,
   includeHistorical = false,
   limit = 10,
+  maxTerms = 0,
 } = {}) {
-  return lexicalTop(records, query, searchFilter({ includeCandidates, includeHistorical }), limit);
+  return lexicalTop(records, query, searchFilter({ includeCandidates, includeHistorical }), limit, `search:${includeCandidates}:${includeHistorical}`, maxTerms);
 }
 
 function toolTop(records, query, statuses, limit) {
-  return preferRealTools(lexicalTop(records, query, toolFilter(statuses), toolRankLimit(limit))).slice(0, limit);
+  return preferRealTools(lexicalTop(records, query, toolFilter(statuses), toolRankLimit(limit), `tool:${[...statuses].sort().join(',')}`)).slice(0, limit);
 }
 
 export function findToolRecords(records, query, {
