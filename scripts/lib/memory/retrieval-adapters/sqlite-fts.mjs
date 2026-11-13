@@ -21,11 +21,15 @@ function sameIds(left, right) {
 
 // `useIndex: false` skips the index entirely (CLI --no-index, and boot, which
 // reads the ledger only and must not rewrite the corpus index).
-export function createSqliteFtsAdapter({ useIndex = true } = {}) {
+// `indexEnabled` is the policy key `retrieval.lexical_index`; the default is
+// true here so direct callers keep today's behaviour, while the configured
+// path passes the policy value (false unless the project turns it on).
+export function createSqliteFtsAdapter({ useIndex = true, indexEnabled = true } = {}) {
   let indexReady = false;
 
   async function prepareIndex(context) {
     if (!useIndex) return 'in-memory lexical scoring (index not used)';
+    if (!indexEnabled) return 'in-memory lexical scoring (index off: retrieval.lexical_index)';
     try {
       const rebuild = await rebuildMemoryIndex(context.root, context.corpus);
       indexReady = rebuild.ok;

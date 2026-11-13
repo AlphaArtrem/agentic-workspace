@@ -206,6 +206,7 @@ test('retrieval output stays cited with every adapter enabled', async () => {
 test('search works without sqlite3, git, or a working embedding command', async () => {
   const root = await fixtureProject({
     retrieval: {
+      lexical_index: true,
       adapters: {
         embeddings: { enabled: true, provider: 'command', command: ['aw-missing-embedder'] },
         'code-graph': { enabled: true, files: 'git' },

@@ -60,6 +60,7 @@ import {
   embeddingsStep,
   freshnessCheckStep,
   indexStep,
+  lexicalIndexEnabled,
   loadValidatedMemory,
   maintenanceStep,
   memoryReport,
@@ -298,7 +299,7 @@ async function embeddingsUpkeep(ctx) {
 
 async function indexUpkeep(ctx) {
   if (ctx.dryRun) return { status: 'skipped', detail: 'dry run writes nothing', counts: {} };
-  const result = await indexStep(ctx.root, [...ctx.memory.ledger, ...ctx.memory.inbox]);
+  const result = await indexStep(ctx.root, [...ctx.memory.ledger, ...ctx.memory.inbox], { enabled: lexicalIndexEnabled(ctx.memory.policy) });
   return { status: result.step.status, detail: result.step.detail, counts: {} };
 }
 

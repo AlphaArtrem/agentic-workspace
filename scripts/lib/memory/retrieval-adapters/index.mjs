@@ -67,7 +67,7 @@ export function assertAdapter(adapter) {
 
 // The lexical adapter first, then enabled optional adapters in registry order.
 export function createConfiguredAdapters(config = defaultRetrievalConfig(), { useIndex = true } = {}) {
-  const adapters = [createSqliteFtsAdapter({ useIndex })];
+  const adapters = [createSqliteFtsAdapter({ useIndex, indexEnabled: config.lexical_index === true })];
   for (const name of OPTIONAL_ADAPTERS) {
     const settings = config.adapters[name];
     if (settings.enabled) adapters.push(OPTIONAL_ADAPTER_FACTORIES[name](settings));

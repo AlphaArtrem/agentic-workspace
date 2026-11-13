@@ -178,6 +178,7 @@ The lexical adapter scores with BM25F and has no settings. A term is worth its r
 | Key | Type | Default | Validation and meaning |
 | --- | --- | --- | --- |
 | `rrf_k` | integer | `60` | Reciprocal rank fusion constant, 1 to 1000. |
+| `lexical_index` | boolean | `false` | Build and query the SQLite FTS5 file `cache/memory.sqlite` as a cross-check of the lexical ranking. Off, search ranks in memory only (the answer is the same), never creates the file, and upkeep deletes an existing one. `aw-memory index rebuild` still builds it on demand. |
 
 ### `retrieval.currency`
 

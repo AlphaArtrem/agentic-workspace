@@ -6,6 +6,7 @@
 // {
 //   "retrieval": {
 //     "rrf_k": 60,
+//     "lexical_index": false,
 //     "currency": { "trusted": 1.3, "era": 0.6, "dated_row_only": 0.7, "archive": 0.5, "inventory": 0.6 },
 //     "adapters": {
 //       "embeddings": { "enabled": true, "provider": "auto", "weight": 0.5, "min_score": 0.2, "archive": true },
@@ -50,7 +51,7 @@ export function resolveRerankTimeout(settings) {
 // With provider `ai` the default candidate count is smaller (each call is a CLI session).
 export const RERANK_AI_TOP_N = 15;
 
-const RETRIEVAL_FIELDS = Object.freeze(['rrf_k', 'currency', 'adapters', 'rerank', 'diversity']);
+const RETRIEVAL_FIELDS = Object.freeze(['rrf_k', 'lexical_index', 'currency', 'adapters', 'rerank', 'diversity']);
 const DIVERSITY_FIELDS = Object.freeze(['per_source', 'same_lines']);
 const RERANK_FIELDS = Object.freeze(['enabled', 'provider', 'base_url', 'model', 'top_n', 'timeout_ms', 'weight', 'command', 'when', 'cache_days', 'max_calls_per_day']);
 // Score multipliers that order answers by currency (currency-rank.mjs).
@@ -66,6 +67,8 @@ const MAX_ARG_LENGTH = 300;
 export function defaultRetrievalConfig() {
   return {
     rrf_k: 60,
+    // Off: search never builds or queries the SQLite file (sqlite-fts.mjs).
+    lexical_index: false,
     currency: { trusted: 1.3, era: 0.6, dated_row_only: 0.7, archive: 0.5, inventory: 0.6, plan: 0.5 },
     adapters: {
       embeddings: {
@@ -282,6 +285,7 @@ export function validateRetrievalConfig(raw, path) {
   const diagnostics = [];
   checkKnownFields(diagnostics, raw, RETRIEVAL_FIELDS, path);
   checkNumber(diagnostics, raw.rrf_k, `${path}.rrf_k`, { min: 1, max: 1000, integer: true });
+  if (raw.lexical_index !== undefined && typeof raw.lexical_index !== 'boolean') diagnostics.push(diagnostic('policy.type', `${path}.lexical_index`, 'must be a boolean'));
   if (raw.currency !== undefined) validateCurrency(diagnostics, raw.currency, `${path}.currency`);
   if (raw.rerank !== undefined) validateRerank(diagnostics, raw.rerank, `${path}.rerank`);
   if (raw.diversity !== undefined) validateDiversity(diagnostics, raw.diversity, `${path}.diversity`);
@@ -313,6 +317,7 @@ export function normalizeRetrievalConfig(raw) {
   const config = defaultRetrievalConfig();
   if (raw === undefined) return config;
   if (raw.rrf_k !== undefined) config.rrf_k = raw.rrf_k;
+  if (raw.lexical_index !== undefined) config.lexical_index = raw.lexical_index;
   if (raw.currency !== undefined) config.currency = { ...config.currency, ...raw.currency };
   if (raw.diversity !== undefined) config.diversity = { ...config.diversity, ...raw.diversity };
   if (raw.rerank !== undefined) {

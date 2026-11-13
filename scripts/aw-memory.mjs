@@ -33,6 +33,7 @@ import {
   findMemoryTools,
   guardAction,
   importMemory,
+  loadRetrievalConfig,
   loadValidatedCorpus,
   loadValidatedLedger,
   memoryReport,
@@ -1008,6 +1009,10 @@ async function commandIndex(options) {
   }
 
   process.stdout.write(`Rebuilt project memory index at ${relative(process.cwd(), result.path)} (${result.records} record(s)).\n`);
+  const retrieval = await loadRetrievalConfig(options.root);
+  if (retrieval.ok && !retrieval.config.lexical_index) {
+    process.stdout.write('retrieval.lexical_index is off: search will not use this index unless it is enabled, and upkeep removes it.\n');
+  }
 }
 
 async function appendNewImportCandidates(options, records) {

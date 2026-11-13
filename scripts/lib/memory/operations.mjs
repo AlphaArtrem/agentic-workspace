@@ -2,7 +2,7 @@
 // Each function returns `{ ok: true, ... }` or `{ ok: false, diagnostics }` and
 // never writes to stdout, so the CLI and MCP only differ in how they present
 // results. Keep new logic here rather than in either entry point.
-import { mkdir, stat } from 'node:fs/promises';
+import { mkdir, stat, unlink } from 'node:fs/promises';
 import { atomicWriteFile } from './atomic-file.mjs';
 import { join } from 'node:path';
 import {
@@ -1263,8 +1263,13 @@ export async function freshnessCheckStep(root, memory, { check = false, now, dea
   };
 }
 
-// Rebuilds the SQLite index. A missing or failing sqlite3 is informational.
-export async function indexStep(root, records) {
+export const lexicalIndexEnabled = (policy) => normalizeRetrievalConfig(policy?.retrieval).lexical_index === true;
+
+// Rebuilds the SQLite index when `retrieval.lexical_index` is on. When it is
+// off the file is unused, so an existing one is deleted once (with its
+// -wal/-shm/-journal siblings). A missing or failing sqlite3 is informational.
+export async function indexStep(root, records, { enabled = true } = {}) {
+  if (!enabled) return removeUnusedIndex(root);
   try {
     const index = await rebuildMemoryIndex(root, records);
     if (index.ok) return { step: maintenanceStep('index', 'rebuilt', `${index.records} record(s)`), items: [] };
@@ -1278,6 +1283,30 @@ export async function indexStep(root, records) {
       items: [{ severity: 'info', code: 'index_unavailable', count: 1, message: 'SQLite index rebuild failed; search falls back to in-memory ranking' }],
     };
   }
+}
+
+const UNUSED_INDEX_REPORT = 'removed the unused lexical index (retrieval.lexical_index is off)';
+
+async function removeUnusedIndex(root) {
+  const indexPath = memoryPaths(root).index;
+  let existed = false;
+  try {
+    for (const suffix of ['', '-wal', '-shm', '-journal']) {
+      try {
+        await unlink(`${indexPath}${suffix}`);
+        if (suffix === '') existed = true;
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+    }
+  } catch (error) {
+    return {
+      step: maintenanceStep('index', 'failed', `could not remove the unused lexical index: ${error.message.split('\n')[0]}`),
+      items: [],
+    };
+  }
+  if (existed) return { step: maintenanceStep('index', 'removed', UNUSED_INDEX_REPORT), items: [] };
+  return { step: maintenanceStep('index', 'skipped', 'retrieval.lexical_index is off'), items: [] };
 }
 
 // Embeds accepted records when semantic judgement is on, so the pre-tool-use
@@ -1334,7 +1363,7 @@ export async function runMaintenance(root, { check = false, asOf, now: clock } =
   }
 
   if (check) steps.push(maintenanceStep('index', 'skipped', 'check mode writes nothing'));
-  else add(await indexStep(root, [...memory.ledger, ...memory.inbox]));
+  else add(await indexStep(root, [...memory.ledger, ...memory.inbox], { enabled: lexicalIndexEnabled(memory.policy) }));
 
   // Listed only when semantic judgement is on.
   if (!check) add(await embeddingsStep(root, memory.policy, memory.ledger));

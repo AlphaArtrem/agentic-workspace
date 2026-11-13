@@ -7,6 +7,7 @@
 import { prepareCorpus, rankLexical, sortMemoryRecords } from './lexical.mjs';
 import { isLegacyScriptPlaceholder } from './auto-review-config.mjs';
 import { createRetrievalSession } from './retrieval-adapters/index.mjs';
+import { defaultRetrievalConfig } from './retrieval-adapters/config.mjs';
 
 export { sortMemoryRecords };
 
@@ -216,13 +217,15 @@ export async function findToolRecordsFused(session, records, query, {
   return { matches, explain };
 }
 
-// Default-configuration wrappers (lexical adapter with the FTS5 cross-check).
+// Wrappers that turn `retrieval.lexical_index` on (lexical adapter with the FTS5 cross-check).
+const indexedConfig = () => ({ ...defaultRetrievalConfig(), lexical_index: true });
+
 export async function searchMemoryRecordsWithIndex(root, records, query, options = {}) {
-  const session = createRetrievalSession({ root, corpus: records });
+  const session = createRetrievalSession({ root, corpus: records, config: indexedConfig() });
   return (await searchRecordsFused(session, records, query, options)).records;
 }
 
 export async function findToolRecordsWithIndex(root, records, query, options = {}) {
-  const session = createRetrievalSession({ root, corpus: records });
+  const session = createRetrievalSession({ root, corpus: records, config: indexedConfig() });
   return (await findToolRecordsFused(session, records, query, options)).matches;
 }

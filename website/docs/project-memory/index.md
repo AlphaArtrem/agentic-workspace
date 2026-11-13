@@ -58,7 +58,7 @@ Memory addresses this with typed facts that carry evidence, a status, and supers
 | Review queue (inbox) | `.aw/memory/inbox.jsonl` | Candidates waiting for review. Imports, hooks, and `record` write here, never to the ledger. |
 | Policy | `.aw/memory/policy.yaml` | Guard mode and rules, plus the automatic review, freshness, retrieval, upkeep, and sharing settings. JSON body, `#` comments allowed. Every key: [Memory configuration](../reference/memory-config.md). |
 | Freshness log | `.aw/memory/freshness.jsonl` | Fingerprint checks of each record's cited evidence, appended over time. |
-| Query cache | `.aw/memory/cache/memory.sqlite` | Search index built with the `sqlite3` command. Optional: search works without it. |
+| Query cache | `.aw/memory/cache/memory.sqlite` | Optional SQLite FTS5 cross-check of lexical search, only with `retrieval.lexical_index: true` (off by default; upkeep removes an unused file). It never changes an answer. |
 | Embedding cache | `.aw/memory/cache/embeddings/` | Vectors for meaning-based search and the semantic guard step. |
 | Projections | `.aw/memory/projections/` | Generated Markdown: boot context, scripts, traps, open questions, handoff, the review digest, and the health report. |
 | Boot context | `aw-memory boot`, session-start hook | A budgeted, cited summary of accepted memory for the task at hand. |

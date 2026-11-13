@@ -8,6 +8,10 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-11-14: The SQLite search index is off by default (Phase 42.4)
+
+- **Search no longer builds or queries `cache/memory.sqlite` unless `retrieval.lexical_index` is true.** The index was a cross-check that never changed an answer: search always returned its in-memory ranking. On a copy of a live store the file was 38 MB (most of it the full JSON of every record), and dropping the rebuild check and second ranking took search from 1.8 s to 1.4 s with identical answers. Upkeep and `aw-memory maintenance` delete an unused index file once; `aw-memory index rebuild` still builds it on demand.
+
 ## 2026-11-14: Backlog triage and quieter background review (Phase 43.4)
 
 - **`aw-memory review triage` makes every machine decision over the whole inbox, with no AI and no limit.** It rejects candidates that cite only `archive` or `transient` docs (those are never reviewed as facts), rejects those whose quote is gone, and merges exact duplicates of accepted memory. Upkeep runs it first. On a copy of a live store it closed 631 of 3,925 candidates (583 cited archive reports).
