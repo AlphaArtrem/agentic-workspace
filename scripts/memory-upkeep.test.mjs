@@ -144,7 +144,8 @@ async function snapshot(dir, base = dir, files = new Map()) {
   for (const entry of await readdir(dir, { withFileTypes: true })) {
     const path = join(dir, entry.name);
     if (entry.isDirectory()) await snapshot(path, base, files);
-    else files.set(path.slice(base.length + 1), await readFile(path));
+    // The validated snapshot is a derived cache any read may create.
+    else if (entry.name !== 'validated-snapshot.json') files.set(path.slice(base.length + 1), await readFile(path));
   }
   return files;
 }

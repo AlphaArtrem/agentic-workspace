@@ -19,6 +19,7 @@
 // instructions per task and the same strict verdict contract, so its output
 // stays untrusted data.
 import { createHash } from 'node:crypto';
+import { readQueryVector, rememberQueryVector } from './hook-state.mjs';
 import { normalizeRetrievalConfig } from './retrieval-adapters/config.mjs';
 import { readArchiveIndex } from './archive-index.mjs';
 import {
@@ -421,6 +422,30 @@ export const GUARD_STRONG_MARGIN = 0.05;
 
 const GUARD_LABELS = Object.freeze({ trap: 'known trap', failure: 'known failed approach', operator_action: 'operator-only action' });
 
+// The hook repeats commands, so its action vector is kept per exact text and
+// provider in the hook state (hook-state.mjs). A cache that cannot be read or
+// written only costs a provider call; the full (CLI) mode never uses it.
+async function actionVectorFor(context, text, { cacheOnly, deadline }) {
+  const providerKey = context.provider.key ?? context.provider.name;
+  if (cacheOnly) {
+    try {
+      const cached = await readQueryVector(context.root, providerKey, text);
+      if (cached) return cached;
+    } catch (error) {
+      context.notes.push(`query vector cache unreadable (${oneLine(error.message, 120)})`);
+    }
+  }
+  const [vector] = await context.queries([text], { deadline });
+  if (cacheOnly && Array.isArray(vector)) {
+    try {
+      await rememberQueryVector(context.root, providerKey, text, vector);
+    } catch (error) {
+      context.notes.push(`query vector cache not written (${oneLine(error.message, 120)})`);
+    }
+  }
+  return vector;
+}
+
 // Warn findings for accepted traps, failures, and operator actions whose
 // meaning is close to an action that matched no record by path or pattern.
 // Never more than warn.
@@ -453,7 +478,7 @@ export async function semanticGuardFindings(root, policy, records, action, { mod
   try {
     docs = await context.documents(targets.map(recordEmbeddingText), { deadline });
     if (docs.missing > 0) return result('skipped', `${docs.missing} record vector(s) are not cached yet; search, auto-review, or maintain embeds them`);
-    [actionVector] = await context.queries([text], { deadline });
+    actionVector = await actionVectorFor(context, text, { cacheOnly, deadline });
   } catch (error) {
     return result('skipped', `embedding failed (${oneLine(error.message, 160)})`);
   }

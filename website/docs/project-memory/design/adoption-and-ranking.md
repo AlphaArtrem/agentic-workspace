@@ -141,6 +141,14 @@ Auto-review's duplicate check looks up the related records of each candidate ove
 - **Stale providers:** `warm` and upkeep delete another provider's cache untouched for 14 days, only while the current provider is available.
 - **Measured on a copy of a live store:** embeddings 136 MB → 24 MB (5,894 vectors, plus a 13.7 MB stale provider cache removed); the whole store 207 MB → 94 MB; search answers identical; a no-AI review run 230 s → 170 s, and 99 s on the next run once the semantic vectors are cached (it was spending 1 s per small embeddings request).
 
+## Validated Snapshot (Phase 42.3)
+
+- `validated-snapshot.mjs` writes `cache/validated-snapshot.json` after a load that validated clean: the fingerprint (size, mtime and inode of `events.jsonl`, `inbox.jsonl` and `freshness.jsonl`, plus `VALIDATION_VERSION`, a hash of the modules whose rules decide validity), validity flags, and the dispute map.
+- `loadValidatedLedger` and `loadValidatedCorpus` take the fingerprint before reading and after each parse stage; only when both equal the snapshot's do they skip schema validation (with its redaction scan), freshness-event validation and dispute detection. Any change to the files or to those modules is a full load; a load that fails removes the snapshot, so the problem is reported every time. Any read may write the file, `--dry-run` included (the cache is disposable).
+- The pre-tool-use hook keeps the last 64 command query vectors in hook state, so a repeated command costs no provider call.
+- `compareRecords` orders by code point instead of `localeCompare` (keys are ISO timestamps and ASCII ids; identical order on an 11,103-record store).
+- Measured on a copy of a live store, warm: session-start 0.80 s → 0.58 s, pre-tool-use on a Bash command 1.14 s → 0.35 s, on a doc read 0.09 s, `search` 2.5 s → 1.8 s (lexical corpus preparation per process is most of the rest). Answers unchanged.
+
 ## Ranking (Phase 36)
 
 **Query intent** comes from `queryIntent(query)`:

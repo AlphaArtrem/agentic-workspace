@@ -14,12 +14,14 @@ import {
 } from './store.mjs';
 import { validateMemoryRecord, validateMemoryRecords } from './validate.mjs';
 import { withoutReadTimeLabels } from './schema.mjs';
+import { openSnapshot } from './validated-snapshot.mjs';
 import { createGitRunner } from './evidence-verify.mjs';
 import { createReanchorContext, reanchorEvidence } from './reanchor.mjs';
 import {
   BOOT_TASK_LIMIT,
   MEMORY_DATA_NOTICE,
   annotateDisputes,
+  disputedRecords,
   annotatePendingCorrections,
   buildBootContext,
   explainBootSelection,
@@ -145,42 +147,75 @@ function positiveInteger(value, fallback) {
 // (freshness-state.mjs), which recordLine and the guard read. The label is
 // never written back; code that writes the ledger reads it raw (store.mjs,
 // review.mjs). An invalid freshness log is an error like an invalid ledger.
+//
+// A validated snapshot (validated-snapshot.mjs) lets an unchanged store skip
+// validation, the redaction scan, and the dispute search; a failure removes it.
 export async function loadValidatedLedger(root) {
+  const snapshot = await openSnapshot(root);
   const ledger = await readMemoryLedger(root);
-  if (ledger.diagnostics.length > 0) return failure(ledger.diagnostics);
+  if (ledger.diagnostics.length > 0) return failedLoad(snapshot, failure(ledger.diagnostics));
 
-  const diagnostics = validateMemoryRecords(ledger.records);
-  if (diagnostics.length > 0) return failure(diagnostics);
+  if (!await snapshot.trusts('ledger_valid')) {
+    const diagnostics = validateMemoryRecords(ledger.records);
+    if (diagnostics.length > 0) return failedLoad(snapshot, failure(diagnostics));
+    snapshot.remember('ledger_valid', true);
+  }
 
-  const fresh = await annotateWithFreshness(root, ledger.records);
-  if (!fresh.ok) return fresh;
+  const fresh = await annotateWithFreshness(root, ledger.records, { trust: { snapshot, section: 'freshness_ledger' } });
+  if (!fresh.ok) return failedLoad(snapshot, fresh);
   // The inbox is read for one thing only: an accepted record an unreviewed
   // candidate retires or contradicts carries a read-time `pending_correction`
   // label wherever it is shown (projections.mjs).
   const inbox = await readMemoryInbox(root);
   if (inbox.diagnostics.length > 0) return fresh;
   const corrections = pendingCorrections([...fresh.records, ...inbox.records]);
+  const annotated = annotatePendingCorrections(fresh.records, corrections);
   // Two accepted records that give the same quantity different values carry a
   // read-time `disputed` label, so an agent never silently trusts one of them
   // (projections.mjs, defect D3).
-  return { ok: true, records: annotateDisputes(annotatePendingCorrections(fresh.records, corrections)) };
+  return { ok: true, records: await annotateWithCachedDisputes(snapshot, 'disputes_ledger', annotated) };
 }
 
 // The corpus is ledger plus inbox. Inbox candidates may reference ledger records
 // before review, so supersession backlinks are not required here.
 export async function loadValidatedCorpus(root) {
+  const snapshot = await openSnapshot(root);
   const corpus = await readMemoryCorpus(root);
-  if (corpus.diagnostics.length > 0) return failure(corpus.diagnostics);
+  if (corpus.diagnostics.length > 0) return failedLoad(snapshot, failure(corpus.diagnostics));
 
-  const diagnostics = validateMemoryRecords(corpus.records, {
-    requireSupersessionBacklinks: false,
-    requireSupersededStatus: false,
-  });
-  if (diagnostics.length > 0) return failure(diagnostics);
+  if (!await snapshot.trusts('corpus_valid')) {
+    const diagnostics = validateMemoryRecords(corpus.records, {
+      requireSupersessionBacklinks: false,
+      requireSupersededStatus: false,
+    });
+    if (diagnostics.length > 0) return failedLoad(snapshot, failure(diagnostics));
+    snapshot.remember('corpus_valid', true);
+  }
 
-  const fresh = await annotateWithFreshness(root, corpus.records);
-  if (!fresh.ok) return fresh;
-  return { ok: true, records: annotateDisputes(annotatePendingCorrections(fresh.records)) };
+  const fresh = await annotateWithFreshness(root, corpus.records, { trust: { snapshot, section: 'freshness_corpus' } });
+  if (!fresh.ok) return failedLoad(snapshot, fresh);
+  return { ok: true, records: await annotateWithCachedDisputes(snapshot, 'disputes_corpus', annotatePendingCorrections(fresh.records)) };
+}
+
+// A load that failed removes the snapshot, so every process keeps reporting it.
+async function failedLoad(snapshot, result) {
+  await snapshot.discard();
+  return result;
+}
+
+// Read-time `disputed` labels, from the snapshot when it vouches for the files
+// (the cached form is the id -> { with, reason } map, as plain entries), else
+// computed. Either way the load is clean here, so the snapshot is written.
+async function annotateWithCachedDisputes(snapshot, section, records) {
+  let disputes;
+  if (await snapshot.trusts(section)) {
+    disputes = new Map(snapshot.section(section));
+  } else {
+    disputes = disputedRecords(records);
+    snapshot.remember(section, [...disputes.entries()]);
+  }
+  await snapshot.flush();
+  return annotateDisputes(records, disputes);
 }
 
 // Current accepted records labeled possibly stale.

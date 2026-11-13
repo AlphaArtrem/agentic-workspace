@@ -8,6 +8,12 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-11-13: Hooks and search stop re-validating unchanged memory (Phase 42.3)
+
+- **A validated snapshot lets every process skip checks the last one already made.** After a clean load, `cache/validated-snapshot.json` records the ledger files' fingerprint and the validator version; while both match, a load skips schema, redaction, freshness-event and dispute checks. Any change to the files or the validation code is a full check again, and a failed check is reported every time. On a copy of a live store: the hook before a Bash command 1.14 s → 0.35 s, session start 0.80 s → 0.58 s, search 2.5 s → 1.8 s, with the same answers.
+- **The pre-tool-use hook remembers the query vectors of the last 64 commands**, so a repeated command makes no embeddings call.
+- **Records sort by code point instead of locale collation**, the same order for timestamps and ids and a visible saving on every hook.
+
 ## 2026-11-13: A compact embeddings store (Phase 42.2)
 
 - **The embeddings cache is a binary store instead of one JSON file rewritten on every write.** Vectors are Float32 rows appended to `<provider>.vec`, with a small `<provider>.idx.json` index; an existing JSON cache is converted once, and a failed conversion keeps it. On a copy of a live store the cache went from 136 MB to 24 MB and the whole store from 207 MB to 94 MB, with identical search answers.

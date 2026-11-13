@@ -45,11 +45,18 @@ function failure(diagnostics) {
 // already hold events for records accepted since; those events are left out
 // when the ledger on disk now has their records (they belong to a later
 // snapshot), and are an error otherwise.
-export async function loadFreshnessEvents(root, ledger) {
+//
+// `trust` ({ snapshot, section }, validated-snapshot.mjs) lets a load skip the
+// validation when the snapshot already vouches for these exact files.
+export async function loadFreshnessEvents(root, ledger, { trust = null } = {}) {
   const log = await readJsonlFile(memoryPaths(root).freshness);
   if (log.diagnostics.length > 0) return failure(log.diagnostics);
   let events = log.records;
+  if (trust && await trust.snapshot.trusts(trust.section)) return { ok: true, events };
   let issues = validateFreshnessEvents(events, ledger);
+  // Only a log that validated as it is on disk is remembered; the filtered
+  // case below depends on a later ledger read and is always validated in full.
+  if (trust && issues.length === 0) trust.snapshot.remember(trust.section, true);
   if (issues.length > 0) {
     const known = new Set(ledger.map((record) => record.id));
     const later = events.filter((event) => !known.has(event?.record_id));
@@ -229,9 +236,9 @@ export function annotateFreshness(records, states) {
 
 // Validates the log against the ledger records in `records` and annotates
 // them. Returns { ok, records } or a failure with the log's diagnostics.
-export async function annotateWithFreshness(root, records) {
+export async function annotateWithFreshness(root, records, { trust = null } = {}) {
   const ledger = records.filter((record) => record.status !== 'candidate');
-  const loaded = await loadFreshnessEvents(root, records);
+  const loaded = await loadFreshnessEvents(root, records, { trust });
   if (!loaded.ok) return loaded;
   if (loaded.events.length === 0) return { ok: true, records };
   return { ok: true, records: annotateFreshness(records, foldFreshness(ledger, loaded.events)) };
