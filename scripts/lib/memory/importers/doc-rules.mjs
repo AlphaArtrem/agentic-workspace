@@ -227,10 +227,56 @@ function listFacts(block, section, hint) {
   return cited ? [{ type, statement, subject: factSubject(statement), ...cited }] : [];
 }
 
+// A sentence that opens with "**Label**:" (or "**Label.**", "**Label** -") is a
+// rule stated under its own label, even inside a longer paragraph.
+const BOLD_LEAD = /(?<=^|[.!?:;)`]\s+)\*\*([^*\n]+?)\*\*(?:\s*[:.]|\s+—)?/g;
+const MIN_LABEL_WORDS = 2;
+const MAX_LABEL_WORDS = 12;
+
+// The bold-led segments of `raw`: { label, text } where text runs from the
+// label to the next bold-led sentence or the end. The label must be followed
+// by ":", ".", or " —" (inside or outside the bold) to count.
+function boldLedSegments(raw) {
+  const starts = [];
+  for (const match of raw.matchAll(BOLD_LEAD)) {
+    const label = match[1].trim().replace(/[:.]+$/, '').trim();
+    const marked = /[:.]\s*$/.test(match[1]) || /^\*\*[^*]+\*\*(\s*[:.]|\s+—)$/.test(match[0]);
+    const count = words(label).length;
+    if (marked && count >= MIN_LABEL_WORDS && count <= MAX_LABEL_WORDS) starts.push({ index: match.index, end: match.index + match[0].length, label });
+  }
+  return starts.map((start, i) => ({ label: start.label, rest: raw.slice(start.end, starts[i + 1]?.index ?? raw.length).trim(), text: raw.slice(start.index, starts[i + 1]?.index ?? raw.length).trim() }));
+}
+
+// Drafts for bold-led sentences that the sentence pass did not already
+// produce. The type comes from the same wording and heading rules; with none,
+// there is no fact.
+// The text cut where a bold-led sentence starts, so the sentence pass never
+// joins one bold-led rule to the sentence before it.
+function splitAtBoldLeads(raw) {
+  const cuts = boldLedSegments(raw).map((segment) => raw.indexOf(segment.text));
+  return [0, ...cuts].map((from, i, all) => raw.slice(from, all[i + 1] ?? raw.length)).filter((piece) => piece.trim() !== '');
+}
+
+function boldLabelFacts(block, raw, hint, existing) {
+  const facts = [];
+  for (const segment of boldLedSegments(raw)) {
+    const statement = bounded(cleanInline(`${segment.label}: ${segment.rest}`));
+    if (!isUsefulText(statement)) continue;
+    // Already produced by the sentence pass (the whole sentence): nothing to add.
+    const plain = statement.replace(/[:.]/g, '');
+    if (existing.some((fact) => fact.statement.replace(/[:.]/g, '').includes(plain))) continue;
+    const type = decideType(statement, hint, { requirePhrase: true });
+    if (!type) continue;
+    const cited = quoteFor(block.lines, segment.text);
+    if (cited) facts.push({ type, statement, subject: factSubject(segment.label), ...cited });
+  }
+  return facts;
+}
+
 function paragraphFacts(block, section, hint) {
   const raw = block.lines.map((entry) => entry.text).join(' ');
   const facts = [];
-  for (const sentence of splitSentences(raw)) {
+  for (const sentence of splitAtBoldLeads(raw).flatMap(splitSentences)) {
     if (!isUsefulText(sentence)) continue;
     const statement = bounded(cleanInline(sentence));
     const type = decideType(statement, hint, { requirePhrase: true });
@@ -238,7 +284,11 @@ function paragraphFacts(block, section, hint) {
     const cited = quoteFor(block.lines, sentence);
     if (cited) facts.push({ type, statement, subject: factSubject(statement), ...cited });
   }
-  return facts;
+  // A bold-led fact that takes in whole sentence facts (the rest of its
+  // sentences) replaces them.
+  const bold = boldLabelFacts(block, raw, hint, facts);
+  const covered = (fact) => bold.some((extra) => extra.statement.replace(/[:.]/g, '').includes(fact.statement.replace(/[:.]/g, '')));
+  return [...facts.filter((fact) => !covered(fact)), ...bold];
 }
 
 // One data row as "h1 v1, h2 v2" (empty cells and "-" left out).

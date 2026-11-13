@@ -8,6 +8,10 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-11-14: Bold-led sentences are their own facts (Phase 41.4)
+
+- **A sentence that opens with a bold label inside a paragraph (`**Label**: …`, `**Label.** …`, `**Label** — …`) is now read on its own.** Before, sentence splitting did not break after a period followed by `**`, so a bold-led rule was merged into the sentence before it and cited the wrong lines. The fact is typed by the existing wording rules; a sentence they do not type still yields no fact. Rules version 43: docs are re-read once by rules only.
+
 ## 2026-11-14: The SQLite search index is off by default (Phase 42.4)
 
 - **Search no longer builds or queries `cache/memory.sqlite` unless `retrieval.lexical_index` is true.** The index was a cross-check that never changed an answer: search always returned its in-memory ranking. On a copy of a live store the file was 38 MB (most of it the full JSON of every record), and dropping the rebuild check and second ranking took search from 1.8 s to 1.4 s with identical answers. Upkeep and `aw-memory maintenance` delete an unused index file once; `aw-memory index rebuild` still builds it on demand.

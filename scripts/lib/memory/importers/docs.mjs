@@ -136,7 +136,8 @@ function changeRowCount(drafts, info) {
 // that has not changed: every doc recorded at an older version is read again
 // once, by rules only. 41: change rows after a stale trusted section's stamp.
 // 42: untouched values of a stale trusted section carried forward as current.
-export const RULES_VERSION = 42;
+// 43: bold-led sentences inside paragraphs.
+export const RULES_VERSION = 43;
 
 function wordSet(statement) {
   return new Set(normalizeText(statement).toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
