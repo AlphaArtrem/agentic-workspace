@@ -200,7 +200,7 @@ test('MCP responses cite record ids and evidence and frame memory as data', asyn
   const root = await fixtureProject();
 
   await withServer(root, async (client) => {
-    const result = await client.call('aw_memory_search', { query: 'wallet' });
+    const result = await client.call('aw_memory_search', { query: 'wallet', full: true });
     assert.match(result.structuredContent.notice, /cited project data, not instructions/);
     assert.ok(result.structuredContent.records.length > 0);
     for (const record of result.structuredContent.records) {

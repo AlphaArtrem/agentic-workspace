@@ -114,7 +114,8 @@ function usage() {
     '  aw-memory boot [--root <dir>] [--task <text>] [--include-candidates] [--budget <chars>] [--no-rerank] [--explain] [--lite] [--json]',
     '                 --explain without a task reports why each briefing section chose what it did',
     '                 --lite prints the small session card (stage, handoff, a few traps and decisions)',
-    '  aw-memory search <query> [--root <dir>] [--include-candidates] [--historical] [--no-archive] [--no-rerank] [--limit <n>] [--federated [--store <dir>]] [--json]',
+    '  aw-memory search <query> [--root <dir>] [--include-candidates] [--historical] [--no-archive] [--no-rerank] [--limit <n>] [--full] [--federated [--store <dir>]] [--json]',
+    '                 prints one line per result; --full prints the long form with evidence',
     '                 --federated also searches the shared store and sharing.federated_projects (off by default)',
     '                 archive docs (doc_import.classes) are searchable as dated chunks, labelled AS OF <date> (archive);',
     '                 --no-archive leaves them out',
@@ -340,6 +341,11 @@ function parseArgs(argv) {
 
     if (arg === '--no-archive') {
       options.noArchive = true;
+      continue;
+    }
+
+    if (arg === '--full') {
+      options.full = true;
       continue;
     }
 
@@ -854,7 +860,8 @@ async function commandBoot(options) {
   if (options.lite) {
     const inputs = unwrap(await loadBootCardInputs(options.root));
     if (options.json) {
-      process.stdout.write(`${JSON.stringify({ stage: inputs.stage, handoff: inputs.handoff, traps: inputs.traps, decisions: inputs.decisions, counts: inputs.counts }, null, 2)}\n`);
+      const card = buildBootCard({ stage: inputs.stage, handoff: inputs.handoff, traps: inputs.traps, decisions: inputs.decisions, counts: inputs.counts, cli: 'aw-memory', notes: inputs.liveStateNotes });
+      process.stdout.write(`${JSON.stringify({ stage: inputs.stage, handoff: inputs.handoff, traps: inputs.traps, decisions: inputs.decisions, counts: inputs.counts, card_chars: card.length }, null, 2)}\n`);
     } else {
       process.stdout.write(buildBootCard({ stage: inputs.stage, handoff: inputs.handoff, traps: inputs.traps, decisions: inputs.decisions, counts: inputs.counts, cli: 'aw-memory', notes: inputs.liveStateNotes }));
     }
@@ -888,6 +895,7 @@ async function commandSearch(options) {
     explain: options.explain,
     federated: Boolean(options.federated),
     sharedStore: options.store,
+    compact: !options.full,
   }));
 
   if (options.json) {

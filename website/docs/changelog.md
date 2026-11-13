@@ -8,6 +8,12 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-11-14: A smaller session card and one-line search results (Phase 43.1, 43.2)
+
+- **The session card is about half the size.** It names the `aw-memory` command once, keeps the stage, the handoff's first three next steps, one line of commands, any stale live-state warning, and a single status line (doc coverage with archive and transient docs counted apart, candidates, items that need you, possibly stale). On a copy of a live project: 3,311 → 1,752 characters (about 830 → 440 tokens), injected at every session start.
+- **Search prints one line per result**, with its labels (as-of date, archive, possibly stale, disputed) and a `details: aw-memory show <id>` footer; the coverage-gap note is one line. 5 results on the same project: 3,405 → 1,322 characters. `--full` (CLI) and `full: true` (MCP `aw_memory_search`) print the previous format; `--json` is unchanged.
+- **Archive and transient docs no longer count as "not imported"** in coverage; they are reported as searchable dated chunks or skipped.
+
 ## 2026-11-13: Hooks and search stop re-validating unchanged memory (Phase 42.3)
 
 - **A validated snapshot lets every process skip checks the last one already made.** After a clean load, `cache/validated-snapshot.json` records the ledger files' fingerprint and the validator version; while both match, a load skips schema, redaction, freshness-event and dispute checks. Any change to the files or the validation code is a full check again, and a failed check is reported every time. On a copy of a live store: the hook before a Bash command 1.14 s → 0.35 s, session start 0.80 s → 0.58 s, search 2.5 s → 1.8 s, with the same answers.

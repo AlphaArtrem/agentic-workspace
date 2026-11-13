@@ -760,15 +760,15 @@ test('session-start boot adds the review note when the last upkeep left escalati
   const env = cleanEnv();
   const context = async () => JSON.parse((await runHook('session-start', '{}', { root, env })).stdout).hookSpecificOutput.additionalContext;
 
-  assert.doesNotMatch(await context(), /need your review/);
+  assert.doesNotMatch(await context(), /need you/);
   await writeRunRecord(root, { finishedAt: '2026-09-10T00:00:00Z', needsReview: 2 });
-  assert.match(await context(), /^2 items need your review: see \.aw\/memory\/projections\/review-digest\.md\.$/m);
+  assert.match(await context(), /2 need you \(review-digest\.md\)/);
   await writeRunRecord(root, { finishedAt: '2026-09-10T00:00:00Z', needsReview: 1 });
-  assert.match(await context(), /^1 item needs your review: see \.aw\/memory\/projections\/review-digest\.md\.$/m);
+  assert.match(await context(), /1 need you \(review-digest\.md\)/);
   await writeRunRecord(root, { finishedAt: '2026-09-10T00:00:00Z', needsReview: 0 });
-  assert.doesNotMatch(await context(), /need your review/);
+  assert.doesNotMatch(await context(), /need you/);
 
   // After a real upkeep run the note reflects its digest.
   await upkeepJson(root);
-  assert.match(await context(), /1 item needs your review/);
+  assert.match(await context(), /1 need you \(review-digest\.md\)/);
 });

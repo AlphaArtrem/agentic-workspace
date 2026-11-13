@@ -1290,6 +1290,38 @@ export function renderSearchResults(records, query, options = {}) {
   return renderSearchMatches(query, searchMemoryRecords(records, query, options));
 }
 
+const COMPACT_LINE_STATEMENT_CHARS = 140;
+
+// One line per record for the default search text: id, type, the labels that
+// change how the result may be used (era, archive, status, possibly stale,
+// pending correction, disputed), then subject and a cut statement. Full text
+// and evidence are one `aw-memory show <id>` away.
+export function compactRecordLine(record) {
+  const flat = (text) => String(text ?? '').replace(/\s+/g, ' ').trim();
+  const labels = [];
+  if (record.kind === 'archive') {
+    labels.push(record.as_of ? `AS OF ${record.as_of}` : 'archive', ...(record.as_of ? ['archive'] : []));
+  } else {
+    const era = recordEra(record);
+    if (era !== '') labels.push(`AS OF ${era}`);
+    if (record.status && record.status !== 'accepted') labels.push(record.status);
+  }
+  if (record.freshness?.state === 'needs_recheck') labels.push('POSSIBLY STALE');
+  if (record.pending_correction) labels.push('PENDING CORRECTION');
+  if (record.disputed) labels.push('disputed');
+  const statement = flat(record.statement);
+  const cut = statement.length > COMPACT_LINE_STATEMENT_CHARS ? `${statement.slice(0, COMPACT_LINE_STATEMENT_CHARS - 1).trimEnd()}…` : statement;
+  const kind = record.kind === 'archive' ? 'archive' : record.type;
+  const tags = labels.filter((label) => label !== kind);
+  return `\`${record.id}\` ${kind}${tags.length > 0 ? ` ${tags.join(' ')}` : ''}: ${flat(record.subject || record.section)} — ${cut}`;
+}
+
+// The default search text: result lines, then `notes`, then one footer line.
+export function renderSearchMatchesCompact(matches, notes = []) {
+  if (matches.length === 0) return ['No matching memory records.', ...notes].join('\n') + '\n';
+  return [...matches.map(compactRecordLine), ...notes, 'details: `aw-memory show <id>`'].join('\n') + '\n';
+}
+
 export function renderSearchMatches(query, matches) {
   return [
     `# Project Memory Search`,

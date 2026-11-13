@@ -389,7 +389,7 @@ test('possibly stale records are labeled in boot, search, tool find, doc blocks,
 
   const start = await runHook('session-start', '{}', { root, env: cleanEnv() });
   const context = JSON.parse(start.stdout).hookSpecificOutput.additionalContext;
-  assert.match(context, /1 memory may be stale/);
+  assert.match(context, /1 possibly stale/);
 
   const doctor = runCli(['doctor', '--root', root]);
   assert.match(doctor.stdout, /possibly stale records \(evidence changed after review\): 1/);

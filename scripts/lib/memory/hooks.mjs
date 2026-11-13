@@ -83,12 +83,12 @@ import { triggerAutoReview } from './auto-review.mjs';
 import { staleNote, triggerFreshness } from './freshness.mjs';
 import { loadPolicy } from './policy.mjs';
 import { normalizeFreshnessConfig } from './freshness-config.mjs';
-import { triggerUpkeepCatchUp, upkeepReviewNote } from './upkeep.mjs';
+import { readUpkeepRecord, triggerUpkeepCatchUp, upkeepReviewNote } from './upkeep.mjs';
 import { inboxCandidateIds, isFollowUpStop, planInSessionReview, reconcileOffers } from './in-session-review.mjs';
 import { HOOKS_DISABLED_ENV } from './ai-cli.mjs';
 import { memoryCommand } from './hook-install.mjs';
 import { normalizeContextConfig } from './context-config.mjs';
-import { buildBootCard, buildSubagentCard } from './boot-card.mjs';
+import { buildBootCard, buildStatusLine, buildSubagentCard } from './boot-card.mjs';
 import { loadBootCardInputs } from './boot-card-data.mjs';
 import { readDocCoverage } from './doc-coverage.mjs';
 import { listHumanDocs } from './human-docs.mjs';
@@ -277,17 +277,17 @@ async function sessionStartCard(root, input) {
   if (!inputs.ok) return respond({ log: `boot failed: ${inputs.diagnostics.map((item) => item.code).join(', ')}` });
   const source = typeof input?.source === 'string' ? input.source : 'startup';
   const cli = await memoryCommand(root);
-  const notes = [];
-  if (inputs.coverageNote) notes.push(inputs.coverageNote);
-  notes.push(...inputs.liveStateNotes);
+  const notes = [...inputs.liveStateNotes];
   const pending = await countLines(memoryPaths(root).inbox);
-  if (pending > 0) notes.push(`${pending} candidate(s) wait for review: \`${cli} review list\`.`);
-  if (await freshnessNoteEnabled(root)) {
-    const stale = staleNote(inputs.possiblyStale);
-    if (stale) notes.push(stale);
-  }
-  const review = await upkeepReviewNote(root);
-  if (review) notes.push(`${review}.`);
+  const upkeep = await readUpkeepRecord(root);
+  const status = buildStatusLine({
+    coverage: inputs.coverageFragment,
+    incomplete: inputs.coverageIncomplete,
+    pending,
+    review: Number.isInteger(upkeep?.needs_review) ? upkeep.needs_review : 0,
+    stale: await freshnessNoteEnabled(root) ? inputs.possiblyStale : 0,
+  });
+  if (status) notes.push(status);
   const text = buildBootCard({ stage: inputs.stage, handoff: inputs.handoff, traps: inputs.traps, decisions: inputs.decisions, counts: inputs.counts, cli, notes, header: SESSION_START_HEADERS[source] ?? 'Project memory for this session.' });
   return respond({ stdout: hookJson('SessionStart', text) });
 }

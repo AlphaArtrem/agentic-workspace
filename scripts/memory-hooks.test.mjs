@@ -187,7 +187,7 @@ async function setStageAndHandoff(root, handoffLines) {
   assert.equal(result.status, 0, result.stderr);
 }
 
-test('the session card leads with stage, then handoff (10 lines and a pointer), traps, decisions, protocol', async () => {
+test('the session card leads with stage, then handoff (3 steps and a pointer), traps, decisions, protocol', async () => {
   const decision = memoryRecord('mem_hooks_decision', { type: 'decision', statement: 'Use the shim for every hook command.' });
   const root = await project({ events: [exportTrap, decision] });
   await setStageAndHandoff(root, 15);
@@ -197,30 +197,30 @@ test('the session card leads with stage, then handoff (10 lines and a pointer), 
   assert.ok(at(/Handoff \(/) < at(/Traps \(1 of 1\)/));
   assert.ok(at(/Traps \(1 of 1\)/) < at(/Recent decisions \(1 of 1\)/));
   assert.ok(at(/Recent decisions/) < at(/search "<topic>"/));
-  assert.match(context, /next step 10\n/);
-  assert.doesNotMatch(context, /next step 11/);
-  assert.match(context, /… full: `.* handoff`/);
+  assert.match(context, /next step 3\n/);
+  assert.doesNotMatch(context, /next step 4/);
+  assert.match(context, /full: `aw-memory handoff`/);
   assert.match(context, /handoff --stdin/);
   assert.match(context, /2026-09-01 mem hooks decision/);
-  assert.ok(context.length <= 3200);
+  assert.ok(context.length <= 1800);
 });
 
-test('buildBootCard caps at 3,200 characters, trims decisions before traps, and never drops the stage', () => {
+test('buildBootCard caps at 1,800 characters, trims decisions before traps, and never drops the stage', () => {
   const traps = Array.from({ length: 8 }, (_, index) => ({ title: `trap ${index} ${'t'.repeat(300)}`, created_at: T0 }));
   const decisions = Array.from({ length: 8 }, (_, index) => ({ title: `decision ${index} ${'d'.repeat(300)}`, created_at: T0 }));
   const stage = { text: 'S'.repeat(500), created_at: T0 };
   const handoff = { text: Array.from({ length: 30 }, (_, index) => `line ${index} ${'h'.repeat(190)}`).join('\n'), created_at: T0 };
-  const card = buildBootCard({ stage, handoff, traps, decisions, counts: { traps: 8, decisions: 8 }, cli: 'aw' });
-  assert.ok(card.length <= 3200, `card is ${card.length}`);
+  const card = buildBootCard({ stage, handoff, traps, decisions, counts: { traps: 8, decisions: 8 }, cli: 'aw-memory' });
+  assert.ok(card.length <= 1800, `card is ${card.length}`);
   assert.match(card, /^Stage: S+/);
   assert.match(card, /Traps \(\d of 8\)/);
   // The same inputs give the same text.
-  assert.equal(buildBootCard({ stage, handoff, traps, decisions, counts: { traps: 8, decisions: 8 }, cli: 'aw' }), card);
-  const lighter = buildBootCard({ stage, handoff: null, traps, decisions, counts: { traps: 8, decisions: 8 }, cli: 'aw' });
+  assert.equal(buildBootCard({ stage, handoff, traps, decisions, counts: { traps: 8, decisions: 8 }, cli: 'aw-memory' }), card);
+  const lighter = buildBootCard({ stage, handoff: null, traps, decisions, counts: { traps: 8, decisions: 8 }, cli: 'aw-memory' });
   assert.match(lighter, /Recent decisions \(\d of 8\)/, 'decisions stay while there is room');
   const shortHandoff = { text: Array.from({ length: 12 }, (_, index) => `line ${index} ${'h'.repeat(60)}`).join('\\n'), created_at: T0 };
-  const tight = buildBootCard({ stage, handoff: shortHandoff, traps: traps.map((t) => ({ ...t, title: t.title.slice(0, 120) })), decisions, counts: { traps: 8, decisions: 8 }, cli: 'aw', notes: ['n'.repeat(1300)] });
-  assert.ok(tight.length <= 3200);
+  const tight = buildBootCard({ stage, handoff: shortHandoff, traps: traps.map((t) => ({ ...t, title: t.title.slice(0, 120) })), decisions, counts: { traps: 8, decisions: 8 }, cli: 'aw-memory', notes: ['n'.repeat(700)] });
+  assert.ok(tight.length <= 1800);
   assert.doesNotMatch(tight, /Recent decisions/, 'decisions go first');
   assert.match(tight, /Traps \(/);
   assert.match(tight, /^Stage: S+/);

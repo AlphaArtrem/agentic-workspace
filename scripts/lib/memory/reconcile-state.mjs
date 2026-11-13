@@ -160,19 +160,24 @@ export function rankGaps(gaps, topic, { limit = STATE_LIMITS.noteGaps } = {}) {
 // The one-line note for boot and search: this topic matches a part of a
 // document that no accepted fact comes from. Returns null when nothing
 // matches, so a project with full coverage never sees it.
-export function gapNote(state, topic) {
+export function gapNote(state, topic, { compact = false } = {}) {
   const matched = rankGaps(state.gaps ?? [], topic);
   if (matched.length === 0) return null;
+  if (compact) {
+    const first = matched[0];
+    const text = `Coverage gap: no accepted fact from \`${first.doc}\` "${shorten(first.topic ?? first.heading, 40)}"${matched.length > 1 ? ` (+${matched.length - 1} more)` : ''}; say memory has nothing rather than use an older record.`;
+    return text.length > 200 ? `${text.slice(0, 199).trimEnd()}…` : text;
+  }
   const named = matched.map((gap) => `\`${gap.doc}\` "${shorten(gap.topic ?? gap.heading, STATE_LIMITS.headingChars)}" (${shorten(gap.heading, STATE_LIMITS.headingChars)}, lines ${gap.start}-${gap.end})`).join(' and ');
   return `Coverage gap for this topic: memory holds no accepted fact from ${named}. If the question is about what is current there, say memory has nothing on it rather than answering from an older record.`;
 }
 
 // The note for one topic, read from the project's state file. Never throws:
 // a project that has not run reconciliation has no gaps and no note.
-export async function memoryGapNote(root, topic) {
+export async function memoryGapNote(root, topic, options) {
   if (typeof topic !== 'string' || topic.trim() === '') return null;
   try {
-    return gapNote(await readReconcileState(root), topic);
+    return gapNote(await readReconcileState(root), topic, options);
   } catch {
     return null;
   }

@@ -19,6 +19,7 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import { basename, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { DOC_FILE_EXTENSIONS } from './doc-files.mjs';
 import { pathPatternMatches } from './guard.mjs';
+import { docClass } from './doc-scan.mjs';
 
 export const INSTRUCTION_FILE_NAMES = Object.freeze(['agents.md', 'claude.md', 'agent.md', 'gemini.md']);
 const TOOL_DIRS = new Set(['.aw', '.claude', '.codex', '.cursor', '.agents', '.github', '.git', 'node_modules']);
@@ -146,12 +147,18 @@ async function docHash(root, path) {
 
 // Coverage of the human docs by memory. `coverage` is readDocCoverage();
 // `pendingDocFacts` the number of doc-fact candidates waiting in the inbox.
-// Returns { docs, current, missing, changed, incomplete, pending_doc_facts }.
-export async function summarizeMemoryCoverage(root, { globs, coverage, pendingDocFacts = 0 }) {
+// `classes` is doc_import.classes: archive and transient docs are never
+// imported as facts, so they leave the counts (`docs`, `missing`) and only
+// `archive` counts the archive ones (searchable as dated chunks).
+// Returns { docs, current, missing, changed, incomplete, archive, pending_doc_facts }.
+export async function summarizeMemoryCoverage(root, { globs, coverage, pendingDocFacts = 0, classes }) {
   const projectRoot = resolve(root);
   const covered = new Set(Object.keys(coverage.docs));
-  const docs = await listHumanDocs(projectRoot, { globs, covered });
-  const summary = { docs: docs.length, current: 0, missing: [], changed: [], incomplete: [], pending_doc_facts: pendingDocFacts };
+  const all = await listHumanDocs(projectRoot, { globs, covered });
+  const kinds = new Map(all.map((path) => [path, docClass(path, classes)]));
+  const docs = all.filter((path) => kinds.get(path) === 'default');
+  const archive = all.filter((path) => kinds.get(path) === 'archive').length;
+  const summary = { docs: docs.length, current: 0, missing: [], changed: [], incomplete: [], archive, pending_doc_facts: pendingDocFacts };
   for (const path of docs) {
     const entry = coverage.docs[path];
     if (!entry) {
@@ -180,4 +187,16 @@ export function coverageNote(summary) {
   if (summary.pending_doc_facts > 0) gaps.push(`${summary.pending_doc_facts} doc fact(s) await review`);
   if (gaps.length === 0) return `Memory coverage: all ${summary.docs} human doc(s) imported and current.`;
   return `Memory coverage: ${summary.current} of ${summary.docs} human doc(s) imported and current; ${gaps.join('; ')}. Memory may be incomplete there: say so rather than guessing, and read a doc only if the user asks.`;
+}
+
+// The coverage part of the compact session status line, or null when the
+// project has no importable docs and no archive docs. No file names: they
+// are in `aw-memory status`.
+export function coverageFragment(summary) {
+  if (summary.docs === 0 && !summary.archive) return null;
+  const parts = [`${summary.current}/${summary.docs} docs current${summary.archive ? ` (${summary.archive} archive, searchable as dated chunks)` : ''}`];
+  if (summary.missing.length > 0) parts.push(`${summary.missing.length} not imported`);
+  if (summary.changed.length > 0) parts.push(`${summary.changed.length} changed since import`);
+  if (summary.incomplete.length > 0) parts.push(`${summary.incomplete.length} unfinished`);
+  return parts.join(', ');
 }

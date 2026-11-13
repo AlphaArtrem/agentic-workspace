@@ -645,6 +645,6 @@ test('boot carries a one-line memory coverage note', async () => {
   assert.match(later.text, /changed since import: `docs\/traps\.md`; 1 doc fact\(s\) await review/);
   // Session start carries the note and the memory-first line.
   const start = await hook(root, 'session-start', { source: 'startup' });
-  assert.match(start.context, /Memory coverage: /);
-  assert.match(start.context, /Project docs are human reference: read them only when the user asks/);
+  assert.match(start.context, /Memory: 1\/3 docs current, 1 not imported, 1 changed since import/);
+  assert.match(start.context, /project docs are for humans: read them only when the user asks/);
 });

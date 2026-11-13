@@ -166,6 +166,7 @@ export const MEMORY_TOOLS = Object.freeze([
         historical: { type: 'boolean', description: 'Include superseded records.' },
         no_archive: { type: 'boolean', description: 'Leave out archive chunks: dated text from report and history docs, returned by default with kind "archive", status "archive", and as_of, ranked below records. They are never reviewed facts.' },
         limit: { type: 'integer', minimum: 1, maximum: 50 },
+        full: { type: 'boolean', description: 'Print the long text form with evidence for every match. The default is one line per match; `aw-memory show <id>` prints one record in full. Structured content is the same either way.' },
         no_rerank: NO_RERANK_PROPERTY,
         federated: { type: 'boolean', description: 'Also search the shared memory store and the projects listed in sharing.federated_projects. Off by default; results come back per source, labeled with provenance.' },
         ...RETRIEVAL_PROPERTIES,
@@ -183,6 +184,7 @@ export const MEMORY_TOOLS = Object.freeze([
         adapters: args.adapters,
         explain: args.explain,
         federated: args.federated,
+        compact: !args.full,
       }),
       (result) => withRetrieval(args, {
         notice: MEMORY_DATA_NOTICE,

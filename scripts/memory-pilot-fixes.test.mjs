@@ -392,8 +392,9 @@ test('B10: session-start names the project shim by absolute path, and the shim r
   assert.ok((await stat(shim)).mode & 0o100);
   const after = await runHook('session-start', JSON.stringify({ source: 'startup', cwd: root }), { env: cleanEnv(), cwd: root, now: NOW, spawnImpl: () => ({}) });
   const context = JSON.parse(after.stdout).hookSpecificOutput.additionalContext;
-  assert.ok(context.includes(`\`${shim} boot --task "<task>"\``), context);
-  assert.doesNotMatch(context, /`aw-memory /);
+  assert.ok(context.includes(`\`aw-memory\` = ${shim}`), context);
+  assert.equal(context.split(shim).length - 1, 1, 'the shim path is named once; later mentions are the bare aw-memory');
+  assert.ok(context.includes('`boot --task "<task>"`'), context);
 
   const ran = spawnSync(shim, ['validate', '--root', root], { encoding: 'utf8', env: cleanEnv() });
   assert.equal(ran.status, 0, ran.stderr);

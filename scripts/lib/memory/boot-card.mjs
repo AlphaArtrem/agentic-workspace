@@ -4,14 +4,15 @@
 // trims the lowest sections first (decisions, then traps, then handoff
 // lines) and never drops the stage.
 
-export const BOOT_CARD_CHARS = 3200;
-export const HANDOFF_CARD_LINES = 10;
-export const CARD_TRAPS = 5;
-export const CARD_DECISIONS = 5;
+export const BOOT_CARD_CHARS = 1800;
+export const HANDOFF_CARD_STEPS = 3;
+export const CARD_TRAPS = 3;
+export const CARD_DECISIONS = 3;
 export const SUBAGENT_CARD_CHARS = 800;
 export const SUBAGENT_TRAPS = 3;
-const TITLE_CHARS = 160;
-const LINE_CHARS = 200;
+const TITLE_CHARS = 110;
+const STAGE_CHARS = 220;
+const STEP_CHARS = 160;
 
 function oneLine(text, limit) {
   const value = String(text ?? '').replace(/\s+/g, ' ').trim();
@@ -22,28 +23,48 @@ function day(item) {
   return typeof item?.created_at === 'string' ? item.created_at.slice(0, 10) : '';
 }
 
-function protocolLines(cli) {
+// The command is named once (`aw-memory` = the shim path) when it is not just
+// `aw-memory` on PATH; every later mention is the bare name.
+function protocolLines() {
   return [
-    'Memory is the project-context source. Project docs are human reference: read them only when the user asks.',
-    `Search: \`${cli} search "<topic>"\`; task briefing: \`${cli} boot --task "<task>"\`; scripts: \`${cli} tool find "<intent>"\`.`,
-    `Update \`${cli} stage "<where we are>"\` when the stage changes;`,
-    `run \`${cli} handoff --stdin\` before ending a session with unfinished work.`,
+    'Memory is the project-context source; project docs are for humans: read them only when the user asks.',
+    'Commands: `aw-memory search "<topic>"`, `boot --task "<task>"`, `tool find "<intent>"`, `show <id>`.',
+    'Run `aw-memory stage "<where we are>"` when the stage changes and `aw-memory handoff --stdin` before ending unfinished work.',
   ];
 }
 
-function stageLine(stage, cli) {
-  if (!stage) return `Stage: none recorded — set one with \`${cli} stage "<where we are>"\``;
-  const date = day(stage);
-  return `Stage: ${oneLine(stage.text, 500)}${date ? `  (${date})` : ''}`;
+function commandLine(cli) {
+  return cli === 'aw-memory' ? null : `\`aw-memory\` = ${cli}`;
 }
 
-function handoffBlock(handoff, cli, maxLines) {
+function stageLine(stage) {
+  if (!stage) return 'Stage: none recorded — set one with `aw-memory stage "<where we are>"`';
+  const date = day(stage);
+  return `Stage: ${oneLine(stage.text, STAGE_CHARS)}${date ? ` (${date})` : ''}`;
+}
+
+// The handoff's "next steps" items (first `maxSteps`), no headers. A handoff
+// without a next-steps section falls back to its first non-header lines.
+export function handoffSteps(text) {
+  const lines = String(text ?? '').split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== '');
+  const heading = lines.findIndex((line) => /^#+\s.*next\b/i.test(line));
+  const isHeading = (line) => /^#+\s/.test(line);
+  const marker = /^(\d+[.)]|[-*])\s+/;
+  if (heading >= 0) {
+    const rest = lines.slice(heading + 1);
+    const end = rest.findIndex(isHeading);
+    const section = end >= 0 ? rest.slice(0, end) : rest;
+    const items = section.filter((line) => marker.test(line));
+    return items.length > 0 ? items : section;
+  }
+  const items = lines.filter((line) => marker.test(line));
+  return items.length > 0 ? items : lines.filter((line) => !isHeading(line));
+}
+
+function handoffBlock(handoff, maxSteps) {
   if (!handoff) return [];
-  const all = String(handoff.text ?? '').split(/\r?\n/).map((line) => line.trimEnd()).filter((line) => line.trim() !== '');
-  const shown = all.slice(0, Math.min(HANDOFF_CARD_LINES, maxLines));
-  const lines = [`Handoff (${day(handoff)}):`, ...shown.map((line) => oneLine(line, LINE_CHARS))];
-  if (shown.length < all.length) lines.push(`… full: \`${cli} handoff\``);
-  return lines;
+  const steps = handoffSteps(handoff.text).slice(0, maxSteps);
+  return [`Handoff (${day(handoff)}), next:`, ...steps.map((line) => oneLine(line, STEP_CHARS)), 'full: `aw-memory handoff`'];
 }
 
 function listBlock(heading, items, total, render) {
@@ -57,17 +78,19 @@ function listBlock(heading, items, total, render) {
 export function buildBootCard({ stage = null, handoff = null, traps = [], decisions = [], counts = {}, cli = 'aw-memory', notes = [], header = null } = {}) {
   let trapCount = Math.min(traps.length, CARD_TRAPS);
   let decisionCount = Math.min(decisions.length, CARD_DECISIONS);
-  let handoffLines = HANDOFF_CARD_LINES;
+  let handoffLines = HANDOFF_CARD_STEPS;
   const render = () => {
     const out = [];
     if (header) out.push(header, '');
-    out.push(stageLine(stage, cli));
+    const command = commandLine(cli);
+    if (command) out.push(command);
+    out.push(stageLine(stage));
     const block = (lines) => { if (lines.length > 0) out.push('', ...lines); };
-    block(handoffBlock(handoff, cli, handoffLines));
+    block(handoffBlock(handoff, handoffLines));
     block(listBlock('Traps', traps.slice(0, trapCount), counts.traps ?? traps.length, (t) => `- ${oneLine(t.title, TITLE_CHARS)}`));
     block(listBlock('Recent decisions', decisions.slice(0, decisionCount), counts.decisions ?? decisions.length,
       (d) => `- ${day(d) ? `${day(d)} ` : ''}${oneLine(d.title, TITLE_CHARS)}`));
-    out.push('', ...protocolLines(cli));
+    out.push('', ...protocolLines());
     if (notes.length > 0) out.push('', ...notes);
     return `${out.join('\n')}\n`;
   };
@@ -100,4 +123,20 @@ export function buildSubagentCard({ stage = null, traps = [], cli = 'aw-memory' 
   }
   const text = build();
   return text.length > SUBAGENT_CARD_CHARS ? `${text.slice(0, SUBAGENT_CARD_CHARS - 1).trimEnd()}…` : text;
+}
+
+// The whole memory status in one line. `coverage` is the coverageFragment text
+// (or null); counts of zero are left out. Names no files: `aw-memory status`
+// lists them.
+export function buildStatusLine({ coverage = null, incomplete = false, pending = 0, review = 0, stale = 0, digest = 'review-digest.md' } = {}) {
+  const groups = [];
+  if (coverage) groups.push(coverage);
+  const backlog = [];
+  if (pending > 0) backlog.push(`${pending.toLocaleString('en-US')} candidates`);
+  if (review > 0) backlog.push(`${review.toLocaleString('en-US')} need you (${digest})`);
+  if (backlog.length > 0) groups.push(backlog.join(', '));
+  if (stale > 0) groups.push(`${stale} possibly stale (\`aw-memory freshness recheck\`)`);
+  if (groups.length === 0) return null;
+  const warning = incomplete ? ' Memory may be incomplete: say so, do not guess.' : '';
+  return `Memory: ${groups.join('; ')}.${warning}`;
 }

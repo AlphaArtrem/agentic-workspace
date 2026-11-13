@@ -33,6 +33,7 @@ import {
   writeMemoryProjections,
   renderReviewList,
   renderSearchMatches,
+  renderSearchMatchesCompact,
   renderToolFindMatches,
 } from './projections.mjs';
 import {
@@ -98,6 +99,7 @@ import { checkFreshness } from './freshness.mjs';
 import { normalizeContextConfig } from './context-config.mjs';
 import { readDocCoverage } from './doc-coverage.mjs';
 import { coverageNote, summarizeMemoryCoverage } from './human-docs.mjs';
+import { normalizeDocImportConfig } from './doc-import-config.mjs';
 import { memoryGapNote } from './reconcile-state.mjs';
 
 // Automatic review and the escalation digest live in auto-review.mjs and
@@ -361,9 +363,10 @@ export async function bootMemory(root, {
 export async function memoryCoverage(root) {
   const policy = await loadPolicy(root);
   const { human_docs: globs } = normalizeContextConfig(policy.ok ? policy.policy.context : undefined);
+  const { classes } = normalizeDocImportConfig(policy.ok ? policy.policy.doc_import : undefined);
   const inbox = await readMemoryInbox(root);
   const pendingDocFacts = inbox.records.filter((record) => record.status === 'candidate' && (record.tags ?? []).includes('doc-fact')).length;
-  return summarizeMemoryCoverage(root, { globs, coverage: await readDocCoverage(root), pendingDocFacts });
+  return summarizeMemoryCoverage(root, { globs, coverage: await readDocCoverage(root), pendingDocFacts, classes });
 }
 
 // With `federated`, results from the shared store and the projects listed in
@@ -380,6 +383,7 @@ export async function searchMemory(root, query, {
   explain = false,
   federated = false,
   sharedStore,
+  compact = false,
   includeArchive = true,
   rerank = true,
   rerankRuntime = {},
@@ -417,13 +421,14 @@ export async function searchMemory(root, query, {
     rerank: rerank !== false,
   });
   const records = explain ? withRankReasons(ranked.records, ranked.explain) : ranked.records;
-  const gap = await memoryGapNote(root, query);
-  const matched = renderSearchMatches(query, records);
+  const gap = await memoryGapNote(root, query, { compact });
+  const matched = compact ? '' : renderSearchMatches(query, records);
   // An adapter that degraded (embeddings fell back to the local provider) says
   // so in the answer itself, not only under --explain.
   const warnings = ranked.explain.adapters.flatMap((adapter) => adapter.warnings ?? []);
   const notes = [gap, archiveSkipNote(archive.skipped), ...warnings, ranked.explain.rerank?.warning].filter(Boolean).join('\n');
-  const text = withExplain(notes ? `${matched}\n${notes}\n` : matched, { Search: ranked.explain }, explain);
+  const body = compact ? renderSearchMatchesCompact(records, notes ? notes.split('\n') : []) : (notes ? `${matched}\n${notes}\n` : matched);
+  const text = withExplain(body, { Search: ranked.explain }, explain);
   const result = { ok: true, query, notice: MEMORY_DATA_NOTICE, records, retrieval: ranked.explain, coverage_gap: gap, text };
   if (!federated) return result;
 

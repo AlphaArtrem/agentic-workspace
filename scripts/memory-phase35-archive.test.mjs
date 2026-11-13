@@ -523,7 +523,8 @@ test('CLI: search labels chunks, --no-archive excludes them, --json carries the 
   await importDocs(root, { paths: ['reports'] });
 
   const text = (await cli(root, ['search', 'jobs per second'])).stdout;
-  assert.match(text, /AS OF 2025-12-14 \(archive\):/);
+  assert.match(text, /archive AS OF 2025-12-14:/);
+  assert.match((await cli(root, ['search', 'jobs per second', '--full'])).stdout, /AS OF 2025-12-14 \(archive\):/);
 
   const json = JSON.parse((await cli(root, ['search', 'jobs per second', '--json'])).stdout);
   assert.equal(json[0].kind, 'archive');

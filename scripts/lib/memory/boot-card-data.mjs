@@ -1,7 +1,7 @@
 // Loads what the session card needs: current stage and handoff plus the
 // accepted traps and decisions in the boot's own priority order
 // (projections.mjs rankBootRecords: traps by severity, decisions by recency).
-import { coverageNote } from './human-docs.mjs';
+import { coverageFragment, coverageNote } from './human-docs.mjs';
 import { countPossiblyStale, loadValidatedLedger, memoryCoverage } from './operations.mjs';
 import { projectionEligibleRecords } from './search.mjs';
 import { rankBootRecords } from './projections.mjs';
@@ -43,13 +43,17 @@ export async function loadBootCardInputs(root) {
   const decisions = items(groups, 'Recent Decisions', 'decision')
     .map((item) => ({ title: item.decisionTitle, created_at: item.created_at }))
     .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+  const coverage = await memoryCoverage(root);
   return {
     ok: true,
     stage: await currentStage(root),
     handoff: await currentHandoff(root),
     traps: traps.map(({ title, created_at }) => ({ title, created_at })),
     decisions,
-    coverageNote: coverageNote(await memoryCoverage(root)),
+    coverage,
+    coverageNote: coverageNote(coverage),
+    coverageFragment: coverageFragment(coverage),
+    coverageIncomplete: coverage.missing.length + coverage.changed.length + coverage.incomplete.length > 0,
     liveStateNotes: staleLiveStateNotes(eligible),
     possiblyStale: countPossiblyStale(ledger.records),
     counts: { traps: traps.length, decisions: decisions.length },
