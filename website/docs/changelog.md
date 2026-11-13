@@ -8,6 +8,10 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-11-14: Embeddings stored at half precision (Phase 42.5)
+
+- **The embeddings cache keeps vectors as 16-bit floats, half the size.** Scores stay within 1e-3 of 32-bit floats and rankings were unchanged; existing caches are read as before and converted by the next `aw-memory embeddings warm` or rewrite. On a copy of a live store after the full upgrade the cache went from 46 MB to 24 MB and the whole store from 81 MB to 59 MB (207 MB at the start of this work), with identical search answers.
+
 ## 2026-11-14: A change log's kind column decides what took effect
 
 - **In a change table, the short cell after the date is the row's status.** An `OPS | Weekly live read started` row no longer counts as an applied change because its prose says "live"; `APPLIED, then CRASHED` and `APPLIED (recovery)` still do. Found on a live project, where a read-only `OPS` row had been treated as a change, making its trusted section stale and marking unrelated values as touched.

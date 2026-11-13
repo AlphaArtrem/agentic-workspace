@@ -3,8 +3,12 @@
 // Per provider, two files in .aw/memory/cache/embeddings/:
 //
 //   <provider>.vec       16-byte header (magic "AWEV", version u32, dimension
-//                        u32, generation u32), then little-endian Float32 rows
-//                        of `dim` floats each. Rows are only appended; a prune
+//                        u32, generation u32), then little-endian rows of `dim`
+//                        numbers each: IEEE 754 half precision in version 2
+//                        (written today), Float32 in version 1 (still read; a
+//                        compaction or `embeddings warm` converts it, and an
+//                        append keeps a file's format, never mixing). Reads
+//                        return Float32Arrays either way. Rows are only appended; a prune
 //                        marks rows dead in the index, and a compaction rewrites
 //                        the file with the live rows.
 //   <provider>.idx.json  { schema, provider, dim, generation, rows, garbage,
@@ -29,9 +33,59 @@ import { atomicWriteFile } from '../atomic-file.mjs';
 export const CACHE_SCHEMA = 'project-memory.embeddings.v2';
 export const STORE_SCHEMA = 'project-memory.embeddings-store.v1';
 const MAGIC = 'AWEV';
-const STORE_VERSION = 1;
+const STORE_VERSION = 2;
+const FLOAT32_VERSION = 1;
 export const HEADER_BYTES = 16;
 const FLOAT_BYTES = 4;
+const HALF_BYTES = 2;
+const bytesPerValue = (version) => (version === FLOAT32_VERSION ? FLOAT_BYTES : HALF_BYTES);
+
+// IEEE 754 half precision (Float16Array is not in every supported Node).
+const bitsView = new Uint32Array(1);
+const floatView = new Float32Array(bitsView.buffer);
+
+// Float -> 16 half-precision bits, round to nearest even; overflow is infinity,
+// tiny values are subnormal halves or zero, NaN stays NaN.
+export function floatToHalf(value) {
+  floatView[0] = value;
+  const bits = bitsView[0];
+  const sign = (bits >>> 16) & 0x8000;
+  const exponent = (bits >>> 23) & 0xff;
+  const mantissa = bits & 0x7fffff;
+  if (exponent === 0xff) return sign | (mantissa ? 0x7e00 : 0x7c00);
+  const unbiased = exponent - 127 + 15;
+  if (unbiased >= 31) return sign | 0x7c00;
+  if (unbiased <= 0) {
+    if (unbiased < -10) return sign;
+    const full = mantissa | 0x800000;
+    const shift = 14 - unbiased;
+    let half = full >>> shift;
+    const rest = full & ((1 << shift) - 1);
+    const middle = 1 << (shift - 1);
+    if (rest > middle || (rest === middle && (half & 1))) half += 1;
+    return sign | half;
+  }
+  let half = (unbiased << 10) | (mantissa >>> 13);
+  const rest = mantissa & 0x1fff;
+  if (rest > 0x1000 || (rest === 0x1000 && (half & 1))) half += 1;
+  return sign | half;
+}
+
+// 16 half-precision bits -> number (exact).
+export function halfToFloat(half) {
+  const sign = half & 0x8000 ? -1 : 1;
+  const exponent = (half >>> 10) & 0x1f;
+  const mantissa = half & 0x3ff;
+  if (exponent === 0) return sign * mantissa * 2 ** -24;
+  if (exponent === 31) return mantissa ? NaN : sign * Infinity;
+  return sign * (1 + mantissa / 1024) * 2 ** (exponent - 15);
+}
+
+let halfTable = null;
+const halfLookup = () => {
+  if (!halfTable) halfTable = Float32Array.from({ length: 65536 }, (_, bits) => halfToFloat(bits));
+  return halfTable;
+};
 
 export const storePaths = (base) => ({ vec: `${base}.vec`, idx: `${base}.idx.json`, json: `${base}.json` });
 
@@ -59,36 +113,44 @@ function encodeHeader(dim, generation) {
   return header;
 }
 
+// Validates the header and returns the file's row format version.
 function checkHeader(buffer, dim, generation) {
   if (buffer.length < HEADER_BYTES || buffer.toString('latin1', 0, 4) !== MAGIC) throw new CorruptStore('bad vector file header');
-  if (buffer.readUInt32LE(4) !== STORE_VERSION) throw new CorruptStore('unknown vector file version');
+  const version = buffer.readUInt32LE(4);
+  if (version !== STORE_VERSION && version !== FLOAT32_VERSION) throw new CorruptStore('unknown vector file version');
   if (buffer.readUInt32LE(8) !== dim) throw new CorruptStore('vector file dimension does not match the index');
   if (buffer.readUInt32LE(12) !== generation) throw new CorruptStore('vector file and index are from different writes');
+  return version;
 }
 
-// Encodes rows (arrays or typed arrays, all of length `dim`) as Float32 LE.
-function encodeRows(rows, dim) {
-  const out = Buffer.alloc(rows.length * dim * FLOAT_BYTES);
+// Encodes rows (arrays or typed arrays, all of length `dim`) in the row format
+// of `version`, little-endian.
+function encodeRows(rows, dim, version = STORE_VERSION) {
+  const width = bytesPerValue(version);
+  const out = Buffer.alloc(rows.length * dim * width);
   let offset = 0;
   for (const row of rows) {
     for (let index = 0; index < dim; index += 1) {
-      out.writeFloatLE(row[index], offset);
-      offset += FLOAT_BYTES;
+      if (version === FLOAT32_VERSION) out.writeFloatLE(row[index], offset);
+      else out.writeUInt16LE(floatToHalf(row[index]), offset);
+      offset += width;
     }
   }
   return out;
 }
 
-// A Float32Array over `length` floats starting at `byteOffset` of `buffer`.
-// A view when aligned on a little-endian host, else a decoded copy.
-function floatsAt(buffer, byteOffset, length) {
-  const absolute = buffer.byteOffset + byteOffset;
-  if (absolute % FLOAT_BYTES === 0 && new Uint8Array(new Uint16Array([1]).buffer)[0] === 1) {
-    return new Float32Array(buffer.buffer, absolute, length);
+// The Float32Array of the row `row`, decoded from `buffer` (a fresh copy).
+function decodeRow(buffer, version, row, dim) {
+  const width = bytesPerValue(version);
+  const start = HEADER_BYTES + row * dim * width;
+  const out = new Float32Array(dim);
+  if (version === FLOAT32_VERSION) {
+    for (let index = 0; index < dim; index += 1) out[index] = buffer.readFloatLE(start + index * width);
+  } else {
+    const table = halfLookup();
+    for (let index = 0; index < dim; index += 1) out[index] = table[buffer.readUInt16LE(start + index * width)];
   }
-  const copy = new Float32Array(length);
-  for (let index = 0; index < length; index += 1) copy[index] = buffer.readFloatLE(byteOffset + index * FLOAT_BYTES);
-  return copy;
+  return out;
 }
 
 function parseIndex(text, providerKey) {
@@ -138,12 +200,12 @@ export async function readBinaryStore(base, providerKey, notes) {
       return { state: 'invalid', store: emptyStore() };
     }
     const buffer = await readFile(paths.vec);
-    checkHeader(buffer, index.dim, index.generation);
-    if (buffer.length < HEADER_BYTES + index.rows * index.dim * FLOAT_BYTES) throw new CorruptStore('vector file is shorter than the index says');
+    const version = checkHeader(buffer, index.dim, index.generation);
+    if (buffer.length < HEADER_BYTES + index.rows * index.dim * bytesPerValue(version)) throw new CorruptStore('vector file is shorter than the index says');
     const vectors = new Map();
     for (const [key, row] of Object.entries(index.slots)) {
       if (!Number.isInteger(row) || row < 0 || row >= index.rows) throw new CorruptStore('index points past the vector file');
-      vectors.set(key, floatsAt(buffer, HEADER_BYTES + row * index.dim * FLOAT_BYTES, index.dim));
+      vectors.set(key, decodeRow(buffer, version, row, index.dim));
     }
     const store = { vectors, archive: archiveMap(index.archive) };
     memo.set(paths.idx, { signature, store });
@@ -167,9 +229,10 @@ async function loadForWrite(paths, providerKey) {
     try {
       const header = Buffer.alloc(HEADER_BYTES);
       await handle.read(header, 0, HEADER_BYTES, 0);
-      checkHeader(header, index.dim, index.generation);
+      const version = checkHeader(header, index.dim, index.generation);
       const { size } = await handle.stat();
-      if (size < HEADER_BYTES + index.rows * index.dim * FLOAT_BYTES) throw new CorruptStore('vector file is shorter than the index says');
+      if (size < HEADER_BYTES + index.rows * index.dim * bytesPerValue(version)) throw new CorruptStore('vector file is shorter than the index says');
+      index.version = version;
     } finally {
       await handle.close();
     }
@@ -213,9 +276,10 @@ async function rewriteStore(paths, providerKey, { dim, rowsByKey, archive }) {
 async function appendRows(paths, index, newRows) {
   const handle = await open(paths.vec, 'r+');
   try {
-    const end = HEADER_BYTES + index.rows * index.dim * FLOAT_BYTES;
+    const width = bytesPerValue(index.version);
+    const end = HEADER_BYTES + index.rows * index.dim * width;
     await handle.truncate(end);
-    await handle.write(encodeRows(newRows, index.dim), 0, newRows.length * index.dim * FLOAT_BYTES, end);
+    await handle.write(encodeRows(newRows, index.dim, index.version), 0, newRows.length * index.dim * width, end);
   } finally {
     await handle.close();
   }
@@ -227,7 +291,7 @@ async function liveRows(paths, index) {
   const buffer = await readFile(paths.vec);
   return [...Object.entries(index.slots)]
     .sort(([, left], [, right]) => left - right)
-    .map(([key, row]) => [key, floatsAt(buffer, HEADER_BYTES + row * index.dim * FLOAT_BYTES, index.dim)]);
+    .map(([key, row]) => [key, decodeRow(buffer, index.version, row, index.dim)]);
 }
 
 // Merges `entries` (Map key -> vector) into the store under the lock the caller
@@ -282,7 +346,7 @@ export async function updateBinaryStore(base, providerKey, entries, { archive = 
   if (mustRewrite) {
     const kept = existing ? (await liveRows(paths, existing)).filter(([key]) => !dead.has(key)) : [];
     await rewriteStore(paths, providerKey, { dim, rowsByKey: [...kept, ...added], archive: nextArchive });
-    return { pruned, dropped };
+    return { pruned, dropped, converted: existing?.version === FLOAT32_VERSION ? kept.length + added.size : 0 };
   }
   for (const key of dead) slots.delete(key);
   let row = existing.rows;
@@ -293,6 +357,18 @@ export async function updateBinaryStore(base, providerKey, entries, { archive = 
   if (added.size > 0) await appendRows(paths, existing, [...added.values()]);
   await writeIndex(paths, providerKey, { dim, generation: existing.generation, rows: row, garbage, slots, archive: nextArchive });
   return { pruned, dropped };
+}
+
+// Rewrites a Float32 (version 1) store as half precision under the lock the
+// caller holds. Returns the vector count converted, 0 when there was nothing to
+// convert (missing, foreign, corrupt, or already version 2).
+export async function convertBinaryStore(base, providerKey) {
+  const paths = storePaths(base);
+  const existing = await loadForWrite(paths, providerKey);
+  if (existing?.version !== FLOAT32_VERSION) return 0;
+  const rowsByKey = await liveRows(paths, existing);
+  await rewriteStore(paths, providerKey, { dim: existing.dim, rowsByKey, archive: archiveMap(existing.archive) });
+  return rowsByKey.length;
 }
 
 // Writes a brand-new store from a Map key -> vector of one dimension (used by

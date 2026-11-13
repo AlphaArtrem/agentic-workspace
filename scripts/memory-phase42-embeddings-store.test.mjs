@@ -45,13 +45,15 @@ async function project() {
   return root;
 }
 
+// Half precision keeps about 3 significant digits.
+const assertHalfClose = (actual, expected) => assert.ok(Math.abs(actual - expected) <= Math.abs(expected) * 1e-3 + 1e-7, `${actual} is not within half precision of ${expected}`);
 const dirOf = (root) => join(root, '.aw', 'memory', 'cache', 'embeddings');
 const filesOf = (root, name) => ({ vec: join(dirOf(root), `${name}.vec`), idx: join(dirOf(root), `${name}.idx.json`), json: join(dirOf(root), `${name}.json`) });
 const readIndex = async (root, name) => JSON.parse(await readFile(filesOf(root, name).idx, 'utf8'));
 const texts = (count, prefix = 'text') => Array.from({ length: count }, (_, index) => `${prefix} number ${index}`);
 const exists = (path) => stat(path).then(() => true, () => false);
 
-test('vectors round trip through the binary store with Float32 precision, and keys are the same entry keys', async () => {
+test('vectors round trip through the binary store with half precision, and keys are the same entry keys', async () => {
   const root = await project();
   const provider = stubProvider();
   const input = texts(5);
@@ -63,7 +65,7 @@ test('vectors round trip through the binary store with Float32 precision, and ke
   assert.equal(back.missing, 0);
   back.vectors.forEach((vector, row) => {
     assert.equal(vector.length, DIM);
-    raw[row].forEach((value, index) => assert.equal(vector[index], Math.fround(value)));
+    raw[row].forEach((value, index) => assertHalfClose(vector[index], value));
   });
   const index = await readIndex(root, 'stub');
   assert.deepEqual(Object.keys(index.slots).sort(), input.map((text) => cacheEntryKey(provider, text)).sort());
@@ -96,11 +98,11 @@ test('an append adds exactly rows x dim x 4 bytes and leaves earlier bytes uncha
   await embedWithCache(provider, texts(3), null, { root });
   const { vec } = filesOf(root, 'stub');
   const before = await readFile(vec);
-  assert.equal(before.length, HEADER_BYTES + 3 * DIM * 4);
+  assert.equal(before.length, HEADER_BYTES + 3 * DIM * 2);
 
   await embedWithCache(provider, [...texts(3), ...texts(4, 'more')], null, { root });
   const after = await readFile(vec);
-  assert.equal(after.length, before.length + 4 * DIM * 4);
+  assert.equal(after.length, before.length + 4 * DIM * 2);
   assert.ok(after.subarray(0, before.length).equals(before), 'the existing prefix is byte-identical');
 });
 
@@ -122,11 +124,11 @@ test('compaction shrinks the file once over half the rows are dead and keeps the
   const index = await readIndex(root, 'stub');
   assert.equal(index.garbage, 0);
   assert.equal(index.rows, 1);
-  assert.equal((await stat(vec)).size, HEADER_BYTES + DIM * 4);
+  assert.equal((await stat(vec)).size, HEADER_BYTES + DIM * 2);
   const kept = await embedWithCache(provider, [chunkTexts[0]], null, { root, cacheOnly: true });
   assert.equal(kept.missing, 0);
   const [expected] = await provider.embed([chunkTexts[0]]);
-  expected.forEach((value, at) => assert.equal(kept.vectors[0][at], Math.fround(value)));
+  expected.forEach((value, at) => assertHalfClose(kept.vectors[0][at], value));
 });
 
 test('a torn append (bytes past the index row count) is ignored and truncated by the next write', async () => {
@@ -140,7 +142,7 @@ test('a torn append (bytes past the index row count) is ignored and truncated by
   const read = await embedWithCache(provider, texts(2), null, { root, cacheOnly: true });
   assert.equal(read.missing, 0, 'the torn bytes do not disturb a read');
   await embedWithCache(provider, [...texts(2), 'one more'], null, { root });
-  assert.equal((await stat(vec)).size, clean + DIM * 4, 'the torn bytes were truncated before the append');
+  assert.equal((await stat(vec)).size, clean + DIM * 2, 'the torn bytes were truncated before the append');
   const all = await embedWithCache(provider, [...texts(2), 'one more'], null, { root, cacheOnly: true });
   assert.equal(all.missing, 0);
 });
@@ -184,7 +186,7 @@ test('a JSON cache is converted once to the binary store and deleted, with the s
   assert.equal(await exists(files.json), false, 'the JSON file is gone');
   assert.ok(await exists(files.vec));
   assert.equal(notes.filter((note) => /converted to the binary format \(3 vector/.test(note)).length, 1);
-  read.vectors.forEach((vector, row) => raw[row].forEach((value, index) => assert.equal(vector[index], Math.fround(value))));
+  read.vectors.forEach((vector, row) => raw[row].forEach((value, index) => assertHalfClose(vector[index], value)));
   assert.deepEqual(Object.keys((await readIndex(root, 'stub')).archive), ['chunk_x']);
 });
 

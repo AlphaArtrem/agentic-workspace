@@ -29,6 +29,7 @@ import {
   createVectorBuffer,
   embedWithCache,
   removeStaleProviderCaches,
+  upgradeEmbeddingCache,
   recordEmbeddingText,
   resolveEmbeddingProvider,
   stemWord,
@@ -650,6 +651,7 @@ export async function warmSemanticCache(root, policy, { env = process.env, fetch
     const pruned = await syncArchiveCache(context.provider, chunks, { root, notes: context.notes });
     // The provider is known and usable here, so caches of other providers that
     // nobody has touched for two weeks can go.
+    await upgradeEmbeddingCache(context.provider, { root, notes: context.notes });
     const stale = await removeStaleProviderCaches(root, context.provider, { notes: context.notes });
     const converted = context.notes.find((note) => note.startsWith('embedding cache converted'));
     const detail = `${context.provider.name}: ${records.length} record(s), ${chunks.length} archive chunk(s), ${docs.computed} embedded${pruned > 0 ? `, ${pruned} pruned` : ''}${converted ? `; ${converted}` : ''}${stale.length > 0 ? `; removed stale cache of ${stale.join(', ')} (unused for 14+ days)` : ''}`;

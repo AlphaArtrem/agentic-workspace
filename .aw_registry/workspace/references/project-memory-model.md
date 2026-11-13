@@ -892,7 +892,7 @@ errors only), batches of `batch_size`, an 8000-character cap per text, and a
 64 MiB response cap, and lines that look like secrets are withheld before
 sending. Keys are read at call time and never stored, logged, cached, or put in
 errors or configuration. Record vectors are cached under
-`.aw/memory/cache/embeddings/<provider>.vec` (Float32 rows, appended) with a
+`.aw/memory/cache/embeddings/<provider>.vec` (half-precision rows, appended) with a
 small `<provider>.idx.json` index (an older `<provider>.json` cache is
 converted once), stamped with the provider and
 model (and, for `openai` and `lmstudio`, the server origin) and keyed by a

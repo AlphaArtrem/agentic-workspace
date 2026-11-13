@@ -44,7 +44,7 @@ import { memoryPaths } from '../store.mjs';
 import { atomicWriteFile } from '../atomic-file.mjs';
 import { withCacheLock } from '../write-layer.mjs';
 import { runJsonCommand } from './command.mjs';
-import { binaryStoreExists, readBinaryStore, updateBinaryStore } from './embeddings-store.mjs';
+import { binaryStoreExists, convertBinaryStore, floatToHalf, halfToFloat, readBinaryStore, updateBinaryStore } from './embeddings-store.mjs';
 import { convertLegacyJson, legacyJsonExists, readLegacyJson, updateLegacyJson } from './embeddings-legacy-json.mjs';
 import {
   checkVectors,
@@ -342,6 +342,20 @@ async function readCacheFile(root, base, providerKey, notes) {
 
 const readCache = async (root, base, providerKey, notes) => (await readCacheFile(root, base, providerKey, notes)).vectors;
 
+const conversionNote = (count) => `embedding cache converted to half precision (${count} vectors)`;
+
+// Converts a Float32 cache to half precision (`embeddings warm`); a no-op for
+// any other store. Failures are notes: the old file stays valid.
+export async function upgradeEmbeddingCache(provider, { root, notes = [] } = {}) {
+  const base = cacheBase(root, provider);
+  try {
+    const count = await withCacheLock(root, 'embeddings', () => convertBinaryStore(base, provider.key), { onBusy: () => 0 });
+    if (count > 0) notes.push(conversionNote(count));
+  } catch (error) {
+    notes.push(`embedding cache not converted (${error.code ?? error.message})`);
+  }
+}
+
 // Merges `entries` (Map key -> vector) into the cache under the embeddings
 // cache lock. Vectors another process cached since this one read are kept (the
 // store is re-read under the lock, same provider key only), so concurrent
@@ -362,6 +376,7 @@ async function writeCache(root, base, providerKey, entries, notes, { keep = null
       if (binaryExists) {
         const result = await updateBinaryStore(base, providerKey, entries, options);
         pruned = result.pruned;
+        if (result.converted > 0) notes.push(conversionNote(result.converted));
         if (result.dropped > 0) notes.push(`${result.dropped} vector(s) of a different dimension were not cached`);
       } else {
         pruned = await updateLegacyJson(base, providerKey, entries, options);
@@ -375,9 +390,10 @@ async function writeCache(root, base, providerKey, entries, notes, { keep = null
   return pruned;
 }
 
-// Vectors are held as Float32 whether freshly computed or read back, so a run
-// scores the same numbers before and after they are cached.
-const toFloat32 = (vector) => (vector instanceof Float32Array ? vector : Float32Array.from(vector));
+// Vectors are held as Float32 rounded to half precision (the stored format)
+// whether freshly computed or read back, so a run scores the same numbers
+// before and after they are cached.
+const toFloat32 = (vector) => Float32Array.from(vector, (value) => halfToFloat(floatToHalf(value)));
 
 // How many new vectors a batched run holds before it appends them.
 export const FLUSH_EVERY_VECTORS = 100;
