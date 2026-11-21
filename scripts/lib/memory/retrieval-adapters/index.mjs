@@ -27,6 +27,7 @@
 //     kind: 'lexical' | 'semantic' | 'graph',
 //     weight: number,                // RRF weight; lexical is 1, optional adapters (0, 1]
 //     archive?: boolean,             // true: also receives archive chunks (lexical always does)
+//     readOnly?: boolean,            // true: built-in, proven not to change records (no copy)
 //     available(context) -> Promise<{ ok: boolean, detail?: string, reason?: string }>,
 //     search(query, candidates, { context, limit })
 //       -> Promise<{ hits: [{ id, score, reason }], notes?: string[], warnings?: string[] }>
@@ -157,14 +158,18 @@ export function createRetrievalSession({
     if (!state.ok) return { report: { ...report, status: 'unavailable', detail: state.reason }, hits: [] };
     try {
       // Each adapter gets its own copy, so it cannot change a record's status
-      // or links for the fusion step or for other adapters. Archive chunks go
+      // or links for the fusion step or for other adapters. A built-in adapter
+      // marked `readOnly` (lexical, embeddings) reads the records as they are:
+      // copying every candidate for it cost 30-60 ms a search on the pilot, and
+      // memory-phase42-search-speed.test.mjs runs each one on frozen records to
+      // prove it changes nothing (Phase 42.6). Archive chunks go
       // to the lexical adapter and to an adapter that declares `archive: true`
       // (embeddings, from cached vectors only): without a semantic vote a
       // chunk that is lexical #1 loses under rank fusion to any record that
       // appears in both lists. Graph-matching every chunk of every report
       // would cost far more than the ranking is worth.
       const eligible = adapter.kind === 'lexical' || adapter.archive === true ? candidates : candidates.filter((record) => record.kind !== 'archive');
-      const output = await adapter.search(query, structuredClone(eligible), { context, limit });
+      const output = await adapter.search(query, adapter.readOnly === true ? eligible : structuredClone(eligible), { context, limit });
       const { hits, ignored } = sanitizeHits(output?.hits, candidateIndex);
       const notes = (Array.isArray(output?.notes) ? output.notes : []).filter((note) => typeof note === 'string').map((note) => note.slice(0, 300));
       const warnings = (Array.isArray(output?.warnings) ? output.warnings : []).filter((warning) => typeof warning === 'string').map((warning) => warning.slice(0, 300));
@@ -233,10 +238,20 @@ export function createRetrievalSession({
     const candidates = sortMemoryRecords(records.filter(filter));
     const candidateIndex = new Map(candidates.map((record, index) => [record.id, index]));
 
+    // Adapters run concurrently, the optional ones started first: lexical
+    // scoring is synchronous CPU work, so starting it last lets an adapter that
+    // waits on a model or a file (embeddings) overlap with it. Reports and runs
+    // keep the configured order, so fusion is the same as running them in turn
+    // (Phase 42.6).
+    const started = new Map();
+    const startOrder = active.length > 1 ? [...active.slice(1), active[0]] : active;
+    for (const adapter of startOrder) {
+      started.set(adapter, runAdapter(adapter, query, candidates, candidateIndex, limit));
+    }
     const runs = [];
     const reports = [];
     for (const adapter of active) {
-      const { report, hits } = await runAdapter(adapter, query, candidates, candidateIndex, limit);
+      const { report, hits } = await started.get(adapter);
       reports.push(report);
       if (hits.length > 0) runs.push({ name: adapter.name, weight: adapter.weight, hits });
     }

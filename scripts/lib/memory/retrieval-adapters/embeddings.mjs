@@ -588,6 +588,8 @@ export function createEmbeddingsAdapter(settings) {
     name: 'embeddings',
     kind: 'semantic',
     weight: settings.weight,
+    // Reads record text only, so the session passes records without a copy.
+    readOnly: true,
     // The retrieval session sends archive chunks here only when this is true.
     archive: settings.archive !== false,
     async available(context) {

@@ -8,6 +8,10 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-11-21: Search does less work per call (Phase 42.6)
+
+- **`search`, `boot --task` and `tool find` return the same answers with less work.** Each distinct word is tokenized once per process, phrase pairs and statement parts are built only for records that hold a query term, the corpus-only lexical ranking is skipped when the FTS5 index is off, the built-in lexical and embeddings adapters read the records without a copy and run concurrently, embedding rows are decoded on first use, and sort keys are built once per record. On a copy of a live store `search` went from 1.75 s to 1.10 s (median of 21, machine under load) and `boot --task` from 1.81 s to 1.21 s, with identical top-10 results on 133 rankings.
+
 ## 2026-11-14: Older records citing a stale section are dated when a later change touches them (Phase 41.1c)
 
 - **A record that cites a stale trusted section without a trusted mark now gets the carry-forward test.** Records accepted before the section was trusted kept no date, so a value a later change row replaced was still served as current. On a live project the AI-judged switch test found one: "roster — 11 wallets since 2026-10-02 … the kept 7 were funded", answered as current after a 10-09 row retired two of them. Such records are now dated by the stamp when a later applied row names their label, a config key, or a section entity they mention; untouched ones stay current. Rules version 44.

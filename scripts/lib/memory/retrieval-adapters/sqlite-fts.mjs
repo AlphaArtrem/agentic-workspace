@@ -59,16 +59,24 @@ export function createSqliteFtsAdapter({ useIndex = true, indexEnabled = true } 
     name: LEXICAL_ADAPTER,
     kind: 'lexical',
     weight: 1,
+    // Reads records only (lexical.mjs keeps its documents in a WeakMap), so the
+    // session passes them without a copy.
+    readOnly: true,
     async available(context) {
       return { ok: true, detail: await prepareIndex(context) };
     },
     async search(query, candidates, { context, limit }) {
       const ranked = rankLexical(candidates, query);
       // The FTS5 index holds the corpus, not archive chunks (archive-index.mjs),
-      // so the cross-check compares the corpus records alone.
-      const corpusOnly = candidates.filter((record) => record.kind !== 'archive');
-      const checked = corpusOnly.length === candidates.length ? ranked : rankLexical(corpusOnly, query);
-      const source = await verifyWithIndex(context, query, corpusOnly, checked, limit);
+      // so the cross-check compares the corpus records alone. Without the index
+      // there is no cross-check, so the corpus-only ranking is not built: it
+      // was a second full ranking on every search (Phase 42.6).
+      let source = 'memory';
+      if (indexReady) {
+        const corpusOnly = candidates.filter((record) => record.kind !== 'archive');
+        const checked = corpusOnly.length === candidates.length ? ranked : rankLexical(corpusOnly, query);
+        source = await verifyWithIndex(context, query, corpusOnly, checked, limit);
+      }
       return {
         hits: ranked.map(({ record, score }) => ({ id: record.id, score, reason: `lexical score ${score}` })),
         // FTS5 requires every query term, so it often agrees on fewer

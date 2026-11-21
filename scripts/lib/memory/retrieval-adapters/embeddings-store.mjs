@@ -139,6 +139,61 @@ function encodeRows(rows, dim, version = STORE_VERSION) {
   return out;
 }
 
+// A read-only Map of entry key -> Float32Array whose rows are decoded on first
+// `get` and kept. The store usually holds far more rows than one search scores
+// (the pilot: about 14,000 rows, 6,300 used), and decoding every row on read
+// was most of the embeddings adapter's time (Phase 42.6). Callers must not
+// mutate it; it offers the read side of a Map only.
+class LazyVectors {
+  #rows;
+  #decode;
+  #decoded = new Map();
+
+  constructor(rows, decode) {
+    this.#rows = rows;
+    this.#decode = decode;
+  }
+
+  get size() {
+    return this.#rows.size;
+  }
+
+  has(key) {
+    return this.#rows.has(key);
+  }
+
+  get(key) {
+    let vector = this.#decoded.get(key);
+    if (vector === undefined) {
+      const row = this.#rows.get(key);
+      if (row === undefined) return undefined;
+      vector = this.#decode(row);
+      this.#decoded.set(key, vector);
+    }
+    return vector;
+  }
+
+  keys() {
+    return this.#rows.keys();
+  }
+
+  *values() {
+    for (const key of this.#rows.keys()) yield this.get(key);
+  }
+
+  *entries() {
+    for (const key of this.#rows.keys()) yield [key, this.get(key)];
+  }
+
+  [Symbol.iterator]() {
+    return this.entries();
+  }
+
+  forEach(callback, thisArg) {
+    for (const [key, vector] of this.entries()) callback.call(thisArg, vector, key, this);
+  }
+}
+
 // The Float32Array of the row `row`, decoded from `buffer` (a fresh copy).
 function decodeRow(buffer, version, row, dim) {
   const width = bytesPerValue(version);
@@ -202,12 +257,12 @@ export async function readBinaryStore(base, providerKey, notes) {
     const buffer = await readFile(paths.vec);
     const version = checkHeader(buffer, index.dim, index.generation);
     if (buffer.length < HEADER_BYTES + index.rows * index.dim * bytesPerValue(version)) throw new CorruptStore('vector file is shorter than the index says');
-    const vectors = new Map();
+    const rows = new Map();
     for (const [key, row] of Object.entries(index.slots)) {
       if (!Number.isInteger(row) || row < 0 || row >= index.rows) throw new CorruptStore('index points past the vector file');
-      vectors.set(key, decodeRow(buffer, version, row, index.dim));
+      rows.set(key, row);
     }
-    const store = { vectors, archive: archiveMap(index.archive) };
+    const store = { vectors: new LazyVectors(rows, (row) => decodeRow(buffer, version, row, index.dim)), archive: archiveMap(index.archive) };
     memo.set(paths.idx, { signature, store });
     return { state: 'ok', store };
   } catch (error) {

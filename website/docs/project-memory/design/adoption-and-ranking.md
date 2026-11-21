@@ -136,7 +136,7 @@ Auto-review's duplicate check looks up the related records of each candidate ove
 
 ## Embeddings Store (Phase 42.2)
 
-- **Format:** `<provider>.vec` is a 16-byte header (magic `AWEV`, version, dimension, a generation id) then little-endian Float32 rows; `<provider>.idx.json` holds `{ schema, provider, dim, generation, rows, garbage, slots: key → row, archive }`. New vectors are appended (the file is first truncated to the index's row count, so a torn append never misaligns rows) and the index is rewritten; pruned rows count as garbage, and the file is compacted when garbage passes half the rows. Reads are memoized per process by path, mtime and size.
+- **Format:** `<provider>.vec` is a 16-byte header (magic `AWEV`, version, dimension, a generation id) then little-endian Float32 rows; `<provider>.idx.json` holds `{ schema, provider, dim, generation, rows, garbage, slots: key → row, archive }`. New vectors are appended (the file is first truncated to the index's row count, so a torn append never misaligns rows) and the index is rewritten; pruned rows count as garbage, and the file is compacted when garbage passes half the rows. Reads are memoized per process by path, mtime and size, and a row is decoded on its first lookup (Phase 42.6).
 - **Half precision (Phase 42.5):** store version 2 keeps rows as IEEE 754 half precision (2 bytes a value), decoded to Float32 on read; fresh vectors are rounded the same way so a run scores identically before and after caching. Version 1 (Float32) files stay readable, keep their format on append, and are converted by the next rewrite or `embeddings warm`. Cosine scores stay within 1e-3 of Float32; on a copy of a live store the cache went from 46 MB to 24 MB and the whole store to 59 MB, with identical switch-test answers.
 - **Migration:** an existing `<provider>.json` is converted once under the lock and deleted; a conversion that fails keeps the JSON and its old code path.
 - **Pruning is opt-in:** only `embeddings warm`, which passes every text the project needs, may prune to its set when the store passes `MAX_CACHE_ENTRIES` (20,000). Any other write only adds. Before this, a batched review run pruned the whole search cache once one write pushed the total over the old 10,000 cap.
@@ -151,6 +151,18 @@ Auto-review's duplicate check looks up the related records of each candidate ove
 - The pre-tool-use hook keeps the last 64 command query vectors in hook state, so a repeated command costs no provider call.
 - `compareRecords` orders by code point instead of `localeCompare` (keys are ISO timestamps and ASCII ids; identical order on an 11,103-record store).
 - Measured on a copy of a live store, warm: session-start 0.80 s → 0.58 s, pre-tool-use on a Bash command 1.14 s → 0.35 s, on a doc read 0.09 s, `search` 2.5 s → 1.8 s (lexical corpus preparation per process is most of the rest). Answers unchanged.
+
+## Search Speed (Phase 42.6)
+
+A search on the pilot took about 1.2 s. A CPU profile put about 40% of it in preparing the lexical corpus (tokenizing every eligible record and archive chunk), with the rest in decoding the whole embeddings store, copying every candidate for each adapter, a second lexical ranking, and sorting. Each change below leaves the answer exactly as it was.
+- **Each distinct word is tokenized once per process.** `lexical.mjs` caches a word's tokens (the pilot's corpus has 653k words, 84k distinct), cleared past 200,000 words.
+- **Phrase pairs and statement parts are built on first use.** A document keeps its subject and statement tokens and the parts' token ranges; adjacent pairs and part counts are built only for a record that holds a query term.
+- **No second lexical ranking without the index.** With `retrieval.lexical_index` off (the default) there is no FTS5 cross-check, so the corpus-only ranking it compared against is no longer built.
+- **No copy of the records for the built-in adapters.** Lexical and embeddings are marked `readOnly` and receive the filtered candidates as they are; custom and command adapters still get their own copy. A test runs both built-ins on deep-frozen records.
+- **Adapters run concurrently**, the optional ones started first, so the embeddings provider call overlaps lexical scoring. Reports and fusion keep the configured order.
+- **Embedding rows are decoded on demand.** `readBinaryStore` validates every row index on read but decodes a row on its first `get` (the pilot's store holds about 14,000 rows; a search scores about 6,300).
+- **Sort keys are built once** per record in `sortMemoryRecords` instead of twice per comparison.
+- Measured on a copy of the pilot: old and new runs alternated on a loaded machine (load average 5 to 8), medians: `search` 1.75 s → 1.10 s (21 runs each, CPU 1.99 s → 1.39 s), `boot --task` 1.81 s → 1.21 s, lexical-only search 1.40 s → 0.92 s. The top 10 of 133 rankings (default, lexical-only and historical search, and tool lookup) are identical. Most of what is left is building each record's lexical document per process and reading the JSONL files; a persistent index is the next step.
 
 ## Ranking (Phase 36)
 
