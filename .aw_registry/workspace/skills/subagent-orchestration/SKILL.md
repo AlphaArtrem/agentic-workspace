@@ -1,6 +1,6 @@
 ---
 name: workspace:subagent-orchestration
-description: Use when a large change should be planned, implemented by parallel subagents, reviewed, fixed and tested in loops until clean, while keeping memory, disk and cycle time in check.
+description: Use when a large change should be planned, built by parallel subagents, reviewed, fixed and tested in loops, with cheaper models running tests, while keeping memory, disk and cost in check.
 ---
 
 # Subagent Orchestration
@@ -44,13 +44,39 @@ Review, fix and test in rounds until no high-severity finding remains. Never exh
    - Reproduce every finding before acting on it, in a throwaway project or a scratch copy, never the live one.
 8. **Loop.** Turn the confirmed findings into a new round of slices in the same plan file, then repeat steps 2 to 7.
    Stop when no high-severity finding remains and the suite is green.
-9. **Test end to end.** The orchestrator runs this, not a subagent.
+9. **Test end to end.** The orchestrator designs and judges; cheaper runners execute (see Test roles below).
+   - Before any run, write measurable pass criteria into the plan: thresholds, sample sizes, and the screens or
+     responses that count as success.
    - Compare baseline and change on two identical scratch copies of the target project.
-   - Use the same prompt and seeds for both, with hidden ground truth (for example, a log the agent cannot read).
+   - Use the same prompt and seeds for both, with hidden ground truth (for example, a log the runner cannot read).
+     The orchestrator scores against it; the runner never sees it.
    - Use headless runs with restricted tools, no MCP servers and a budget cap.
    - Force pressure where needed, for example compaction thresholds through environment variables.
+   - Read the runners' evidence, spot-check it, and make the pass or fail call yourself.
 10. **Commit and record.** Commit once per round, after the gates pass. Save lessons that change how you work to
     project memory.
+
+### Test roles
+
+Pick the cheapest model that can do each part of testing well, and judge on cost per finished task, not per request.
+
+| Test work | Who runs it |
+| --- | --- |
+| Run the suite written for the change and report failures | smallest model (a runner agent) |
+| Walk a web or mobile app like a user, in a browser or simulator | mid-tier model |
+| Run a proof of concept against external services or APIs, locally or on a server, and collect data | mid-tier model |
+| Decide whether a dependency is good enough for the stated goal | orchestrator |
+| Diagnose a flaky or unexplained failure | orchestrator |
+
+Brief each runner with:
+
+- the pass criteria from the plan, so it checks against them instead of interpreting the goal;
+- to return evidence (logs, screenshots, raw data files, exact commands), not a verdict;
+- to stop and report when a result is outside the criteria or it is stuck after two retries, without fixing code;
+- the least access it needs: test credentials, a spend cap and a time limit.
+
+Before handing a judgment call to a cheaper model, try it once on the orchestrator's model at low effort; that is
+often cheaper than a weaker model that needs retries.
 
 ## Output
 
@@ -61,13 +87,15 @@ Review, fix and test in rounds until no high-severity finding remains. Never exh
   - the review findings, each marked verified or plausible;
   - the fixes;
   - the test counts.
-- **End-to-end comparison:** the measurements, sample size, commands, and what was not measured.
+- **End-to-end comparison:** the pass criteria, the measurements, sample size, commands, which model ran each part,
+  and what was not measured.
 - **Commits made,** plus anything left open.
 
 ## Guardrails
 
 - Two agents never edit the same file. Parallel runs only for disjoint files.
 - A subagent's report is a claim. Check its diff and rerun its tests before building on it.
+- A test runner never sets or relaxes its own pass criteria, and never sees hidden ground truth.
 - Concurrent test runs see other slices mid-edit; attribute each failure to the slice that owns the file.
 - Background agents die with the session. After a restart, check the files on disk against the plan file's resume
   point before relaunching.

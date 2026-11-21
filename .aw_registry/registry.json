@@ -1442,7 +1442,7 @@
       "name": "workspace:subagent-orchestration",
       "type": "skill",
       "path": "workspace/skills/subagent-orchestration/SKILL.md",
-      "description": "Plan on the strongest model, implement disjoint slices with parallel subagents, review and fix in loops, then test end to end, within memory, disk and context limits.",
+      "description": "Plan on the strongest model, implement disjoint slices with parallel subagents, review and fix in loops, then test end to end with cheaper runners against pass criteria the planner sets.",
       "phases": [
         "plan",
         "build",

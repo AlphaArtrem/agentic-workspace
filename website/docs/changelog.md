@@ -8,6 +8,10 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-11-21: Subagent orchestration hands test runs to cheaper models
+
+- **The orchestrator designs and judges tests; cheaper runners execute them.** `aw-workspace-subagent-orchestration` gained a "Test roles" table: the smallest model runs the test suite, a mid-tier model walks web or mobile apps and runs proofs of concept against external services, and the orchestrator decides whether a dependency is good enough and diagnoses unexplained failures. Before any run, the plan states measurable pass criteria; runners return evidence (logs, screenshots, raw data, commands) rather than a verdict, stop when a result falls outside the criteria, and never see hidden ground truth.
+
 ## 2026-11-21: The installability smoke test leaves the desktop app's synced skills out
 
 - **`installability-smoke-test.mjs` no longer copies `.agents/skills/synced/`.** When a home skills folder links to this clone's mirror, the Claude desktop app syncs its own skills into `synced/`, and the smoke test copied and link-checked them, failing with broken links in files the workspace does not own. Folders listed as owned by another tool are now left out of the copied install, as `sync-skills` and its `--check` already did. New tests cover both: the smoke test ignores a broken link under `synced/`, and `sync-skills` keeps a synced skill when it regenerates the mirror.
