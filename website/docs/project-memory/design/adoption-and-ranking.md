@@ -164,6 +164,15 @@ A search on the pilot took about 1.2 s. A CPU profile put about 40% of it in pre
 - **Sort keys are built once** per record in `sortMemoryRecords` instead of twice per comparison.
 - Measured on a copy of the pilot: old and new runs alternated on a loaded machine (load average 5 to 8), medians: `search` 1.75 s → 1.10 s (21 runs each, CPU 1.99 s → 1.39 s), `boot --task` 1.81 s → 1.21 s, lexical-only search 1.40 s → 0.92 s. The top 10 of 133 rankings (default, lexical-only and historical search, and tool lookup) are identical. Most of what is left is building each record's lexical document per process and reading the JSONL files; a persistent index is the next step.
 
+## Lexical Document Store (Phase 42.7)
+
+Preparing the lexical corpus (tokenizing every eligible record and archive chunk) is the largest cost of a cold search, and it repeats in every process. `lexical-store.mjs` adds a disposable on-disk cache of tokenized documents so that work can be done once. Search does not read it yet; the next slice wires `lexical.mjs` to it.
+- **One file**, `cache/lexical-store.bin`, so one atomic rename replaces it and an index and a data file can never disagree. It holds a magic (`AWLX`), a format version, a JSON header (schema, caller version, sequences per document, the shared vocabulary, and a row per document), then little-endian Int32 data: each document's token-id sequences and its range list.
+- **Keyed by the text.** A document's key is the base64url sha1 of its text, so an edited record is a new key and a stale row is simply never asked for.
+- **Invalidated by version and shape.** The caller passes an opaque `version` (the next slice uses a hash of `lexical.mjs`) and the number of sequences per document. A file that differs in either, or in magic, format, or schema, or that is corrupt (bad JSON, a row pointing past the data), reads as empty with one note; the next write replaces it. A missing file is an empty store with no note. Reading never throws for file content. Big-endian hosts never use the store.
+- **Parsed once per process.** The parsed file is memoized by path, mtime, and size; each open still returns its own session with its own used and added sets over the shared data.
+- **Persisting.** A session that added documents writes under the `lexical-store` cache lock; a busy lock skips the write. If the file changed since the session opened it, another process wrote, and the write is skipped (`changed`) instead of merged: every row is valid for its key, so the next search just rebuilds what is missing. Past 50,000 rows only the rows used in this session are kept, and the vocabulary is rebuilt from the kept rows so dropped rows leave no dead tokens. A write error is reported as a reason, never thrown.
+
 ## Ranking (Phase 36)
 
 **Query intent** comes from `queryIntent(query)`:

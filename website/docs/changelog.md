@@ -8,6 +8,10 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-11-21: Persistent lexical document store (Phase 42.7)
+
+- **A disposable on-disk cache of tokenized documents** (`lexical-store.mjs`, `cache/lexical-store.bin`): token-id sequences and ranges per document, keyed by a hash of its text, invalidated by a caller version and sequence count, written under a cache lock and skipped when another process wrote first. Nothing reads it yet; the next slice wires search to it.
+
 ## 2026-11-21: Search does less work per call (Phase 42.6)
 
 - **`search`, `boot --task` and `tool find` return the same answers with less work.** Each distinct word is tokenized once per process, phrase pairs and statement parts are built only for records that hold a query term, the corpus-only lexical ranking is skipped when the FTS5 index is off, the built-in lexical and embeddings adapters read the records without a copy and run concurrently, embedding rows are decoded on first use, and sort keys are built once per record. On a copy of a live store `search` went from 1.75 s to 1.10 s (median of 21, machine under load) and `boot --task` from 1.81 s to 1.21 s, with identical top-10 results on 133 rankings.
