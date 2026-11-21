@@ -8,6 +8,10 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-11-21: The installability smoke test leaves the desktop app's synced skills out
+
+- **`installability-smoke-test.mjs` no longer copies `.agents/skills/synced/`.** When a home skills folder links to this clone's mirror, the Claude desktop app syncs its own skills into `synced/`, and the smoke test copied and link-checked them, failing with broken links in files the workspace does not own. Folders listed as owned by another tool are now left out of the copied install, as `sync-skills` and its `--check` already did. New tests cover both: the smoke test ignores a broken link under `synced/`, and `sync-skills` keeps a synced skill when it regenerates the mirror.
+
 ## 2026-11-21: Subagent orchestration skill
 
 - **New skill `workspace:subagent-orchestration`** (`aw-workspace-subagent-orchestration`, experimental). It runs large changes as rounds:

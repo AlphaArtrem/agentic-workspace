@@ -40,7 +40,7 @@ Check: no `--check` mode; the workspace tests verify that the rules digest reach
 
 Check: `node scripts/sync-skills.mjs --check`.
 
-`.agents/skills/synced/` belongs to another tool (the Claude desktop app syncs organization skills there). `sync-skills` never deletes it, and `--check` ignores it.
+`.agents/skills/synced/` belongs to another tool (the Claude desktop app syncs organization skills there). `sync-skills` never deletes it, `--check` ignores it, and the installability smoke test leaves it out of the copy it checks, so it never reaches a new install.
 
 ### `node scripts/sync-docs.mjs`
 
