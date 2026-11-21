@@ -46,6 +46,8 @@ export async function loadBootCardInputs(root) {
   const coverage = await memoryCoverage(root);
   return {
     ok: true,
+    // The validated ledger, so the hook's attempts card does not load it again.
+    records: ledger.records,
     stage: await currentStage(root),
     handoff: await currentHandoff(root),
     traps: traps.map(({ title, created_at }) => ({ title, created_at })),

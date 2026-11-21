@@ -74,6 +74,7 @@ import { planAdoption, scaffoldProject } from './lib/memory/scaffold.mjs';
 import { docImportPlanPayload, planDocImport, renderDocImportPlan } from './lib/memory/doc-import-plan.mjs';
 import { applyInstructions, instructionsStatus, proposeInstructions } from './lib/memory/instructions.mjs';
 import { runHookCli, writeHookLog } from './lib/memory/hooks.mjs';
+import { isRedirected, resolveCliRoot, rootRefusal } from './lib/memory/memory-root.mjs';
 import { headlessWriteRefusal } from './lib/memory/headless-guard.mjs';
 import { resolveSince, runBackgroundAutoReview, runTriage } from './lib/memory/auto-review.mjs';
 import { runBackgroundFreshness } from './lib/memory/freshness.mjs';
@@ -310,6 +311,7 @@ function parseArgs(argv) {
 
     if (arg === '--root') {
       options.root = resolve(rest[++index]);
+      options.rootGiven = true;
       continue;
     }
 
@@ -747,6 +749,16 @@ function printDiagnosticsAndExit(diagnostics) {
   process.exit(1);
 }
 
+// Runs `fn`; an input error it throws prints as one line (no usage text) and exits 1.
+async function withOneLineErrors(fn) {
+  try {
+    return await fn();
+  } catch (error) {
+    process.stderr.write(`${error.message}\n`);
+    return process.exit(1);
+  }
+}
+
 // Unwraps a shared-operation result, exiting with its diagnostics on failure.
 function unwrap(result) {
   if (!result.ok) printDiagnosticsAndExit(result.diagnostics);
@@ -780,6 +792,12 @@ function asUnreviewedCandidate(record) {
   };
 }
 
+// Heuristic redactions (possible seed phrases, key bytes) the store applied to
+// new records: stderr, so the caller knows its text was changed.
+function printWriteWarnings(result) {
+  for (const warning of result.warnings ?? []) if (typeof warning === 'string') process.stderr.write(`warning: ${warning}\n`);
+}
+
 async function commandAppend(options) {
   let records;
   try {
@@ -792,12 +810,14 @@ async function commandAppend(options) {
   if (options.candidate) {
     const result = await appendInboxRecords(options.root, records.map(asUnreviewedCandidate));
     if (result.diagnostics.length > 0) printDiagnosticsAndExit(result.diagnostics);
+    printWriteWarnings(result);
     process.stdout.write(`Appended ${result.appended} candidate record(s) to ${relative(process.cwd(), memoryPaths(options.root).inbox)}.\n`);
     return;
   }
 
   const result = await appendMemoryRecords(options.root, records);
   if (result.diagnostics.length > 0) printDiagnosticsAndExit(result.diagnostics);
+  printWriteWarnings(result);
 
   const paths = memoryPaths(options.root);
   process.stdout.write(`Appended ${result.appended} memory record(s) to ${relative(process.cwd(), paths.events)}.\n`);
@@ -1302,7 +1322,7 @@ async function commandStageOrHandoff(options, kind) {
     return;
   }
 
-  const result = await writeStageOrHandoff(options.root, kind, text);
+  const result = await withOneLineErrors(() => writeStageOrHandoff(options.root, kind, text, { evidenceDir: options.evidenceDir }));
   if (!result.ok) printDiagnosticsAndExit(result.diagnostics);
   if (options.json) {
     process.stdout.write(`${JSON.stringify({ ok: true, changed: result.changed, [name]: result.record, superseded: result.superseded }, null, 2)}\n`);
@@ -1326,16 +1346,18 @@ async function commandAttempt(options) {
     return;
   }
 
-  const result = await writeAttempt(options.root, {
+  const result = await withOneLineErrors(() => writeAttempt(options.root, {
     idea: options.positional.join(' '),
     thread: options.thread,
     verdict: options.verdict,
     result: options.result,
     ref: options.ref,
-  });
+  }, { evidenceDir: options.evidenceDir }));
   if (!result.ok) printDiagnosticsAndExit(result.diagnostics);
+  // Write-time warnings (similar attempts, new thread, existing results) go to stderr in text mode.
+  if (!options.json) for (const warning of result.warnings ?? []) process.stderr.write(`warning: ${warning}\n`);
   if (options.json) {
-    process.stdout.write(`${JSON.stringify({ ok: true, changed: result.changed, attempt: result.attempt, superseded: result.superseded }, null, 2)}\n`);
+    process.stdout.write(`${JSON.stringify({ ok: true, changed: result.changed, attempt: result.attempt, superseded: result.superseded, warnings: result.warnings ?? [] }, null, 2)}\n`);
   } else if (result.changed) {
     process.stdout.write(`Recorded attempt ${result.attempt.id}${result.superseded ? ` (supersedes ${result.superseded})` : ''}: ${result.attempt.text}\n`);
   } else {
@@ -1796,11 +1818,26 @@ async function main() {
     return;
   }
 
+  // Without --root, find the project's memory instead of trusting cwd, so a
+  // linked worktree or subfolder never starts a second, empty store.
+  const resolution = await resolveCliRoot({ cwd: options.root, explicitRoot: options.rootGiven ? options.root : null, command });
+  // Evidence commits are taken from where the user stands, not from the store's checkout.
+  if (!options.rootGiven) options.evidenceDir = options.root;
+  options.root = resolution.root;
+  const rootError = rootRefusal(resolution, command, options.positional);
+  if (rootError) {
+    process.stderr.write(`aw-memory: ${rootError}\n`);
+    process.exit(1);
+  }
+  if (resolution.shadowedTop) process.stderr.write(`aw-memory: using nested store ${resolution.root}; the toplevel ${resolution.shadowedTop} also has memory\n`);
+
   // A headless AI reviewer may read memory but never write it
   // (headless-guard.mjs); checked before anything else touches the store.
   const writes = headlessWriteTarget(command, options);
   const refusal = writes ? headlessWriteRefusal(writes) : null;
   if (refusal) printDiagnosticsAndExit(refusal);
+  // stderr only: JSON callers parse stdout.
+  if (writes && isRedirected(resolution)) process.stderr.write(`aw-memory: using project memory at ${resolution.root} (${resolution.reason})\n`);
 
   // An interrupted write or spooled hook captures are recovered before any
   // command reads memory (write-layer.mjs). Setup commands skip it.

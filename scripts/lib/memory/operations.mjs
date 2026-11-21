@@ -13,6 +13,7 @@ import {
   readMemoryLedger,
 } from './store.mjs';
 import { validateMemoryRecord, validateMemoryRecords } from './validate.mjs';
+import { heuristicRedactionNote, scrubHeuristicSecrets } from './redaction.mjs';
 import { withoutReadTimeLabels } from './schema.mjs';
 import { openSnapshot } from './validated-snapshot.mjs';
 import { withRecordsSnapshot } from './records-snapshot.mjs';
@@ -677,7 +678,10 @@ export async function recordMemoryCandidate(root, input, { createdBy = 'agent', 
   const inputIssues = checkRecordInput(input);
   if (inputIssues.length > 0) return failure(inputIssues);
 
-  const record = buildCandidateFromInput(input, { createdBy, now });
+  // New text: guessed secrets (seed phrases, key bytes) are redacted before
+  // the record id is derived, never rejected (redaction.mjs).
+  const { value: safeInput, paths: redactedPaths } = scrubHeuristicSecrets(input);
+  const record = buildCandidateFromInput(safeInput, { createdBy, now });
   const validation = validateMemoryRecord(record, { path: 'record' });
   if (validation.length > 0) return failure(validation);
 
@@ -695,7 +699,9 @@ export async function recordMemoryCandidate(root, input, { createdBy = 'agent', 
     ok: true,
     record,
     inbox: memoryPaths(root).inbox,
+    redactions: redactedPaths.length > 0 ? [heuristicRedactionNote(redactedPaths)] : [],
     text: [
+      ...(redactedPaths.length > 0 ? [`warning: ${heuristicRedactionNote(redactedPaths)}.`] : []),
       `Recorded candidate ${record.id} in the review queue. It stays out of boot context and default search until reviewed.`,
       recordLine(record),
       '',

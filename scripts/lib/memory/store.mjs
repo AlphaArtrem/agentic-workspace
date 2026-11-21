@@ -2,6 +2,7 @@ import { mkdir, open, readFile, stat, writeFile } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
 import { MEMORY_LAYOUT, MEMORY_SCHEMA_VERSION } from './schema.mjs';
 import { validateAppendRecords, validateMemoryRecords } from './validate.mjs';
+import { heuristicRedactionNote, scrubHeuristicSecrets } from './redaction.mjs';
 import { renderDefaultPolicyFile } from './policy.mjs';
 import { ensureShim } from './hook-install.mjs';
 import { appendDurably, atomicWriteFile } from './atomic-file.mjs';
@@ -173,7 +174,8 @@ export async function appendJsonlRecords(filePath, records) {
 // Appends accepted records to events.jsonl after validating the whole ledger,
 // all inside the memory lock, through the journal (a crash never leaves half
 // a line behind).
-export async function appendMemoryRecords(root, records) {
+export async function appendMemoryRecords(root, input) {
+  const { records, notes } = Array.isArray(input) ? scrubNewRecords(input) : { records: input, notes: [] };
   const paths = await initMemoryProject(root);
   return withMemoryLock(root, async () => {
     const text = await readTextOrEmpty(paths.events);
@@ -194,7 +196,7 @@ export async function appendMemoryRecords(root, records) {
     }
 
     await commitJournaled(paths.cache, 'append', [{ path: paths.events, append: appendText(text, records) }]);
-    return { appended: records.length, diagnostics: [] };
+    return { appended: records.length, diagnostics: [], warnings: notes };
   }, { purpose: 'append' });
 }
 
@@ -206,7 +208,8 @@ export async function appendMemoryRecords(root, records) {
 // - onBusy: 'wait' (default) waits up to waitMs and then throws; 'spool'
 //   (hooks) waits up to waitMs (default WRITE_LIMITS.hookLockWaitMs) and then
 //   writes the records to the spool, which the next lock holder drains.
-export async function appendInboxRecords(root, records, { skipExisting = false, onBusy = 'wait', waitMs } = {}) {
+export async function appendInboxRecords(root, input, { skipExisting = false, onBusy = 'wait', waitMs } = {}) {
+  const { records, notes } = scrubNewRecords(input);
   const paths = await initMemoryProject(root);
   if (records.length === 0) return { appended: 0, skipped: 0, spooled: 0, diagnostics: [] };
 
@@ -230,7 +233,7 @@ export async function appendInboxRecords(root, records, { skipExisting = false, 
     }
 
     await appendJsonlRecords(paths.inbox, wanted);
-    return { appended: wanted.length, skipped, spooled: 0, diagnostics: [] };
+    return { appended: wanted.length, skipped, spooled: 0, diagnostics: [], warnings: notes };
   }, {
     purpose: 'inbox append',
     waitMs: waitMs ?? (spool ? WRITE_LIMITS.hookLockWaitMs : WRITE_LIMITS.lockWaitMs),
@@ -241,4 +244,17 @@ export async function appendInboxRecords(root, records, { skipExisting = false, 
       }
       : 'throw',
   });
+}
+
+// New text entering the ledger or inbox: guessed secrets (seed phrases, key
+// bytes) are redacted, never rejected, and the caller gets a note per record.
+// Records already stored are never passed through this.
+export function scrubNewRecords(records) {
+  const notes = [];
+  const scrubbed = records.map((record, index) => {
+    const { value, paths } = scrubHeuristicSecrets(record, `$[${index}]`);
+    if (paths.length > 0) notes.push(heuristicRedactionNote(paths));
+    return value;
+  });
+  return { records: scrubbed, notes };
 }

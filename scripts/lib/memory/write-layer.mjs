@@ -38,6 +38,7 @@ import { withFileLock } from './lock.mjs';
 import { appendDurably, writeFileDurably } from './atomic-file.mjs';
 import { journalPath, recoverJournal } from './journal.mjs';
 import { appendText, parseJsonl } from './jsonl.mjs';
+import { scrubHeuristicSecrets } from './redaction.mjs';
 import { validateMemoryRecord, validateMemoryRecords } from './validate.mjs';
 
 export const MEMORY_LOCK_FILENAME = 'memory.lock';
@@ -292,7 +293,7 @@ export async function drainSpool(target) {
     let skipped = 0;
     for (const record of parsed.records) {
       if (known.has(record?.id)) skipped += 1;
-      else fresh.push(record);
+      else fresh.push(scrubHeuristicSecrets(record).value);
     }
     const { admitted, refused } = admitSpooled(corpus, fresh);
     if (admitted.length > 0) {

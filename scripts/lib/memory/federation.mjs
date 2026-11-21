@@ -21,6 +21,7 @@
 //   writes the canonical .aw_registry/ tree or registry.json.
 //
 // See .aw_registry/workspace/references/project-memory-sharing.md.
+import { scrubHeuristicSecrets } from './redaction.mjs';
 import { createHash } from 'node:crypto';
 import { lstat, mkdir, readdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -367,7 +368,8 @@ export async function proposeSharedLesson(root, id, {
       requireSupersededStatus: false,
     });
     if (merged.length > 0) return failure(merged);
-    await appendJsonlRecords(context.store.inbox, [candidate]);
+    // A shared lesson is new text too: heuristic secrets (seed phrases, key bytes) are redacted.
+    await appendJsonlRecords(context.store.inbox, [scrubHeuristicSecrets(candidate).value]);
     return { ok: true };
   }, { purpose: 'share propose' });
   if (!written.ok) return written;

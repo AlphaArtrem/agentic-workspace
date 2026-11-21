@@ -72,7 +72,7 @@
 // the project has memory) and the hook exits 0. Only a guard block exits 2.
 import { execFile as execFileCallback } from 'node:child_process';
 import { appendFile, mkdir, readFile, rename, stat } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { memoryPaths, readMemoryCorpus } from './store.mjs';
 import { appendImportCandidates, bootMemory, closeSession, GUARD_LIMITS, guardAction } from './operations.mjs';
@@ -92,7 +92,8 @@ import { memoryCommand } from './hook-install.mjs';
 import { normalizeContextConfig } from './context-config.mjs';
 import { buildBootCard, buildStatusLine, buildSubagentCard } from './boot-card.mjs';
 import { loadBootCardInputs } from './boot-card-data.mjs';
-import { sessionAttemptsCard } from './attempts.mjs';
+import { isStore, resolveFrom } from './memory-root.mjs';
+import { sessionAttemptsCard, subagentAttemptsCard } from './attempts.mjs';
 import { readDocCoverage } from './doc-coverage.mjs';
 import { listHumanDocs } from './human-docs.mjs';
 import { classifyToolCall, decideDocsAccess, detectDocsRequest, docsAccessMessage, sessionDocs, withSessionDocs } from './docs-access.mjs';
@@ -137,51 +138,17 @@ function clip(text, limit) {
 // ---------------------------------------------------------------------------
 // Root, log, and state
 
-async function isDirectory(path) {
-  try {
-    return (await stat(path)).isDirectory();
-  } catch (error) {
-    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return false;
-    throw error;
-  }
-}
-
-async function gitEntryKind(dir) {
-  try {
-    const info = await stat(join(dir, '.git'));
-    return info.isDirectory() ? 'dir' : 'file';
-  } catch (error) {
-    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
-    throw error;
-  }
-}
-
-// The main checkout of a linked worktree whose top is `top` (its `.git` is a
-// file `gitdir: <path>` and that git dir has a `commondir`), or null (a
-// submodule, a bare repository, or anything unreadable).
-export async function mainCheckoutOf(top) {
-  try {
-    const pointer = (await readFile(join(top, '.git'), 'utf8')).match(/^gitdir:\s*(.+?)\s*$/m);
-    if (!pointer) return null;
-    const gitDir = resolve(top, pointer[1]);
-    const common = resolve(gitDir, (await readFile(join(gitDir, 'commondir'), 'utf8')).trim());
-    return basename(common) === '.git' ? dirname(common) : null;
-  } catch (error) {
-    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
-    throw error;
-  }
-}
-
 // Where a hook's memory is. Returns { root, pathRoot, note }: `root` is the
 // memory project (null when none applies), `pathRoot` the checkout that tool
 // paths are relative to, and `note` { root, message } when the hook is
-// skipped on purpose in a linked worktree. `--root` is taken as given;
-// otherwise `CLAUDE_PROJECT_DIR`, the hook's `cwd`, and the process cwd are
-// tried in order, each walking up to its checkout boundary.
+// skipped on purpose in a linked worktree or submodule. `--root` is taken as
+// given; otherwise `CLAUDE_PROJECT_DIR`, the hook's `cwd`, and the process
+// cwd are tried in order through the same resolver the CLI uses
+// (memory-root.mjs), so both choose the same store.
 export async function resolveHookTarget({ root, input, env = process.env, cwd = process.cwd(), event = 'session-start' } = {}) {
   if (root) {
     const given = resolve(root);
-    return { root: await isDirectory(join(given, '.aw', 'memory')) ? given : null, pathRoot: given, note: null };
+    return { root: await isStore(given) ? given : null, pathRoot: given, note: null };
   }
   const starts = [];
   if (env.CLAUDE_PROJECT_DIR) starts.push(resolve(env.CLAUDE_PROJECT_DIR));
@@ -189,23 +156,13 @@ export async function resolveHookTarget({ root, input, env = process.env, cwd = 
   starts.push(resolve(cwd));
   let note = null;
   for (const start of starts) {
-    let current = start;
-    for (;;) {
-      if (await isDirectory(join(current, '.aw', 'memory'))) return { root: current, pathRoot: current, note: null };
-      const kind = await gitEntryKind(current);
-      if (kind === 'file') {
-        // A linked worktree without memory of its own.
-        const main = await mainCheckoutOf(current);
-        if (main && await isDirectory(join(main, '.aw', 'memory'))) {
-          if (READ_ONLY_EVENTS.has(event)) return { root: main, pathRoot: current, note: null, shared: true };
-          note ??= { root: main, message: `skipped in linked worktree ${current}: it has no project memory of its own, and this event would write the main checkout's memory with the worktree's evidence` };
-        }
-      }
-      if (kind !== null) break;
-      const parent = dirname(current);
-      if (parent === current) break;
-      current = parent;
-    }
+    const found = await resolveFrom(start);
+    if (!found.root) continue;
+    if (found.via === null) return { root: found.root, pathRoot: found.root, note: null };
+    // The store belongs to another checkout (main of a linked worktree, or the superproject).
+    if (READ_ONLY_EVENTS.has(event)) return { root: found.root, pathRoot: found.top, note: null, shared: true };
+    const what = found.via === 'submodule' ? 'submodule' : 'linked worktree';
+    note ??= { root: found.root, message: `skipped in ${what} ${found.top}: it has no project memory of its own, and this event would write the other checkout's memory with this checkout's evidence` };
   }
   return { root: null, pathRoot: null, note };
 }
@@ -276,9 +233,9 @@ async function bootMode(root) {
 // The attempts card under its own budget, appended after the boot text so a
 // long boot never crowds it out. A failure leaves it out (logged) and the
 // rest of the session start still goes through.
-async function attemptsSection(root, cli) {
+async function attemptsSection(root, cli, records = null) {
   try {
-    return { text: await sessionAttemptsCard(root, { cli }), log: null };
+    return { text: await sessionAttemptsCard(root, { cli, records }), log: null };
   } catch (error) {
     return { text: '', log: `attempts card skipped: ${error.message}` };
   }
@@ -288,11 +245,22 @@ function withAttempts(text, attempts) {
   return attempts.text ? `${text.trimEnd()}\n\n${attempts.text}` : text;
 }
 
+// Boot failed on an unreadable ledger: say so, so the agent does not act as
+// if the project had no memory. Exits 0 like every hook.
+async function unreadableMemory(root, diagnostics, event = 'SessionStart') {
+  const codes = [...new Set(diagnostics.map((item) => item.code ?? 'unknown'))];
+  const cli = await memoryCommand(root);
+  const text = event === 'SubagentStart'
+    ? `Project memory is unreadable (${codes.slice(0, 5).join(', ')}): run \`${cli} validate\`. This subagent has no project memory or attempts list; say so, do not guess.`
+    : `Project memory is unreadable (${codes.slice(0, 5).join(', ')}): run \`${cli} validate\`. This session has no project memory or attempts list until it is fixed; say so, do not guess.`;
+  return respond({ stdout: hookJson(event, text), log: `boot failed: ${codes.join(', ')}` });
+}
+
 // The small card (context.boot lite): stage, handoff, a few traps and
 // decisions, the protocol, then the same notes the full output carries.
 async function sessionStartCard(root, input) {
   const inputs = await loadBootCardInputs(root);
-  if (!inputs.ok) return respond({ log: `boot failed: ${inputs.diagnostics.map((item) => item.code).join(', ')}` });
+  if (!inputs.ok) return unreadableMemory(root, inputs.diagnostics);
   const source = typeof input?.source === 'string' ? input.source : 'startup';
   const cli = await memoryCommand(root);
   const notes = [...inputs.liveStateNotes];
@@ -308,22 +276,31 @@ async function sessionStartCard(root, input) {
   if (status) notes.push(status);
   const text = buildBootCard({ stage: inputs.stage, handoff: inputs.handoff, traps: inputs.traps, decisions: inputs.decisions, counts: inputs.counts, cli, notes, header: SESSION_START_HEADERS[source] ?? 'Project memory for this session.' });
   // The card above already names the shim once, so the attempts card uses the bare name.
-  const attempts = await attemptsSection(root, 'aw-memory');
+  const attempts = await attemptsSection(root, 'aw-memory', inputs.records);
   return respond({ stdout: hookJson('SessionStart', withAttempts(text, attempts)), log: attempts.log });
 }
 
-// The subagent card: read-only, never blocks, empty without a stage or traps.
+// The subagent card: read-only, never blocks, empty without a stage, traps or
+// ruled-out attempts. The attempts part is skipped (and logged) if it fails.
 export async function subagentStartHook(root) {
   const inputs = await loadBootCardInputs(root);
-  if (!inputs.ok) return respond({ log: `boot failed: ${inputs.diagnostics.map((item) => item.code).join(', ')}` });
-  const text = buildSubagentCard({ stage: inputs.stage, traps: inputs.traps, cli: await memoryCommand(root) });
-  return text === '' ? respond() : respond({ stdout: hookJson('SubagentStart', text) });
+  if (!inputs.ok) return unreadableMemory(root, inputs.diagnostics, 'SubagentStart');
+  const cli = await memoryCommand(root);
+  let attempts = '';
+  let log = null;
+  try {
+    attempts = await subagentAttemptsCard(root, { cli, records: inputs.records });
+  } catch (error) {
+    log = `subagent attempts skipped: ${error.message}`;
+  }
+  const text = [buildSubagentCard({ stage: inputs.stage, traps: inputs.traps, cli }), attempts].filter((part) => part !== '').join('\n');
+  return text === '' ? respond({ log }) : respond({ stdout: hookJson('SubagentStart', text), log });
 }
 
 export async function sessionStartHook(root, input) {
   if (await bootMode(root) === 'lite') return sessionStartCard(root, input);
   const boot = await bootMemory(root, { budget: HOOK_LIMITS.bootBudget });
-  if (!boot.ok) return respond({ log: `boot failed: ${boot.diagnostics.map((item) => item.code).join(', ')}` });
+  if (!boot.ok) return unreadableMemory(root, boot.diagnostics);
 
   const source = typeof input?.source === 'string' ? input.source : 'startup';
   const pending = await countLines(memoryPaths(root).inbox);

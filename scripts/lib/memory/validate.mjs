@@ -345,6 +345,9 @@ function validateTags(errors, tags, path) {
   }
 }
 
+// The guessed secret patterns (seed phrases, byte arrays) are off here: a
+// guess must never invalidate a record that is stored. New text is scrubbed
+// before it is written instead (redaction.mjs scrubHeuristicSecrets).
 export function validateMemoryRecord(record, { path = '$' } = {}) {
   const errors = [];
 
@@ -436,7 +439,7 @@ export function validateMemoryRecord(record, { path = '$' } = {}) {
     }
   }
 
-  for (const issue of findRedactionIssues(record, path)) {
+  for (const issue of findRedactionIssues(record, path, { heuristics: false })) {
     errors.push(diagnostic(issue.code, issue.path, issue.message));
   }
 
@@ -670,7 +673,7 @@ export function validateFreshnessEvent(event, { path = '$', recordsById = new Ma
       errors.push(diagnostic('schema.freshness', fieldPath(path, 'recheck.decision'), 'must match the event'));
     }
   }
-  for (const issue of findRedactionIssues(event, path)) errors.push(diagnostic(issue.code, issue.path, issue.message));
+  for (const issue of findRedactionIssues(event, path, { heuristics: false })) errors.push(diagnostic(issue.code, issue.path, issue.message));
   return errors;
 }
 

@@ -88,9 +88,9 @@ function buildRecord(kind, text, { now, sha, previous }) {
 // Records `text` as the current stage or handoff. Returns
 // { changed, record: {id,text,created_at}, superseded } or { ok:false, diagnostics }.
 // An identical text is a no-op (changed: false).
-export async function writeStageOrHandoff(root, kind, rawText, { now = new Date() } = {}) {
+export async function writeStageOrHandoff(root, kind, rawText, { now = new Date(), evidenceDir } = {}) {
   const text = redactSecrets(kind === 'state' ? checkStageText(rawText) : checkHandoffText(rawText));
-  const sha = await gitShortSha(root);
+  const sha = await gitShortSha(evidenceDir ?? root);
   const result = await writeLatestWins(root, {
     purpose: `${KINDS[kind].command} write`,
     journal: 'stage-handoff',

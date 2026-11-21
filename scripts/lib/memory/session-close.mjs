@@ -11,7 +11,7 @@ import { execFile as execFileCallback } from 'node:child_process';
 import { extname } from 'node:path';
 import { promisify } from 'node:util';
 import { validateMemoryRecord } from './validate.mjs';
-import { findRedactionIssues } from './redaction.mjs';
+import { findRedactionIssues, scrubHeuristicSecrets } from './redaction.mjs';
 import { currentAcceptedRecords } from './search.mjs';
 import { MEMORY_DATA_NOTICE, PROJECTION_FILENAMES, recordLine } from './projections.mjs';
 import { extractPathTokens } from './guard.mjs';
@@ -227,7 +227,7 @@ function mentions(text, value) {
 
 function commitEvidence(commit, observedAt) {
   const entry = { kind: 'commit', ref: commit.sha };
-  if (commit.subject !== '' && findRedactionIssues(commit.subject).length === 0) entry.quote = shortQuote(commit.subject);
+  if (commit.subject !== '' && findRedactionIssues(commit.subject).length === 0) entry.quote = shortQuote(scrubHeuristicSecrets(commit.subject).value);
   entry.observed_at = observedAt;
   return entry;
 }
@@ -266,7 +266,12 @@ function itemEvidence(item, { summaryRef, git, commands, observedAt }) {
   return evidence;
 }
 
-function sessionCandidate(item, options) {
+function sessionCandidate(rawItem, options) {
+  // Redact heuristic secrets (seed phrases, key bytes) in the FULL text before
+  // the subject, statement and quote are cut from it: a cut can leave 11 of 12
+  // seed words, which no longer look like a phrase but still leak it.
+  const scrub = (text) => (typeof text === 'string' ? scrubHeuristicSecrets(text).value : text);
+  const item = { ...rawItem, text: scrub(rawItem.text), subject: scrub(rawItem.subject) };
   const statement = boundedStatement(item.text, SESSION_CLOSE_LIMITS.item);
   const subject = item.subject ?? subjectFromText(item.text);
   return candidateRecord({

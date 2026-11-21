@@ -2,7 +2,8 @@
 // ideas tested in a line of work, with verdicts, kept outside the
 // conversation so context compaction cannot drop what was ruled out.
 import { spawn } from 'node:child_process';
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { appendFile, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -10,11 +11,17 @@ import assert from 'node:assert/strict';
 import { fromRepoRoot } from './lib/paths.mjs';
 import {
   ATTEMPT_CARD_CHARS,
+  RUNNING_STALE_HOURS,
   buildAttemptsCard,
   checkAttemptInput,
   ideaKey,
   listAttempts,
+  parseStatement,
   selectAttempts,
+  sessionAttemptsCard,
+  statementOf,
+  subagentAttemptsCard,
+  writeAttempt,
 } from './lib/memory/attempts.mjs';
 
 const cliPath = fromRepoRoot('scripts', 'aw-memory.mjs');
@@ -76,7 +83,9 @@ test('attempt records an accepted experiment record that validates and never ent
   assert.equal(record.type, 'experiment');
   assert.equal(record.status, 'accepted');
   assert.equal(record.subject, 'attempt speed: Jito bundle send path');
-  assert.deepEqual(record.tags, ['attempt', 'disproved']);
+  const identity = `idea-${createHash('sha256').update(ideaKey('Jito bundle send path')).digest('hex').slice(0, 12)}`;
+  assert.deepEqual(record.tags, ['attempt', 'disproved', 'agent-recorded', identity]);
+  assert.equal(record.confidence, 'medium');
   assert.equal(record.review.reviewed_by, 'auto');
   // Only the CLI call is evidence: an external results folder cannot make freshness retire it.
   assert.deepEqual(record.evidence.map((entry) => entry.kind), ['conversation']);
@@ -95,7 +104,7 @@ test('re-recording an idea supersedes it; spelling variants are the same idea; t
   const again = JSON.parse((await attempt(root, 'nozomi relay.', 'speed', 'confirmed', ['--result', '-30 ms p50'])).stdout);
   assert.equal(again.changed, false);
   assert.equal(again.attempt.id, second.attempt.id);
-  const other = JSON.parse((await attempt(root, 'Nozomi relay', 'cost', 'disproved')).stdout);
+  const other = JSON.parse((await attempt(root, 'Nozomi relay', 'cost', 'disproved', ['--result', 'costs more'])).stdout);
   assert.equal(other.superseded, null);
 
   const listed = await listAttempts(root);
@@ -113,6 +122,7 @@ test('bad input is refused and writes nothing', async () => {
     ['attempt', 'x', '--thread', 'Speed Work', '--verdict', 'running'],
     ['attempt', 'x', '--thread', 'speed', '--verdict', 'maybe'],
     ['attempt', 'x', '--thread', 'speed'],
+    ['attempt', 'x', '--thread', 'speed', '--verdict', 'disproved'],
     ['attempt', 'x', '--thread', 'speed', '--verdict', 'running', '--result', 'r'.repeat(501)],
   ]) {
     const result = await run([...args, '--root', root]);
@@ -128,23 +138,25 @@ test('secrets in an attempt are redacted before they are stored', async () => {
   assert.equal((await attempt(root, 'send with key', 'speed', 'disproved', ['--result', `used ${fake}`])).code, 0);
   const text = await readFile(join(root, '.aw', 'memory', 'events.jsonl'), 'utf8');
   assert.ok(!text.includes(fake));
-  assert.match(text, /\[redacted\]/);
+  assert.match(text, /\[redacted:[0-9a-f]{6}\]/);
 });
 
 test('bare attempt prints the card, filtered by thread', async () => {
   const root = await project();
   assert.match((await run(['attempt', '--root', root])).stdout, /No attempts recorded\./);
-  await attempt(root, 'Jito bundle', 'speed', 'disproved');
-  await attempt(root, 'Smaller instance', 'cost', 'confirmed');
+  await attempt(root, 'Jito bundle', 'speed', 'disproved', ['--result', 'no gain']);
+  await attempt(root, 'Smaller instance', 'cost', 'confirmed', ['--result', '-20 usd']);
   const all = (await run(['attempt', '--root', root])).stdout;
   assert.match(all, /Thread `speed`/);
   assert.match(all, /Thread `cost`/);
   const speed = (await run(['attempt', '--thread', 'speed', '--root', root])).stdout;
-  assert.match(speed, /Ruled out[^\n]*:\n- \d\d-\d\d Jito bundle/);
+  assert.match(speed, /Ruled out[^\n]*:\n- \d{4}-\d\d-\d\d Jito bundle/);
   assert.doesNotMatch(speed, /cost/);
   const json = JSON.parse((await run(['attempt', '--thread', 'cost', '--json', '--root', root])).stdout);
   assert.deepEqual(json.attempts.map((item) => item.idea), ['Smaller instance']);
 });
+
+const NOW = new Date('2026-11-20T12:00:00Z');
 
 function fakeAttempt(index, verdict, thread = 'speed', day = '2026-11-20') {
   return {
@@ -165,7 +177,7 @@ test('the card groups by verdict and, over budget, drops inconclusive and confir
     ...Array.from({ length: 10 }, (_, index) => fakeAttempt(200 + index, 'disproved')),
     fakeAttempt(300, 'running'),
   ];
-  const card = buildAttemptsCard(attempts);
+  const card = buildAttemptsCard(attempts, { now: NOW });
   assert.ok(card.length <= ATTEMPT_CARD_CHARS, `card is ${card.length} chars`);
   const order = ['Running:', 'Ruled out', 'Confirmed:'].map((heading) => card.indexOf(heading));
   assert.ok(order.every((at) => at >= 0), card);
@@ -197,13 +209,13 @@ test('the card leaves out threads with no attempt in the last 30 days', () => {
 test('session-start shows the attempts card after compaction, in lite and full boot modes', async () => {
   const root = await project();
   const empty = sessionContext((await run(['hook', 'session-start', '--root', root], { input: JSON.stringify({ source: 'compact' }) })).stdout);
-  assert.doesNotMatch(empty, /Attempts recorded in memory/);
+  assert.doesNotMatch(empty, /Attempts recorded by agents/);
   assert.match(empty, /aw-memory attempt "<idea>"/, 'the protocol line teaches the command before any attempt exists');
 
   await attempt(root, 'Jito bundle', 'speed', 'disproved', ['--result', '412 vs 398 ms']);
   const lite = sessionContext((await run(['hook', 'session-start', '--root', root], { input: JSON.stringify({ source: 'compact' }) })).stdout);
   assert.match(lite, /re-injected after context compaction/);
-  assert.match(lite, /Attempts recorded in memory[\s\S]*Thread `speed`[\s\S]*Ruled out[^\n]*\n- \d\d-\d\d Jito bundle — 412 vs 398 ms/);
+  assert.match(lite, /Attempts recorded by agents[\s\S]*Thread `speed`[\s\S]*Ruled out[^\n]*\n- \d{4}-\d\d-\d\d Jito bundle — 412 vs 398 ms/);
   assert.ok(lite.indexOf('Stage:') < lite.indexOf('Attempts recorded'), 'the card follows the boot card');
 
   const policyPath = join(root, '.aw', 'memory', 'policy.yaml');
@@ -213,5 +225,273 @@ test('session-start shows the attempts card after compaction, in lite and full b
   await writeFile(policyPath, `${[...comments, JSON.stringify({ ...policy, context: { ...(policy.context ?? {}), boot: 'full' } }, null, 2)].join('\n')}\n`);
   const full = sessionContext((await run(['hook', 'session-start', '--root', root], { input: JSON.stringify({ source: 'clear' }) })).stdout);
   assert.match(full, /re-injected after the conversation was cleared/);
-  assert.match(full, /Ruled out[^\n]*\n- \d\d-\d\d Jito bundle/);
+  assert.match(full, /Ruled out[^\n]*\n- \d{4}-\d\d-\d\d Jito bundle/);
 });
+
+
+// ---------------------------------------------------------------------------
+// Hardening: identity, evidence, history, warnings, card, validated read.
+
+const WALLET_A = '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU';
+const WALLET_B = '9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM';
+
+test('two ideas that differ only by a wallet address stay two records and read differently on the card', async () => {
+  const root = await project();
+  const a = await writeAttempt(root, { thread: 'wallets', idea: `copy wallet ${WALLET_A}`, verdict: 'disproved', result: 'lost 3 of 4 trades' });
+  const b = await writeAttempt(root, { thread: 'wallets', idea: `copy wallet ${WALLET_B}`, verdict: 'confirmed', result: 'won 5 of 6 trades' });
+  assert.equal(a.changed, true);
+  assert.equal(b.changed, true);
+  assert.equal(b.superseded, null, 'the second wallet must not supersede the first');
+  const text = await readFile(join(root, '.aw', 'memory', 'events.jsonl'), 'utf8');
+  assert.ok(!text.includes(WALLET_A) && !text.includes(WALLET_B));
+  const listed = await listAttempts(root);
+  assert.equal(listed.attempts.length, 2);
+  const card = buildAttemptsCard(listed.attempts);
+  const marks = card.match(/\[redacted:[0-9a-f]{6}\]/g);
+  assert.equal(new Set(marks).size, 2, card);
+  // Re-recording the first wallet finds the first record, not the second.
+  const again = await writeAttempt(root, { thread: 'wallets', idea: `copy wallet ${WALLET_A}`, verdict: 'inconclusive', result: 'mixed' });
+  assert.equal(again.superseded, a.attempt.id);
+});
+
+test('statement parsing round-trips what statementOf writes', () => {
+  const cases = [
+    { idea: 'plain idea', verdict: 'disproved', result: 'p50 412 ms', ref: '~/t/11-20', earlier: [] },
+    { idea: 'a — b idea', verdict: 'confirmed', result: 'faster — by 3 ms [ref: fake]', ref: '', earlier: ['DISPROVED 2026-11-18 — x'] },
+    { idea: 'only idea', verdict: 'running', result: '', ref: 'ref [with] brackets', earlier: ['CONFIRMED 2026-11-19', 'DISPROVED 2026-11-18 — y'] },
+    { idea: 'nothing', verdict: 'running', result: '', ref: '', earlier: [] },
+    { idea: 'old', verdict: 'disproved', result: 'r', ref: '', earlier: ['A 2026-11-01', 'B 2026-11-02', 'C 2026-11-03'], older: 4 },
+  ];
+  for (const fields of cases) {
+    const statement = statementOf(fields);
+    const parsed = parseStatement(statement, fields.idea);
+    assert.equal(parsed.ref, fields.ref, statement);
+    assert.deepEqual(parsed.earlier, fields.earlier, statement);
+    assert.equal(parsed.older, fields.older ?? 0, statement);
+    // A result containing the ref marker is neutralised, so the parse is exact.
+    assert.equal(parsed.result, fields.result.replace('[ref:', '[ref;'), statement);
+  }
+});
+
+test('the same verdict keeps the earlier result and ref; a new verdict keeps only the ref', async () => {
+  const root = await project();
+  await writeAttempt(root, { thread: 'speed', idea: 'Nozomi relay', verdict: 'running', result: 'p50 400 ms so far', ref: '~/timing/11-20' });
+  const same = await writeAttempt(root, { thread: 'speed', idea: 'Nozomi relay', verdict: 'running' });
+  assert.equal(same.changed, false, 'same verdict, same carried values is a no-op');
+  // The old result belongs to the old verdict: confirmed must bring its own.
+  await assert.rejects(writeAttempt(root, { thread: 'speed', idea: 'nozomi relay', verdict: 'confirmed' }), /--result/);
+  const verdict = await writeAttempt(root, { thread: 'speed', idea: 'nozomi relay', verdict: 'confirmed', result: 'p50 -30 ms, n=200' });
+  assert.match(verdict.attempt.text, /^CONFIRMED: nozomi relay — p50 -30 ms, n=200 \[ref: ~\/timing\/11-20\] \(earlier: RUNNING \d{4}-\d\d-\d\d — p50 400 ms so far\)$/);
+  const again = await writeAttempt(root, { thread: 'speed', idea: 'nozomi relay', verdict: 'confirmed' });
+  assert.equal(again.changed, false, 'the confirmed result carries within the same verdict');
+});
+
+test('the history keeps three earlier entries and counts the rest; a changed result is history too', async () => {
+  const root = await project();
+  const at = (day) => ({ now: new Date(`2026-11-${day}T10:00:00Z`) });
+  await writeAttempt(root, { thread: 'speed', idea: 'relay', verdict: 'disproved', result: 'slower' }, at(15));
+  await writeAttempt(root, { thread: 'speed', idea: 'relay', verdict: 'inconclusive', result: 'noisy' }, at(16));
+  await writeAttempt(root, { thread: 'speed', idea: 'relay', verdict: 'running', result: 'again' }, at(17));
+  const third = await writeAttempt(root, { thread: 'speed', idea: 'relay', verdict: 'confirmed', result: 'faster' }, at(18));
+  assert.equal(
+    third.attempt.text,
+    'CONFIRMED: relay — faster (earlier: RUNNING 2026-11-17 — again) (earlier: INCONCLUSIVE 2026-11-16 — noisy) (earlier: DISPROVED 2026-11-15 — slower)',
+  );
+  const fourth = await writeAttempt(root, { thread: 'speed', idea: 'relay', verdict: 'disproved', result: 'worse' }, at(19));
+  assert.equal(
+    fourth.attempt.text,
+    'DISPROVED: relay — worse (earlier: CONFIRMED 2026-11-18 — faster) (earlier: RUNNING 2026-11-17 — again) (earlier: INCONCLUSIVE 2026-11-16 — noisy) (+1 older)',
+  );
+  // Same verdict, new number: the old number stays visible.
+  const fifth = await writeAttempt(root, { thread: 'speed', idea: 'relay', verdict: 'disproved', result: 'much worse' }, at(20));
+  assert.match(fifth.attempt.text, /^DISPROVED: relay — much worse \(earlier: DISPROVED 2026-11-19 — worse\) \(earlier: CONFIRMED [^)]*\) \(earlier: RUNNING [^)]*\) \(\+2 older\)$/);
+  assert.equal((await run(['validate', '--root', root])).code, 0);
+});
+
+test('a verdict that needs evidence is refused without a result, unless one carries forward', async () => {
+  const root = await project();
+  await assert.rejects(writeAttempt(root, { thread: 'speed', idea: 'x', verdict: 'disproved' }), /--result/);
+  await writeAttempt(root, { thread: 'speed', idea: 'x', verdict: 'running' });
+  await assert.rejects(writeAttempt(root, { thread: 'speed', idea: 'x', verdict: 'confirmed' }), /--result/);
+  assert.equal((await ledger(root)).length, 1, 'a refused write changes nothing');
+  // The lock was released: a later write still works.
+  assert.equal((await writeAttempt(root, { thread: 'speed', idea: 'x', verdict: 'confirmed', result: 'ok' })).changed, true);
+});
+
+test('writes warn about similar attempts, new threads and results memory already holds', async () => {
+  const root = await project();
+  const first = await writeAttempt(root, { thread: 'speed', idea: 'send through Jito bundle endpoint', verdict: 'disproved', result: 'no gain' });
+  assert.deepEqual(first.warnings, []);
+  const similar = await writeAttempt(root, { thread: 'speed', idea: 'send through the Jito bundle endpoint', verdict: 'running' });
+  assert.equal(similar.warnings.length, 1, similar.warnings.join('|'));
+  assert.match(similar.warnings[0], new RegExp(`^similar attempt ${first.attempt.id} \\(speed, DISPROVED\\): send through Jito bundle endpoint$`));
+  const other = await writeAttempt(root, { thread: 'cost', idea: 'smaller instance size', verdict: 'running' });
+  assert.deepEqual(other.warnings, ['new thread cost; existing threads: speed']);
+  const same = await writeAttempt(root, { thread: 'cost', idea: 'smaller instance size', verdict: 'disproved', result: 'slow' });
+  assert.deepEqual(same.warnings, [], 'the same idea in its own thread is not a duplicate');
+
+  const doc = {
+    schema_version: 'project-memory.event.v1',
+    id: 'mem_doc_result_0001',
+    type: 'result',
+    scope: 'project',
+    subject: 'priority fee set to zero microlamports',
+    statement: 'Priority fee of zero microlamports lowered landing rate in the fee test.',
+    status: 'accepted',
+    valid_from: '2026-11-01T00:00:00Z',
+    valid_until: null,
+    supersedes: [],
+    superseded_by: [],
+    evidence: [{ kind: 'conversation', ref: 'doc', observed_at: '2026-11-01T00:00:00Z' }],
+    confidence: 'high',
+    review: { state: 'reviewed', reviewed_by: 'auto', reviewed_at: '2026-11-01T00:00:00Z' },
+    tags: ['result'],
+    created_by: 'agent',
+    created_at: '2026-11-01T00:00:00Z',
+  };
+  await appendFile(join(root, '.aw', 'memory', 'events.jsonl'), `${JSON.stringify(doc)}\n`);
+  const known = await writeAttempt(root, { thread: 'cost', idea: 'set priority fee to zero microlamports', verdict: 'running' });
+  assert.equal(known.ok, true, JSON.stringify(known.diagnostics));
+  assert.deepEqual(known.warnings, ['memory already has mem_doc_result_0001: priority fee set to zero microlamports']);
+});
+
+test('twenty stale running attempts do not hide forty ruled-out ideas', () => {
+  const stale = Array.from({ length: 20 }, (_, index) => ({ ...fakeAttempt(index, 'running'), created_at: `2026-11-18T${String(index % 10).padStart(2, '0')}:00:00Z` }));
+  const ruledOut = Array.from({ length: 40 }, (_, index) => fakeAttempt(100 + index, 'disproved'));
+  const card = buildAttemptsCard([...stale, ...ruledOut].sort((a, b) => b.created_at.localeCompare(a.created_at)), { now: NOW });
+  assert.ok(card.length <= ATTEMPT_CARD_CHARS);
+  assert.match(card, /Ruled out[^\n]*:\n- 2026-11-20 idea 1\d\d — /);
+  assert.match(card, /\+\d+ more: /);
+  assert.doesNotMatch(card, /running\? no update/, 'stale running yields to ruled-out when space is short');
+  // With room for both, the stale ones follow the ruled-out ones, as one short line each.
+  const small = buildAttemptsCard([...stale.slice(0, 3), ...ruledOut.slice(0, 3)], { now: NOW });
+  assert.ok(small.indexOf('Ruled out') < small.indexOf('running? no update since'), small);
+  assert.match(small, /- 2026-11-18 idea \d — running\? no update since 2026-11-18T0\d:00Z/);
+  assert.equal(RUNNING_STALE_HOURS, 12);
+});
+
+test('at most five fresh running attempts lead the card', () => {
+  const fresh = Array.from({ length: 8 }, (_, index) => fakeAttempt(index, 'running'));
+  const ruledOut = Array.from({ length: 40 }, (_, index) => fakeAttempt(100 + index, 'disproved'));
+  const card = buildAttemptsCard([...fresh, ...ruledOut], { now: NOW });
+  assert.ok(card.length <= ATTEMPT_CARD_CHARS);
+  assert.equal(card.match(/- 2026-11-20 idea \d — measured/g)?.length ?? 0, 5);
+  assert.match(card, /idea 1\d\d /);
+});
+
+test('threads idle past the window become one summary line each, and the line cap is 400', () => {
+  const idle = (thread, verdicts, day) => verdicts.map((verdict, index) => ({ ...fakeAttempt(index, verdict, thread, day), id: `mem_${thread}_${index}` }));
+  const attempts = [
+    ...fakeAttempts(),
+    ...idle('old-fees', ['disproved', 'disproved', 'confirmed'], '2026-09-01'),
+  ];
+  const card = buildAttemptsCard(attempts, { now: NOW, idleDays: 30, cli: 'aw-memory' });
+  assert.match(card, /^Idle thread old-fees \(last 2026-09-01\): 2 ruled out, 1 confirmed — aw-memory attempt --thread old-fees$/m);
+  assert.doesNotMatch(card, /Thread `old-fees`/);
+  assert.match(card, /Thread `speed`/);
+  const long = { ...fakeAttempt(1, 'disproved'), text: `DISPROVED: idea 1 — ${'x'.repeat(600)}` };
+  const longLine = buildAttemptsCard([long], { now: NOW }).split('\n').find((line) => line.startsWith('- 2026'));
+  assert.equal(longLine.length, 400);
+});
+
+function fakeAttempts() {
+  return [fakeAttempt(1, 'disproved'), fakeAttempt(2, 'running')];
+}
+
+test('an invalid ledger is refused, never rendered as an empty or partial card', async () => {
+  const root = await project();
+  await writeAttempt(root, { thread: 'speed', idea: 'relay', verdict: 'disproved', result: 'slower' });
+  await appendFile(join(root, '.aw', 'memory', 'events.jsonl'), '{"id": "broken"}\n');
+  const listed = await listAttempts(root);
+  assert.equal(listed.ok, false);
+  assert.ok(listed.diagnostics.length > 0);
+  await assert.rejects(sessionAttemptsCard(root), /unreadable/);
+  await assert.rejects(subagentAttemptsCard(root), /unreadable/);
+});
+
+test('the subagent card names ruled-out ideas per thread in 700 characters or fewer', async () => {
+  const root = await project();
+  assert.equal(await subagentAttemptsCard(root, { now: new Date() }), '');
+  await writeAttempt(root, { thread: 'speed', idea: 'Jito bundle', verdict: 'disproved', result: 'no gain' });
+  await writeAttempt(root, { thread: 'speed', idea: 'Nozomi relay', verdict: 'confirmed', result: 'faster' });
+  for (let index = 0; index < 12; index += 1) {
+    await writeAttempt(root, { thread: 'cost', idea: `option number ${index} ${'long '.repeat(30)}`.slice(0, 190), verdict: 'disproved', result: 'worse' });
+  }
+  const card = await subagentAttemptsCard(root, { cli: 'aw-memory', now: new Date() });
+  assert.ok(card.length > 0 && card.length <= 700, `card is ${card.length} chars`);
+  assert.match(card, /speed 1/);
+  assert.match(card, /cost 12/);
+  assert.match(card, /option number 11/, 'the newest ruled-out ideas are listed');
+  assert.doesNotMatch(card, /Jito bundle/, 'the oldest fall outside the five');
+  assert.match(card, /aw-memory attempt/);
+  assert.doesNotMatch(card, /Nozomi/, 'only ruled-out ideas are listed');
+});
+
+test('a password-style secret leaves no hash of itself in the record; opaque tokens get a fingerprint', async () => {
+  const root = await project();
+  const written = await writeAttempt(root, { thread: 'creds', idea: 'login with password=Summer2024! on relay', verdict: 'running', result: `token ${WALLET_A}` });
+  assert.equal(written.ok, true);
+  const text = await readFile(join(root, '.aw', 'memory', 'events.jsonl'), 'utf8');
+  const raw = 'login with password=Summer2024! on relay';
+  const sha = (value) => createHash('sha256').update(value).digest('hex');
+  for (const value of ['password=Summer2024!', 'Summer2024!', raw, ideaKey(raw)]) {
+    assert.ok(!text.includes(sha(value).slice(0, 6)) && !text.includes(sha(value).slice(0, 12)), value);
+  }
+  assert.ok(!text.includes('Summer2024'));
+  assert.match(text, /login with \[redacted\] on relay/);
+  assert.match(text, new RegExp(`\\[redacted:${sha(WALLET_A).slice(0, 6)}\\]`));
+});
+
+test('short ideas do not trigger similar-attempt warnings', async () => {
+  const root = await project();
+  await writeAttempt(root, { thread: 'speed', idea: 'use jito', verdict: 'disproved', result: 'no gain' });
+  const second = await writeAttempt(root, { thread: 'speed', idea: 'use jito now', verdict: 'running' });
+  assert.deepEqual(second.warnings, []);
+});
+
+test('search labels attempt records as agent-recorded', async () => {
+  const root = await project();
+  await writeAttempt(root, { thread: 'speed', idea: 'Jito bundle send path', verdict: 'disproved', result: 'no gain' });
+  const compact = (await run(['search', 'Jito bundle', '--root', root])).stdout;
+  assert.match(compact, /experiment[^\n]*agent-recorded[^\n]*:/);
+});
+
+test('evidence cites the commit of the directory the work happened in', async () => {
+  const root = await project();
+  const work = await mkdtemp(join(tmpdir(), 'aw-memory-attempts-work-'));
+  const git = (args) => new Promise((resolve, reject) => {
+    const child = spawn('git', args, { cwd: work });
+    child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`git ${args.join(' ')} failed`))));
+  });
+  await git(['init', '-q']);
+  await git(['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'work']);
+  const written = await writeAttempt(root, { thread: 'speed', idea: 'relay', verdict: 'running' }, { evidenceDir: work });
+  assert.equal(written.ok, true);
+  const [record] = await ledger(root);
+  assert.match(record.evidence[0].ref, /^cli: aw-memory attempt @ [0-9a-f]{7,}$/);
+});
+
+for (const threadCount of [10, 25, 40, 100]) {
+  test(`the card stays within its cap with ${threadCount} threads and shows the newest ruled-out idea`, () => {
+    const attempts = [];
+    for (let thread = 0; thread < threadCount; thread += 1) {
+      for (let index = 0; index < 4; index += 1) {
+        attempts.push({
+          ...fakeAttempt(thread * 10 + index, index === 0 ? 'confirmed' : 'disproved', `thread-${String(thread).padStart(3, '0')}`, '2026-11-20'),
+          id: `mem_t${thread}_${index}`,
+          idea: `thread ${thread} idea ${index}`,
+          text: `${index === 0 ? 'CONFIRMED' : 'DISPROVED'}: thread ${thread} idea ${index} — ${'measured '.repeat(10)}`,
+          // Later threads are newer; minutes keep every attempt distinct.
+          created_at: `2026-11-20T${String(Math.floor(thread / 6)).padStart(2, '0')}:${String((thread % 6) * 10 + index).padStart(2, '0')}:00Z`,
+        });
+      }
+    }
+    attempts.sort((a, b) => b.created_at.localeCompare(a.created_at));
+    const card = buildAttemptsCard(attempts, { now: NOW, idleDays: 30 });
+    assert.ok(card.length <= ATTEMPT_CARD_CHARS, `card is ${card.length} chars`);
+    const newest = threadCount - 1;
+    assert.match(card, new RegExp(`Thread \`thread-${String(newest).padStart(3, '0')}\``));
+    assert.match(card, new RegExp(`thread ${newest} idea [123] `));
+    if (threadCount > 25) assert.match(card, /\+\d+ more threads: aw-memory attempt --all/);
+  });
+}

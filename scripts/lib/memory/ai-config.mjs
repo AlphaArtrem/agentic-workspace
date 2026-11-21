@@ -152,7 +152,7 @@ export function credentialDiagnostics(value, path, code = 'config.credential') {
     }
   };
   visit(value, path);
-  for (const issue of findRedactionIssues(value, path)) diagnostics.push(issue);
+  for (const issue of findRedactionIssues(value, path, { heuristics: false })) diagnostics.push(issue);
   return diagnostics;
 }
 

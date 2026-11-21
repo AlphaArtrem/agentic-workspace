@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { relative } from 'node:path';
-import { memoryPaths, writeJsonlRecords } from './store.mjs';
+import { memoryPaths, scrubNewRecords, writeJsonlRecords } from './store.mjs';
 import { appendText, parseJsonl, readJsonlFile, renderJsonl, replaceJsonlLines } from './jsonl.mjs';
 import { commitJournaled } from './journal.mjs';
 import { withQueueLock, writeTargetFor } from './write-layer.mjs';
@@ -226,7 +226,10 @@ function splitLedgerErrors(errors, ledger, touchedIds) {
 // atomically; the inbox is a work queue and is rewritten last. A crash at any
 // point is rolled forward or back at the next lock, so a reviewed candidate is
 // never left in both files.
-async function commitReview(queue, state, { appended, replacements = new Map(), reviewedIds }) {
+async function commitReview(queue, state, { appended: incoming, replacements = new Map(), reviewedIds }) {
+  // Whatever reaches events.jsonl is new text (an accepted candidate, an
+  // edit, a merge, a successor): guessed secrets are redacted, not rejected.
+  const { records: appended, notes } = scrubNewRecords(incoming);
   const nextLedger = [
     ...state.ledger.map((record) => replacements.get(record.id) ?? record),
     ...appended,
@@ -242,7 +245,7 @@ async function commitReview(queue, state, { appended, replacements = new Map(), 
   // Nothing left the inbox (a freshness retirement), so it is not rewritten.
   if (reviewedIds.size > 0) steps.push({ path: queue.inbox, contents: renderJsonl(remainingInbox) });
   await commitJournaled(writeTargetFor(queue).stateDir, 'review', steps);
-  return { ok: true, remaining: remainingInbox.length, diagnostics: [], warnings };
+  return { ok: true, remaining: remainingInbox.length, diagnostics: [], warnings, redactions: notes };
 }
 
 export async function listReviewCandidates(root) {
@@ -640,9 +643,11 @@ async function amendLocked(queue, id, { changes, fields, evidence, reason, revie
   const edited = { ...old };
   for (const field of fields) edited[field] = changes[field];
   const nextEvidence = evidence ?? old.evidence;
+  // The successor is new text: redact guessed secrets before its id is derived.
+  const { records: [safeEdited], notes: amendNotes } = scrubNewRecords([edited]);
   const successor = {
-    ...edited,
-    id: stableMemoryId('amend', [old.id, edited.type, edited.scope, edited.subject, edited.statement, canonicalJson(nextEvidence)]),
+    ...safeEdited,
+    id: stableMemoryId('amend', [old.id, safeEdited.type, safeEdited.scope, safeEdited.subject, safeEdited.statement, canonicalJson(nextEvidence)]),
     status: 'accepted',
     valid_from: timestamp,
     valid_until: null,
@@ -664,7 +669,7 @@ async function amendLocked(queue, id, { changes, fields, evidence, reason, revie
   const { replacements, diagnostics } = supersedeReplacements(state.ledger, [old.id], successor.id, now);
   if (diagnostics.length > 0) return failure(...diagnostics);
   const result = await commitReview(queue, state, { appended: [successor], replacements, reviewedIds: new Set() });
-  return result.ok ? { ...result, record: successor, old: old.id, new: successor.id } : result;
+  return result.ok ? { ...result, record: successor, old: old.id, new: successor.id, redactions: amendNotes } : result;
 }
 
 // Marks an inbox candidate as escalated to a human by the automatic reviewer:
@@ -881,13 +886,14 @@ async function editLocked(queue, id, fields, changes) {
   const candidate = findCandidate(state.inbox, id);
   if (!candidate) return failure(missingCandidate(id, state.ledger));
 
-  const edited = { ...candidate };
-  for (const field of fields) edited[field] = changes[field];
+  const changed = { ...candidate };
+  for (const field of fields) changed[field] = changes[field];
+  const { records: [edited], notes } = scrubNewRecords([changed]);
 
   const validation = validateMemoryRecord(edited, { path: id });
   if (validation.length > 0) return failure(...validation);
 
   const nextInbox = state.inbox.map((record) => (record.id === id ? edited : record));
   await writeJsonlRecords(queue.inbox, nextInbox);
-  return { ok: true, record: edited, changed: fields, diagnostics: [] };
+  return { ok: true, record: edited, changed: fields, diagnostics: [], redactions: notes };
 }
