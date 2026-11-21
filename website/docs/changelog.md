@@ -8,6 +8,10 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-11-21: Embeddings request starts before lexical scoring (Phase 42.8)
+
+- Retrieval adapters may define `prefetch(query, context)`; the embeddings adapter uses it to start the query embedding and the vector store read before the lexical ranking blocks the event loop, and the store is read once per process even when two callers ask at the same time. Results are unchanged. On a copy of a live store `search` went from 0.73 s to 0.67 s (median of 21) with identical top-10 results on 133 rankings.
+
 ## 2026-11-21: Persistent lexical document store (Phase 42.7)
 
 - **A disposable on-disk cache of tokenized documents** (`lexical-store.mjs`, `cache/lexical-store.bin`): token-id sequences and ranges per document, keyed by a hash of its text, invalidated by a caller version and sequence count, written under a cache lock and skipped when another process wrote first. Nothing reads it yet; the next slice wires search to it.

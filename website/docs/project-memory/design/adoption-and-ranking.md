@@ -179,6 +179,17 @@ Preparing the lexical corpus (tokenizing every eligible record and archive chunk
 - **Independent of `useIndex`.** Boot with `--task` and `tool find` use the store too. `AW_MEMORY_LEXICAL_STORE=off` (also `0`, `false`, `no`) tokenizes in memory and never reads or writes the file.
 - Measured on a copy of a live store: the store holds 6,353 documents in 5.4 MB. With store-off and store-on runs alternated on a heavily loaded machine (load average 10 to 24), medians: `search` 1.46 s → 0.87 s (21 runs each; CPU 1.71 s → 1.15 s), `boot --task` 1.56 s → 0.97 s (7 runs each). The first search after a change to the lexical code rebuilds and writes the store (1.98 s once). Top-10 results identical on the 133-ranking check.
 
+## Embeddings Prefetch (Phase 42.8)
+
+With embeddings on, a search took about 0.16 s longer than lexical-only even though the adapters already ran concurrently. The lexical ranking is a synchronous CPU block of roughly 250 ms, and the embeddings query request was only issued after it, so nothing overlapped. A Node experiment settled the mechanism: a `fetch` followed at once by a 250 ms synchronous loop took 295 ms (the request is not written until the event loop turns), while a `fetch`, one `await new Promise(setImmediate)`, then the same loop took 251 ms.
+- **The `prefetch(query, context)` contract.** An adapter may define it: start slow remote or file work for this query and resolve once it has been started, not finished. Before any adapter's `search` starts, the session calls it for every available adapter (an unavailable adapter is never prefetched), waits for all of them, then yields one `setImmediate` turn so the started requests are written. Then adapters start exactly as before: same order, same reports, same fusion. Adapters without `prefetch` are unchanged.
+- **What the embeddings adapter starts.** The query embedding, requested as the search would request it (`inputType: 'query'` for providers that have input types), and the read of the vector store. Both are kept for that query and provider; `search` consumes them once.
+- **Failure and fallback.** A prefetch that throws or rejects is ignored by the session. A rejected prefetched query vector fails inside `search` exactly where an unprefetched request would, so the local fallback and its warning are the same; the fallback provider is never prefetched. Without a prefetch (or for a different query) `search` behaves as before.
+- **One query call, documents apart.** For a provider without input types the query is no longer batched with missing document texts; those go in their own call. With a warm cache there are none, which is the common case.
+- **One store read.** `readBinaryStore` memoizes the read while it is in flight, so the prefetch and the search share one read and parse of the vector file. Invalidation by mtime and size is unchanged.
+- **Left out on purpose.** The provider probe stays on every search because it notices a changed LM Studio model, and there is no query-vector cache. The pre-tool-use hook (`cache-only`) is untouched.
+- Measured on a copy of a live store: before and after runs alternated, medians: `search` 0.73 s → 0.67 s (21 runs each), `boot --task` 0.77 s → 0.72 s and `tool find` 0.48 s → 0.43 s (7 runs each); lexical-only search was 0.56 s, so what embeddings add fell from about 0.17 s to 0.11 s. CPU time is unchanged: the gain is waiting that now overlaps. Top-10 results identical on the 133-ranking check.
+
 ## Ranking (Phase 36)
 
 **Query intent** comes from `queryIntent(query)`:

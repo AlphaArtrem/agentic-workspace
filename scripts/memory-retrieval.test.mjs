@@ -399,7 +399,9 @@ test('embedding command provider follows the contract and caches record vectors'
 
   const calls = (await readFile(log, 'utf8')).trim().split('\n');
   const eligible = (await loadCorpus()).filter(searchFilter()).length;
-  assert.deepEqual(calls, [`${eligible + 1} toy-letters`, '1 toy-letters'], 'records are embedded once, the query each time');
+  // Since Phase 42.8 the query is embedded in its own (prefetched) call, not batched with the records.
+  // The query call and the record call run at the same time, so their log order is not fixed.
+  assert.deepEqual([...calls].sort(), ['1 toy-letters', '1 toy-letters', `${eligible} toy-letters`].sort(), 'records are embedded once, the query each time');
   const cacheDir = join(root, '.aw', 'memory', 'cache', 'embeddings');
   assert.ok((await stat(cacheDir)).isDirectory());
 

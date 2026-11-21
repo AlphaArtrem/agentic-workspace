@@ -93,6 +93,15 @@ export const storePaths = (base) => ({ vec: `${base}.vec`, idx: `${base}.idx.jso
 const writeStats = { appends: 0, rewrites: 0 };
 export const embeddingStoreWriteStats = () => ({ ...writeStats });
 
+// Observable read counters: how many times a vector file was read and parsed
+// (not served from the memo), so a test can prove two callers shared one read.
+const readStats = { parses: 0 };
+export const embeddingStoreReadStats = () => ({ ...readStats });
+
+// path -> { signature, promise }. The promise is memoized while the read is
+// still in flight, so a second caller arriving mid-read (the embeddings
+// prefetch and the search itself, Phase 42.8) waits for it instead of reading
+// and parsing the same file again.
 const memo = new Map();
 
 export async function binaryStoreExists(base) {
@@ -242,17 +251,38 @@ export async function readBinaryStore(base, providerKey, notes) {
   const paths = storePaths(base);
   const indexStat = await statOrNull(paths.idx);
   if (!indexStat) return { state: 'missing', store: emptyStore() };
-  try {
-    const vecStat = await statOrNull(paths.vec);
-    if (!vecStat) throw new CorruptStore('vector file is missing');
-    const signature = `${providerKey}|${indexStat.mtimeMs}:${indexStat.size}|${vecStat.mtimeMs}:${vecStat.size}`;
-    const hit = memo.get(paths.idx);
-    if (hit?.signature === signature) return { state: 'ok', store: hit.store };
+  const vecStat = await statOrNull(paths.vec);
+  if (!vecStat) {
+    notes.push('embedding cache is corrupt (vector file is missing); recomputing');
+    return { state: 'invalid', store: emptyStore() };
+  }
+  const signature = `${providerKey}|${indexStat.mtimeMs}:${indexStat.size}|${vecStat.mtimeMs}:${vecStat.size}`;
+  let entry = memo.get(paths.idx);
+  if (entry?.signature !== signature) {
+    const created = { signature, promise: loadBinaryStore(paths, providerKey) };
+    entry = created;
+    memo.set(paths.idx, created);
+    // Only a good store stays memoized; a failed or invalid read is retried
+    // by the next caller, as before.
+    created.promise.then(
+      (result) => { if (result.state !== 'ok' && memo.get(paths.idx) === created) memo.delete(paths.idx); },
+      () => { if (memo.get(paths.idx) === created) memo.delete(paths.idx); },
+    );
+  }
+  // Notes belong to the read, not to the caller that happened to start it.
+  const { notes: readNotes, ...result } = await entry.promise;
+  notes.push(...readNotes);
+  return result;
+}
 
+async function loadBinaryStore(paths, providerKey) {
+  const notes = [];
+  readStats.parses += 1;
+  try {
     const index = parseIndex(await readFile(paths.idx, 'utf8'), providerKey);
     if (!index) {
       notes.push('embedding cache has a different format, provider, or model; recomputing');
-      return { state: 'invalid', store: emptyStore() };
+      return { state: 'invalid', store: emptyStore(), notes };
     }
     const buffer = await readFile(paths.vec);
     const version = checkHeader(buffer, index.dim, index.generation);
@@ -263,12 +293,11 @@ export async function readBinaryStore(base, providerKey, notes) {
       rows.set(key, row);
     }
     const store = { vectors: new LazyVectors(rows, (row) => decodeRow(buffer, version, row, index.dim)), archive: archiveMap(index.archive) };
-    memo.set(paths.idx, { signature, store });
-    return { state: 'ok', store };
+    return { state: 'ok', store, notes };
   } catch (error) {
     if (!(error instanceof CorruptStore)) throw error;
     notes.push(`embedding cache is corrupt (${error.message}); recomputing`);
-    return { state: 'invalid', store: emptyStore() };
+    return { state: 'invalid', store: emptyStore(), notes };
   }
 }
 

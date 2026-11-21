@@ -29,6 +29,11 @@
 //     archive?: boolean,             // true: also receives archive chunks (lexical always does)
 //     readOnly?: boolean,            // true: built-in, proven not to change records (no copy)
 //     available(context) -> Promise<{ ok: boolean, detail?: string, reason?: string }>,
+//     prefetch?(query, context) -> Promise<void>,
+//       optional: start slow remote or file work for this query and resolve
+//       once it has been started, not finished (Phase 42.8). Called only for
+//       an available adapter, before any adapter's `search` starts; a failure
+//       is ignored there, because `search` meets the same problem and reports it.
 //     search(query, candidates, { context, limit })
 //       -> Promise<{ hits: [{ id, score, reason }], notes?: string[], warnings?: string[] }>
 //   `notes` appear in --explain; `warnings` (an adapter that had to degrade,
@@ -243,6 +248,25 @@ export function createRetrievalSession({
     // waits on a model or a file (embeddings) overlap with it. Reports and runs
     // keep the configured order, so fusion is the same as running them in turn
     // (Phase 42.6).
+    //
+    // Before any search starts, adapters with a `prefetch` start their slow
+    // work (the query embedding request, the vector file read). Prefetch
+    // resolves on "started", and one setImmediate turn then lets the event loop
+    // write the request: without it a `fetch` made just before a synchronous
+    // block is not sent until the block ends (measured: 295 ms against 251 ms
+    // for a 250 ms block).
+    // A prefetch failure does not stop the ranking: the adapter's `search`
+    // meets the same problem and reports it as it does without a prefetch.
+    // The failure itself is kept as a note on that adapter's report.
+    const prefetchFailures = new Map();
+    await Promise.all(active.filter((adapter) => typeof adapter.prefetch === 'function').map(async (adapter) => {
+      try {
+        if ((await ensureAvailable(adapter)).ok) await adapter.prefetch(query, context);
+      } catch (error) {
+        prefetchFailures.set(adapter, `prefetch failed: ${errorText(error)}`.slice(0, 300));
+      }
+    }));
+    if (active.some((adapter) => typeof adapter.prefetch === 'function')) await new Promise((resolveTurn) => setImmediate(resolveTurn));
     const started = new Map();
     const startOrder = active.length > 1 ? [...active.slice(1), active[0]] : active;
     for (const adapter of startOrder) {
@@ -252,6 +276,7 @@ export function createRetrievalSession({
     const reports = [];
     for (const adapter of active) {
       const { report, hits } = await started.get(adapter);
+      if (prefetchFailures.has(adapter)) report.notes = [...(report.notes ?? []), prefetchFailures.get(adapter)];
       reports.push(report);
       if (hits.length > 0) runs.push({ name: adapter.name, weight: adapter.weight, hits });
     }

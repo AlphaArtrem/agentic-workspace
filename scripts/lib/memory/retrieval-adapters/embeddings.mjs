@@ -443,13 +443,26 @@ export function createVectorBuffer({ root, notes = [], flushEvery = FLUSH_EVERY_
 // `persist: false` computes missing vectors without writing the cache (dry runs).
 // `lookupTexts` are looked up in the same read and never computed: `lookup` has
 // the cached vector for each, or null (archive chunks at query time).
+// `queryVector`: a promise (or value) of the query's vector, started earlier
+// by the adapter's `prefetch` for this same provider; the query is then not
+// embedded again. For a provider without `inputTypes` that also means the
+// query is no longer batched with the missing document texts: those are
+// embedded in their own call (none at all with a warm cache, the usual case).
+// `cacheRead`: { promise, notes }, the cache read started by `prefetch`, used
+// instead of reading the cache again; its notes are added to `notes`.
 // `pruneToUsed`: when the cache is past MAX_CACHE_ENTRIES, keep only the
 // vectors this call used (and archive vectors). Only a caller that passes
 // every text the project needs (`embeddings warm`) may ask for it; any other
 // call only adds, or one search would evict every vector it did not touch.
-export async function embedWithCache(provider, texts, query, { root, notes = [], cacheOnly = false, deadline = null, persist = true, lookupTexts = [], buffer = null, pruneToUsed = false } = {}) {
+export async function embedWithCache(provider, texts, query, { root, notes = [], cacheOnly = false, deadline = null, persist = true, lookupTexts = [], buffer = null, pruneToUsed = false, queryVector: prefetchedQuery = undefined, cacheRead = null } = {}) {
   const base = cacheBase(root, provider);
-  const cache = await readCache(root, base, provider.key, notes);
+  let cache;
+  if (cacheRead) {
+    cache = (await cacheRead.promise).vectors;
+    notes.push(...cacheRead.notes);
+  } else {
+    cache = await readCache(root, base, provider.key, notes);
+  }
   // Vectors computed in this call, then those a batched run holds, then the store.
   const fresh = new Map();
   const find = (key) => fresh.get(key) ?? buffer?.get(provider, key) ?? cache.get(key);
@@ -477,7 +490,11 @@ export async function embedWithCache(provider, texts, query, { root, notes = [],
     if (provider.inputTypes) {
       if (missingTexts.length > 0) computed = await provider.embed(missingTexts, { inputType: 'document', deadline });
       documentsDone = true;
-      if (query !== null) [queryVector] = await provider.embed([query], { inputType: 'query', deadline });
+      if (query !== null) queryVector = prefetchedQuery === undefined ? (await provider.embed([query], { inputType: 'query', deadline }))[0] : await prefetchedQuery;
+    } else if (prefetchedQuery !== undefined && query !== null) {
+      if (missingTexts.length > 0) computed = await provider.embed(missingTexts, { deadline });
+      documentsDone = true;
+      queryVector = await prefetchedQuery;
     } else if (missingTexts.length > 0 || query !== null) {
       computed = await provider.embed(query === null ? missingTexts : [...missingTexts, query], { deadline });
       if (query !== null) queryVector = computed.pop();
@@ -584,6 +601,9 @@ export async function withFallback(provider, notes, task) {
 
 export function createEmbeddingsAdapter(settings) {
   let provider = null;
+  // What `prefetch` started for one query and one provider; `search` takes it
+  // once. Null when nothing is pending.
+  let prefetched = null;
   return {
     name: 'embeddings',
     kind: 'semantic',
@@ -596,8 +616,32 @@ export function createEmbeddingsAdapter(settings) {
       provider = await resolveEmbeddingProvider(settings, { root: context.root });
       return { ok: true, detail: provider.description };
     },
+    // Starts the slow work for `query` (the query embedding request and the
+    // vector store read) and resolves once both are started, not finished: the
+    // session then yields one event-loop turn so the request is written before
+    // the CPU-bound lexical ranking blocks the loop. Rejections are kept for
+    // `search` to meet (and handle through withFallback) exactly as if it had
+    // started the work itself; the no-op catch only stops them from being
+    // reported as unhandled while they wait.
+    async prefetch(query, context) {
+      const active = provider;
+      if (!active) return;
+      const vector = (async () => {
+        if (active.inputTypes) return (await active.embed([query], { inputType: 'query', deadline: null }))[0];
+        return (await active.embed([query], { deadline: null }))[0];
+      })();
+      const cacheNotes = [];
+      const cache = readCacheFile(context.root, cacheBase(context.root, active), active.key, cacheNotes);
+      vector.catch(() => {});
+      cache.catch(() => {});
+      prefetched = { query, provider: active, vector, cacheRead: { promise: cache, notes: cacheNotes } };
+    },
     async search(query, candidates, { context }) {
       const notes = [];
+      // Consumed once, and only by the provider it was started for: the
+      // fallback provider embeds for itself.
+      const early = prefetched?.query === query && prefetched.provider === provider ? prefetched : null;
+      prefetched = null;
       const chunks = candidates.filter((record) => record.kind === 'archive');
       const records = chunks.length > 0 ? candidates.filter((record) => record.kind !== 'archive') : candidates;
       const texts = records.map(recordEmbeddingText);
@@ -607,6 +651,7 @@ export function createEmbeddingsAdapter(settings) {
       const run = await withFallback(provider, notes, (active) => embedWithCache(active, texts, query, {
         root: context.root,
         notes,
+        ...(early && active === early.provider ? { queryVector: early.vector, cacheRead: early.cacheRead } : {}),
         lookupTexts: chunks.map(archiveEmbeddingText),
       }));
       provider = run.provider;
