@@ -8,6 +8,10 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-11-21: Loaded records are cached between runs (Phase 42.9)
+
+- An unchanged store now loads its annotated records from `cache/corpus-records.bin` and `cache/ledger-records.bin` instead of re-reading and re-annotating the JSONL; the cache is keyed by the ledger-file fingerprint and the memory source code, ignored when corrupt, and switched off with `AW_MEMORY_RECORDS_SNAPSHOT=off`. On a copy of a live store `search` went from 0.86 s to 0.68 s and `tool find` from 0.59 s to 0.38 s (medians, machine under load), with identical top-10 results on 133 rankings; the cache costs 38 MB of disk.
+
 ## 2026-11-21: Embeddings request starts before lexical scoring (Phase 42.8)
 
 - Retrieval adapters may define `prefetch(query, context)`; the embeddings adapter uses it to start the query embedding and the vector store read before the lexical ranking blocks the event loop, and the store is read once per process even when two callers ask at the same time. Results are unchanged. On a copy of a live store `search` went from 0.73 s to 0.67 s (median of 21) with identical top-10 results on 133 rankings.

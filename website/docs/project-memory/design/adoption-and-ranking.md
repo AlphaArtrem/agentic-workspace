@@ -190,6 +190,18 @@ With embeddings on, a search took about 0.16 s longer than lexical-only even tho
 - **Left out on purpose.** The provider probe stays on every search because it notices a changed LM Studio model, and there is no query-vector cache. The pre-tool-use hook (`cache-only`) is untouched.
 - Measured on a copy of a live store: before and after runs alternated, medians: `search` 0.73 s → 0.67 s (21 runs each), `boot --task` 0.77 s → 0.72 s and `tool find` 0.48 s → 0.43 s (7 runs each); lexical-only search was 0.56 s, so what embeddings add fell from about 0.17 s to 0.11 s. CPU time is unchanged: the gain is waiting that now overlaps. Top-10 results identical on the 133-ranking check.
 
+## Records Snapshot (Phase 42.9)
+
+Even with the validated snapshot, every process re-read, re-parsed and re-annotated the whole JSONL store before a search, boot or tool lookup could start. The records snapshot caches the final annotated record array of each validated load, so an unchanged store costs one file read and a deserialize.
+- **What is cached.** `cache/corpus-records.bin` (`loadValidatedCorpus`) and `cache/ledger-records.bin` (`loadValidatedLedger`): a small header (magic, format version, the fingerprint, the code version) followed by the `v8.serialize`d records, with every read-time label already applied (freshness, pending corrections, disputes).
+- **When it is used.** Only when the fingerprint (size, mtime and inode of `events.jsonl`, `inbox.jsonl`, `freshness.jsonl`, as for the validated snapshot) and the code version both equal the current ones. The code version is a sha256 over the source of every `.mjs` file under `scripts/lib/memory/`, read once per process, so any code change invalidates the file: the annotations come from many modules and a shorter list would go stale silently.
+- **When it is written.** After a clean load, and only if the fingerprint taken after the load equals the one taken before it (a file that changed mid-load is not written). The write is atomic; a failed write is ignored and costs one full load next time.
+- **When it is ignored or removed.** A missing, truncated, foreign or undeserializable file is treated as absent and rewritten; it never raises. A failed load (invalid record, bad freshness log) removes that loader's file, so the diagnostics are reported again by every process. The loaders return exactly what they returned before, including diagnostics.
+- **Fresh objects per call.** Each read deserializes anew, so callers that mutate records never affect another call; no array is shared within a process.
+- **Switch.** `AW_MEMORY_RECORDS_SNAPSHOT=off` (`off`, `0`, `false`, `no`) disables reading and writing.
+- **Disk cost.** About the size of the serialized records (21.6 MB for 12,782 records in the corpus file); the files are disposable.
+- Measured on a copy of a live store: the two files take 21.6 MB (corpus) and 16.4 MB (ledger). Before and after runs alternated on a loaded machine (load average 10 to 15), medians: `search` 0.86 s → 0.68 s (21 runs each), `boot` 0.58 s → 0.44 s, `boot --task` 1.06 s → 0.85 s, `tool find` 0.59 s → 0.38 s (7 runs each). Top-10 results identical on the 133-ranking check.
+
 ## Ranking (Phase 36)
 
 **Query intent** comes from `queryIntent(query)`:

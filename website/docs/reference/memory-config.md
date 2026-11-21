@@ -60,6 +60,7 @@ Local state in `cache/`. Never commit it: add `.aw/memory/cache/` (and `.aw/bin/
 | `cache/schedule.log` | One start line, the output, and the exit status of each scheduled upkeep run (rotated past 256 KB). | the scheduled job |
 | `cache/validated-snapshot.json` | The fingerprint of the ledger files and validator version from the last clean load, its validity flags, and the dispute map; a matching load skips re-validation. Disposable. |
 | `cache/embeddings/<provider>.vec` and `<provider>.idx.json`, `embeddings/auto-provider.json`, `embeddings.lock` | Record and archive chunk vectors per provider (half-precision rows appended to `.vec`, older Float32 files read and converted by `embeddings warm`, keys and the archive map in the small index; an older `<provider>.json` cache is converted once on the next write or `embeddings warm`), the cached `auto` provider choice, and their lock. `embeddings warm` and upkeep delete another provider's cache that has not been touched for 14 days. | semantic search, `embeddings warm`, `upkeep` |
+| `cache/corpus-records.bin`, `cache/ledger-records.bin` | The final annotated records of the corpus and ledger loads, with the ledger-file fingerprint and a hash of the memory source code; an unchanged store skips reading and annotating the JSONL. Rewritten when either changes; disposable. | every validated load (Phase 42.9) |
 | `cache/lexical-store.bin` | Tokenized documents as ids into a shared vocabulary, keyed by a hash of each text; disposable, rebuilt when the lexical code changes or the file is corrupt. Guarded by `lexical-store.lock`. | `search` (Phase 42.7) |
 | `cache/rerank-cache.json`, `rerank-cache.lock` | Rerank rankings already paid for (keyed by hashes, no memory text) and per-UTC-day counters of calls, cache hits, searches skipped as confident and failures. | `search`, `boot --task`, `ai status` |
 | `cache/auto-review.lock` | Keeps two auto-review runs from overlapping. | `review auto`, hooks |
@@ -473,6 +474,7 @@ Precedence for the non-secret settings is environment, then this file, then the 
 | Variable | Effect |
 | --- | --- |
 | `AW_MEMORY_DISCOVERY` | `off`, `0`, `false`, or `no` turns off AI CLI discovery, the LM Studio probe, the user config, and Keychain reads. Use it in CI and tests. |
+| `AW_MEMORY_RECORDS_SNAPSHOT` | `off`, `0`, `false`, or `no` makes every load read and annotate the JSONL and never read or write `cache/corpus-records.bin` or `cache/ledger-records.bin`. |
 | `AW_MEMORY_LEXICAL_STORE` | `off`, `0`, `false`, or `no` makes search tokenize in memory and never read or write `cache/lexical-store.bin`. |
 | `AW_MEMORY_AI_PROVIDER` | Pins the reviewer (same values as `ai.provider` in the user config) when the policy says `auto`. |
 | `AW_MEMORY_AI_BASE_URL`, `AW_MEMORY_AI_MODEL`, `AW_MEMORY_AI_ESCALATION_MODEL` | The owner's OpenAI-compatible chat endpoint. `BASE_URL` needs `MODEL`; invalid values are reported and ignored. |

@@ -145,7 +145,7 @@ async function snapshot(dir, base = dir, files = new Map()) {
     const path = join(dir, entry.name);
     if (entry.isDirectory()) await snapshot(path, base, files);
     // The validated snapshot is a derived cache any read may create.
-    else if (entry.name !== 'validated-snapshot.json') files.set(path.slice(base.length + 1), await readFile(path));
+    else if (!['validated-snapshot.json', 'corpus-records.bin', 'ledger-records.bin'].includes(entry.name)) files.set(path.slice(base.length + 1), await readFile(path));
   }
   return files;
 }
