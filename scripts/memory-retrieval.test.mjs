@@ -399,7 +399,9 @@ test('embedding command provider follows the contract and caches record vectors'
 
   const calls = (await readFile(log, 'utf8')).trim().split('\n');
   const eligible = (await loadCorpus()).filter(searchFilter()).length;
-  assert.deepEqual(calls, [`${eligible + 1} toy-letters`, '1 toy-letters'], 'records are embedded once, the query each time');
+  // Since Phase 42.8 the query is embedded in its own (prefetched) call, not batched with the records.
+  // The query call and the record call run at the same time, so their log order is not fixed.
+  assert.deepEqual([...calls].sort(), ['1 toy-letters', '1 toy-letters', `${eligible} toy-letters`].sort(), 'records are embedded once, the query each time');
   const cacheDir = join(root, '.aw', 'memory', 'cache', 'embeddings');
   assert.ok((await stat(cacheDir)).isDirectory());
 
@@ -491,7 +493,7 @@ test('MCP boot, search, and tool lookup match the CLI with adapters and explain'
 
 test('tool lookup ranks each group separately and keeps candidates opt-in', async () => {
   const records = await loadCorpus();
-  const session = createRetrievalSession({ root: tmpdir(), corpus: records, config: defaultRetrievalConfig(), useIndex: false });
+  const session = createRetrievalSession({ root: await mkdtemp(join(tmpdir(), 'aw-memory-retrieval-')), corpus: records, config: defaultRetrievalConfig(), useIndex: false });
   const { matches, explain } = await findToolRecordsFused(session, records, 'migration', { includeCandidates: false });
   assert.deepEqual(ids(matches.current), ['mem_retrieval_0003']);
   assert.deepEqual(ids(matches.retiredWarnings), ['mem_retrieval_0004']);

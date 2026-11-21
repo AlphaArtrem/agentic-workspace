@@ -15,6 +15,7 @@ import {
 import { validateMemoryRecord, validateMemoryRecords } from './validate.mjs';
 import { withoutReadTimeLabels } from './schema.mjs';
 import { openSnapshot } from './validated-snapshot.mjs';
+import { withRecordsSnapshot } from './records-snapshot.mjs';
 import { createGitRunner } from './evidence-verify.mjs';
 import { createReanchorContext, reanchorEvidence } from './reanchor.mjs';
 import {
@@ -152,7 +153,13 @@ function positiveInteger(value, fallback) {
 //
 // A validated snapshot (validated-snapshot.mjs) lets an unchanged store skip
 // validation, the redaction scan, and the dispute search; a failure removes it.
-export async function loadValidatedLedger(root) {
+// A records snapshot (records-snapshot.mjs) returns the final annotated records
+// of an unchanged store without reading the JSONL at all.
+export function loadValidatedLedger(root) {
+  return withRecordsSnapshot(root, 'ledger', () => loadLedgerFresh(root));
+}
+
+async function loadLedgerFresh(root) {
   const snapshot = await openSnapshot(root);
   const ledger = await readMemoryLedger(root);
   if (ledger.diagnostics.length > 0) return failedLoad(snapshot, failure(ledger.diagnostics));
@@ -180,7 +187,11 @@ export async function loadValidatedLedger(root) {
 
 // The corpus is ledger plus inbox. Inbox candidates may reference ledger records
 // before review, so supersession backlinks are not required here.
-export async function loadValidatedCorpus(root) {
+export function loadValidatedCorpus(root) {
+  return withRecordsSnapshot(root, 'corpus', () => loadCorpusFresh(root));
+}
+
+async function loadCorpusFresh(root) {
   const snapshot = await openSnapshot(root);
   const corpus = await readMemoryCorpus(root);
   if (corpus.diagnostics.length > 0) return failedLoad(snapshot, failure(corpus.diagnostics));

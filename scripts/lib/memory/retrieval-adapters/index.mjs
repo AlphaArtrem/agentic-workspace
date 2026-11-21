@@ -27,7 +27,13 @@
 //     kind: 'lexical' | 'semantic' | 'graph',
 //     weight: number,                // RRF weight; lexical is 1, optional adapters (0, 1]
 //     archive?: boolean,             // true: also receives archive chunks (lexical always does)
+//     readOnly?: boolean,            // true: built-in, proven not to change records (no copy)
 //     available(context) -> Promise<{ ok: boolean, detail?: string, reason?: string }>,
+//     prefetch?(query, context) -> Promise<void>,
+//       optional: start slow remote or file work for this query and resolve
+//       once it has been started, not finished (Phase 42.8). Called only for
+//       an available adapter, before any adapter's `search` starts; a failure
+//       is ignored there, because `search` meets the same problem and reports it.
 //     search(query, candidates, { context, limit })
 //       -> Promise<{ hits: [{ id, score, reason }], notes?: string[], warnings?: string[] }>
 //   `notes` appear in --explain; `warnings` (an adapter that had to degrade,
@@ -157,14 +163,18 @@ export function createRetrievalSession({
     if (!state.ok) return { report: { ...report, status: 'unavailable', detail: state.reason }, hits: [] };
     try {
       // Each adapter gets its own copy, so it cannot change a record's status
-      // or links for the fusion step or for other adapters. Archive chunks go
+      // or links for the fusion step or for other adapters. A built-in adapter
+      // marked `readOnly` (lexical, embeddings) reads the records as they are:
+      // copying every candidate for it cost 30-60 ms a search on the pilot, and
+      // memory-phase42-search-speed.test.mjs runs each one on frozen records to
+      // prove it changes nothing (Phase 42.6). Archive chunks go
       // to the lexical adapter and to an adapter that declares `archive: true`
       // (embeddings, from cached vectors only): without a semantic vote a
       // chunk that is lexical #1 loses under rank fusion to any record that
       // appears in both lists. Graph-matching every chunk of every report
       // would cost far more than the ranking is worth.
       const eligible = adapter.kind === 'lexical' || adapter.archive === true ? candidates : candidates.filter((record) => record.kind !== 'archive');
-      const output = await adapter.search(query, structuredClone(eligible), { context, limit });
+      const output = await adapter.search(query, adapter.readOnly === true ? eligible : structuredClone(eligible), { context, limit });
       const { hits, ignored } = sanitizeHits(output?.hits, candidateIndex);
       const notes = (Array.isArray(output?.notes) ? output.notes : []).filter((note) => typeof note === 'string').map((note) => note.slice(0, 300));
       const warnings = (Array.isArray(output?.warnings) ? output.warnings : []).filter((warning) => typeof warning === 'string').map((warning) => warning.slice(0, 300));
@@ -233,10 +243,50 @@ export function createRetrievalSession({
     const candidates = sortMemoryRecords(records.filter(filter));
     const candidateIndex = new Map(candidates.map((record, index) => [record.id, index]));
 
+    // Adapters run concurrently, the optional ones started first: lexical
+    // scoring is synchronous CPU work, so starting it last lets an adapter that
+    // waits on a model or a file (embeddings) overlap with it. Reports and runs
+    // keep the configured order, so fusion is the same as running them in turn
+    // (Phase 42.6).
+    //
+    // Before the searches start, adapters with a `prefetch` start their slow
+    // work (the query embedding request, the vector file read). Prefetch
+    // resolves on "started", and one setImmediate turn then lets the event loop
+    // write the request: without it a `fetch` made just before a synchronous
+    // block is not sent until the block ends (measured: 295 ms against 251 ms
+    // for a 250 ms block).
+    // The wait is bounded (PREFETCH_WAIT_MS): a slow provider check (an
+    // unreachable local server) must not hold back lexical scoring. An adapter
+    // whose prefetch is still pending starts its own search only once that
+    // prefetch settles; the others start at once.
+    // A prefetch failure does not stop the ranking: the adapter's `search`
+    // meets the same problem and reports it as it does without a prefetch.
+    // The failure itself is kept as a note on that adapter's report.
+    const prefetchFailures = new Map();
+    const prefetching = new Map(active.filter((adapter) => typeof adapter.prefetch === 'function').map((adapter) => [adapter, (async () => {
+      try {
+        if ((await ensureAvailable(adapter)).ok) await adapter.prefetch(query, context);
+      } catch (error) {
+        prefetchFailures.set(adapter, `prefetch failed: ${errorText(error)}`.slice(0, 300));
+      }
+    })()]));
+    if (prefetching.size > 0) {
+      let timer;
+      await Promise.race([Promise.all(prefetching.values()), new Promise((resolveWait) => { timer = setTimeout(resolveWait, PREFETCH_WAIT_MS); })]);
+      clearTimeout(timer);
+      await new Promise((resolveTurn) => setImmediate(resolveTurn));
+    }
+    const started = new Map();
+    const startOrder = active.length > 1 ? [...active.slice(1), active[0]] : active;
+    for (const adapter of startOrder) {
+      const pending = prefetching.get(adapter);
+      started.set(adapter, pending ? pending.then(() => runAdapter(adapter, query, candidates, candidateIndex, limit)) : runAdapter(adapter, query, candidates, candidateIndex, limit));
+    }
     const runs = [];
     const reports = [];
     for (const adapter of active) {
-      const { report, hits } = await runAdapter(adapter, query, candidates, candidateIndex, limit);
+      const { report, hits } = await started.get(adapter);
+      if (prefetchFailures.has(adapter)) report.notes = [...(report.notes ?? []), prefetchFailures.get(adapter)];
       reports.push(report);
       if (hits.length > 0) runs.push({ name: adapter.name, weight: adapter.weight, hits });
     }
@@ -292,6 +342,11 @@ export function createRetrievalSession({
   return { rank, adapters: names };
 }
 
+// Longest rank() waits for adapter prefetches before lexical scoring starts:
+// long enough for a normal provider check (~28 ms) so the query request is
+// already in flight before the synchronous lexical block, short enough that a
+// slow probe no longer gates it.
+const PREFETCH_WAIT_MS = 50;
 const DIVERSITY_LINES = 20;
 
 function describeAdapter(report) {

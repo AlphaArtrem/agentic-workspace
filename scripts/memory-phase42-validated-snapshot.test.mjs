@@ -17,6 +17,8 @@ import { semanticGuardFindings, warmSemanticCache } from './lib/memory/semantic.
 import { clearProbeCache } from './lib/memory/retrieval-adapters/embedding-providers.mjs';
 
 process.env.AW_MEMORY_DISCOVERY = 'off';
+// These tests count the validated snapshot's hits; the records snapshot (42.9) would skip the loads they count.
+process.env.AW_MEMORY_RECORDS_SNAPSHOT = 'off';
 
 const T0 = '2026-09-01T10:00:00Z';
 

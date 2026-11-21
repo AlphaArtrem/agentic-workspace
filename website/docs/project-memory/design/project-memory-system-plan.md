@@ -827,13 +827,17 @@ Implementation checkpoint:
 
 - Fusion (`scripts/lib/memory/retrieval-adapters/index.mjs`): a retrieval
   session applies the caller's exact filter first (status, type, currency,
-  validity), gives each adapter only the filtered records (as copies), and
-  fuses results with weighted reciprocal rank fusion (`rrf_k` 60). Adapter
+  validity), gives each adapter only the filtered records (as copies; since
+  Phase 42.6 the built-in `readOnly` adapters, lexical and embeddings, read
+  them uncopied, and adapters run concurrently), and fuses results with
+  weighted reciprocal rank fusion (`rrf_k` 60). Adapter
   hits for ids outside the filtered set, duplicates, and non-finite or
   non-positive scores are dropped and counted. Ranks come from adapter scores
   with record order as the tie-break, so an adapter's own ordering cannot make
   output nondeterministic. Adapter interface: `name`, `kind`, `weight`,
-  `available(context)`, and `search(query, candidates, { context, limit })`
+  `available(context)`, an optional `prefetch(query, context)` that starts slow
+  work before any search begins (Phase 42.8), and
+  `search(query, candidates, { context, limit })`
   returning `{ hits: [{ id, score, reason }], notes }`. Availability runs once
   per session, so tool lookup's three groups share one index rebuild or git
   call. An unavailable or throwing adapter is reported and skipped.

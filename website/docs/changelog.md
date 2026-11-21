@@ -8,6 +8,32 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-11-22: Search caches stay small and a slow model check no longer delays ranking
+
+- The lexical store drops rows for text no record has any more once they outnumber the rows in use (and there are at least 1,000). Every live record is marked in use first, so a narrow search never evicts rows a broader one needs.
+- Ranking waits at most 50 ms for adapter prefetches, including the embeddings provider check. A slow or unreachable provider no longer holds back lexical scoring; its adapter starts its own search once its prefetch settles.
+
+## 2026-11-21: Cheaper lexical scoring per candidate (Phase 42.10)
+
+- Lexical scoring counts only the query's terms and looks up only the query's adjacent pairs while scanning each candidate's tokens, instead of building a count Map and a pair Set for every statement part; stored documents compare token ids rather than rebuilding strings. Scores and ranking are bit-identical, guarded by golden tests. On a copy of a live store `search` went from 0.59 s to 0.53 s (median of 27, warm caches) with identical top-10 results on 133 rankings; golden tests hold every score to the last bit.
+
+## 2026-11-21: Loaded records are cached between runs (Phase 42.9)
+
+- An unchanged store now loads its annotated records from `cache/corpus-records.bin` and `cache/ledger-records.bin` instead of re-reading and re-annotating the JSONL; the cache is keyed by the ledger-file fingerprint and the memory source code, ignored when corrupt, and switched off with `AW_MEMORY_RECORDS_SNAPSHOT=off`. On a copy of a live store `search` went from 0.86 s to 0.68 s and `tool find` from 0.59 s to 0.38 s (medians, machine under load), with identical top-10 results on 133 rankings; the cache costs 38 MB of disk.
+
+## 2026-11-21: Embeddings request starts before lexical scoring (Phase 42.8)
+
+- Retrieval adapters may define `prefetch(query, context)`; the embeddings adapter uses it to start the query embedding and the vector store read before the lexical ranking blocks the event loop, and the store is read once per process even when two callers ask at the same time. Results are unchanged. On a copy of a live store `search` went from 0.73 s to 0.67 s (median of 21) with identical top-10 results on 133 rankings.
+
+## 2026-11-21: Persistent lexical document store (Phase 42.7)
+
+- **A disposable on-disk cache of tokenized documents** (`lexical-store.mjs`, `cache/lexical-store.bin`): token-id sequences and ranges per document, keyed by a hash of its text, invalidated by a caller version and sequence count, written under a cache lock and skipped when another process wrote first. Nothing reads it yet; the next slice wires search to it.
+- **Search, boot `--task`, and `tool find` now load documents from it** with identical answers (same ids, order, and scores): stored documents are served as a view the scorer cannot tell from a built one, corpus statistics come from token ids, new documents are persisted after ranking, and `AW_MEMORY_LEXICAL_STORE=off` turns it off. On a copy of a live store (6,353 documents, a 5.4 MB store) `search` went from 1.46 s to 0.87 s and `boot --task` from 1.56 s to 0.97 s (medians, store off vs on, machine under heavy load), with identical top-10 results on 133 rankings.
+
+## 2026-11-21: Search does less work per call (Phase 42.6)
+
+- **`search`, `boot --task` and `tool find` return the same answers with less work.** Each distinct word is tokenized once per process, phrase pairs and statement parts are built only for records that hold a query term, the corpus-only lexical ranking is skipped when the FTS5 index is off, the built-in lexical and embeddings adapters read the records without a copy and run concurrently, embedding rows are decoded on first use, and sort keys are built once per record. On a copy of a live store `search` went from 1.75 s to 1.10 s (median of 21, machine under load) and `boot --task` from 1.81 s to 1.21 s, with identical top-10 results on 133 rankings.
+
 ## 2026-11-21: Subagent orchestration hands test runs to cheaper models
 
 - **The orchestrator designs and judges tests; cheaper runners execute them.** `aw-workspace-subagent-orchestration` gained a "Test roles" table: the smallest model runs the test suite, a mid-tier model walks web or mobile apps and runs proofs of concept against external services, and the orchestrator decides whether a dependency is good enough and diagnoses unexplained failures. Before any run, the plan states measurable pass criteria; runners return evidence (logs, screenshots, raw data, commands) rather than a verdict, stop when a result falls outside the criteria, and never see hidden ground truth.

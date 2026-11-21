@@ -905,6 +905,8 @@ hook, which uses a recorded LM Studio endpoint only on loopback and a recorded
 per-adapter rank. Adapters rank records; they never decide status, trust, or
 guard outcomes.
 
+The lexical adapter loads tokenized documents from the disposable `.aw/memory/cache/lexical-store.bin` (keyed by a hash of each record's text, stamped with a hash of the lexical code, written after ranking, skipped by `AW_MEMORY_LEXICAL_STORE=off`); answers are identical with or without it.
+
 ## Semantic Judgement
 
 With the `embeddings` adapter enabled (the scaffold default) and
