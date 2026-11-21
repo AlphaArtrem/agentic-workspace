@@ -8,6 +8,16 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-11-21: Subagent orchestration skill
+
+- **New skill `workspace:subagent-orchestration`** (`aw-workspace-subagent-orchestration`, experimental). It runs large changes as rounds:
+  - the strongest model plans;
+  - about three parallel subagents implement slices that own disjoint files;
+  - each landing slice is gated on its diff and tests;
+  - an independent reviewer's findings are reproduced, then fixed by the same agents;
+  - the orchestrator runs an A/B test on scratch copies.
+- **Limits it sets.** It caps concurrent agents and checks free disk and memory before each launch. Slices are sized so they are worth an agent but don't compact its context. A plan file with a resume point survives session restarts.
+
 ## 2026-11-21: Skills Developer covers adding a skill end to end
 
 - **`aw-core-skills-developer` now runs the whole add-a-skill path.** It covers search, write, register, eval, regenerate, a discovery check with `aw-skills find`, the local install, docs and changelog, validation, and publishing, and it has its own eval. Its description now uses the words people type, so `aw-skills find "add a new skill to the workspace"` ranks it first (it was fourth).
