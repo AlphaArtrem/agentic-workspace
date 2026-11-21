@@ -193,6 +193,23 @@ aw-memory handoff --json                        # { "ok": true, "handoff": { id,
 - Latest wins: each write marks the previous one `superseded` with the usual backlinks, and `validate` passes. Writing the same text again changes nothing.
 - Secrets in the text are redacted before it is stored. Each record cites the git commit it was written at, when there is one.
 
+## Attempts
+
+Long trial-and-error work (performance tuning, research, experiments) loses what it already ruled out when Claude Code compacts the conversation. Each summary is built from the one before, and it keeps code changes and next steps but drops negative results, so a later session suggests re-testing ideas that were already disproved. Attempts keep that list outside the conversation.
+
+```bash
+aw-memory attempt "Jito bundle send path" --thread speed --verdict disproved \
+  --result "p50 send->land 412 ms vs control 398 ms, n=200" --ref "~/send-path-timing/2026-11-20"
+aw-memory attempt "Nozomi relay" --thread speed --verdict running   # later: --verdict confirmed
+aw-memory attempt                    # the card: threads with an attempt in the last 30 days
+aw-memory attempt --thread speed     # one thread, every attempt; --all for every thread; --json
+```
+
+- **One record per idea and thread.** `--thread` names the line of work (lowercase letters, digits, hyphens). `--verdict` is `running`, `disproved`, `confirmed` or `inconclusive`. `--result` (up to 500 characters) holds the numbers, and `--ref` (up to 300) says where the raw results are.
+- **Latest wins per idea.** Recording the same idea again with a new verdict, result or ref supersedes the old record. Case, spacing and trailing punctuation don't make it a new idea. Repeating the same outcome changes nothing.
+- **Accepted at once,** like stage and handoff. Attempts are `experiment` records tagged `attempt` and the verdict, so `search` finds them too. They never enter the inbox. Their only evidence is the CLI call, so freshness checks and reconciliation never retire one because an external results folder moved. Secrets are redacted.
+- **Shown after every compaction.** The `session-start` hook adds an attempts card after the session card (see [Hooks And The Guard](./hooks-and-guard.md)). The card groups each recent thread by verdict: running first, then ruled out, confirmed and inconclusive. It is rebuilt from the records each time, so the sixth compaction shows the same list as the first. It is capped at 3,000 characters. Over the cap it drops the oldest inconclusive and confirmed attempts first, keeps running and ruled-out ones longest, and says how many it left out.
+
 ## Evidence Freshness
 
 Accepted memory cites files, line ranges, and commits that keep changing. A freshness check compares each accepted record's evidence with the fingerprints stored when it was reviewed, so a fact whose source changed is never shown as current without a warning:

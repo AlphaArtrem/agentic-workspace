@@ -82,6 +82,7 @@ import { readJsonlFile } from './lib/memory/store.mjs';
 import { buildBootCard } from './lib/memory/boot-card.mjs';
 import { loadBootCardInputs } from './lib/memory/boot-card-data.mjs';
 import { currentHandoff, currentStage, writeStageOrHandoff } from './lib/memory/stage-handoff.mjs';
+import { ATTEMPT_CARD_DAYS, buildAttemptsCard, listAttempts, writeAttempt } from './lib/memory/attempts.mjs';
 import {
   applyHooks,
   applyUserHooks,
@@ -201,6 +202,14 @@ function usage() {
     '  aw-memory handoff ["<text>" | --file <path> | --stdin] [--root <dir>] [--json]',
     '                 records what the next session needs (up to 6000 characters and 80 lines); with no input prints',
     '                 the latest handoff; accepted at once, latest wins, never enters the review queue',
+    '  aw-memory attempt "<idea>" --thread <name> --verdict running|disproved|confirmed|inconclusive',
+    '                  [--result "<numbers>"] [--ref "<path or note>"] [--root <dir>] [--json]',
+    '                 records one idea tested in a line of work and its outcome; accepted at once, latest wins per',
+    '                 thread and idea (running -> disproved supersedes); the session-start hook shows recent threads',
+    '                 as a card rebuilt from these records, so what was ruled out survives context compaction',
+    '  aw-memory attempt [--thread <name>] [--all] [--root <dir>] [--json]',
+    '                 with no idea prints the attempts card: threads active in the last 30 days, or every thread',
+    '                 with --all (no size cap)',
     '  aw-memory close-session [--summary <file|->] [--decision <text>]... [--learned <text>]...',
     '                  [--trap <text>]... [--failed <text>]... [--invariant <text>]... [--script <text>]...',
     '                  [--artifact <text>]... [--next <text>]... [--changed <text>]... [--regenerate <text>]...',
@@ -326,6 +335,15 @@ function parseArgs(argv) {
 
     if (arg === '--json') {
       options.json = true;
+      continue;
+    }
+
+    // `attempt` options; each takes one value.
+    const attemptOption = { '--thread': 'thread', '--verdict': 'verdict', '--result': 'result', '--ref': 'ref' }[arg];
+    if (attemptOption) {
+      const value = rest[++index];
+      if (value === undefined) throw new Error(`${arg} requires a value`);
+      options[attemptOption] = value;
       continue;
     }
 
@@ -1295,6 +1313,36 @@ async function commandStageOrHandoff(options, kind) {
   }
 }
 
+// `attempt`: with an idea it records one tested idea and its verdict; bare,
+// it prints the attempts card (recent threads, or all with --all).
+async function commandAttempt(options) {
+  if (options.positional.length === 0) {
+    const thread = options.thread === undefined ? null : String(options.thread).trim().toLowerCase();
+    const listed = await listAttempts(options.root, { thread, sinceDays: options.all || thread ? null : ATTEMPT_CARD_DAYS });
+    if (!listed.ok) printDiagnosticsAndExit(listed.diagnostics);
+    if (options.json) process.stdout.write(`${JSON.stringify({ ok: true, attempts: listed.attempts }, null, 2)}\n`);
+    else if (listed.attempts.length === 0) process.stdout.write(`No attempts recorded${thread ? ` in thread ${thread}` : ''}.\n`);
+    else process.stdout.write(buildAttemptsCard(listed.attempts, { maxChars: Number.POSITIVE_INFINITY, header: false }));
+    return;
+  }
+
+  const result = await writeAttempt(options.root, {
+    idea: options.positional.join(' '),
+    thread: options.thread,
+    verdict: options.verdict,
+    result: options.result,
+    ref: options.ref,
+  });
+  if (!result.ok) printDiagnosticsAndExit(result.diagnostics);
+  if (options.json) {
+    process.stdout.write(`${JSON.stringify({ ok: true, changed: result.changed, attempt: result.attempt, superseded: result.superseded }, null, 2)}\n`);
+  } else if (result.changed) {
+    process.stdout.write(`Recorded attempt ${result.attempt.id}${result.superseded ? ` (supersedes ${result.superseded})` : ''}: ${result.attempt.text}\n`);
+  } else {
+    process.stdout.write(`Unchanged: attempt ${result.attempt.id} already says this.\n`);
+  }
+}
+
 function splitList(value) {
   return (value ?? '')
     .split(',')
@@ -1732,6 +1780,7 @@ function headlessWriteTarget(command, options) {
   // stage and handoff write only when given text; bare they read.
   if (command === 'stage' && options.positional.length > 0) return command;
   if (command === 'handoff' && (options.positional.length > 0 || options.file || options.stdin)) return command;
+  if (command === 'attempt' && options.positional.length > 0) return command;
   if (command === 'migrate' && options.apply) return command;
   if (command === 'review' && !['list', 'digest'].includes(options.positional[0])) return `review ${options.positional[0] ?? ''}`.trim();
   return null;
@@ -1776,6 +1825,7 @@ async function main() {
   if (command === 'amend') return commandAmend(options);
   if (command === 'stage') return commandStageOrHandoff(options, 'state');
   if (command === 'handoff') return commandStageOrHandoff(options, 'handoff');
+  if (command === 'attempt') return commandAttempt(options);
   if (command === 'close-session') return commandCloseSession(options);
   if (command === 'freshness') return commandFreshness(options);
   if (command === 'reconcile') return commandReconcile(options);

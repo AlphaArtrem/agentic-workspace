@@ -3,19 +3,11 @@
 // commands, accepted at once (reviewed_by auto, never in the inbox), and
 // latest-wins: each write supersedes the previous current record of its type
 // through the ledger's own supersession links. The text is redacted first.
-import { execFile as execFileCallback } from 'node:child_process';
-import { promisify } from 'node:util';
 import { MEMORY_SCHEMA_VERSION } from './schema.mjs';
 import { redactSecrets } from './redaction.mjs';
-import { validateMemoryRecords } from './validate.mjs';
-import { appendText, parseJsonl, replaceJsonlLines } from './jsonl.mjs';
 import { stableMemoryId } from './importers/common.mjs';
-import { commitJournaled } from './journal.mjs';
-import { initMemoryProject, memoryPaths } from './store.mjs';
-import { withMemoryLock } from './write-layer.mjs';
-import { readFile } from 'node:fs/promises';
-
-const execFile = promisify(execFileCallback);
+import { memoryPaths } from './store.mjs';
+import { gitShortSha, isCurrent, isoSecond, readLedger, writeLatestWins } from './latest-wins.mjs';
 
 export const STAGE_MAX_CHARS = 500;
 export const HANDOFF_MAX_CHARS = 6000;
@@ -25,10 +17,6 @@ const KINDS = Object.freeze({
   state: { subject: 'project stage', command: 'stage', prefix: 'stage' },
   handoff: { subject: 'session handoff', command: 'handoff', prefix: 'handoff' },
 });
-
-function timestamp(now) {
-  return now.toISOString().replace(/\.\d{3}Z$/, 'Z');
-}
 
 // Returns the trimmed text, or throws an Error naming the limit that failed.
 export function checkStageText(text) {
@@ -47,35 +35,11 @@ export function checkHandoffText(text) {
   return value;
 }
 
-async function gitShortSha(root) {
-  try {
-    const { stdout } = await execFile('git', ['rev-parse', '--short', 'HEAD'], { cwd: root, timeout: 5000 });
-    return stdout.trim() || null;
-  } catch {
-    // Not a git repository (or no commits yet): provenance simply has no sha.
-    return null;
-  }
-}
-
-// The latest accepted record of `type` in one pass over the ledger text.
-// Later lines win; a record with superseded_by links is never current.
-async function readCurrent(root, type, paths) {
-  let text = '';
-  try {
-    text = await readFile(paths.events, 'utf8');
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-  }
-  return { text, ...pickCurrent(text, type) };
-}
-
-function pickCurrent(text, type) {
-  const parsed = parseJsonl(text);
+// The latest current record of `type` (later lines win).
+function pickCurrent(records, type) {
   let current = null;
-  for (const record of parsed.records) {
-    if (record.type === type && record.status === 'accepted' && (record.superseded_by ?? []).length === 0) current = record;
-  }
-  return { current, records: parsed.records, diagnostics: parsed.diagnostics };
+  for (const record of records) if (record.type === type && isCurrent(record)) current = record;
+  return current;
 }
 
 function summarize(record) {
@@ -83,8 +47,8 @@ function summarize(record) {
 }
 
 async function currentOf(root, type) {
-  const { current } = await readCurrent(root, type, memoryPaths(root));
-  return summarize(current);
+  const { records } = await readLedger(memoryPaths(root).events);
+  return summarize(pickCurrent(records, type));
 }
 
 // { id, text, created_at } of the current stage, or null.
@@ -98,7 +62,7 @@ export function currentHandoff(root) {
 }
 
 function buildRecord(kind, text, { now, sha, previous }) {
-  const at = timestamp(now);
+  const at = isoSecond(now);
   const info = KINDS[kind];
   return {
     schema_version: MEMORY_SCHEMA_VERSION,
@@ -126,33 +90,15 @@ function buildRecord(kind, text, { now, sha, previous }) {
 // An identical text is a no-op (changed: false).
 export async function writeStageOrHandoff(root, kind, rawText, { now = new Date() } = {}) {
   const text = redactSecrets(kind === 'state' ? checkStageText(rawText) : checkHandoffText(rawText));
-  const paths = await initMemoryProject(root);
   const sha = await gitShortSha(root);
-
-  return withMemoryLock(root, async () => {
-    const { text: ledgerText, current, records, diagnostics } = await readCurrent(root, kind, paths);
-    if (diagnostics.length > 0) return { ok: false, diagnostics };
-    if (current && current.statement === text) return { ok: true, changed: false, record: summarize(current), superseded: null };
-
-    const record = buildRecord(kind, text, { now, sha, previous: current });
-    const replacements = new Map();
-    if (current) {
-      replacements.set(current.id, {
-        ...current,
-        status: 'superseded',
-        valid_until: current.valid_until ?? (Date.parse(record.valid_from) < Date.parse(current.valid_from ?? '') ? current.valid_from : record.valid_from),
-        superseded_by: [...new Set([...(current.superseded_by ?? []), record.id])],
-      });
-    }
-
-    const next = [...records.map((item) => replacements.get(item.id) ?? item), record];
-    const errors = validateMemoryRecords(next);
-    if (errors.length > 0) return { ok: false, diagnostics: errors };
-
-    const step = replacements.size > 0
-      ? { path: paths.events, contents: replaceJsonlLines(ledgerText, replacements, [record]) }
-      : { path: paths.events, append: appendText(ledgerText, [record]) };
-    await commitJournaled(paths.cache, 'stage-handoff', [step]);
-    return { ok: true, changed: true, record: summarize(record), superseded: current?.id ?? null };
-  }, { purpose: `${KINDS[kind].command} write` });
+  const result = await writeLatestWins(root, {
+    purpose: `${KINDS[kind].command} write`,
+    journal: 'stage-handoff',
+    findCurrent: (records) => pickCurrent(records, kind),
+    isUnchanged: (current) => current.statement === text,
+    build: (previous) => buildRecord(kind, text, { now, sha, previous }),
+  });
+  if (!result.ok) return result;
+  if (!result.changed) return { ok: true, changed: false, record: summarize(result.current), superseded: null };
+  return { ok: true, changed: true, record: summarize(result.record), superseded: result.superseded };
 }

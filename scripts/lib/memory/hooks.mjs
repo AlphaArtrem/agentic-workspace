@@ -6,7 +6,9 @@
 // answers with the exit code and output the harness expects:
 //
 // - session-start: prints budgeted boot context as `additionalContext`
-//   (re-injected after `compact` and `clear`, so memory survives summaries).
+//   (re-injected after `compact` and `clear`, so memory survives summaries),
+//   followed by the attempts card (attempts.mjs): recent ideas tested and
+//   their verdicts, rebuilt from records so repeated compaction loses none.
 // - user-prompt-submit: records per session whether the user explicitly asked
 //   for the project docs (docs-access.mjs), so doc reads are allowed after.
 // - pre-tool-use: checks reads of human docs (Read, Grep, Glob, and shell
@@ -90,6 +92,7 @@ import { memoryCommand } from './hook-install.mjs';
 import { normalizeContextConfig } from './context-config.mjs';
 import { buildBootCard, buildStatusLine, buildSubagentCard } from './boot-card.mjs';
 import { loadBootCardInputs } from './boot-card-data.mjs';
+import { sessionAttemptsCard } from './attempts.mjs';
 import { readDocCoverage } from './doc-coverage.mjs';
 import { listHumanDocs } from './human-docs.mjs';
 import { classifyToolCall, decideDocsAccess, detectDocsRequest, docsAccessMessage, sessionDocs, withSessionDocs } from './docs-access.mjs';
@@ -270,6 +273,21 @@ async function bootMode(root) {
   return normalizeContextConfig(policy.ok ? policy.policy.context : undefined).boot;
 }
 
+// The attempts card under its own budget, appended after the boot text so a
+// long boot never crowds it out. A failure leaves it out (logged) and the
+// rest of the session start still goes through.
+async function attemptsSection(root, cli) {
+  try {
+    return { text: await sessionAttemptsCard(root, { cli }), log: null };
+  } catch (error) {
+    return { text: '', log: `attempts card skipped: ${error.message}` };
+  }
+}
+
+function withAttempts(text, attempts) {
+  return attempts.text ? `${text.trimEnd()}\n\n${attempts.text}` : text;
+}
+
 // The small card (context.boot lite): stage, handoff, a few traps and
 // decisions, the protocol, then the same notes the full output carries.
 async function sessionStartCard(root, input) {
@@ -289,7 +307,9 @@ async function sessionStartCard(root, input) {
   });
   if (status) notes.push(status);
   const text = buildBootCard({ stage: inputs.stage, handoff: inputs.handoff, traps: inputs.traps, decisions: inputs.decisions, counts: inputs.counts, cli, notes, header: SESSION_START_HEADERS[source] ?? 'Project memory for this session.' });
-  return respond({ stdout: hookJson('SessionStart', text) });
+  // The card above already names the shim once, so the attempts card uses the bare name.
+  const attempts = await attemptsSection(root, 'aw-memory');
+  return respond({ stdout: hookJson('SessionStart', withAttempts(text, attempts)), log: attempts.log });
 }
 
 // The subagent card: read-only, never blocks, empty without a stage or traps.
@@ -327,7 +347,9 @@ export async function sessionStartHook(root, input) {
   if (stale) lines.push(stale);
   const review = await upkeepReviewNote(root);
   if (review) lines.push(`${review}.`);
-  return respond({ stdout: hookJson('SessionStart', clip(`${lines.join('\n')}\n`, HOOK_LIMITS.contextChars)) });
+  const attempts = await attemptsSection(root, cli);
+  const text = withAttempts(clip(`${lines.join('\n')}\n`, HOOK_LIMITS.contextChars), attempts);
+  return respond({ stdout: hookJson('SessionStart', text), log: attempts.log });
 }
 
 // ---------------------------------------------------------------------------
