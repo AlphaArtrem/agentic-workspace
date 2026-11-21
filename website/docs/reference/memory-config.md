@@ -473,6 +473,7 @@ Precedence for the non-secret settings is environment, then this file, then the 
 | Variable | Effect |
 | --- | --- |
 | `AW_MEMORY_DISCOVERY` | `off`, `0`, `false`, or `no` turns off AI CLI discovery, the LM Studio probe, the user config, and Keychain reads. Use it in CI and tests. |
+| `AW_MEMORY_LEXICAL_STORE` | `off`, `0`, `false`, or `no` makes search tokenize in memory and never read or write `cache/lexical-store.bin`. |
 | `AW_MEMORY_AI_PROVIDER` | Pins the reviewer (same values as `ai.provider` in the user config) when the policy says `auto`. |
 | `AW_MEMORY_AI_BASE_URL`, `AW_MEMORY_AI_MODEL`, `AW_MEMORY_AI_ESCALATION_MODEL` | The owner's OpenAI-compatible chat endpoint. `BASE_URL` needs `MODEL`; invalid values are reported and ignored. |
 | `AW_MEMORY_AI_API_KEY` | Key for the owner's chat endpoint. Sent only to an endpoint set in the environment or user config, and never over plain http except to loopback. |

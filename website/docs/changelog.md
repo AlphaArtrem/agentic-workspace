@@ -11,6 +11,7 @@ Notable changes, newest first. Each milestone lists the commits that made it (`g
 ## 2026-11-21: Persistent lexical document store (Phase 42.7)
 
 - **A disposable on-disk cache of tokenized documents** (`lexical-store.mjs`, `cache/lexical-store.bin`): token-id sequences and ranges per document, keyed by a hash of its text, invalidated by a caller version and sequence count, written under a cache lock and skipped when another process wrote first. Nothing reads it yet; the next slice wires search to it.
+- **Search, boot `--task`, and `tool find` now load documents from it** with identical answers (same ids, order, and scores): stored documents are served as a view the scorer cannot tell from a built one, corpus statistics come from token ids, new documents are persisted after ranking, and `AW_MEMORY_LEXICAL_STORE=off` turns it off. On a copy of a live store (6,353 documents, a 5.4 MB store) `search` went from 1.46 s to 0.87 s and `boot --task` from 1.56 s to 0.97 s (medians, store off vs on, machine under heavy load), with identical top-10 results on 133 rankings.
 
 ## 2026-11-21: Search does less work per call (Phase 42.6)
 
