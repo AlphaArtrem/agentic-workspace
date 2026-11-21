@@ -632,8 +632,12 @@ export function createEmbeddingsAdapter(settings) {
       })();
       const cacheNotes = [];
       const cache = readCacheFile(context.root, cacheBase(context.root, active), active.key, cacheNotes);
-      vector.catch(() => {});
-      cache.catch(() => {});
+      // `search` awaits these same promises and handles a rejection through
+      // `withFallback` (the query) or the cache read path; this handler only
+      // stops Node from reporting the rejection as unhandled while it waits.
+      const leaveForSearch = (error) => error;
+      vector.catch(leaveForSearch);
+      cache.catch(leaveForSearch);
       prefetched = { query, provider: active, vector, cacheRead: { promise: cache, notes: cacheNotes } };
     },
     async search(query, candidates, { context }) {

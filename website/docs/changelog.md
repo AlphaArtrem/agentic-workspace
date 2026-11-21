@@ -8,9 +8,14 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-11-22: Search caches stay small and a slow model check no longer delays ranking
+
+- The lexical store drops rows for text no record has any more once they outnumber the rows in use (and there are at least 1,000). Every live record is marked in use first, so a narrow search never evicts rows a broader one needs.
+- Ranking waits at most 50 ms for adapter prefetches, including the embeddings provider check. A slow or unreachable provider no longer holds back lexical scoring; its adapter starts its own search once its prefetch settles.
+
 ## 2026-11-21: Cheaper lexical scoring per candidate (Phase 42.10)
 
-- Lexical scoring counts only the query's terms and looks up only the query's adjacent pairs while scanning each candidate's tokens, instead of building a count Map and a pair Set for every statement part; stored documents compare token ids rather than rebuilding strings. Scores and ranking are bit-identical, guarded by golden tests. On a copy of a live store `search` went from 0.74 s to 0.68 s (median of 21, machine under load) with identical top-10 results on 133 rankings; golden tests hold every score to the last bit.
+- Lexical scoring counts only the query's terms and looks up only the query's adjacent pairs while scanning each candidate's tokens, instead of building a count Map and a pair Set for every statement part; stored documents compare token ids rather than rebuilding strings. Scores and ranking are bit-identical, guarded by golden tests. On a copy of a live store `search` went from 0.59 s to 0.53 s (median of 27, warm caches) with identical top-10 results on 133 rankings; golden tests hold every score to the last bit.
 
 ## 2026-11-21: Loaded records are cached between runs (Phase 42.9)
 

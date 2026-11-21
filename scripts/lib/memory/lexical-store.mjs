@@ -41,6 +41,9 @@ const FORMAT_VERSION = 1;
 const PREFIX_BYTES = 12;
 const LOCK_NAME = 'lexical-store';
 const DEFAULT_MAX_ROWS = 50_000;
+// Stale rows (no record has the text any more) are only worth a rewrite once
+// there are this many; below it a small store would be pruned on every edit.
+const MIN_STALE_ROWS = 1_000;
 
 const stats = { reads: 0, parses: 0, writes: 0 };
 export const lexicalStoreStats = () => ({ ...stats });
@@ -204,6 +207,11 @@ class LexicalStore {
     return this.#parsed.rows.size + this.#added.size;
   }
 
+  // More unused rows than used ones, and at least MIN_STALE_ROWS of them.
+  get pruneDue() {
+    return this.size - this.#used.size > Math.max(MIN_STALE_ROWS, this.#used.size);
+  }
+
   get dirty() {
     return this.#added.size > 0;
   }
@@ -267,7 +275,7 @@ class LexicalStore {
   // spelled out so encode() can number them afresh.
   #keptDocs(maxRows) {
     const keys = [...this.#parsed.rows.keys(), ...this.#added.keys()];
-    const kept = keys.length > maxRows ? keys.filter((key) => this.#used.has(key)) : keys;
+    const kept = keys.length > maxRows || this.pruneDue ? keys.filter((key) => this.#used.has(key)) : keys;
     return kept.map((key) => {
       const { sequences, ranges } = this.lookup(key);
       return [key, { sequences: sequences.map((ids) => Array.from(ids, (id) => this.token(id))), ranges }];
@@ -282,9 +290,12 @@ class LexicalStore {
   // every writer's rows are valid (keys hash their text), so no data is lost,
   // only some work repeats.
   //
-  // Past `maxRows` only rows used this session survive, so the file follows the
-  // live corpus instead of growing with every edit. The vocabulary is rebuilt
-  // from the kept rows so dropped rows leave no dead tokens.
+  // Only rows used this session survive when the store passes `maxRows` or
+  // when `pruneDue` (unused rows outnumber used ones, at least 1,000), so the
+  // file follows the live corpus instead of growing with every edit. Pruning
+  // cannot ping-pong: after it every row is used, so the next prune needs the
+  // unused rows to outgrow the used ones again. The vocabulary is rebuilt from
+  // the kept rows so dropped rows leave no dead tokens.
   async persist({ maxRows = DEFAULT_MAX_ROWS, lockWaitMs } = {}) {
     if (this.#disabled) return { written: false, rows: 0, reason: 'big-endian host' };
     if (!this.dirty) return { written: false, rows: 0, reason: 'clean' };

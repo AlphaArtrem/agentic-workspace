@@ -208,3 +208,40 @@ test('a busy lock skips the write without throwing', async () => {
   assert.ok(result.reason);
   await assert.rejects(stat(lexicalStorePath(root)), { code: 'ENOENT' });
 });
+
+// Pruning: rows no record has any more are dropped once they outnumber the
+// used rows and number at least 1,000.
+const rowsOf = (count) => Object.fromEntries(Array.from({ length: count }, (_, index) => [`k${index}`, { sequences: [[`tok${index}`], [], [], [], []], ranges: [] }]));
+
+async function reopenAndPersist(root, used, add) {
+  const store = await openLexicalStore(root, OPTIONS);
+  for (let index = 0; index < used; index += 1) store.lookup(`k${index}`);
+  if (add) store.add('fresh', [['freshtok'], [], [], [], []], []);
+  return { store, result: await store.persist() };
+}
+
+test('stale rows are pruned once they pass the floor and outnumber the used rows', async () => {
+  const root = await project();
+  await seed(root, rowsOf(1100));
+  const { result } = await reopenAndPersist(root, 50, true);
+  assert.deepEqual(result, { written: true, rows: 51 });
+  const store = await openLexicalStore(root, OPTIONS);
+  assert.equal(store.size, 51);
+  assert.equal(store.vocabSize, 51);
+  assert.equal(store.tokenId('tok60'), undefined);
+  assert.notEqual(store.tokenId('freshtok'), undefined);
+});
+
+test('stale rows below the 1,000 floor are kept', async () => {
+  const root = await project();
+  await seed(root, rowsOf(900));
+  const { result } = await reopenAndPersist(root, 50, true);
+  assert.deepEqual(result, { written: true, rows: 901 });
+});
+
+test('nothing is pruned while used rows outnumber unused ones', async () => {
+  const root = await project();
+  await seed(root, rowsOf(2400));
+  const { result } = await reopenAndPersist(root, 1300, true);
+  assert.deepEqual(result, { written: true, rows: 2401 });
+});

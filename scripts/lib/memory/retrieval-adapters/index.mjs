@@ -249,28 +249,38 @@ export function createRetrievalSession({
     // keep the configured order, so fusion is the same as running them in turn
     // (Phase 42.6).
     //
-    // Before any search starts, adapters with a `prefetch` start their slow
+    // Before the searches start, adapters with a `prefetch` start their slow
     // work (the query embedding request, the vector file read). Prefetch
     // resolves on "started", and one setImmediate turn then lets the event loop
     // write the request: without it a `fetch` made just before a synchronous
     // block is not sent until the block ends (measured: 295 ms against 251 ms
     // for a 250 ms block).
+    // The wait is bounded (PREFETCH_WAIT_MS): a slow provider check (an
+    // unreachable local server) must not hold back lexical scoring. An adapter
+    // whose prefetch is still pending starts its own search only once that
+    // prefetch settles; the others start at once.
     // A prefetch failure does not stop the ranking: the adapter's `search`
     // meets the same problem and reports it as it does without a prefetch.
     // The failure itself is kept as a note on that adapter's report.
     const prefetchFailures = new Map();
-    await Promise.all(active.filter((adapter) => typeof adapter.prefetch === 'function').map(async (adapter) => {
+    const prefetching = new Map(active.filter((adapter) => typeof adapter.prefetch === 'function').map((adapter) => [adapter, (async () => {
       try {
         if ((await ensureAvailable(adapter)).ok) await adapter.prefetch(query, context);
       } catch (error) {
         prefetchFailures.set(adapter, `prefetch failed: ${errorText(error)}`.slice(0, 300));
       }
-    }));
-    if (active.some((adapter) => typeof adapter.prefetch === 'function')) await new Promise((resolveTurn) => setImmediate(resolveTurn));
+    })()]));
+    if (prefetching.size > 0) {
+      let timer;
+      await Promise.race([Promise.all(prefetching.values()), new Promise((resolveWait) => { timer = setTimeout(resolveWait, PREFETCH_WAIT_MS); })]);
+      clearTimeout(timer);
+      await new Promise((resolveTurn) => setImmediate(resolveTurn));
+    }
     const started = new Map();
     const startOrder = active.length > 1 ? [...active.slice(1), active[0]] : active;
     for (const adapter of startOrder) {
-      started.set(adapter, runAdapter(adapter, query, candidates, candidateIndex, limit));
+      const pending = prefetching.get(adapter);
+      started.set(adapter, pending ? pending.then(() => runAdapter(adapter, query, candidates, candidateIndex, limit)) : runAdapter(adapter, query, candidates, candidateIndex, limit));
     }
     const runs = [];
     const reports = [];
@@ -332,6 +342,11 @@ export function createRetrievalSession({
   return { rank, adapters: names };
 }
 
+// Longest rank() waits for adapter prefetches before lexical scoring starts:
+// long enough for a normal provider check (~28 ms) so the query request is
+// already in flight before the synchronous lexical block, short enough that a
+// slow probe no longer gates it.
+const PREFETCH_WAIT_MS = 50;
 const DIVERSITY_LINES = 20;
 
 function describeAdapter(report) {

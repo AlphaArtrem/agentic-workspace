@@ -493,7 +493,7 @@ test('MCP boot, search, and tool lookup match the CLI with adapters and explain'
 
 test('tool lookup ranks each group separately and keeps candidates opt-in', async () => {
   const records = await loadCorpus();
-  const session = createRetrievalSession({ root: tmpdir(), corpus: records, config: defaultRetrievalConfig(), useIndex: false });
+  const session = createRetrievalSession({ root: await mkdtemp(join(tmpdir(), 'aw-memory-retrieval-')), corpus: records, config: defaultRetrievalConfig(), useIndex: false });
   const { matches, explain } = await findToolRecordsFused(session, records, 'migration', { includeCandidates: false });
   assert.deepEqual(ids(matches.current), ['mem_retrieval_0003']);
   assert.deepEqual(ids(matches.retiredWarnings), ['mem_retrieval_0004']);

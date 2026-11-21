@@ -82,6 +82,31 @@ test('prefetch runs for every adapter before any search starts, and changes no a
   assert.deepEqual(early.ranked.records.map((entry) => entry.id), plain.ranked.records.map((entry) => entry.id));
 });
 
+test('a slow availability check does not hold back the lead adapter, and changes no answer', async () => {
+  const records = corpus();
+  const hitsA = [{ id: records[0].id, score: 2 }];
+  const hitsB = [{ id: records[1].id, score: 3 }];
+  const run = async (withPrefetch) => {
+    const events = [];
+    const lead = scripted('lead', hitsA, events);
+    const slow = scripted('slow', hitsB, events, withPrefetch ? { prefetch: async () => {} } : {});
+    slow.available = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      events.push('available:slow');
+      return { ok: true, detail: 'scripted' };
+    };
+    const session = createRetrievalSession({ root: tmpdir(), corpus: records, adapters: [lead, slow] });
+    const ranked = await session.rank('alpha', records, { limit: 5 });
+    return { events, ranked };
+  };
+  const plain = await run(false);
+  const early = await run(true);
+
+  assert.ok(early.events.indexOf('search:lead') < early.events.indexOf('available:slow'), 'lexical-side work starts before the slow check ends');
+  assert.ok(early.events.indexOf('prefetch:slow:alpha') < early.events.indexOf('search:slow'));
+  assert.deepEqual(early.ranked.records.map((entry) => entry.id), plain.ranked.records.map((entry) => entry.id));
+});
+
 test('a prefetch that throws or rejects is ignored, and an unavailable adapter is never prefetched', async () => {
   const records = corpus();
   const events = [];

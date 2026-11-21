@@ -7,7 +7,7 @@
 // the in-memory ranking is returned. Results therefore never depend on whether
 // SQLite is installed. This adapter always runs and always has weight 1.
 import { indexedMemoryRecordIds, rebuildMemoryIndex } from '../indexer.mjs';
-import { LEXICAL_FIELD_COUNT, lexicalVersion, prepareCorpus, rankLexical } from '../lexical.mjs';
+import { LEXICAL_FIELD_COUNT, lexicalStoreKeyOf, lexicalVersion, prepareCorpus, rankLexical } from '../lexical.mjs';
 import { openLexicalStore } from '../lexical-store.mjs';
 import { LEXICAL_ADAPTER } from './config.mjs';
 
@@ -52,8 +52,12 @@ export function createSqliteFtsAdapter({ useIndex = true, indexEnabled = true } 
   // Persists documents added while ranking. Skipped when nothing was added
   // since the last attempt (a session ranks several groups); a busy or
   // changed file is not retried, the next search rebuilds what is missing.
-  async function persistStore() {
+  async function persistStore(context) {
     if (!store?.dirty || store.size === attemptedSize) return;
+    // Only when a write will happen: mark every row a live record still has as
+    // used, whatever filter this session ranked with, so a narrow search never
+    // evicts rows a broader one needs. A lookup adds and tokenizes nothing.
+    if (store.pruneDue && Array.isArray(context.corpus)) for (const record of context.corpus) store.lookup(lexicalStoreKeyOf(record));
     attemptedSize = store.size;
     const result = await store.persist();
     if (!result.written && !['clean', 'changed', 'busy'].includes(result.reason)) storeNotes.push(`lexical store not saved: ${result.reason}`);
@@ -110,7 +114,8 @@ export function createSqliteFtsAdapter({ useIndex = true, indexEnabled = true } 
         const checked = corpusOnly.length === candidates.length ? ranked : rankLexical(corpusOnly, query, prepareCorpus(corpusOnly, { store }));
         source = await verifyWithIndex(context, query, corpusOnly, checked, limit);
       }
-      await persistStore();
+      // Awaited on purpose: a CLI process waits for pending writes before exiting anyway, and tests rely on the file existing after the first search.
+      await persistStore(context);
       const notes = storeNotes;
       storeNotes = [];
       return {

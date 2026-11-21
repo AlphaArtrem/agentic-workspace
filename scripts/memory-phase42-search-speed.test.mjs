@@ -101,7 +101,7 @@ test('without the index the lexical adapter ranks archive chunks once and adds n
     { ...record('archive chunk', 'A dated report about the daily tip ceiling.'), kind: 'archive', status: 'archive' },
   ];
   const adapter = createSqliteFtsAdapter({ useIndex: true, indexEnabled: false });
-  const context = { root: tmpdir(), corpus: records };
+  const context = { root: await mkdtemp(join(tmpdir(), 'aw-memory-search-speed-')), corpus: records };
   await adapter.available(context);
   const output = await adapter.search('daily tip ceiling', records, { context, limit: 5 });
   assert.deepEqual(output.hits.map((hit) => hit.id), ids(rankLexical(records, 'daily tip ceiling')));

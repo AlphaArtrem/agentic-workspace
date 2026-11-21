@@ -182,3 +182,38 @@ test('a store holding half the records ranks the full set like no store', async 
     }
   }
 });
+
+test('junk rows no record has are pruned while rows of superseded records survive', async () => {
+  const records = await loadCorpus('retrieval-eval.events.jsonl');
+  const root = await fixtureProject(records);
+  const query = 'cache invalidation strategy';
+  await searchIds(root, query);
+  await searchMemory(root, query, { historical: true }); // builds rows for superseded records too
+
+  const junk = Array.from({ length: 1200 }, (_, index) => `junk-${index}`);
+  const session = await openStore(root);
+  for (const key of junk) session.add(key, [['junkword'], [], [], [], []], []);
+  assert.equal((await session.persist()).written, true);
+
+  const extra = { ...records.find((record) => record.status === 'accepted'), id: 'mem_prune_extra', statement: 'a freshly accepted statement about pruning' };
+  const events = join(root, '.aw', 'memory', 'events.jsonl');
+  await writeFile(events, `${await readFile(events, 'utf8')}${JSON.stringify(extra)}\n`, 'utf8');
+  const found = await searchIds(root, query);
+
+  const reopened = await openStore(root);
+  for (const key of junk) assert.equal(reopened.lookup(key), undefined);
+
+  const writes = lexicalStoreStats().writes;
+  const historical = (await searchMemory(root, query, { historical: true })).records.map((record) => record.id);
+  assert.equal(lexicalStoreStats().writes, writes);
+  assert.ok(historical.length > 0);
+
+  const previous = process.env.AW_MEMORY_LEXICAL_STORE;
+  process.env.AW_MEMORY_LEXICAL_STORE = 'off';
+  try {
+    assert.deepEqual(await searchIds(root, query), found);
+  } finally {
+    if (previous === undefined) delete process.env.AW_MEMORY_LEXICAL_STORE;
+    else process.env.AW_MEMORY_LEXICAL_STORE = previous;
+  }
+});
