@@ -1439,6 +1439,20 @@
       "tier": "core"
     },
     {
+      "name": "workspace:subagent-orchestration",
+      "type": "skill",
+      "path": "workspace/skills/subagent-orchestration/SKILL.md",
+      "description": "Plan on the strongest model, implement disjoint slices with parallel subagents, review and fix in loops, then test end to end, within memory, disk and context limits.",
+      "phases": [
+        "plan",
+        "build",
+        "review"
+      ],
+      "status": "experimental",
+      "domain": "workspace",
+      "reviewedAt": "2026-11-21"
+    },
+    {
       "name": "workspace:incident-postmortem",
       "type": "skill",
       "path": "workspace/skills/incident-postmortem/SKILL.md",
