@@ -1,13 +1,14 @@
 // Phase 42.10: lexical scoring finds term counts and phrase pairs per query
 // instead of building per-part Maps and pair Sets. These are parity guards:
 // the golden file holds ids and exact scores recorded from the code before the
-// change (scripts/fixtures/phase42-scoring-golden.json). Ids and their order
-// must match exactly. Scores must match to a relative 1e-12: the values were
-// recorded on arm64, and JIT-compiled float arithmetic can round the last bit
-// differently on another CPU architecture (x64 CI differed by ~4e-16), which is
-// far below any difference that could reorder results. On the machine that
-// recorded them, old and new code matched bit for bit. Hermetic: temp projects,
-// no network.
+// change (scripts/fixtures/phase42-scoring-golden.json). The values were
+// recorded on arm64, where old and new code matched bit for bit. On another CPU
+// architecture (x64 CI) JIT-compiled float arithmetic can round the last bit
+// differently (~4e-16), and documents that tie on score can then swap places or
+// trade the last places of a truncated ranking. So: every position's score
+// must match the recorded one to a relative 1e-12, and within each run of tied
+// scores the set of ids must match, except the last run, which the top-40 cut
+// may truncate. Hermetic: temp projects, no network.
 import { mkdtemp, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -42,13 +43,28 @@ function actualFor(records, entry, store) {
 
 const SCORE_TOLERANCE = 1e-12;
 
-// Ids and order exactly; each score within SCORE_TOLERANCE of the recorded one.
+const close = (left, right) => Math.abs(left - right) <= SCORE_TOLERANCE * Math.max(1, Math.abs(right));
+
+// One ranking against its recorded version: same length, each position's score
+// within SCORE_TOLERANCE, and the same ids within every run of tied scores
+// except the last (which a truncated ranking may cut through).
+function assertRankingMatches(actual, expected, label) {
+  assert.equal(actual.length, expected.length, `${label}: length`);
+  actual.forEach(([id, score], position) => assert.ok(close(score, expected[position][1]), `${label}: position ${position} (${id}) scored ${score}, recorded ${expected[position][1]}`));
+  let start = 0;
+  while (start < expected.length) {
+    let end = start + 1;
+    while (end < expected.length && close(expected[end][1], expected[start][1])) end += 1;
+    if (end < expected.length) {
+      const ids = (ranking) => ranking.slice(start, end).map(([id]) => id).sort();
+      assert.deepEqual(ids(actual), ids(expected), `${label}: ids at positions ${start}-${end - 1}`);
+    }
+    start = end;
+  }
+}
+
 function assertMatchesGolden(actual, expected, label) {
-  assert.deepEqual(actual.map((query) => query.map((ranking) => ranking.map(([id]) => id))), expected.map((query) => query.map((ranking) => ranking.map(([id]) => id))), `${label}: ids and order`);
-  actual.forEach((query, queryIndex) => query.forEach((ranking, optionIndex) => ranking.forEach(([id, score], position) => {
-    const recorded = expected[queryIndex][optionIndex][position][1];
-    assert.ok(Math.abs(score - recorded) <= SCORE_TOLERANCE * Math.max(1, Math.abs(recorded)), `${label}: ${id} scored ${score}, recorded ${recorded}`);
-  })));
+  actual.forEach((query, queryIndex) => query.forEach((ranking, optionIndex) => assertRankingMatches(ranking, expected[queryIndex][optionIndex], `${label} query ${queryIndex} options ${optionIndex}`)));
 }
 
 test('the golden file covers every fixture corpus with at least 30 queries', () => {
