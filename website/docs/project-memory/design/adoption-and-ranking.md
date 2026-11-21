@@ -202,6 +202,17 @@ Even with the validated snapshot, every process re-read, re-parsed and re-annota
 - **Disk cost.** About the size of the serialized records (21.6 MB for 12,782 records in the corpus file); the files are disposable.
 - Measured on a copy of a live store: the two files take 21.6 MB (corpus) and 16.4 MB (ledger). Before and after runs alternated on a loaded machine (load average 10 to 15), medians: `search` 0.86 s → 0.68 s (21 runs each), `boot` 0.58 s → 0.44 s, `boot --task` 1.06 s → 0.85 s, `tool find` 0.59 s → 0.38 s (7 runs each). Top-10 results identical on the 133-ranking check.
 
+## Scoring Hot Path (Phase 42.10)
+
+A query with a common term scores thousands of candidates, and for each one the scorer built structures it barely read: a Map of every token's count for every statement part, a Set of every adjacent token pair for every part, and Sets of every pair in the subject and statement. Scoring only asks about the query's few terms and the query's consecutive term pairs.
+- **What is computed now.** Per candidate and per query: for each statement part, one pass over the part's token range that counts only the query's terms; for the phrase bonus, one pass over the relevant tokens that marks which of the query's consecutive pairs occur adjacently. Parts holding no query term are skipped (they score 0 and cannot beat the whole field).
+- **Same sequences checked.** The whole-flow case scans the subject, the statement, and the one pair that spans the subject's last and the statement's first token; the part case scans the subject and the winning part separately.
+- **Query-scoped.** Nothing query-shaped is kept on the document, so a document reused across queries in one process cannot leak one query's counts into the next. The old per-document `parts` and pair-Set caches are gone.
+- **No token strings for stored documents.** Documents served from the lexical store compare token ids (one `tokenId` lookup per query term) instead of rebuilding the subject and statement as strings.
+- **Why results are identical.** Only how term frequencies and pair presence are found changed; the BM25F sums, `PART_WEIGHT`, the `score > bestScore` tie rule and `PHRASE_BONUS` times coverage are the same expressions in the same order, so scores match to the last bit.
+- **Tests.** `memory-phase42-scoring-speed` compares ids and exact scores (no tolerance) for 50+ queries on each of the four fixture corpora, under three option sets, against values recorded from the code before the change (`scripts/fixtures/phase42-scoring-golden.json`), with no store, a cold store and a warm store; and checks that one document scored for several queries in a row scores like a fresh one each time.
+- Measured on a copy of a live store: before and after runs alternated on a heavily loaded machine (load average 16 to 33), medians of 21 runs: lexical-only search 0.51 s → 0.46 s, `search` 0.74 s → 0.68 s (CPU 1.12 s → 0.99 s). Top-10 results identical on the 133-ranking check.
+
 ## Ranking (Phase 36)
 
 **Query intent** comes from `queryIntent(query)`:
