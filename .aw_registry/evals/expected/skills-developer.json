@@ -1,0 +1,14 @@
+{
+  "requiredConcepts": [
+    "registry.json",
+    "sync-skills",
+    "sync-docs",
+    "aw-skills.mjs find",
+    "apply --user",
+    "changelog",
+    "docs-impact"
+  ],
+  "forbiddenConcepts": [
+    "edit .agents/skills directly"
+  ]
+}

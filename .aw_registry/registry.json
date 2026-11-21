@@ -376,13 +376,14 @@
       "name": "platform-core:skills-developer",
       "type": "skill",
       "path": "platform/core/skills/skills-developer/SKILL.md",
-      "description": "Workflow for maintaining canonical registry skills, references, and generated mirrors.",
+      "description": "End-to-end workflow for adding, changing, or retiring a workspace skill: registry, evals, mirror, docs, discovery, validation, and publishing.",
       "phases": [
-        "build"
+        "build",
+        "ship"
       ],
       "status": "stable",
       "domain": "platform-core",
-      "reviewedAt": "2026-07-02"
+      "reviewedAt": "2026-11-21"
     },
     {
       "name": "platform-core:spec-writing",

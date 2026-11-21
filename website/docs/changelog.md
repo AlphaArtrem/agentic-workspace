@@ -8,6 +8,11 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-11-21: Skills Developer covers adding a skill end to end
+
+- **`aw-core-skills-developer` now runs the whole add-a-skill path.** It covers search, write, register, eval, regenerate, a discovery check with `aw-skills find`, the local install, docs and changelog, validation, and publishing, and it has its own eval. Its description now uses the words people type, so `aw-skills find "add a new skill to the workspace"` ranks it first (it was fourth).
+- **[Add a skill](./contributing/add-a-skill.md) gained the matching steps.** New sections cover making a skill discoverable, updating your local install (`node scripts/aw-skills.mjs apply --user`, then a new session), and docs, changelog, and publishing; the validation list now matches the workspace's required checks.
+
 ## 2026-11-14: Older records citing a stale section are dated when a later change touches them (Phase 41.1c)
 
 - **A record that cites a stale trusted section without a trusted mark now gets the carry-forward test.** Records accepted before the section was trusted kept no date, so a value a later change row replaced was still served as current. On a live project the AI-judged switch test found one: "roster — 11 wallets since 2026-10-02 … the kept 7 were funded", answered as current after a 10-09 row retired two of them. Such records are now dated by the stamp when a later applied row names their label, a config key, or a section entity they mention; untouched ones stay current. Rules version 44.
