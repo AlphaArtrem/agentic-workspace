@@ -1,0 +1,4 @@
+{
+  "skill": "platform-core:skills-developer",
+  "prompt": "Add a new workspace skill that summarizes release notes and make it available to agents."
+}

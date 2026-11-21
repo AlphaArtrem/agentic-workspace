@@ -1,4 +1,4 @@
-import { cp, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { execFile as execFileCallback } from 'node:child_process';
 import { dirname, join, relative, resolve, sep } from 'node:path';
@@ -25,6 +25,7 @@ import { buildMirrorContents, buildReferenceMirrorMap, buildSkillMirrorMap } fro
 import { compileRulesDigest, loadRuleManifest } from './lib/rules.mjs';
 import { loadNeutralityPatterns } from './lib/neutrality.mjs';
 import { buildDocsCatalog, websiteDir } from './lib/docs-catalog.mjs';
+import { findInstallabilityFailures } from './installability-smoke-test.mjs';
 
 const execFile = promisify(execFileCallback);
 
@@ -682,6 +683,53 @@ test('skill evals report a fixture without an expected file instead of crashing'
       assert.doesNotMatch(error.stderr, /ENOENT/);
       return true;
     },
+  );
+});
+
+// The Claude desktop app syncs its own skills into .agents/skills/synced/ when a
+// home skills folder links to this mirror. Those files are not ours: a new
+// install must not receive them, and their links are not ours to check.
+test('installability smoke test leaves out folders another tool keeps in the mirror', async (t) => {
+  const scratch = await mkdtemp(join(tmpdir(), 'aw-installability-fixture-'));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  const agentsRoot = join(scratch, '.agents');
+  const ownSkill = join(agentsRoot, 'skills', 'aw-core-example', 'SKILL.md');
+  const syncedSkill = join(agentsRoot, 'skills', externalSkillDirs[0], 'org-skill', 'SKILL.md');
+
+  await mkdir(dirname(ownSkill), { recursive: true });
+  await mkdir(dirname(syncedSkill), { recursive: true });
+  await mkdir(join(agentsRoot, 'references'), { recursive: true });
+  await writeFile(ownSkill, '# Example\n\nA portable skill.\n');
+  await writeFile(syncedSkill, '# Org skill\n\nSee [the guide](missing-guide.md).\n');
+
+  assert.deepEqual(await findInstallabilityFailures({ sourceAgentsRoot: agentsRoot }), []);
+
+  // Control: the same broken link in a mirror-owned skill still fails.
+  await writeFile(ownSkill, '# Example\n\nSee [the guide](missing-guide.md).\n');
+  const failures = await findInstallabilityFailures({ sourceAgentsRoot: agentsRoot });
+  assert.equal(failures.length, 1);
+  assert.match(failures[0], /^broken relative link: .*aw-core-example\/SKILL\.md -> missing-guide\.md$/);
+});
+
+// Runs the real sync against a scratch copy so the working tree's mirror (and
+// any desktop-synced skills in it) is never touched.
+test('sync-skills keeps folders another tool keeps in the mirror', async (t) => {
+  const scratch = await mkdtemp(join(tmpdir(), 'aw-sync-external-'));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+
+  for (const dir of ['scripts', '.aw_registry']) {
+    await cp(join(root, dir), join(scratch, dir), { recursive: true });
+  }
+
+  const syncedSkill = join(scratch, '.agents', 'skills', externalSkillDirs[0], 'org-skill', 'SKILL.md');
+  await mkdir(dirname(syncedSkill), { recursive: true });
+  await writeFile(syncedSkill, '# Org skill\n');
+
+  await execFile(process.execPath, [join(scratch, 'scripts', 'sync-skills.mjs')], { cwd: scratch });
+  assert.equal(await readFile(syncedSkill, 'utf8'), '# Org skill\n');
+
+  await assert.doesNotReject(
+    execFile(process.execPath, [join(scratch, 'scripts', 'sync-skills.mjs'), '--check'], { cwd: scratch }),
   );
 });
 

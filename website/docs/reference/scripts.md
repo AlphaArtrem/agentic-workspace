@@ -162,7 +162,7 @@ Each generator is deterministic: running it twice produces the same bytes. See [
 
 `node scripts/installability-smoke-test.mjs`
 
-- **Checks**: copies `.agents/` into a temporary target repository and looks for leaked absolute paths (the current user's home directory and this clone's absolute path), banned terms, broken relative links, and duplicate skill folders. Run `sync-skills` first.
+- **Checks**: copies `.agents/` into a temporary target repository and looks for leaked absolute paths (the current user's home directory and this clone's absolute path), banned terms, broken relative links, and duplicate skill folders. Folders another tool keeps in the mirror, such as `.agents/skills/synced/`, are left out of the copy and not checked. Run `sync-skills` first.
 - **When**: before release, and in CI.
 
 ### `sync-docs.test.mjs`

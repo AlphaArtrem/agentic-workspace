@@ -1,46 +1,65 @@
 ---
 name: platform-core:skills-developer
-description: Use when creating or updating canonical registry skills so they stay concise, registered, mirrored, and validated.
+description: Use when adding, creating, changing, or retiring a workspace skill end to end: write, register, eval, sync mirror and docs, make it discoverable, validate, publish.
 ---
 
 # Skills Developer
 
 ## Goal
 
-Maintain reusable skills as clean canonical assets instead of ad hoc prompt files.
+Take a skill from idea to published, discoverable, and validated, with canonical files as the only source.
 
 ## Workflow
 
-1. Choose the canonical home first.
-   Put the skill in the subtree that matches its long-term domain.
-2. Write frontmatter and purpose clearly.
-   Every skill needs a stable name, a precise description, and a focused operating scope.
-3. Keep the main file concise.
-   Put durable supporting detail in shared references when the body starts to sprawl.
-4. Register the skill.
-   Add the canonical path and description to `.aw_registry/registry.json`, along with the `domain` that
-   selects its mirror category and the `phases` it serves.
-5. Regenerate the mirror.
-   Run the sync script so `.agents/skills/` reflects canonical registry content. The mirror folder is
-   derived as `aw-<category>-<directory>`; set `mirrorSlug` to shorten a name that repeats its own category.
-6. Validate the whole path.
-   Check banned-token hygiene, mirror sync, docs build, and diff cleanliness before finishing.
+1. Search first: `node scripts/aw-skills.mjs find "<what the skill does>"` and the catalog. Extend a close skill
+   instead of copying it; the quality check rejects more than 40% shared long lines or an identical description.
+2. Pick the domain and folder. The domain table is `MIRROR_CATEGORIES` in `scripts/lib/registry.mjs`; a new domain
+   also needs a blurb in `CATEGORY_BLURBS` in `scripts/lib/docs-catalog.mjs`.
+3. Write `<folder>/<slug>/SKILL.md`: frontmatter `name` as `<domain>:<slug>`; a `description` of at most 200
+   characters that starts with `Use when` and uses the words a user would type, because agents match on it; the
+   `## Goal`, `## Workflow`, `## Output`, `## Guardrails` sections; relative links to registered files only.
+4. Register it in `.aw_registry/registry.json`: name, type, path, description, domain, `status: experimental`,
+   phases, reviewedAt. Set `mirrorSlug` only to avoid a stutter; leave `tier` unset unless it must always be listed.
+5. Optional eval pair in `.aw_registry/evals/fixtures/<slug>.json` and `.aw_registry/evals/expected/<slug>.json`.
+   A skill with an eval must be `stable`.
+6. Regenerate: `node scripts/sync-skills.mjs` (mirror and skill-overrides) then `node scripts/sync-docs.mjs`
+   (catalog page and phase lists).
+7. Make it discoverable: run `node scripts/aw-skills.mjs find "<phrasing>"` with two or three phrasings a user would
+   type. The skill should rank in the top 3; if not, sharpen the description and body wording and rerun step 6.
+8. Update the local install: `node scripts/aw-skills.mjs apply --user` tiers the Claude Code listing. Home links
+   already point at the mirror, so start a new agent session to pick the skill up.
+9. Docs and changelog: `git add` the changes, run `node scripts/docs-impact.mjs --staged`, update the pages it
+   names (always the human guide when the process changed), and add a `website/docs/changelog.md` entry.
+10. Validate: `sync-skills.mjs --check`, `validate-skill-quality.mjs`, `run-skill-evals.mjs`, both
+    `node --test` suites (`generic-workspace`, `installer-setup`), `installability-smoke-test.mjs`,
+    `sync-docs.mjs --check`, `docs-impact.mjs --references`, `npm --prefix website ci && npm --prefix website run build`,
+    and `git diff --check`.
+11. Publish: commit the canonical source, registry, eval, docs, and changelog together (generated `.agents/` is
+    gitignored). Push or open a PR per repo policy, only with the user's go-ahead and never with failing checks.
+12. Other machines: `git pull`, rerun the installer (or sync-rules, sync-instructions, sync-skills), then
+    `aw-skills apply --user`.
+
+To change a skill, edit the canonical file, update `reviewedAt`, and rerun steps 6 to 10. To deprecate, set
+`status: deprecated` and `replacement`. To remove, delete the folder, registry entry, eval, and inbound links.
 
 ## Output
 
-For each skill change, provide:
-
-- canonical path
-- registry entry
-- linked references
-- mirror status
-- verification commands run
+- canonical path and registry entry
+- eval pair, if any
+- mirror slug (`aw-<category>-<slug>`)
+- discovery query results with the skill's rank
+- docs pages updated and the changelog entry
+- validation commands with results
+- commit and push status
+- local install status
 
 ## Guardrails
 
-- Do not treat generated mirror files as source of truth.
-- Keep skill instructions actionable and repository-neutral.
-- If a skill depends on unavailable private tools, rewrite or remove that dependency.
+- Generated files (`.agents/`, `website/docs/catalog/`, `AGENTS.md`, `CLAUDE.md`) are never the source; regenerate them.
+- Ask before pushing or opening a PR.
+- No private names, URLs, or secrets; rewrite or drop dependencies on unavailable private tools.
+- Do not raise a skill to the `core` tier without a reason; it costs listing budget in every session.
+- Keep the body short; move long checklists into a shared reference.
 
 ## References
 

@@ -1,15 +1,15 @@
 ---
 title: Add a skill
-description: Write a canonical skill, register it, give it phases and an optional eval, regenerate the mirror and the docs catalog, and pass validation.
+description: Write a canonical skill, register it, add an optional eval, regenerate the mirror and docs, make it discoverable, update your install, pass validation, and publish.
 sidebar_position: 2
-keywords: [add a skill, new skill, SKILL.md, registry.json, mirrorSlug, phases, skill quality, evals, skills-developer]
+keywords: [add a skill, new skill, SKILL.md, registry.json, mirrorSlug, phases, skill quality, evals, skills-developer, discovery, install, publishing, changelog]
 ---
 
 # Add a skill
 
 A skill is one `SKILL.md` file in `.aw_registry/`, listed in `.aw_registry/registry.json`. Everything else (the `.agents/skills/` mirror, the catalog page, the phase listings) is generated from those two. The steps below were run end to end on a scratch copy of this repository with a sample skill, `workspace:changelog-entry`; every command passed, and the failure messages quoted here are what the validators printed when a step was skipped.
 
-To have an agent do this with you, use the `aw-core-skills-developer` skill ([Skills Developer](../catalog/skills/core/skills-developer.md)). It follows the same steps.
+To have an agent do this with you, use the `aw-core-skills-developer` skill ([Skills Developer](../catalog/skills/core/skills-developer.md)). It runs this whole guide, including discovery, local install, docs, changelog, and publishing.
 
 ## 1. Pick the domain and folder
 
@@ -151,19 +151,46 @@ node scripts/sync-docs.mjs
 
 The skill is now in `.agents/skills/aw-workspace-changelog-entry/SKILL.md` and, because the installer links that directory into your home, available to your agents without reinstalling. Its docs page is `website/docs/catalog/skills/workspace/changelog-entry.md`, and the reference it links to lists it under "Used by skills".
 
-## 6. Validate
+## 6. Make it discoverable
+
+Agents find a skill through its frontmatter `description`, so write it with the words a user would type (add, create, register, publish). Claude Code lists `core` skills with their full description and every other tier by name only; `sync-skills` records that in `.agents/skill-overrides.json`. Leave `tier` unset unless the skill must always be listed ([Skill tiers](../concepts/skills-and-naming.md#skill-tiers)).
+
+Check with two or three phrasings:
+
+```bash
+node scripts/aw-skills.mjs find "add a new skill to the workspace" --limit 3
+```
+
+The skill should rank in the top 3. If it does not, sharpen the description or body wording and rerun step 5.
+
+## 7. Update your local install
+
+Home links point into this clone's `.agents/skills`, so running `sync-skills` already makes the skill available. To update the Claude Code listing tiers, run:
+
+```bash
+node scripts/aw-skills.mjs apply --user
+```
+
+Then start a new agent session. On other machines, `git pull` and rerun the installer or the sync scripts, then `apply --user`; see [Update](../getting-started/update.md).
+
+## 8. Validate
 
 ```bash
 node scripts/sync-skills.mjs --check
 node scripts/validate-skill-quality.mjs
 node scripts/run-skill-evals.mjs
 node --test scripts/generic-workspace.test.mjs
+node --test scripts/installer-setup.test.mjs
 node scripts/installability-smoke-test.mjs
 node scripts/sync-docs.mjs --check
 node --test scripts/sync-docs.test.mjs
-npm --prefix website run build
+node scripts/docs-impact.mjs --staged
+node scripts/docs-impact.mjs --references
+npm --prefix website ci && npm --prefix website run build
 git diff --check
 ```
+
+`docs-impact --staged` reads the staged files, so `git add` your changes first.
 
 With the sample skill all of these passed: 105 skills validated, the 20 workspace tests and 8 docs tests passed, 223 generated docs files, and the site built. Preview the page with `npm --prefix website run start`.
 
@@ -188,8 +215,14 @@ A skill folder can hold more than `SKILL.md`, such as a small launcher script or
 
 ## Change, deprecate, or remove a skill
 
-- **Change**: edit the canonical `SKILL.md`, update `reviewedAt`, and run steps 5 and 6. Never edit `.agents/` or `website/docs/catalog/`; the next sync overwrites them.
+- **Change**: edit the canonical `SKILL.md`, update `reviewedAt`, and run steps 5 to 8. Never edit `.agents/` or `website/docs/catalog/`; the next sync overwrites them.
 - **Deprecate**: set `status` to `deprecated` and `replacement` to the successor's name. The catalog page gets a warning that links to the replacement.
 - **Remove**: delete the folder, its registry entry, and any eval fixture, then fix links that pointed to it. The generators remove the stale mirror folder and catalog page.
 
-Then open a pull request; see [Validation and CI](./validation-and-ci.md) for what CI runs.
+Each of these also gets a changelog entry (see below).
+
+## Docs, changelog, and publishing
+
+A change to a canonical source needs the docs pages that `node scripts/docs-impact.mjs --staged` names, plus an entry at the top of `website/docs/changelog.md`: a `## YYYY-MM-DD: <title>` heading followed by bold-led bullets. When no reader would notice the change, use the commit trailer `Docs-Impact: none — <reason>` instead. Never edit the generated catalog pages.
+
+Commit the canonical `SKILL.md`, the registry entry, the eval pair, the docs, and the changelog together. `.agents/` is generated and gitignored, so it is not part of the commit. Then push or open a pull request; see [Validation and CI](./validation-and-ci.md) for what CI runs. Do not publish with failing checks.

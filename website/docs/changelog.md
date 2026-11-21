@@ -29,6 +29,29 @@ Notable changes, newest first. Each milestone lists the commits that made it (`g
 
 - **`search`, `boot --task` and `tool find` return the same answers with less work.** Each distinct word is tokenized once per process, phrase pairs and statement parts are built only for records that hold a query term, the corpus-only lexical ranking is skipped when the FTS5 index is off, the built-in lexical and embeddings adapters read the records without a copy and run concurrently, embedding rows are decoded on first use, and sort keys are built once per record. On a copy of a live store `search` went from 1.75 s to 1.10 s (median of 21, machine under load) and `boot --task` from 1.81 s to 1.21 s, with identical top-10 results on 133 rankings.
 
+## 2026-11-21: Subagent orchestration hands test runs to cheaper models
+
+- **The orchestrator designs and judges tests; cheaper runners execute them.** `aw-workspace-subagent-orchestration` gained a "Test roles" table: the smallest model runs the test suite, a mid-tier model walks web or mobile apps and runs proofs of concept against external services, and the orchestrator decides whether a dependency is good enough and diagnoses unexplained failures. Before any run, the plan states measurable pass criteria; runners return evidence (logs, screenshots, raw data, commands) rather than a verdict, stop when a result falls outside the criteria, and never see hidden ground truth.
+
+## 2026-11-21: The installability smoke test leaves the desktop app's synced skills out
+
+- **`installability-smoke-test.mjs` no longer copies `.agents/skills/synced/`.** When a home skills folder links to this clone's mirror, the Claude desktop app syncs its own skills into `synced/`, and the smoke test copied and link-checked them, failing with broken links in files the workspace does not own. Folders listed as owned by another tool are now left out of the copied install, as `sync-skills` and its `--check` already did. New tests cover both: the smoke test ignores a broken link under `synced/`, and `sync-skills` keeps a synced skill when it regenerates the mirror.
+
+## 2026-11-21: Subagent orchestration skill
+
+- **New skill `workspace:subagent-orchestration`** (`aw-workspace-subagent-orchestration`, experimental). It runs large changes as rounds:
+  - the strongest model plans;
+  - about three parallel subagents implement slices that own disjoint files;
+  - each landing slice is gated on its diff and tests;
+  - an independent reviewer's findings are reproduced, then fixed by the same agents;
+  - the orchestrator runs an A/B test on scratch copies.
+- **Limits it sets.** It caps concurrent agents and checks free disk and memory before each launch. Slices are sized so they are worth an agent but don't compact its context. A plan file with a resume point survives session restarts.
+
+## 2026-11-21: Skills Developer covers adding a skill end to end
+
+- **`aw-core-skills-developer` now runs the whole add-a-skill path.** It covers search, write, register, eval, regenerate, a discovery check with `aw-skills find`, the local install, docs and changelog, validation, and publishing, and it has its own eval. Its description now uses the words people type, so `aw-skills find "add a new skill to the workspace"` ranks it first (it was fourth).
+- **[Add a skill](./contributing/add-a-skill.md) gained the matching steps.** New sections cover making a skill discoverable, updating your local install (`node scripts/aw-skills.mjs apply --user`, then a new session), and docs, changelog, and publishing; the validation list now matches the workspace's required checks.
+
 ## 2026-11-14: Older records citing a stale section are dated when a later change touches them (Phase 41.1c)
 
 - **A record that cites a stale trusted section without a trusted mark now gets the carry-forward test.** Records accepted before the section was trusted kept no date, so a value a later change row replaced was still served as current. On a live project the AI-judged switch test found one: "roster — 11 wallets since 2026-10-02 … the kept 7 were funded", answered as current after a 10-09 row retired two of them. Such records are now dated by the stamp when a later applied row names their label, a config key, or a section entity they mention; untouched ones stay current. Rules version 44.

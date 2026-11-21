@@ -1,7 +1,8 @@
 import { cp, mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
-import { generatedSkillsDir, repoRoot } from './lib/paths.mjs';
+import { pathToFileURL } from 'node:url';
+import { externalSkillDirs, generatedSkillsDir, repoRoot } from './lib/paths.mjs';
 
 async function pathExists(file) {
   try {
@@ -60,17 +61,29 @@ async function validateMarkdownLinks(files) {
   return brokenLinks;
 }
 
-async function main() {
+// A new install gets only what the mirror owns. Folders another tool keeps
+// inside .agents/skills/ (the desktop app's `synced/`) stay out of the copy,
+// so their contents are neither shipped nor checked.
+function isOwnedByMirror(sourceAgentsRoot) {
+  const skipped = new Set(externalSkillDirs.map((name) => join(sourceAgentsRoot, 'skills', name)));
+  return (source) => !skipped.has(source);
+}
+
+// Copies `sourceAgentsRoot` into a scratch target repository and returns the
+// list of installability failures (empty when the mirror is portable).
+export async function findInstallabilityFailures({ sourceAgentsRoot = dirname(generatedSkillsDir) } = {}) {
   const tempRoot = await mkdtemp(join(tmpdir(), 'aw-installability-'));
   const targetRoot = join(tempRoot, 'target-repo');
-  const sourceAgentsRoot = dirname(generatedSkillsDir);
   const qualityRubric = JSON.parse(
     await readFile(join(repoRoot, '.aw_registry', 'quality', 'skill-rubric.json'), 'utf8'),
   );
   const bannedTerms = qualityRubric.bannedTerms ?? [];
 
   try {
-    await cp(sourceAgentsRoot, join(targetRoot, '.agents'), { recursive: true });
+    await cp(sourceAgentsRoot, join(targetRoot, '.agents'), {
+      recursive: true,
+      filter: isOwnedByMirror(sourceAgentsRoot),
+    });
     const copiedFiles = await collectFiles(join(targetRoot, '.agents'));
     const duplicateSkillDirs = new Set();
     const skillDirNames = new Set();
@@ -109,27 +122,31 @@ async function main() {
 
     const brokenLinks = await validateMarkdownLinks(copiedFiles);
 
-    const failures = [
+    return [
       ...absolutePathMatches.map((match) => `absolute workspace path leaked into ${match}`),
       ...bannedMatches.map((match) => `banned term leaked into ${match}`),
       ...brokenLinks.map((match) => `broken relative link: ${match}`),
       ...[...duplicateSkillDirs].map((match) => `duplicate skill folder: ${match}`),
     ];
-
-    if (failures.length > 0) {
-      for (const failure of failures) {
-        process.stderr.write(`${failure}\n`);
-      }
-      process.exitCode = 1;
-      return;
-    }
-
-    process.stdout.write(
-      `Installability smoke test passed for ${relative(targetRoot, join(targetRoot, '.agents', 'skills'))} and ${relative(targetRoot, join(targetRoot, '.agents', 'references'))}.\n`,
-    );
   } finally {
     await rm(tempRoot, { recursive: true, force: true });
   }
 }
 
-await main();
+async function main() {
+  const failures = await findInstallabilityFailures();
+
+  if (failures.length > 0) {
+    for (const failure of failures) {
+      process.stderr.write(`${failure}\n`);
+    }
+    process.exitCode = 1;
+    return;
+  }
+
+  process.stdout.write('Installability smoke test passed for .agents/skills and .agents/references.\n');
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+  await main();
+}
