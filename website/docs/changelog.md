@@ -8,6 +8,11 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-11-22: A change row dates only the fields it changes (Phase 41.1d)
+
+- A change row that named a section entity used to date every value naming that entity ("Anglio target 30% → 40%" dated the still-true "Anglio ticket 0.20 SOL"). Now the section's table columns (header words and words in each column's cells) name fields; when both the row and the value's statement name fields and share none, the entity alone no longer touches the value.
+- When either side names no field, or the row retires, removes, renames, replaces, drains, pauses, swaps or drops the entity, the old entity-level touch applies. Label, identifier and config-key rules are unchanged. Rules version 45. Values the old rule already dated stay dated until re-proposed.
+
 ## 2026-11-22: Search caches stay small and a slow model check no longer delays ranking
 
 - The lexical store drops rows for text no record has any more once they outnumber the rows in use (and there are at least 1,000). Every live record is marked in use first, so a narrow search never evicts rows a broader one needs.

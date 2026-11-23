@@ -248,3 +248,51 @@ test('an undated accepted record that cites a stale section is dated once a late
   assert.ok(!latest('mem_legacy_rule').as_of, 'names nothing a later row touched: still current');
   assert.ok(!latest('mem_legacy_outside').as_of, 'cites a line outside the trusted section: left alone');
 });
+
+const WALLET_TABLE = [
+  '| wallet | ticket | exit rule |',
+  '|---|---|---|',
+  '| Anglio | 0.20 SOL (cap 0.83, floor 0.5) | 30% target, −30% stop |',
+  '| Pepewifhouse | 0.30 SOL | follow-out only |',
+];
+const TICKET = { statement: 'Anglio ticket 0.20 SOL', evidence: [{ quote: WALLET_TABLE[2] }] };
+const rowOn = (day, text) => [{ day, text: `| ${day} | APPLIED | ${text} |` }];
+
+test('field-aware entity rule: a row about another column of the entity does not touch the value', async () => {
+  const { sectionEntities, touchingDays } = await import('./lib/memory/importers/carry-forward.mjs');
+  const entities = sectionEntities(WALLET_TABLE);
+  assert.ok(entities.fields.get('target').has('exit rule'));
+  assert.ok(entities.fields.get('ticket').has('ticket'));
+  assert.deepEqual(touchingDays(rowOn('2026-01-12', 'Anglio target 30% → 40%'), TICKET, entities), []);
+  assert.deepEqual(touchingDays(rowOn('2026-01-13', 'Anglio ticket 0.20 → 0.25 SOL'), TICKET, entities), ['2026-01-13']);
+  assert.deepEqual(touchingDays(rowOn('2026-01-13', 'Pepewifhouse ticket 0.30 → 0.40'), TICKET, entities), []);
+  assert.deepEqual(touchingDays(rowOn('2026-01-14', 'Anglio ticket 0.25 and target 40%'), TICKET, entities), ['2026-01-14']);
+  const both = { statement: 'Anglio ticket 0.20 SOL, 30% target', evidence: [] };
+  assert.deepEqual(touchingDays(rowOn('2026-01-12', 'Anglio target 30% → 40%'), both, entities), ['2026-01-12']);
+  // Fallbacks: entity-wide words, rows or records naming no known column.
+  assert.deepEqual(touchingDays(rowOn('2026-01-15', 'Anglio retired.'), TICKET, entities), ['2026-01-15']);
+  assert.deepEqual(touchingDays(rowOn('2026-01-16', 'Anglio bumped to v5'), TICKET, entities), ['2026-01-16']);
+  const bare = { statement: 'Anglio is hand-managed', evidence: [] };
+  assert.deepEqual(touchingDays(rowOn('2026-01-12', 'Anglio target 30% → 40%'), bare, entities), ['2026-01-12']);
+});
+
+test('a legacy record about one column stays current past a row about another column, and is dated by its own', async () => {
+  const { appendMemoryRecords } = await import('./lib/memory/store.mjs');
+  const doc = (rows) => ['# State', '', '## 1. Current state — verified 2026-01-10T08:00Z against cfg `a1b2c3d4`', '', ...WALLET_TABLE, '',
+    '## 3. Changes', '', '| Date | State | Change |', '| --- | --- | --- |', ...rows, ''].join('\n');
+  const root = await fixtureProject(doc(['| 2026-01-12 | APPLIED | Anglio target 30% → 40% |']));
+  const stamp = '2026-01-11T00:00:00Z';
+  const appended = await appendMemoryRecords(root, [{
+    schema_version: 'project-memory.event.v1', id: 'mem_legacy_ticket', type: 'invariant', scope: 'project', subject: 'anglio ticket',
+    statement: 'Anglio ticket 0.20 SOL', status: 'accepted', valid_from: stamp, valid_until: null, supersedes: [], superseded_by: [],
+    evidence: [{ kind: 'file', ref: `${STATE}:7`, quote: WALLET_TABLE[2], observed_at: stamp }],
+    confidence: 'high', review: { state: 'reviewed', reviewed_by: 'human', reviewed_at: stamp }, tags: [], created_by: 'agent', created_at: stamp,
+  }]);
+  assert.deepEqual(appended.diagnostics, []);
+  const latest = async () => (await jsonl(root, 'events.jsonl')).filter((record) => record.id === 'mem_legacy_ticket').at(-1);
+  await importDocs(root);
+  assert.ok(!(await latest()).as_of, 'a target row does not touch the ticket value');
+  await writeFile(join(root, STATE), doc(['| 2026-01-12 | APPLIED | Anglio target 30% → 40% |', '| 2026-01-13 | APPLIED | Anglio ticket 0.20 → 0.25 SOL |']), 'utf8');
+  await importDocs(root);
+  assert.equal((await latest()).as_of, '2026-01-10', 'a ticket row dates it');
+});
