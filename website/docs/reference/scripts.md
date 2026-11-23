@@ -117,6 +117,13 @@ Each generator is deterministic: running it twice produces the same bytes. See [
 - **Checks** (20 tests): the project-neutrality and secret scan over every text file (patterns in `.aw_registry/quality/neutrality-patterns.json`); documentation entry points; the registry schema and contract (every registered file exists, every canonical file is registered, unique names, paths, and mirror slugs, domain to category mapping, no slug stutter, lifecycle metadata, phases); frontmatter names matching the registry; the mirror matching the registry; relative Markdown links in registry files, hand-written docs, and the README (links into generated pages are checked against the generator output); the rules digest in every instruction file; the restoration backlog; and skill quality.
 - **When**: before every commit; the pre-commit hook runs it.
 
+### `memory-baseline-cut.test.mjs`
+
+`node --test scripts/memory-baseline-cut.test.mjs`
+
+- **Does**: checks `aw-memory review triage --before`: candidates before the cut are rejected, kept types survive unless they have an accepted near-duplicate, `--keep-types` changes the list, and accepted records are untouched.
+- **When**: after changing `runTriage` in `auto-review.mjs`.
+
 ### `memory-user-hooks.test.mjs`
 
 `node --test scripts/memory-user-hooks.test.mjs`

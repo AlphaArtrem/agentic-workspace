@@ -155,6 +155,23 @@ A hook does not start a run that cannot decide anything. It skips, and logs why 
 
 `aw-memory review triage` makes every decision a machine can make over the whole inbox, with no AI and no limit: it rejects candidates whose only file evidence is a doc classed `archive` or `transient` (`doc_import.classes`; those docs are searched as dated chunks or skipped, never reviewed as facts), rejects candidates whose quote is gone from the cited file, and merges exact duplicates of accepted memory. `--dry-run` reports the counts and writes nothing; `--json` gives `before`, `after`, `rejected`, `merged` and `reasons`. Upkeep runs it first in its auto-review step. On a copy of a live store it closed 631 of 3,925 candidates (583 citing archive reports).
 
+#### Baseline cut
+
+Use it on a long-running project with a large old review backlog that the reviewed baseline already covers, when you want the full review trail only from a chosen point on. Preview first, then run for real:
+
+```sh
+aw-memory review triage --before 2026-11-13T02:10:15Z --dry-run
+aw-memory review triage --before 2026-11-13T02:10:15Z
+```
+
+- It rejects unreviewed and auto-escalated candidates created before the cut as reviewer `auto`, with the reason `baseline cut <iso>: superseded by the reviewed baseline`.
+- It keeps `trap`, `invariant`, `decision` and `operator_action` candidates that have no accepted near-duplicate. The check is the embeddings duplicate check auto-review uses, with no model calls, and falls back to lexical matching when embeddings are off. `--keep-types <type[,type]>` changes that list; `--keep-types none` empties it.
+- Accepted records are never touched. A later `import docs` does not re-propose a rejected fact with the same wording.
+- Kept candidates then go through `aw-memory review auto`; auto-escalated ones need `--retry-escalated`.
+
+There is no un-reject. Before a real run, back up `.aw/memory` (excluding `cache/`); restore the backup to undo. A single wrongly rejected fact can be filed again with `aw-memory record`.
+
+
 When a low-risk candidate escalates only because the AI reviewer was unavailable, the Stop hook may ask the working agent to review it; see [In-Session Review](./ai-providers.mdx#in-session-review).
 
 ## Stage And Handoff
