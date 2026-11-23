@@ -131,7 +131,8 @@ import {
   reanchorCandidateEvidence,
   retireAcceptedRecord,
 } from './review.mjs';
-import { buildQuestionClosure, findClosableQuestions, openSemantic, prefetchCandidateVectors, semanticDuplicateCheck, warmSemanticCache } from './semantic.mjs';
+import { buildQuestionClosure, findClosableQuestions, lexicalAgreement, openSemantic, prefetchCandidateVectors, semanticDuplicateCheck, warmSemanticCache } from './semantic.mjs';
+import { normalizeSemanticConfig } from './semantic-config.mjs';
 
 export const REVIEW_DIGEST_FILENAME = 'review-digest.md';
 export const AUTO_REVIEW_LOCK_FILENAME = 'auto-review.lock';
@@ -1669,6 +1670,8 @@ export async function runBackgroundAutoReview(root, { now = new Date(), env = pr
 
 const TRIAGE_BATCH = 100;
 const NEVER_REVIEWED_CLASSES = new Set(['archive', 'transient']);
+// Types a baseline cut leaves for review unless an accepted near-duplicate exists.
+export const BASELINE_KEEP_TYPES = Object.freeze(['trap', 'invariant', 'decision', 'operator_action']);
 
 // The class (archive or transient) that keeps a candidate from ever being
 // reviewed as a fact, or null: every evidence entry must be a file in such a
@@ -1688,9 +1691,46 @@ function neverReviewedClass(candidate, classes) {
   return found[0];
 }
 
-function triageReject(hash, name) {
-  const reason = `doc class ${name}: never reviewed as a fact`;
-  return { decision: 'reject', reason, stages: [stage('evidence', 'fail', reason)], tier: null, model: null, ai: null, aiMs: null, verification: null, hash, retry: 0 };
+function triageReject(hash, reason, detail = reason) {
+  return { decision: 'reject', reason, stages: [stage('evidence', 'fail', detail)], tier: null, model: null, ai: null, aiMs: null, verification: null, hash, retry: 0 };
+}
+
+const classReject = (hash, name) => triageReject(hash, `doc class ${name}: never reviewed as a fact`);
+
+// Baseline cut: candidates created before the cut. No created_at never cuts.
+function createdBefore(candidate, cutMs) {
+  const created = Date.parse(candidate.created_at ?? '');
+  return Number.isFinite(created) && created < cutMs;
+}
+
+// Is there a current accepted near-duplicate of the candidate? Same semantic
+// path as auto-review with no reviewer (zero model calls); lexical fallback
+// when embeddings are off. Returns the accepted record id or null.
+async function acceptedNearDuplicate(candidate, { semantic, ledger, config, policy }) {
+  if (semantic) {
+    try {
+      const check = await semanticDuplicateCheck(semantic, candidate, ledger, { minConfidence: config.min_confidence, exclude: candidate.supersedes ?? [] });
+      return check.decision === 'merge' ? check.mergedInto : null;
+    } catch (error) {
+      process.stderr.write(`triage: semantic check failed for ${candidate.id} (${oneLine(error.message, 160)}); kept for review\n`);
+      return null;
+    }
+  }
+  const threshold = normalizeSemanticConfig(policy.semantic).lexical_agreement;
+  const currentIds = new Set(currentAcceptedRecords(ledger).map((record) => record.id));
+  const match = duplicateStage(candidate, ledger).related.find((record) => currentIds.has(record.id)
+    && record.type === candidate.type && record.scope === candidate.scope
+    && lexicalAgreement(candidate.statement, record.statement) >= threshold);
+  return match?.id ?? null;
+}
+
+function renderBaseline(baseline) {
+  const lines = [`Baseline cut ${baseline.before}: ${baseline.rejected} rejected (${baseline.near_duplicate_rejected} of them near-duplicates of accepted memory)`];
+  lines.push(`  kept types: ${baseline.keep_types.length > 0 ? baseline.keep_types.join(', ') : 'none'}; near-duplicates found by ${baseline.dedupe}`);
+  const kept = Object.entries(baseline.kept_by_type).sort(([a], [b]) => a.localeCompare(b));
+  lines.push(`  kept for review: ${kept.length > 0 ? kept.map(([type, count]) => `${type} ${count}`).join(', ') : 'none'}`);
+  for (const [path, count] of Object.entries(baseline.kept_by_doc)) lines.push(`    ${path}: ${count}`);
+  return lines;
 }
 
 function renderTriage(result) {
@@ -1699,31 +1739,38 @@ function renderTriage(result) {
   if (Object.keys(result.reasons).length === 0) lines.push('  nothing to decide deterministically');
   if (result.failed > 0) lines.push(`  failed writes: ${result.failed}`);
   if (result.skipped_changed > 0) lines.push(`  skipped (changed meanwhile): ${result.skipped_changed}`);
+  if (result.baseline) lines.push(...renderBaseline(result.baseline));
   lines.push(`Remaining unreviewed: ${result.after}`);
   return `${lines.join('\n')}\n`;
 }
 
-// Options: dryRun, now, env. Returns { ok, dry_run, before, after, reasons
+// Options: dryRun, now, env, before (ISO baseline cut: reject the candidates
+// created before it that the checks leave open, except keepTypes without an
+// accepted near-duplicate), keepTypes. Returns { ok, dry_run, before, after, reasons
 // (count per reason), failed, skipped_changed, text } or a failure.
-export async function runTriage(root, { dryRun = false, now = new Date() } = {}) {
+export async function runTriage(root, { dryRun = false, now = new Date(), before = null, keepTypes = BASELINE_KEEP_TYPES, env = process.env } = {}) {
   const lock = dryRun ? null : await acquireLock(root);
   if (!dryRun && !lock) {
     const result = { ok: true, dry_run: dryRun, before: 0, after: 0, reasons: {}, failed: 0, skipped_changed: 0, skipped: 'Another auto-review run is in progress; nothing was done.' };
     return { ...result, text: `${result.skipped}\n` };
   }
   try {
-    return await triageLocked(root, { dryRun, now });
+    return await triageLocked(root, { dryRun, now, before, keepTypes, env });
   } finally {
     if (lock) await releaseLock(lock);
   }
 }
 
-async function triageLocked(root, { dryRun, now }) {
+async function triageLocked(root, { dryRun, now, before, keepTypes, env }) {
   const inputs = await loadInputs(root);
   if (!inputs.ok) return inputs;
   const config = normalizeAutoReviewConfig(inputs.policy.auto_review);
   const docConfig = normalizeDocImportConfig(inputs.policy.doc_import);
-  const pending = inputs.inbox.filter((candidate) => candidate.status === 'candidate' && candidate.review?.state === 'unreviewed');
+  const cutMs = before ? Date.parse(before) : null;
+  const pending = inputs.inbox.filter((candidate) => candidate.status === 'candidate'
+    && (candidate.review?.state === 'unreviewed'
+      // A baseline cut also takes what auto-review escalated (never what a person or agent did).
+      || (before && candidate.review?.state === 'needs-human' && candidate.review.reviewed_by === 'auto' && createdBefore(candidate, cutMs))));
   const git = createGitRunner(root);
   const context = {
     policy: inputs.policy,
@@ -1746,33 +1793,68 @@ async function triageLocked(root, { dryRun, now }) {
   let skippedChanged = 0;
   let decided = 0;
 
+  const baseline = before ? { before, keep_types: [...keepTypes], rejected: 0, near_duplicate_rejected: 0, kept_by_type: {}, kept_by_doc: {}, dedupe: 'lexical' } : null;
+  const keptByDoc = new Map();
+  let semantic = null;
+  let closeSemantic = null;
+  if (before) {
+    const opened = await openSemantic(root, inputs.policy, { env, reviewer: null, persist: !dryRun, batch: true });
+    if (opened.off) baseline.dedupe = `lexical (${opened.off})`;
+    else {
+      semantic = opened;
+      closeSemantic = () => opened.flush();
+      baseline.dedupe = opened.provider.description;
+    }
+  }
+  const BASELINE_REASON = `baseline cut ${before}: superseded by the reviewed baseline`;
+
   const decide = async (candidate) => {
     const hash = reviewInputHash(candidate, config, 'none');
     const name = neverReviewedClass(candidate, docConfig.classes);
-    if (name) return { result: triageReject(hash, name), key: `rejected, doc class ${name}` };
+    if (name) return { result: classReject(hash, name), key: `rejected, doc class ${name}` };
     const result = await decideCandidate(root, candidate, { ...context, hash, retry: 0, deterministicOnly: true });
     if (result.decision === 'reject') return { result, key: 'rejected, evidence contradicted (quote gone)' };
     if (result.decision === 'merge') return { result, key: 'merged, exact duplicate of accepted memory' };
+    if (!before || !createdBefore(candidate, cutMs)) return null;
+    if (!keepTypes.includes(candidate.type)) return { result: triageReject(hash, BASELINE_REASON), key: 'rejected, baseline cut', cut: true };
+    const near = await acceptedNearDuplicate(candidate, { semantic, ledger: inputs.ledger, config, policy: inputs.policy });
+    if (near) return { result: triageReject(hash, BASELINE_REASON, `${BASELINE_REASON}; near-duplicate of accepted ${near}`), key: 'rejected, baseline cut (near-duplicate of accepted memory)', cut: true, near: true };
+    baseline.kept_by_type[candidate.type] = (baseline.kept_by_type[candidate.type] ?? 0) + 1;
+    const doc = citedDocPaths(candidate)[0] ?? '(no document)';
+    keptByDoc.set(doc, (keptByDoc.get(doc) ?? 0) + 1);
     return null;
   };
 
-  for (let start = 0; start < pending.length; start += TRIAGE_BATCH) {
-    for (const candidate of pending.slice(start, start + TRIAGE_BATCH)) {
-      const outcome = await decide(candidate);
-      if (!outcome) continue;
-      if (!dryRun) {
-        const written = await commitDecision(root, candidate, outcome.result, now, { contentHash: candidateContentHash(candidate) });
-        if (!written.ok) {
-          if (candidateChanged(written.diagnostics)) skippedChanged += 1;
-          else failed += 1;
-          continue;
+  try {
+    if (semantic) {
+      const keepers = pending.filter((candidate) => keepTypes.includes(candidate.type) && createdBefore(candidate, cutMs));
+      await prefetchCandidateVectors(semantic, keepers);
+    }
+    for (let start = 0; start < pending.length; start += TRIAGE_BATCH) {
+      for (const candidate of pending.slice(start, start + TRIAGE_BATCH)) {
+        const outcome = await decide(candidate);
+        if (!outcome) continue;
+        if (!dryRun) {
+          const written = await commitDecision(root, candidate, outcome.result, now, { contentHash: candidateContentHash(candidate) });
+          if (!written.ok) {
+            if (candidateChanged(written.diagnostics)) skippedChanged += 1;
+            else failed += 1;
+            continue;
+          }
+        }
+        decided += 1;
+        tally(outcome.key);
+        if (outcome.cut) {
+          baseline.rejected += 1;
+          if (outcome.near) baseline.near_duplicate_rejected += 1;
         }
       }
-      decided += 1;
-      tally(outcome.key);
     }
+  } finally {
+    if (closeSemantic) await closeSemantic();
   }
+  if (baseline) baseline.kept_by_doc = Object.fromEntries([...keptByDoc].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 20));
   const countOf = (prefix) => Object.entries(reasons).filter(([key]) => key.startsWith(prefix)).reduce((sum, [, count]) => sum + count, 0);
-  const result = { ok: true, dry_run: dryRun, before: pending.length, after: pending.length - decided, rejected: countOf('rejected'), merged: countOf('merged'), reasons, failed, skipped_changed: skippedChanged };
+  const result = { ok: true, dry_run: dryRun, before: pending.length, after: pending.length - decided, rejected: countOf('rejected'), merged: countOf('merged'), reasons, failed, skipped_changed: skippedChanged, ...(baseline ? { baseline } : {}) };
   return { ...result, text: renderTriage(result) };
 }

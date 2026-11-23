@@ -8,6 +8,11 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-11-23: Baseline cut for an old review backlog
+
+- `aw-memory review triage --before <iso>` rejects unreviewed and auto-escalated candidates created before the cut as superseded by the reviewed baseline, with a `--dry-run` preview. It keeps trap, invariant, decision and operator-action candidates with no accepted near-duplicate (`--keep-types` changes the list); accepted records are never touched.
+- The near-duplicate check is the embeddings check auto-review uses, with no model calls and a lexical fallback. There is no un-reject: back up `.aw/memory` before a real run.
+
 ## 2026-11-22: A change row dates only the fields it changes (Phase 41.1d)
 
 - A change row that named a section entity used to date every value naming that entity ("Anglio target 30% → 40%" dated the still-true "Anglio ticket 0.20 SOL"). Now the section's table columns (header words and words in each column's cells) name fields; when both the row and the value's statement name fields and share none, the entity alone no longer touches the value.

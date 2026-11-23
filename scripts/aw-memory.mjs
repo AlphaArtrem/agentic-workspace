@@ -59,6 +59,7 @@ import {
 } from './lib/memory/schedule.mjs';
 import { DOCS_DRIFT_EXIT_CODE } from './lib/memory/docs-drift.mjs';
 import { loadPolicy } from './lib/memory/policy.mjs';
+import { MEMORY_TYPES } from './lib/memory/schema.mjs';
 import { GUARD_EXIT_CODES } from './lib/memory/guard.mjs';
 import { SESSION_CLOSE_STRICT_EXIT_CODE, SESSION_LIST_FIELDS } from './lib/memory/session-close.mjs';
 import { migrateMemory, renderMigration } from './lib/memory/migrate.mjs';
@@ -165,9 +166,13 @@ function usage() {
     '  aw-memory review auto [--dry-run] [--limit <n>] [--no-ai] [--retry-escalated] [--root <dir>] [--json]',
     '                 verifies evidence, merges duplicates, tiers risk, optionally asks the AI reviewer, and',
     '                 accepts, rejects, merges, or escalates each unreviewed candidate as reviewer auto',
-    '  aw-memory review triage [--dry-run] [--root <dir>] [--json]',
+    '  aw-memory review triage [--before <iso> [--keep-types <type[,type]>|none]] [--dry-run] [--root <dir>] [--json]',
     '                 no AI, whole inbox: rejects candidates that cite only archive or transient docs (doc_import.classes),',
     '                 then the deterministic checks (quote gone: reject, exact duplicate: merge); prints counts per reason',
+    '                 --before: baseline cut. Every unreviewed (or auto-escalated) candidate created before <iso> that the',
+    '                 checks above leave open is rejected as reviewer auto ("baseline cut <iso>: superseded by the reviewed',
+    '                 baseline"), except --keep-types candidates (default trap,invariant,decision,operator_action) with no',
+    '                 accepted near-duplicate: they stay for review. Accepted records are never touched.',
     '  aw-memory review digest [--since <iso|24h|7d>] [--root <dir>] [--json]',
     '                 escalated items and what auto-review did; writes .aw/memory/projections/review-digest.md',
     '  aw-memory reconcile [--doc <path>]... [--fact <id>]... [--ai auto|off] [--dry-run] [--root <dir>] [--json]',
@@ -580,6 +585,24 @@ function parseArgs(argv) {
     if (arg === '--since') {
       options.since = rest[++index];
       if (options.since === undefined) throw new Error('--since requires a timestamp like 2026-09-18T00:00:00Z or a window like 7d');
+      continue;
+    }
+
+    if (arg === '--before') {
+      const value = rest[++index];
+      const ms = typeof value === 'string' && /(Z|[+-]\d{2}:?\d{2})$/i.test(value) ? Date.parse(value) : Number.NaN;
+      if (Number.isNaN(ms)) throw new Error('--before requires a timestamp with Z or an explicit offset, like 2026-11-13T02:10:15Z');
+      options.before = new Date(Math.floor(ms / 1000) * 1000).toISOString().replace('.000Z', 'Z');
+      continue;
+    }
+
+    if (arg === '--keep-types') {
+      const value = rest[++index];
+      if (value === undefined) throw new Error('--keep-types requires a list of memory types, like trap,decision or none');
+      const types = value === 'none' ? [] : splitList(value);
+      const unknown = types.filter((type) => !MEMORY_TYPES.includes(type));
+      if (unknown.length > 0) throw new Error(`--keep-types: unknown type ${unknown.join(', ')}; expected one of ${MEMORY_TYPES.join(', ')} or none`);
+      options.keepTypes = types;
       continue;
     }
 
@@ -1111,7 +1134,8 @@ async function commandReviewAuto(options) {
 }
 
 async function commandReviewTriage(options) {
-  const result = unwrap(await runTriage(options.root, { dryRun: Boolean(options.dryRun) }));
+  if (options.keepTypes !== undefined && options.before === undefined) throw new Error('--keep-types requires --before');
+  const result = unwrap(await runTriage(options.root, { dryRun: Boolean(options.dryRun), before: options.before ?? null, keepTypes: options.keepTypes, env: process.env }));
   if (options.json) {
     const { text: _text, ...payload } = result;
     process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
