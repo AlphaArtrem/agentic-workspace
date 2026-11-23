@@ -12,7 +12,10 @@
 // as the tail of a long id), names one of its config keys, or names an entity
 // of the section (sectionEntities) that the value also names. Erring towards
 // "touched" is the safe direction: a touched value stays dated history, and
-// the change row is the current word.
+// the change row is the current word. Phase 41.1d: the entity rule is
+// field-aware. A row about one column of an entity's table row ("Anglio target
+// 40%") does not touch a value about another column ("Anglio ticket 0.20")
+// unless the row retires the entity or either side names no known column.
 //
 // Pure: strings in, days out.
 import { configKeys } from '../value-claims.mjs';
@@ -56,17 +59,60 @@ const TABLE_SEPARATOR = /^\|?[\s:|-]+\|?$/;
 export function sectionEntities(lines) {
   const entities = new Set();
   const all = (lines ?? []).map((raw) => String(raw ?? '').trim());
+  const bodies = []; // [line, column names] of each body row, for the field map
+  let columns = [];
   all.forEach((line, index) => {
+    if (!line.startsWith('|')) columns = [];
     if (!line.startsWith('|') || TABLE_SEPARATOR.test(line)) return;
     // A header row is the one right above the separator.
-    if (TABLE_SEPARATOR.test(all[index + 1] ?? '') && (all[index + 1] ?? '').includes('-')) return;
+    if (TABLE_SEPARATOR.test(all[index + 1] ?? '') && (all[index + 1] ?? '').includes('-')) {
+      columns = line.replace(/^\|/, '').replace(/\|$/, '').split('|');
+      return;
+    }
+    bodies.push([line, columns]);
     const first = line.replace(/^\|/, '').split('|')[0] ?? '';
     const tokens = stemTokens(first.replace(/[`*_]/g, ''));
     if (tokens.length === 1 && tokens[0].length >= MIN_IDENTIFIER && /^\p{L}+$/u.test(tokens[0])) entities.add(tokens[0]);
     for (const token of tokens) if (isIdentifier(token)) entities.add(token);
   });
+  entities.fields = fieldMap(bodies, entities);
   return entities;
 }
+
+// token -> Set of column names (columns 1+) whose header or body cells use it.
+// Only plain words of 4+ letters that are not entities name a field.
+function fieldMap(bodies, entities) {
+  const fields = new Map();
+  const add = (cell, name) => {
+    for (const word of stemTokens(cell.replace(/[`*_]/g, ''))) {
+      if (!/^\p{L}{4,}$/u.test(word) || entities.has(word)) continue;
+      if (!fields.has(word)) fields.set(word, new Set());
+      fields.get(word).add(name);
+    }
+  };
+  const seen = new Set();
+  for (const [line, columns] of bodies) {
+    const cells = line.replace(/^\|/, '').replace(/\|$/, '').split('|');
+    for (let col = 1; col < cells.length; col += 1) {
+      const name = stemTokens(columns[col] ?? '').join(' ');
+      if (!name) continue;
+      add(cells[col], name);
+      if (!seen.has(columns)) add(columns[col], name);
+    }
+    seen.add(columns);
+  }
+  return fields;
+}
+
+// The column names the stemmed words of `text` belong to (empty without a map).
+function fieldsOf(text, fields) {
+  const found = new Set();
+  for (const token of stemTokens(text)) for (const name of fields?.get(token) ?? []) found.add(name);
+  return found;
+}
+
+// A row with one of these words changes the whole entity, whatever the column.
+const ENTITY_WIDE = new Set(stemTokens('retired removed renamed replaced drained paused swapped dropped'));
 
 // Is the value (a record-shaped { statement, evidence }) touched by `text`?
 // `entities` (sectionEntities) adds the rule that a row naming an entity
@@ -77,7 +123,13 @@ export function rowTouches(text, value, entities = new Set()) {
   if (hasPhrase(rowTokens, label)) return true;
   if (entities.size > 0) {
     const valueTokens = new Set(stemTokens([value.statement, ...(value.evidence ?? []).map((item) => item.quote)].join(' ')));
-    if (rowTokens.some((token) => entities.has(token) && valueTokens.has(token))) return true;
+    if (rowTokens.some((token) => entities.has(token) && valueTokens.has(token))) {
+      const rowF = fieldsOf(text, entities.fields);
+      const recF = fieldsOf(value.statement, entities.fields);
+      if (rowTokens.some((token) => ENTITY_WIDE.has(token)) || rowF.size === 0 || recF.size === 0
+        || [...rowF].some((name) => recF.has(name))) return true;
+      // Different columns of the same entity: fall through to the other rules.
+    }
   }
   if (label.some((token) => isIdentifier(token) && rowTokens.includes(token))) return true;
   const lower = text.toLowerCase();

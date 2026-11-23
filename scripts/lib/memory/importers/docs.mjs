@@ -138,7 +138,8 @@ function changeRowCount(drafts, info) {
 // 42: untouched values of a stale trusted section carried forward as current.
 // 43: bold-led sentences inside paragraphs.
 // 44: undated records citing a stale trusted section get the carry-forward test.
-export const RULES_VERSION = 44;
+// 45: section entities touch a value only through a field both name (Phase 41.1d).
+export const RULES_VERSION = 45;
 
 function wordSet(statement) {
   return new Set(normalizeText(statement).toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
