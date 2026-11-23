@@ -75,7 +75,7 @@ import { docImportPlanPayload, planDocImport, renderDocImportPlan } from './lib/
 import { applyInstructions, instructionsStatus, proposeInstructions } from './lib/memory/instructions.mjs';
 import { runHookCli, writeHookLog } from './lib/memory/hooks.mjs';
 import { headlessWriteRefusal } from './lib/memory/headless-guard.mjs';
-import { runBackgroundAutoReview, runTriage } from './lib/memory/auto-review.mjs';
+import { resolveSince, runBackgroundAutoReview, runTriage } from './lib/memory/auto-review.mjs';
 import { runBackgroundFreshness } from './lib/memory/freshness.mjs';
 import { aiStatus, resetAvailability, setKey } from './lib/memory/ai-status.mjs';
 import { readJsonlFile } from './lib/memory/store.mjs';
@@ -163,9 +163,10 @@ function usage() {
     '                 may not review a candidate an earlier session left for a human (--reviewer human only)',
     '  aw-memory review edit <id> [--statement <text>] [--subject <text>] [--type <type>] [--scope <scope>]',
     '                         [--confidence <level>] [--tags <tag[,tag]>] [--root <dir>]',
-    '  aw-memory review auto [--dry-run] [--limit <n>] [--no-ai] [--retry-escalated] [--root <dir>] [--json]',
+    '  aw-memory review auto [--dry-run] [--limit <n>] [--no-ai] [--retry-escalated] [--since <iso|24h|7d>] [--root <dir>] [--json]',
     '                 verifies evidence, merges duplicates, tiers risk, optionally asks the AI reviewer, and',
     '                 accepts, rejects, merges, or escalates each unreviewed candidate as reviewer auto',
+    '                 --since: only candidates created at or after <iso|24h|7d> are reviewed; older ones stay in the inbox',
     '  aw-memory review triage [--before <iso> [--keep-types <type[,type]>|none]] [--dry-run] [--root <dir>] [--json]',
     '                 no AI, whole inbox: rejects candidates that cite only archive or transient docs (doc_import.classes),',
     '                 then the deterministic checks (quote gone: reject, exact duplicate: merge); prints counts per reason',
@@ -1122,7 +1123,9 @@ async function commandReviewAutoBackground(options) {
 async function commandReviewAuto(options) {
   if (options.background) return commandReviewAutoBackground(options);
   if (options.limit !== undefined && Number.isNaN(options.limit)) throw new Error('--limit requires an integer');
+  const since = options.since === undefined ? null : unwrap(resolveSince(options.since)).since;
   const result = unwrap(await runAutoReview(options.root, {
+    since,
     dryRun: Boolean(options.dryRun),
     limit: options.limit,
     noAi: Boolean(options.noAi),

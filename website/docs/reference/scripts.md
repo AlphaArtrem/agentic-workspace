@@ -121,8 +121,8 @@ Each generator is deterministic: running it twice produces the same bytes. See [
 
 `node --test scripts/memory-baseline-cut.test.mjs`
 
-- **Does**: checks `aw-memory review triage --before`: candidates before the cut are rejected, kept types survive unless they have an accepted near-duplicate, `--keep-types` changes the list, and accepted records are untouched.
-- **When**: after changing `runTriage` in `auto-review.mjs`.
+- **Does**: checks `aw-memory review triage --before`: candidates before the cut are rejected, kept types survive unless they have an accepted near-duplicate, `--keep-types` changes the list, and accepted records are untouched. Also `aw-memory review auto --since`: only recent candidates are reviewed.
+- **When**: after changing `runTriage` or the `since` option of `runAutoReview` in `auto-review.mjs`.
 
 ### `memory-user-hooks.test.mjs`
 

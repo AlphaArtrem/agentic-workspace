@@ -12,7 +12,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { initMemoryProject } from './lib/memory/store.mjs';
 import { defaultPolicy } from './lib/memory/policy.mjs';
-import { BASELINE_KEEP_TYPES, runTriage } from './lib/memory/auto-review.mjs';
+import { BASELINE_KEEP_TYPES, runAutoReview, runTriage } from './lib/memory/auto-review.mjs';
 import { runDocImport } from './lib/memory/doc-import.mjs';
 
 process.env.AW_MEMORY_DISCOVERY = 'off';
@@ -229,4 +229,29 @@ test('CLI rejects --keep-types without --before, a bad date, and an unknown type
   const payload = JSON.parse(ok.stdout);
   assert.equal(payload.baseline.before, '2026-09-15T00:00:00Z');
   assert.deepEqual(payload.baseline.keep_types, []);
+});
+
+test('review auto --since reviews only candidates created at or after it; older ones stay untouched', async () => {
+  const root = await project({
+    inbox: [
+      record('mem_old_script', { statement: 'Run the seed script first.', created_at: '2026-11-01T10:00:00Z' }),
+      record('mem_new_script', { statement: 'Run the lint script on commit.', created_at: '2026-11-20T10:00:00Z' }),
+    ],
+  });
+  const result = await runAutoReview(root, { noAi: true, since: '2026-11-13T00:00:00Z', now: new Date('2026-11-23T10:00:00Z'), env: cleanEnv() });
+  assert.equal(result.ok, true);
+  assert.equal(result.since, '2026-11-13T00:00:00Z');
+  assert.deepEqual(result.items.map((item) => item.id), ['mem_new_script']);
+  const events = await readJsonl(root, 'events.jsonl');
+  assert.deepEqual(events.map((item) => item.id), ['mem_new_script']);
+  const old = (await readJsonl(root, 'inbox.jsonl')).find((item) => item.id === 'mem_old_script');
+  assert.equal(old.review.state, 'unreviewed');
+  assert.equal(old.review.auto_review, undefined);
+});
+
+test('CLI review auto rejects a bad --since with a clear error', async () => {
+  const root = await standardProject();
+  await assert.rejects(cli(['review', 'auto', '--no-ai', '--since', 'yesterday'], root), /since/);
+  const ok = await cli(['review', 'auto', '--no-ai', '--dry-run', '--since', '7d', '--json'], root);
+  assert.equal(JSON.parse(ok.stdout).since.length, 20);
 });

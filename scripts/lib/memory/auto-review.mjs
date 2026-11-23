@@ -939,7 +939,8 @@ async function findDeterministic(root, entries, context, { cap, deadline }) {
 // Runs auto-review over the inbox. Options: dryRun (write nothing), limit,
 // noAi (skip the AI stage; high-risk items escalate), retryEscalated (also
 // re-review escalations the evidence or AI stage caused, which a re-anchor or
-// a threshold change can now decide), deadline (epoch ms after
+// a threshold change can now decide), since (an ISO string: only candidates
+// created at or after it enter the queue; the rest stay in the inbox untouched), deadline (epoch ms after
 // which no new candidate starts and AI calls are cut short), aiBudget (a
 // createAiBudget object shared across runs; default one per run), now, env,
 // freeOnly (decide only what needs no reviewer call), fetchImpl and sleep (AI provider injection for tests), and context (a
@@ -949,6 +950,7 @@ export async function runAutoReview(root, {
   limit,
   noAi = false,
   retryEscalated = false,
+  since = null,
   freeOnly = false,
   deadline = null,
   now = new Date(),
@@ -969,7 +971,7 @@ export async function runAutoReview(root, {
     return { ...result, text: renderAutoReview(result) };
   }
   try {
-    return await runAutoReviewLocked(root, { dryRun, limit, noAi, retryEscalated, freeOnly, deadline, now, env, fetchImpl, sleep, context, aiBudget });
+    return await runAutoReviewLocked(root, { dryRun, limit, noAi, retryEscalated, since, freeOnly, deadline, now, env, fetchImpl, sleep, context, aiBudget });
   } finally {
     if (lock) await releaseLock(lock);
   }
@@ -992,6 +994,7 @@ async function reviewRun(root, {
   limit,
   noAi,
   retryEscalated,
+  since,
   freeOnly,
   deadline,
   now,
@@ -1009,7 +1012,7 @@ async function reviewRun(root, {
   const reviewer = await createAiReviewer(ai, { root, env, ...(fetchImpl ? { fetchImpl } : {}), ...(sleep ? { sleep } : {}), ...(context ? { context } : {}) });
   const provider = reviewer.provider;
   const budget = aiBudget ?? createAiBudget(config);
-  const base = { ok: true, dry_run: dryRun, provider, items: [], counts: emptyCounts() };
+  const base = { ok: true, dry_run: dryRun, provider, since: since ?? null, items: [], counts: emptyCounts() };
   const opened = await openSemantic(root, inputs.policy, { env, ...(fetchImpl ? { fetchImpl } : {}), reviewer, persist: !dryRun, batch: true });
   if (!opened.off) closers.push(() => opened.flush());
   const semantic = opened.off ? null : opened;
@@ -1022,6 +1025,8 @@ async function reviewRun(root, {
   let retried = 0;
   let retryPending = 0;
   for (const candidate of sortMemoryRecords(inputs.inbox)) {
+    // --since: older candidates, and ones with no parseable date, are not in this run at all.
+    if (since && !(Date.parse(candidate.created_at ?? '') >= Date.parse(since))) continue;
     const hash = reviewInputHash(candidate, config, provider, semanticHashContext);
     if (needsReview(candidate, hash)) pending.push({ candidate, hash, retry: 0 });
     else if (provider !== 'none' && isFailedReviewEscalation(candidate) && isUnchangedEscalation(candidate, hash)) {
