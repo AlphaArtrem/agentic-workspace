@@ -164,6 +164,8 @@ aw-memory review triage --before 2026-11-13T02:10:15Z --dry-run
 aw-memory review triage --before 2026-11-13T02:10:15Z
 ```
 
+After the cut, `aw-memory review auto --since <cut>` spends the AI budget on post-cut candidates only; older ones stay in the inbox untouched.
+
 - It rejects unreviewed and auto-escalated candidates created before the cut as reviewer `auto`, with the reason `baseline cut <iso>: superseded by the reviewed baseline`.
 - It keeps `trap`, `invariant`, `decision` and `operator_action` candidates that have no accepted near-duplicate. The check is the embeddings duplicate check auto-review uses, with no model calls, and falls back to lexical matching when embeddings are off. `--keep-types <type[,type]>` changes that list; `--keep-types none` empties it.
 - Accepted records are never touched. A later `import docs` does not re-propose a rejected fact with the same wording.
