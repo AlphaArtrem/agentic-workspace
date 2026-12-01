@@ -71,6 +71,10 @@ Notable changes, newest first. Each milestone lists the commits that made it (`g
 - **`aw-core-skills-developer` now runs the whole add-a-skill path.** It covers search, write, register, eval, regenerate, a discovery check with `aw-skills find`, the local install, docs and changelog, validation, and publishing, and it has its own eval. Its description now uses the words people type, so `aw-skills find "add a new skill to the workspace"` ranks it first (it was fourth).
 - **[Add a skill](./contributing/add-a-skill.md) gained the matching steps.** New sections cover making a skill discoverable, updating your local install (`node scripts/aw-skills.mjs apply --user`, then a new session), and docs, changelog, and publishing; the validation list now matches the workspace's required checks.
 
+## 2026-12-02: The attempts card narrows lines before it drops attempts
+
+- **After compaction an agent no longer loses the oldest attempts behind a `+N more` line.** In a probe, 18 attempts with 300-500 character results showed only the newest 6 in full, the agent never ran the listed command, and it called the oldest ideas "never tested". The 3,000-character card now clips lines at the widest of 400, 240, 170 or 130 characters at which every active attempt fits, and drops attempts (lowest priority first, counted in `+N more`) only when 130 is still too wide.
+
 ## 2026-11-21: Attempts survive context compaction
 
 - **`aw-memory attempt` records each idea tested and its verdict** (`running`, `disproved`, `confirmed`, `inconclusive`) in a named thread. A record is accepted at once and is latest-wins per thread and idea. In a live speed-tuning project, 26 compactions over 30 days produced summaries of about 15,000 characters each, organized around files changed and deploys. Across six successive summaries of one session, at most one line recorded a negative result, so later turns suggested re-testing ideas that were already disproved.

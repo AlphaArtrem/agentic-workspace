@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import { fromRepoRoot } from './lib/paths.mjs';
 import {
   ATTEMPT_CARD_CHARS,
+  LINE_WIDTHS,
   RUNNING_STALE_HOURS,
   buildAttemptsCard,
   checkAttemptInput,
@@ -495,3 +496,55 @@ for (const threadCount of [10, 25, 40, 100]) {
     if (threadCount > 25) assert.match(card, /\+\d+ more threads: aw-memory attempt --all/);
   });
 }
+
+function longAttempt(index, verdict, resultChars, thread = 'relay-speed') {
+  const idea = `idea ${String(index).padStart(3, '0')}`;
+  return {
+    ...fakeAttempt(index, verdict, thread),
+    idea,
+    text: `${verdict.toUpperCase()}: ${idea} — ${'r'.repeat(resultChars)}`,
+    created_at: `2026-11-${String(1 + (index % 19)).padStart(2, '0')}T${String(10 + (index % 10)).padStart(2, '0')}:${String(index % 60).padStart(2, '0')}:00Z`, // unique per index: no ties
+  };
+}
+
+const cardLines = (card) => card.split('\n').filter((line) => line.startsWith('- 2026'));
+
+test('eighteen long attempts in one thread all show, with narrower lines and no "+N more"', () => {
+  const attempts = Array.from({ length: 18 }, (_, index) => longAttempt(index, index % 3 === 0 ? 'confirmed' : 'disproved', 450));
+  const card = buildAttemptsCard(attempts, { now: NOW });
+  assert.ok(card.length <= ATTEMPT_CARD_CHARS, String(card.length));
+  for (let index = 0; index < 18; index += 1) assert.match(card, new RegExp(`idea ${String(index).padStart(3, '0')} `));
+  assert.doesNotMatch(card, /\+\d+ more/);
+  assert.equal(cardLines(card).length, 18);
+  assert.ok(cardLines(card).every((line) => line.length < 400));
+});
+
+test('a few short attempts keep the full 400-character lines', () => {
+  const attempts = [longAttempt(1, 'disproved', 600), longAttempt(2, 'disproved', 100), longAttempt(3, 'confirmed', 300)];
+  const lines = cardLines(buildAttemptsCard(attempts, { now: NOW }));
+  assert.equal(Math.max(...lines.map((line) => line.length)), 400);
+  assert.match(lines.join('\n'), /idea 002 — r{100}$/m);
+  assert.match(lines.join('\n'), /idea 003 — r{300}$/m);
+});
+
+test('eighty long attempts narrow to 130 characters, then drop by priority with a correct count', () => {
+  assert.deepEqual([...LINE_WIDTHS], [400, 240, 170, 130]);
+  const attempts = Array.from({ length: 80 }, (_, index) => longAttempt(index, index % 2 === 0 ? 'confirmed' : 'disproved', 450));
+  const card = buildAttemptsCard(attempts, { now: NOW });
+  assert.ok(card.length <= ATTEMPT_CARD_CHARS, String(card.length));
+  const lines = cardLines(card);
+  assert.equal(Math.max(...lines.map((line) => line.length)), 130);
+  const hidden = Number(card.match(/\+(\d+) more: /)[1]);
+  assert.equal(hidden, 80 - lines.length);
+  assert.ok(hidden > 0);
+  assert.ok(card.includes('Ruled out'));
+  // Ruled-out ideas are kept before any confirmed one.
+  const shownVerdict = (line) => (Number(line.match(/idea (\d+)/)[1]) % 2 === 0 ? 'confirmed' : 'disproved');
+  const shown = lines.map(shownVerdict);
+  assert.equal(shown.filter((verdict) => verdict === 'disproved').length, 40 > lines.length ? lines.length : 40);
+});
+
+test('the card is deterministic', () => {
+  const attempts = Array.from({ length: 30 }, (_, index) => longAttempt(index, index % 2 ? 'disproved' : 'inconclusive', 400));
+  assert.equal(buildAttemptsCard(attempts, { now: NOW }), buildAttemptsCard([...attempts], { now: NOW }));
+});

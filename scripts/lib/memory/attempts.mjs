@@ -42,7 +42,11 @@ export const ATTEMPT_CARD_DAYS = 30;
 // A `running` attempt with no update for this long is probably abandoned.
 export const RUNNING_STALE_HOURS = 12;
 export const SUBAGENT_CARD_CHARS = 700;
-const LINE_CHARS = 400;
+// Widths a card line may be clipped to, widest first. The card uses the widest
+// one at which every active attempt fits, and only drops attempts when even the
+// narrowest cannot hold them all: a clipped line still shows the idea and its
+// first numbers, a dropped one shows nothing.
+export const LINE_WIDTHS = Object.freeze([400, 240, 170, 130]);
 const FRESH_RUNNING_MAX = 5;
 const SUMMARY_LINES_MAX = 5;
 const HISTORY_ENTRIES = 3;
@@ -401,12 +405,12 @@ const KIND_HEADINGS = Object.freeze({
 
 const dayOf = (attempt) => String(attempt.created_at).slice(0, 10);
 
-function attemptLine(attempt, kind) {
+function attemptLine(attempt, kind, width) {
   if (kind === 'stale') {
-    return clipLine(`- ${dayOf(attempt)} ${attempt.idea} — running? no update since ${String(attempt.created_at).slice(0, 16)}Z`, LINE_CHARS);
+    return clipLine(`- ${dayOf(attempt)} ${attempt.idea} — running? no update since ${String(attempt.created_at).slice(0, 16)}Z`, width);
   }
   // The verdict is the group heading, so the line drops the statement's prefix.
-  return clipLine(`- ${dayOf(attempt)} ${attempt.text.replace(/^[A-Z]+: /, '')}`, LINE_CHARS);
+  return clipLine(`- ${dayOf(attempt)} ${attempt.text.replace(/^[A-Z]+: /, '')}`, width);
 }
 
 // Display kind of each attempt (running splits into fresh and stale) and the
@@ -431,11 +435,11 @@ function classify(attempts, now) {
   return { kinds, priority: sorted.sort((a, b) => rank.get(a) - rank.get(b)) };
 }
 
-function threadBlock(thread, attempts, shown, kinds, cli) {
+function threadBlock(thread, attempts, shown, kinds, cli, width) {
   const lines = [`Thread \`${thread}\` (${attempts.length} attempt${attempts.length === 1 ? '' : 's'}):`];
   for (const kind of KIND_ORDER) {
     const visible = attempts.filter((attempt) => kinds.get(attempt) === kind && shown.has(attempt));
-    if (visible.length > 0) lines.push(KIND_HEADINGS[kind], ...visible.map((attempt) => attemptLine(attempt, kind)));
+    if (visible.length > 0) lines.push(KIND_HEADINGS[kind], ...visible.map((attempt) => attemptLine(attempt, kind, width)));
   }
   const hidden = attempts.filter((attempt) => !shown.has(attempt)).length;
   if (hidden > 0) lines.push(`+${hidden} more: \`${cli} attempt --thread ${thread}\``);
@@ -463,7 +467,8 @@ function summaryLine(thread, entry, cli, idle) {
 
 // The attempts card: recent threads grouped by verdict, rebuilt from the
 // records. Pure and deterministic, and never over `maxChars`, however many
-// threads there are. Over the size it drops attempts from the bottom of the
+// threads there are. Over the size it first narrows each line (LINE_WIDTHS),
+// then drops attempts from the bottom of the
 // priority order (see classify); a thread left with no attempt shown becomes
 // a one-line summary, least recent last. At most SUMMARY_LINES_MAX summary
 // lines show; the rest are counted. With `idleDays`, threads whose newest
@@ -479,14 +484,14 @@ export function buildAttemptsCard(attempts, { cli = 'aw-memory', maxChars = ATTE
   const active = attempts.filter((attempt) => !idleSet.has(attempt.thread));
   const { kinds, priority } = classify(active, now);
   const byThread = new Map(activeThreads.map((thread) => [thread, active.filter((attempt) => attempt.thread === thread)]));
-  const render = (count) => {
+  const render = (count, width) => {
     const shown = new Set(priority.slice(0, count));
     const out = [];
     if (header) out.push('Attempts recorded by agents (unreviewed; rebuilt from memory records after every compaction, not from a summary):');
     const summaries = [];
     for (const thread of activeThreads) {
       const own = byThread.get(thread);
-      if (own.some((attempt) => shown.has(attempt))) out.push(...threadBlock(thread, own, shown, kinds, cli));
+      if (own.some((attempt) => shown.has(attempt))) out.push(...threadBlock(thread, own, shown, kinds, cli, width));
       else summaries.push(summaryLine(thread, stats.get(thread), cli, false));
     }
     for (const thread of idleThreads) summaries.push(summaryLine(thread, stats.get(thread), cli, true));
@@ -495,15 +500,22 @@ export function buildAttemptsCard(attempts, { cli = 'aw-memory', maxChars = ATTE
     out.push(`Record each test the same turn: \`${cli} attempt "<idea>" --thread <name> --verdict ${ATTEMPT_VERDICTS.join('|')} --result "<numbers>"\`.`);
     return `${out.join('\n')}\n`;
   };
-  // The largest number of attempts that fits (size grows with the count).
+  // Shrink the lines before dropping any attempt: the widest width at which all fit.
+  for (const width of LINE_WIDTHS) {
+    const card = render(priority.length, width);
+    if (card.length <= maxChars) return card;
+  }
+  // Even the narrowest lines overflow: keep that width and drop from the
+  // bottom of the priority order. The largest count that fits (size grows with the count).
+  const narrowest = LINE_WIDTHS[LINE_WIDTHS.length - 1];
   let low = 0;
   let high = priority.length;
   while (low < high) {
     const middle = Math.ceil((low + high) / 2);
-    if (render(middle).length <= maxChars) low = middle;
+    if (render(middle, narrowest).length <= maxChars) low = middle;
     else high = middle - 1;
   }
-  return render(low);
+  return render(low, narrowest);
 }
 
 // One line that teaches the command when no thread is active, so agents
