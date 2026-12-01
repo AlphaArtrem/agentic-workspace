@@ -34,9 +34,10 @@ export const THREAD_PATTERN = /^[a-z0-9][a-z0-9-]{0,39}$/;
 export const IDEA_MAX_CHARS = 200;
 export const RESULT_MAX_CHARS = 500;
 export const REF_MAX_CHARS = 300;
-// The card is injected at every session start next to the boot card; this
-// keeps both together under the harness's 10,000-character context limit.
-export const ATTEMPT_CARD_CHARS = 3000;
+// The card is injected at every session start next to the boot card
+// (BOOT_CARD_CHARS, 1800); both plus headers stay under the harness's
+// 10,000-character hook limit (a test pins the sum).
+export const ATTEMPT_CARD_CHARS = 6500;
 // Threads with no attempt in this many days leave the card (still searchable).
 export const ATTEMPT_CARD_DAYS = 30;
 // A `running` attempt with no update for this long is probably abandoned.
@@ -405,12 +406,24 @@ const KIND_HEADINGS = Object.freeze({
 
 const dayOf = (attempt) => String(attempt.created_at).slice(0, 10);
 
+// The idea keeps at most this share of a clipped line (and never under
+// IDEA_MIN_CHARS), so the result's first numbers survive the clip.
+const IDEA_SHARE = 0.45;
+const IDEA_MIN_CHARS = 40;
+
 function attemptLine(attempt, kind, width) {
+  const head = `- ${dayOf(attempt)} `;
   if (kind === 'stale') {
-    return clipLine(`- ${dayOf(attempt)} ${attempt.idea} — running? no update since ${String(attempt.created_at).slice(0, 16)}Z`, width);
+    return clipLine(`${head}${attempt.idea} — running? no update since ${String(attempt.created_at).slice(0, 16)}Z`, width);
   }
   // The verdict is the group heading, so the line drops the statement's prefix.
-  return clipLine(`- ${dayOf(attempt)} ${attempt.text.replace(/^[A-Z]+: /, '')}`, width);
+  const body = attempt.text.replace(/^[A-Z]+: /, '');
+  const whole = `${head}${body}`;
+  const split = `${attempt.idea} — `;
+  if (whole.length <= width || !body.startsWith(split)) return clipLine(whole, width);
+  const idea = clipLine(attempt.idea, Math.max(IDEA_MIN_CHARS, Math.floor(width * IDEA_SHARE)));
+  const lead = `${head}${idea} — `;
+  return clipLine(`${lead}${body.slice(split.length)}`, width);
 }
 
 // Display kind of each attempt (running splits into fresh and stale) and the
@@ -442,7 +455,7 @@ function threadBlock(thread, attempts, shown, kinds, cli, width) {
     if (visible.length > 0) lines.push(KIND_HEADINGS[kind], ...visible.map((attempt) => attemptLine(attempt, kind, width)));
   }
   const hidden = attempts.filter((attempt) => !shown.has(attempt)).length;
-  if (hidden > 0) lines.push(`+${hidden} more: \`${cli} attempt --thread ${thread}\``);
+  if (hidden > 0) lines.push(`+${hidden} older not shown — run \`${cli} attempt --thread ${thread}\` before re-testing any idea`);
   return lines;
 }
 

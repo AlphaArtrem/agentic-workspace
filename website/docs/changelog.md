@@ -73,7 +73,9 @@ Notable changes, newest first. Each milestone lists the commits that made it (`g
 
 ## 2026-12-02: The attempts card narrows lines before it drops attempts
 
-- **After compaction an agent no longer loses the oldest attempts behind a `+N more` line.** In a probe, 18 attempts with 300-500 character results showed only the newest 6 in full, the agent never ran the listed command, and it called the oldest ideas "never tested". The 3,000-character card now clips lines at the widest of 400, 240, 170 or 130 characters at which every active attempt fits, and drops attempts (lowest priority first, counted in `+N more`) only when 130 is still too wide.
+- **The card is 6,500 characters and clipped lines keep their results.** A second probe recorded 25-27 attempts in one thread: at 3,000 characters even 130-character lines overflowed, and each line was only the start of the idea, so no result numbers survived. A clipped line now keeps at most 45% of its width (40 characters minimum) for the idea and gives the rest to the result. The boot card (1,800) plus the attempts card stays under the 10,000-character hook limit, pinned by a test. The overflow line now reads `+N older not shown — run aw-memory attempt --thread <t> before re-testing any idea`.
+
+- **After compaction an agent no longer loses the oldest attempts behind a `+N more` line.** In a probe, 18 attempts with 300-500 character results showed only the newest 6 in full, the agent never ran the listed command, and it called the oldest ideas "never tested". The 3,000-character card now clips lines at the widest of 400, 240, 170 or 130 characters at which every active attempt fits, and drops attempts (lowest priority first) only when 130 is still too wide.
 
 ## 2026-11-21: Attempts survive context compaction
 

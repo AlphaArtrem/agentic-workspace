@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fromRepoRoot } from './lib/paths.mjs';
+import { BOOT_CARD_CHARS } from './lib/memory/boot-card.mjs';
 import {
   ATTEMPT_CARD_CHARS,
   LINE_WIDTHS,
@@ -173,8 +174,8 @@ function fakeAttempt(index, verdict, thread = 'speed', day = '2026-11-20') {
 test('the card groups by verdict and, over budget, drops inconclusive and confirmed before ruled-out and running', () => {
   assert.equal(buildAttemptsCard([]), '');
   const attempts = [
-    ...Array.from({ length: 30 }, (_, index) => fakeAttempt(index, 'inconclusive')),
-    ...Array.from({ length: 30 }, (_, index) => fakeAttempt(100 + index, 'confirmed')),
+    ...Array.from({ length: 80 }, (_, index) => fakeAttempt(index, 'inconclusive')),
+    ...Array.from({ length: 80 }, (_, index) => fakeAttempt(1000 + index, 'confirmed')),
     ...Array.from({ length: 10 }, (_, index) => fakeAttempt(200 + index, 'disproved')),
     fakeAttempt(300, 'running'),
   ];
@@ -186,7 +187,7 @@ test('the card groups by verdict and, over budget, drops inconclusive and confir
   for (let index = 200; index < 210; index += 1) assert.match(card, new RegExp(`idea ${index} `));
   assert.match(card, /idea 300 /);
   assert.doesNotMatch(card, /Inconclusive:/);
-  assert.match(card, /\+\d+ more: `aw-memory attempt --thread speed`/);
+  assert.match(card, /\+\d+ older not shown — run `aw-memory attempt --thread speed` before re-testing any idea/);
 });
 
 test('the card leaves out threads with no attempt in the last 30 days', () => {
@@ -357,12 +358,12 @@ test('writes warn about similar attempts, new threads and results memory already
 });
 
 test('twenty stale running attempts do not hide forty ruled-out ideas', () => {
-  const stale = Array.from({ length: 20 }, (_, index) => ({ ...fakeAttempt(index, 'running'), created_at: `2026-11-18T${String(index % 10).padStart(2, '0')}:00:00Z` }));
-  const ruledOut = Array.from({ length: 40 }, (_, index) => fakeAttempt(100 + index, 'disproved'));
+  const stale = Array.from({ length: 40 }, (_, index) => ({ ...fakeAttempt(index, 'running'), created_at: `2026-11-18T${String(index % 10).padStart(2, '0')}:00:00Z` }));
+  const ruledOut = Array.from({ length: 90 }, (_, index) => fakeAttempt(100 + index, 'disproved'));
   const card = buildAttemptsCard([...stale, ...ruledOut].sort((a, b) => b.created_at.localeCompare(a.created_at)), { now: NOW });
   assert.ok(card.length <= ATTEMPT_CARD_CHARS);
   assert.match(card, /Ruled out[^\n]*:\n- 2026-11-20 idea 1\d\d — /);
-  assert.match(card, /\+\d+ more: /);
+  assert.match(card, /\+\d+ older not shown/);
   assert.doesNotMatch(card, /running\? no update/, 'stale running yields to ruled-out when space is short');
   // With room for both, the stale ones follow the ruled-out ones, as one short line each.
   const small = buildAttemptsCard([...stale.slice(0, 3), ...ruledOut.slice(0, 3)], { now: NOW });
@@ -373,7 +374,7 @@ test('twenty stale running attempts do not hide forty ruled-out ideas', () => {
 
 test('at most five fresh running attempts lead the card', () => {
   const fresh = Array.from({ length: 8 }, (_, index) => fakeAttempt(index, 'running'));
-  const ruledOut = Array.from({ length: 40 }, (_, index) => fakeAttempt(100 + index, 'disproved'));
+  const ruledOut = Array.from({ length: 90 }, (_, index) => fakeAttempt(100 + index, 'disproved'));
   const card = buildAttemptsCard([...fresh, ...ruledOut], { now: NOW });
   assert.ok(card.length <= ATTEMPT_CARD_CHARS);
   assert.equal(card.match(/- 2026-11-20 idea \d — measured/g)?.length ?? 0, 5);
@@ -514,7 +515,7 @@ test('eighteen long attempts in one thread all show, with narrower lines and no 
   const card = buildAttemptsCard(attempts, { now: NOW });
   assert.ok(card.length <= ATTEMPT_CARD_CHARS, String(card.length));
   for (let index = 0; index < 18; index += 1) assert.match(card, new RegExp(`idea ${String(index).padStart(3, '0')} `));
-  assert.doesNotMatch(card, /\+\d+ more/);
+  assert.doesNotMatch(card, /\+\d+ older not shown/);
   assert.equal(cardLines(card).length, 18);
   assert.ok(cardLines(card).every((line) => line.length < 400));
 });
@@ -534,7 +535,7 @@ test('eighty long attempts narrow to 130 characters, then drop by priority with 
   assert.ok(card.length <= ATTEMPT_CARD_CHARS, String(card.length));
   const lines = cardLines(card);
   assert.equal(Math.max(...lines.map((line) => line.length)), 130);
-  const hidden = Number(card.match(/\+(\d+) more: /)[1]);
+  const hidden = Number(card.match(/\+(\d+) older not shown/)[1]);
   assert.equal(hidden, 80 - lines.length);
   assert.ok(hidden > 0);
   assert.ok(card.includes('Ruled out'));
@@ -547,4 +548,34 @@ test('eighty long attempts narrow to 130 characters, then drop by priority with 
 test('the card is deterministic', () => {
   const attempts = Array.from({ length: 30 }, (_, index) => longAttempt(index, index % 2 ? 'disproved' : 'inconclusive', 400));
   assert.equal(buildAttemptsCard(attempts, { now: NOW }), buildAttemptsCard([...attempts], { now: NOW }));
+});
+
+test('the boot card and the attempts card fit the hook limit together', () => {
+  assert.ok(BOOT_CARD_CHARS + ATTEMPT_CARD_CHARS + 1000 <= 10000);
+});
+
+test('27 attempts with long ideas and results all show, each with the start of its result', () => {
+  const attempts = Array.from({ length: 27 }, (_, index) => {
+    const idea = `route variant ${String(index).padStart(2, '0')} ${'idea words '.repeat(20)}`.slice(0, 200).trim();
+    const result = `p50 ${100 + index}ms ${'measured detail '.repeat(20)}`.slice(0, 250).trim();
+    return { ...longAttempt(index, 'disproved', 0), idea, text: `DISPROVED: ${idea} — ${result}` };
+  });
+  const card = buildAttemptsCard(attempts, { now: NOW });
+  assert.ok(card.length <= ATTEMPT_CARD_CHARS, String(card.length));
+  assert.doesNotMatch(card, /older not shown/);
+  const lines = cardLines(card);
+  assert.equal(lines.length, 27);
+  for (let index = 0; index < 27; index += 1) {
+    const line = lines.find((item) => item.includes(`route variant ${String(index).padStart(2, '0')}`));
+    assert.match(line, new RegExp(` — p50 ${100 + index}ms`), line);
+  }
+});
+
+test('a clipped line keeps at least 40 characters of idea and the start of the result', () => {
+  const idea = `Compare relay ${'alpha '.repeat(40)}`.trim();
+  const attempt = { ...longAttempt(1, 'disproved', 0), idea, text: `DISPROVED: ${idea} — p50 212ms then ${'z'.repeat(400)}` };
+  const line = cardLines(buildAttemptsCard([attempt, { ...attempt, id: 'b', idea: 'other', text: `DISPROVED: other — ${'y'.repeat(500)}`, created_at: '2026-11-19T10:00:00Z' }], { now: NOW })).find((item) => item.includes('Compare relay'));
+  assert.ok(line.length <= 400);
+  assert.match(line, /Compare relay alpha alpha[^—]* — p50 212ms then/);
+  assert.ok(line.split(' — ')[0].length - '- 2026-11-20 '.length >= 40);
 });
