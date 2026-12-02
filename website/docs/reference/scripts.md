@@ -124,6 +124,13 @@ Each generator is deterministic: running it twice produces the same bytes. See [
 - **Does**: checks `aw-memory review triage --before`: candidates before the cut are rejected, kept types survive unless they have an accepted near-duplicate, `--keep-types` changes the list, and accepted records are untouched. Also `aw-memory review auto --since`: only recent candidates are reviewed.
 - **When**: after changing `runTriage` or the `since` option of `runAutoReview` in `auto-review.mjs`.
 
+### `memory-precompact.test.mjs`
+
+`node --test scripts/memory-precompact.test.mjs`
+
+- **Does**: checks the `pre-compact` hook (exit 0 and the summariser instructions on stdout for manual and auto, transcript capture, no transcript, invalid input, no memory), the `PreCompact` entry in project and user installs (once, idempotent, none for Codex), and the session card's record-each-test and after-compaction lines, in temporary directories.
+- **When**: after changing `preCompactHook` or `compactInstructions` in `hooks.mjs`, the hook entries in `hook-install.mjs`, or the attempts hint in `attempts.mjs`.
+
 ### `memory-user-hooks.test.mjs`
 
 `node --test scripts/memory-user-hooks.test.mjs`
