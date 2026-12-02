@@ -76,13 +76,15 @@ export function recordLine(record) {
   const stale = record.freshness?.state === 'needs_recheck'
     ? ` POSSIBLY STALE (cited evidence changed on ${record.freshness.since}; recheck pending):`
     : '';
+  // Written by an agent through `aw-memory attempt` and never reviewed.
+  const agent = (record.tags ?? []).includes('agent-recorded') ? ' agent-recorded (unreviewed):' : '';
   const correction = record.pending_correction
     ? ` PENDING CORRECTION (unreviewed candidate ${record.pending_correction.candidates.slice(0, 3).join(', ')} ${record.pending_correction.reason}; treat as disputed):`
     : '';
   const disputed = record.disputed
     ? ` DISPUTED (two current records disagree: ${record.disputed.with.slice(0, 3).join(', ')} ${record.disputed.reason}; check which is current before acting):`
     : '';
-  return `- \`${record.id}\` [${record.type}/${record.scope}/${record.status}]${asOf}${stale}${correction}${disputed} ${record.subject}: ${record.statement}${suffix}`;
+  return `- \`${record.id}\` [${record.type}/${record.scope}/${record.status}]${agent}${asOf}${stale}${correction}${disputed} ${record.subject}: ${record.statement}${suffix}`;
 }
 
 // An archive chunk (archive-index.mjs) is text from a dated report or history
@@ -729,7 +731,17 @@ const CURRENT_STATE_CUES = Object.freeze([
   /\b(?:is|are) (?:set to|configured|capped at|limited to|pinned to|fixed at)\b/i,
 ]);
 
+// Agent-recorded attempts (attempts.mjs) are history, never a live fact: the
+// session-start attempts card already carries them, and their statements can
+// hold present-tense cues ("fee is set to 0") that would misfile a disproved
+// idea as current state. Every boot path and the briefing-style docs
+// projections drop them through this one test; search and show keep them.
+export function isAttemptRecord(record) {
+  return (record?.tags ?? []).includes('attempt');
+}
+
 export function isCurrentStateFact(record) {
+  if (isAttemptRecord(record)) return false;
   if (!CURRENT_STATE_TYPES.has(record?.type)) return false;
   if ((record.tags ?? []).some((tag) => CURRENT_STATE_TAGS.has(tag))) return true;
   const statement = String(record.statement ?? '');
@@ -745,6 +757,7 @@ export function isCurrentStateFact(record) {
 const PRESENT_CLAIM = /\b(?:now|currently|today|at present|as of now|still)\b/i;
 
 export function claimsToBeCurrent(record) {
+  if (isAttemptRecord(record)) return false;
   return isCurrentStateFact(record) || PRESENT_CLAIM.test(String(record?.statement ?? ''));
 }
 
@@ -1056,6 +1069,7 @@ export function dedupeNearIdentical(ranked) {
 // unreviewed candidate already disputes.
 export function bootEligibleRecords(records, { dropDisputed = true } = {}) {
   return records.filter((record) => !isDocPlaceholder(record)
+    && !isAttemptRecord(record)
     && !isDocMetaFact(record)
     && !(dropDisputed && record.pending_correction));
 }
@@ -1306,6 +1320,7 @@ export function compactRecordLine(record) {
     if (era !== '') labels.push(`AS OF ${era}`);
     if (record.status && record.status !== 'accepted') labels.push(record.status);
   }
+  if ((record.tags ?? []).includes('agent-recorded')) labels.push('agent-recorded');
   if (record.freshness?.state === 'needs_recheck') labels.push('POSSIBLY STALE');
   if (record.pending_correction) labels.push('PENDING CORRECTION');
   if (record.disputed) labels.push('disputed');
@@ -1512,7 +1527,7 @@ export const DOC_SECTIONS = Object.freeze({
     title: 'Project Memory Current State',
     filename: PROJECTION_FILENAMES.currentState,
     groups: (records) => {
-      const current = currentAcceptedRecords(records);
+      const current = currentAcceptedRecords(records).filter((record) => !isAttemptRecord(record));
       return [
         { label: 'Decisions', records: ofTypes(current, ['decision', 'supersession']), empty: 'No accepted decisions.' },
         { label: 'Results', records: ofTypes(current, ['result']), empty: 'No accepted results.' },
@@ -1524,11 +1539,11 @@ export const DOC_SECTIONS = Object.freeze({
     title: 'Project Memory Handoff',
     filename: PROJECTION_FILENAMES.handoff,
     groups: (records) => {
-      const current = currentAcceptedRecords(records);
+      const current = currentAcceptedRecords(records).filter((record) => !isAttemptRecord(record));
       return [
         { label: 'Open questions', records: ofTypes(current, ['open_question']), empty: 'No accepted open questions.' },
         { label: 'Operator actions', records: ofTypes(current, ['operator_action']), empty: 'No accepted operator actions.' },
-        { label: 'Most recently accepted', records: recentlyAccepted(records, HANDOFF_RECENT_LIMIT), empty: 'No accepted records.' },
+        { label: 'Most recently accepted', records: recentlyAccepted(records.filter((record) => !isAttemptRecord(record)), HANDOFF_RECENT_LIMIT), empty: 'No accepted records.' },
       ];
     },
   },
@@ -1536,7 +1551,7 @@ export const DOC_SECTIONS = Object.freeze({
     title: 'Project Memory Traps',
     filename: PROJECTION_FILENAMES.traps,
     groups: (records) => {
-      const current = currentAcceptedRecords(records);
+      const current = currentAcceptedRecords(records).filter((record) => !isAttemptRecord(record));
       return [
         { label: 'Traps', records: ofTypes(current, ['trap']), empty: 'No accepted traps.' },
         { label: 'Failed approaches', records: ofTypes(current, ['failure']), empty: 'No accepted failed approaches.' },

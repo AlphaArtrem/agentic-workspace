@@ -295,7 +295,7 @@ export function validatePolicy(raw, { file = 'policy.yaml' } = {}) {
   diagnostics.push(...validateContextConfig(raw.context, `${root}.context`));
 
   // Policies are usually committed, so they get the same secret checks as memory.
-  for (const issue of findRedactionIssues(raw, root)) diagnostics.push(issue);
+  for (const issue of findRedactionIssues(raw, root, { heuristics: false })) diagnostics.push(issue);
 
   return diagnostics;
 }

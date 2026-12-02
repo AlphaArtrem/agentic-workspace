@@ -1,3 +1,85 @@
+import { BIP39_ENGLISH } from './bip39-english.mjs';
+
+// A seed phrase is a run of words that are all in the BIP39 English wordlist.
+// Wallets show it in many layouts (numbered, comma or newline separated,
+// hyphen/dot/underscore joined, a JSON array, Title Case), and a looser rule
+// matched ordinary text, so the layouts differ in how much they must prove:
+// - plain lowercase words separated by single spaces: 12 or more. Ordinary
+//   prose never has 12 such words in a row (function words are not in the
+//   list), while a leaked phrase with one extra neighbouring BIP39 word
+//   ("backup abandon ...") is plausible, so no upper limit.
+// - every other layout (separated lists, Title Case, upper case): exactly 12,
+//   15, 18, 21 or 24 words, the real phrase lengths. Comma lists and headings
+//   of common words that happen to be BIP39 words ("time, price, amount, ...")
+//   are far more frequent than phrases, and any other length is not a phrase.
+// - 12 or more words right after a seed label, in any layout.
+const PHRASE_PLAIN_MIN_WORDS = 12;
+const PHRASE_LENGTHS = new Set([12, 15, 18, 21, 24]);
+const SEED_LABEL_WORDS = [['seed', 'phrase'], ['seed'], ['mnemonic', 'phrase'], ['mnemonic'], ['recovery', 'phrase'], ['secret', 'phrase']];
+const LABEL_BEFORE = /(?:seed(?: phrase)?|mnemonic(?: phrase)?|recovery phrase|secret phrase)["']?\s*[:=]?\s*$/i;
+// One item is a 3-8 letter word, optionally quoted (JSON arrays) and numbered
+// ("1." "2)"). Items are separated by whitespace, a comma or semicolon, or a
+// hyphen, dot or underscore with nothing around it.
+const ITEM = '["\']?(?:\\d{1,2}[ \\t]*[.):][ \\t]*)?[A-Za-z]{3,8}["\']?';
+const WORD_RUN = new RegExp(`(?<![A-Za-z0-9_])${ITEM}(?:(?:[ \\t\\r\\n]*[,;][ \\t\\r\\n]*|[ \\t\\r\\n]+|[-._])${ITEM})*(?![A-Za-z0-9_])`, 'g');
+
+// Is this run of BIP39 words (with the text between them) long enough, for
+// the layout it is written in, to read as a phrase?
+function isPhraseRun(text, words) {
+  const plain = words.every((word, index) => text.slice(word.start, word.end) === word.word
+    && (index === 0 || text.slice(words[index - 1].end, word.start) === ' '));
+  return plain ? words.length >= PHRASE_PLAIN_MIN_WORDS : PHRASE_LENGTHS.has(words.length);
+}
+
+// Spans of `text` that read as a seed phrase, leaving a seed label in front
+// of the words in place.
+function findMnemonicSpans(text) {
+  const spans = [];
+  for (const run of text.matchAll(WORD_RUN)) {
+    const pieces = [[]];
+    for (const found of run[0].matchAll(/[A-Za-z]{3,8}/g)) {
+      const word = found[0].toLowerCase();
+      const start = run.index + found.index;
+      if (BIP39_ENGLISH.has(word)) pieces.at(-1).push({ word, start, end: start + word.length });
+      else pieces.push([]);
+    }
+    for (const words of pieces) {
+      if (words.length < PHRASE_PLAIN_MIN_WORDS) continue;
+      // A label directly before the words, or inside the run, makes 12+ enough.
+      let from = -1;
+      if (LABEL_BEFORE.test(text.slice(0, words[0].start))) from = 0;
+      for (const label of from === 0 ? [] : SEED_LABEL_WORDS) {
+        if (label.every((part, k) => words[k]?.word === part) && words.length - label.length >= PHRASE_PLAIN_MIN_WORDS) {
+          from = label.length;
+          break;
+        }
+      }
+      if (from < 0 && isPhraseRun(text, words)) from = 0;
+      if (from >= 0) spans.push({ start: words[from].start, end: words.at(-1).end });
+    }
+  }
+  return spans;
+}
+
+// A key byte array: exactly 32 or 64 integers 0-255 (a secret key or a full
+// keypair), separated by commas or spaces, inside brackets or right after a
+// key-like label (`secretKey: 0,7,14,...`). Other integer lists (latency
+// samples, colours, counts) are not keys.
+const BYTE = '(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)';
+const BYTE_RUN = new RegExp(`(?<![\\w.])(\\[\\s*)?${BYTE}(?:(?:\\s*,\\s*|\\s+)${BYTE})+(?![\\w.])(\\s*,?\\s*\\])?`, 'g');
+const KEY_LABEL_BEFORE = /\b(?:secret|private|keypair|seed|sk)[A-Za-z_]*["']?\s*[:=]\s*$/i;
+
+function findKeyByteSpans(text) {
+  const spans = [];
+  for (const run of text.matchAll(BYTE_RUN)) {
+    const count = run[0].match(/\d+/g).length;
+    if (count !== 32 && count !== 64) continue;
+    const bracketed = Boolean(run[1]) && Boolean(run[2]);
+    if (bracketed || KEY_LABEL_BEFORE.test(text.slice(0, run.index))) spans.push({ start: run.index, end: run.index + run[0].length });
+  }
+  return spans;
+}
+
 const SECRET_PATTERNS = Object.freeze([
   {
     code: 'redaction.private_key',
@@ -39,20 +121,80 @@ const SECRET_PATTERNS = Object.freeze([
     description: 'URL query credential',
     pattern: /[?&](?:api[_-]?key|apikey|password|passwd|secret|token)=([^&#\s]{8,})/i,
   },
+  {
+    code: 'redaction.keypair_bytes',
+    description: 'keypair byte array',
+    heuristic: true,
+    find: findKeyByteSpans,
+  },
+  {
+    code: 'redaction.mnemonic_phrase',
+    description: 'seed (mnemonic) phrase',
+    heuristic: true,
+    find: findMnemonicSpans,
+  },
 ]);
 
 const REDACTED = '[redacted]';
+
+// `text` with only the guessed patterns applied.
+export function redactHeuristics(text) {
+  let result = String(text ?? '');
+  for (const { find, heuristic } of SECRET_PATTERNS) {
+    if (!heuristic) continue;
+    for (const { start, end } of find(result).reverse()) result = `${result.slice(0, start)}${REDACTED}${result.slice(end)}`;
+  }
+  return result;
+}
+
+// A copy of `value` (object, array or string) with the guessed patterns
+// redacted in every string, for NEW text entering the ledger or inbox. They
+// are guesses, so a write is never rejected for them: the span is redacted and
+// the caller reports it. `paths` lists where something was redacted, the
+// original is returned untouched when nothing was.
+export function scrubHeuristicSecrets(value, basePath = '$') {
+  const paths = [];
+  const visit = (current, path) => {
+    if (typeof current === 'string') {
+      const cleaned = redactHeuristics(current);
+      if (cleaned !== current) paths.push(path);
+      return cleaned;
+    }
+    if (Array.isArray(current)) return current.map((item, index) => visit(item, childPath(path, index)));
+    if (isObject(current)) return Object.fromEntries(Object.entries(current).map(([key, item]) => [key, visit(item, childPath(path, key))]));
+    return current;
+  };
+  const scrubbed = visit(value, basePath);
+  return paths.length === 0 ? { value, paths } : { value: scrubbed, paths };
+}
+
+export function heuristicRedactionNote(paths) {
+  return `possible seed phrase or key bytes redacted at ${paths.join(', ')}`;
+}
 
 // `text` with every span the patterns above match replaced, plus any long
 // opaque token (a key-shaped run of 24 or more letters, digits, `_` or `-`
 // that mixes letters and digits). For text that must be shown or stored even
 // though it came from a provider's error output.
-export function redactSecrets(text) {
+// `segmented` applies the opaque-token rule per alphanumeric segment (split on
+// `- _ . /`) so identifiers such as `claude-opus-4-5-20251101` or a result
+// file name survive; `keepHex` also keeps a 7-40 character lowercase hex
+// segment (a git SHA). Both default off: the strict whole-run rule.
+export function redactSecrets(text, { segmented = false, keepHex = false } = {}) {
   let result = String(text ?? '');
-  for (const { pattern } of SECRET_PATTERNS) {
+  for (const { pattern, find } of SECRET_PATTERNS) {
+    if (find) {
+      // Replace from the end so earlier offsets stay valid.
+      for (const { start, end } of find(result).reverse()) result = `${result.slice(0, start)}${REDACTED}${result.slice(end)}`;
+      continue;
+    }
     result = result.replace(new RegExp(pattern.source, `${pattern.flags.replace('g', '')}g`), REDACTED);
   }
-  return result.replace(/[A-Za-z0-9_-]{24,}/g, (token) => (/[A-Za-z]/.test(token) && /\d/.test(token) ? REDACTED : token));
+  const runs = segmented ? /[A-Za-z0-9]{24,}/g : /[A-Za-z0-9_-]{24,}/g;
+  return result.replace(runs, (token) => {
+    if (keepHex && /^[0-9a-f]{7,40}$/.test(token)) return token;
+    return /[A-Za-z]/.test(token) && /\d/.test(token) ? REDACTED : token;
+  });
 }
 
 function isObject(value) {
@@ -64,13 +206,19 @@ function childPath(parent, child) {
   return parent === '$' ? `$.${child}` : `${parent}.${child}`;
 }
 
-export function findRedactionIssues(value, basePath = '$') {
+// The keypair and seed-phrase patterns are guesses. They are ON by default,
+// which is right for masking text before it leaves the machine and for new
+// records. Validating records ALREADY STORED passes `{ heuristics: false }`: a
+// false positive there would invalidate the whole ledger and block every
+// session and write, so a guess may never fail a ledger that exists.
+export function findRedactionIssues(value, basePath = '$', { heuristics = true } = {}) {
   const issues = [];
 
   function visit(current, path) {
     if (typeof current === 'string') {
-      for (const { code, description, pattern } of SECRET_PATTERNS) {
-        if (pattern.test(current)) {
+      for (const { code, description, pattern, find, heuristic } of SECRET_PATTERNS) {
+        if (heuristic && !heuristics) continue;
+        if (find ? find(current).length > 0 : pattern.test(current)) {
           issues.push({
             code,
             path,

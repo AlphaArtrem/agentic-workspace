@@ -83,7 +83,10 @@ test('the session card is compact: one shim mention, 3 steps, one status line, n
 
   const run = spawnSync(process.execPath, [cliPath, 'hook', 'session-start', '--root', root], { input: '{}', encoding: 'utf8', env: cleanEnv() });
   assert.equal(run.status, 0, run.stderr);
-  const card = JSON.parse(run.stdout).hookSpecificOutput.additionalContext;
+  const context = JSON.parse(run.stdout).hookSpecificOutput.additionalContext;
+  // The attempts hint follows the card under its own budget (attempts.mjs).
+  const [card, hint = ''] = context.split('\n\nTrial and error:');
+  assert.ok(hint.length > 0 && hint.length <= 220, `attempts hint is ${hint.length} characters`);
 
   assert.ok(card.length <= 1300, `card is ${card.length} characters:\n${card}`);
   const shim = join(root, '.aw', 'bin', 'aw-memory');
