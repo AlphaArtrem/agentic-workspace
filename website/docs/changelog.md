@@ -8,6 +8,12 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-02: The attempts card narrows lines before it drops attempts
+
+- **The card is 6,500 characters and clipped lines keep their results.** A second probe recorded 25-27 attempts in one thread: at 3,000 characters even 130-character lines overflowed, and each line was only the start of the idea, so no result numbers survived. A clipped line now keeps at most 45% of its width (40 characters minimum) for the idea and gives the rest to the result. The boot card (1,800) plus the attempts card stays under the 10,000-character hook limit, pinned by a test. The overflow line now reads `+N older not shown — run aw-memory attempt --thread <t> before re-testing any idea`.
+
+- **After compaction an agent no longer loses the oldest attempts behind a `+N more` line.** In a probe, 18 attempts with 300-500 character results showed only the newest 6 in full, the agent never ran the listed command, and it called the oldest ideas "never tested". The 3,000-character card now clips lines at the widest of 400, 240, 170 or 130 characters at which every active attempt fits, and drops attempts (lowest priority first) only when 130 is still too wide.
+
 ## 2026-11-23: Review only recent candidates (review auto --since)
 
 - `aw-memory review auto --since <iso|24h|7d>` puts only candidates created at or after that time in the run's queue, so after a baseline cut the AI review budget goes to recent work. Older candidates (and ones with no readable `created_at`) stay in the inbox untouched: not decided, not marked.
@@ -70,12 +76,6 @@ Notable changes, newest first. Each milestone lists the commits that made it (`g
 
 - **`aw-core-skills-developer` now runs the whole add-a-skill path.** It covers search, write, register, eval, regenerate, a discovery check with `aw-skills find`, the local install, docs and changelog, validation, and publishing, and it has its own eval. Its description now uses the words people type, so `aw-skills find "add a new skill to the workspace"` ranks it first (it was fourth).
 - **[Add a skill](./contributing/add-a-skill.md) gained the matching steps.** New sections cover making a skill discoverable, updating your local install (`node scripts/aw-skills.mjs apply --user`, then a new session), and docs, changelog, and publishing; the validation list now matches the workspace's required checks.
-
-## 2026-12-02: The attempts card narrows lines before it drops attempts
-
-- **The card is 6,500 characters and clipped lines keep their results.** A second probe recorded 25-27 attempts in one thread: at 3,000 characters even 130-character lines overflowed, and each line was only the start of the idea, so no result numbers survived. A clipped line now keeps at most 45% of its width (40 characters minimum) for the idea and gives the rest to the result. The boot card (1,800) plus the attempts card stays under the 10,000-character hook limit, pinned by a test. The overflow line now reads `+N older not shown — run aw-memory attempt --thread <t> before re-testing any idea`.
-
-- **After compaction an agent no longer loses the oldest attempts behind a `+N more` line.** In a probe, 18 attempts with 300-500 character results showed only the newest 6 in full, the agent never ran the listed command, and it called the oldest ideas "never tested". The 3,000-character card now clips lines at the widest of 400, 240, 170 or 130 characters at which every active attempt fits, and drops attempts (lowest priority first) only when 130 is still too wide.
 
 ## 2026-11-21: Attempts survive context compaction
 
