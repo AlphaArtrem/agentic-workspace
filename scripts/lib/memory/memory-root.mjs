@@ -230,4 +230,3 @@ export function rootRefusal(resolution, command, positional = []) {
 export function isRedirected(resolution) {
   return resolution.toplevel !== null && resolution.root !== resolution.toplevel;
 }
-
