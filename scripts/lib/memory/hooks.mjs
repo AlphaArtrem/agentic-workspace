@@ -102,7 +102,7 @@ import { recordSessionFailures, recurringFailureItem } from './session-failures.
 
 const execFile = promisify(execFileCallback);
 
-export const HOOK_EVENTS = Object.freeze(['session-start', 'user-prompt-submit', 'pre-tool-use', 'stop', 'session-end', 'pre-commit', 'post-commit', 'subagent-start']);
+export const HOOK_EVENTS = Object.freeze(['session-start', 'user-prompt-submit', 'pre-tool-use', 'stop', 'session-end', 'pre-compact', 'pre-commit', 'post-commit', 'subagent-start']);
 const GIT_EVENTS = new Set(['pre-commit', 'post-commit']);
 // Events that only read memory (they may update the hook-state cache); the
 // rest add candidates.
@@ -244,8 +244,16 @@ async function attemptsSection(root, cli, records = null, maxChars = undefined) 
   }
 }
 
-function withAttempts(text, attempts) {
-  return attempts.text ? `${text.trimEnd()}\n\n${attempts.text}` : text;
+// After a compaction the summary may end with "Not yet in memory" (see
+// compactInstructions); the card tells the agent to record those items first.
+function afterCompactNote(source, cli) {
+  if (source !== 'compact') return '';
+  return `If the summary above has a "Not yet in memory" section, record those items now (\`${cli} attempt\` for results, \`${cli} handoff\` for running work) before anything else.\n`;
+}
+
+function withAttempts(text, attempts, note = '') {
+  const tail = `${attempts.text}${note}`;
+  return tail ? `${text.trimEnd()}\n\n${tail}` : text;
 }
 
 // Boot failed on an unreadable ledger: say so, so the agent does not act as
@@ -280,7 +288,7 @@ async function sessionStartCard(root, input) {
   const text = buildBootCard({ stage: inputs.stage, handoff: inputs.handoff, traps: inputs.traps, decisions: inputs.decisions, counts: inputs.counts, cli, notes, header: SESSION_START_HEADERS[source] ?? 'Project memory for this session.' });
   // The card above already names the shim once, so the attempts card uses the bare name.
   const attempts = await attemptsSection(root, 'aw-memory', inputs.records);
-  return respond({ stdout: hookJson('SessionStart', withAttempts(text, attempts)), log: attempts.log });
+  return respond({ stdout: hookJson('SessionStart', withAttempts(text, attempts, afterCompactNote(source, 'aw-memory'))), log: attempts.log });
 }
 
 // The subagent card: read-only, never blocks, empty without a stage, traps or
@@ -327,11 +335,13 @@ export async function sessionStartHook(root, input) {
   if (stale) lines.push(stale);
   const review = await upkeepReviewNote(root);
   if (review) lines.push(`${review}.`);
-  // The card gets only what is left of the harness limit after the boot text.
+  // The card and the after-compaction note get only what is left of the
+  // harness limit after the boot text.
   const bootText = clip(`${lines.join('\n')}\n`, HOOK_LIMITS.contextChars);
-  const left = HOOK_LIMITS.totalContextChars - HOOK_LIMITS.contextMargin - bootText.trimEnd().length - 2;
+  const note = afterCompactNote(source, cli);
+  const left = HOOK_LIMITS.totalContextChars - HOOK_LIMITS.contextMargin - bootText.trimEnd().length - 2 - note.length;
   const attempts = await attemptsSection(root, cli, null, Math.min(ATTEMPT_CARD_CHARS, left));
-  const text = withAttempts(bootText, attempts);
+  const text = withAttempts(bootText, attempts, note);
   return respond({ stdout: hookJson('SessionStart', text), log: attempts.log });
 }
 
@@ -569,6 +579,37 @@ export async function sessionCaptureHook(root, input, event, { now = new Date() 
   return event === 'stop' ? withStopRequests(root, input, key, response, { now }) : response;
 }
 
+// ---------------------------------------------------------------------------
+// pre-compact
+
+// What the summariser is told to keep. Claude Code appends a PreCompact hook's
+// stdout to the compaction instructions. Keep it under 1,200 characters: the
+// harness clips hook output.
+export function compactInstructions(cli) {
+  return [
+    'AW project memory is re-injected after this summary (session card and attempts ledger), so keep the summary for what memory may not have yet.',
+    'Keep verbatim: (1) every test, benchmark, experiment or check run in this conversation, with its exact numbers (n, metric vs baseline, gate, pass or fail) and its verdict;',
+    '(2) decisions made and why; (3) work still running: commands, ids, paths and what to check next.',
+    // The shim path appears once, so a long project path cannot push the
+    // closing request past the harness's output cap.
+    `End the summary with a section "Not yet in memory" listing each item from (1) and (2) that was not recorded with \`${cli}\` (attempt, stage, handoff or close-session) in this conversation, or "none".`,
+  ].join(' ') + '\n';
+}
+
+// Captures like session-end, then answers with the summariser instructions.
+// It must never block compaction (exit 2) and always prints the instructions:
+// a failed or skipped capture is only logged.
+export async function preCompactHook(root, input, { now = new Date() } = {}) {
+  const cli = await memoryCommand(root);
+  let capture;
+  try {
+    capture = await sessionCaptureHook(root, input, 'pre-compact', { now });
+  } catch (error) {
+    capture = respond({ log: `capture failed: ${error.message}` });
+  }
+  return { ...capture, exitCode: 0, stderr: '', stdout: compactInstructions(cli) };
+}
+
 // The Stop hook's doc-update request (doc-update.mjs) for this session.
 async function planStopDocUpdate(root, input, entry) {
   const context = await loadDocsContext(root);
@@ -737,6 +778,21 @@ export function parseHookInput(raw) {
   return value;
 }
 
+// An internal error must not cost the summariser its instructions.
+async function failedPreCompactStdout(root, event) {
+  if (event !== 'pre-compact' || !root) return '';
+  try {
+    return compactInstructions(await memoryCommand(root));
+  } catch (error) {
+    // The shim name could not be read either: log it and let compaction go on
+    // without instructions (best effort, like the error log in runHook).
+    await writeHookLog(root, event, 'error', `no summariser instructions: ${error.message}`).catch((logError) => {
+      process.stderr.write(`aw-memory hook ${event}: could not log (${logError.message})\n`);
+    });
+    return '';
+  }
+}
+
 // Runs one hook event. Never throws: any error is logged and becomes exit 0.
 // Returns { exitCode, stdout, stderr }.
 export async function runHook(event, rawInput, { root: rootOption, env = process.env, cwd = process.cwd(), now = new Date(), spawnImpl } = {}) {
@@ -755,12 +811,18 @@ export async function runHook(event, rawInput, { root: rootOption, env = process
     if (!target.root) {
       if (target.note) await writeHookLog(target.note.root, event, 'info', target.note.message, { now });
       if (target.note?.warning) await writeHookLog(target.note.root, event, 'warn', target.note.warning, { now });
+      // A linked worktree that borrows another checkout's memory skips the
+      // capture (it would file this checkout's evidence there), but the
+      // summariser instructions write nothing, so it still gets them.
+      if (event === 'pre-compact' && target.note?.root) return respond({ stdout: compactInstructions(await memoryCommand(target.note.root)) });
       return respond();
     }
     root = target.root;
     if (target.warning) await writeHookLog(root, event, 'warn', target.warning, { now });
     if (!HOOK_EVENTS.includes(event)) throw new Error(`unknown hook event: ${event}; expected one of ${HOOK_EVENTS.join(', ')}`);
-    if (parseError) throw new Error(`invalid hook input: ${parseError.message}`);
+    // Compaction must go on, with the instructions, whatever the input was.
+    if (parseError && event === 'pre-compact') await writeHookLog(root, event, 'warn', `invalid hook input: ${parseError.message}`, { now });
+    else if (parseError) throw new Error(`invalid hook input: ${parseError.message}`);
 
     let response;
     if (event === 'session-start') response = await sessionStartHook(root, input);
@@ -768,6 +830,7 @@ export async function runHook(event, rawInput, { root: rootOption, env = process
     else if (event === 'user-prompt-submit') response = await userPromptSubmitHook(root, input, { pathRoot: target.pathRoot, now });
     else if (event === 'pre-tool-use') response = await preToolUseHook(root, input, { pathRoot: target.pathRoot, now });
     else if (event === 'stop' || event === 'session-end') response = await sessionCaptureHook(root, input, event, { now });
+    else if (event === 'pre-compact') response = await preCompactHook(root, input, { now });
     else if (event === 'pre-commit') response = await preCommitHook(root, { gitRoot: target.pathRoot });
     else response = await postCommitHook(root, { now });
 
@@ -785,7 +848,7 @@ export async function runHook(event, rawInput, { root: rootOption, env = process
     } catch {
       // Logging is best effort; the hook still fails open below.
     }
-    return { exitCode: 0, stdout: '', stderr: `aw-memory hook ${event}: ${error.message} (continuing; see .aw/memory/cache/${HOOK_LOG_FILENAME})\n` };
+    return { exitCode: 0, stdout: await failedPreCompactStdout(root, event), stderr: `aw-memory hook ${event}: ${error.message} (continuing; see .aw/memory/cache/${HOOK_LOG_FILENAME})\n` };
   }
 }
 

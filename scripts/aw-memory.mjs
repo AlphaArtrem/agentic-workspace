@@ -287,7 +287,7 @@ function usage() {
     '  aw-memory hooks status [--root <dir>] [--json]',
     '                 merges hooks into .claude/settings.json or .codex/hooks.json, keeping user hooks;',
     '                 git hooks honour core.hooksPath and chain an existing hook',
-    '  aw-memory hook session-start|user-prompt-submit|pre-tool-use|stop|session-end|subagent-start|pre-commit|post-commit [--root <dir>]',
+    '  aw-memory hook session-start|user-prompt-submit|pre-tool-use|stop|session-end|pre-compact|subagent-start|pre-commit|post-commit [--root <dir>]',
     '                 harness hook entrypoint: reads hook JSON on stdin; fails open (exit 0) on errors;',
     '                 exit 2 only when the guard blocks',
   ].join('\n');

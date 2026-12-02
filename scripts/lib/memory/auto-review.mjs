@@ -1591,6 +1591,8 @@ export async function reviewDigest(root, { since, now = new Date(), write = true
 export const TRIGGER_BY_EVENT = Object.freeze({
   stop: 'session-end',
   'session-end': 'session-end',
+  // Pre-compact captures the same transcript as session-end, so it shares that policy trigger.
+  'pre-compact': 'session-end',
   'post-commit': 'post-commit',
 });
 

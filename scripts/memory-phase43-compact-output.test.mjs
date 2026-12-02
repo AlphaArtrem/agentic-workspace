@@ -85,7 +85,7 @@ test('the session card is compact: one shim mention, 3 steps, one status line, n
   assert.equal(run.status, 0, run.stderr);
   const context = JSON.parse(run.stdout).hookSpecificOutput.additionalContext;
   // The attempts hint follows the card under its own budget (attempts.mjs).
-  const [card, hint = ''] = context.split('\n\nTrial and error:');
+  const [card, hint = ''] = context.split('\n\nRecord each test result');
   assert.ok(hint.length > 0 && hint.length <= 220, `attempts hint is ${hint.length} characters`);
 
   assert.ok(card.length <= 1300, `card is ${card.length} characters:\n${card}`);

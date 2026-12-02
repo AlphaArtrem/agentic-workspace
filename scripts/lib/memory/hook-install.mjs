@@ -3,11 +3,12 @@
 //
 // Targets:
 // - `claude`: merges SessionStart, UserPromptSubmit, PreToolUse (Bash, edits,
-//   and the Read, Grep, and Glob reads the docs-access check needs), Stop, and
-//   SessionEnd entries into `<root>/.claude/settings.json`.
+//   and the Read, Grep, and Glob reads the docs-access check needs), Stop,
+//   SessionEnd, and PreCompact entries into `<root>/.claude/settings.json`.
 // - `codex`: merges SessionStart, UserPromptSubmit, PreToolUse, and Stop entries into
 //   `<root>/.codex/hooks.json` (Codex caps SessionEnd at 3 seconds, so Stop
-//   does the capture). Codex asks the user to trust project hooks first.
+//   does the capture; Codex has no PreCompact event). Codex asks the user to
+//   trust project hooks first.
 // - `git`: a `post-commit` hook that imports each commit as a candidate.
 // - `pre-commit`: a git `pre-commit` hook that guards the staged paths.
 //
@@ -59,6 +60,7 @@ const CLAUDE_ENTRIES = Object.freeze([
   ['PreToolUse', 'Bash|Edit|Write|MultiEdit|NotebookEdit|Read|Grep|Glob', 'pre-tool-use', 10],
   ['Stop', null, 'stop', 30],
   ['SessionEnd', null, 'session-end', 30],
+  ['PreCompact', 'manual|auto', 'pre-compact', 30],
   ['SubagentStart', null, 'subagent-start', 10],
 ]);
 const CODEX_ENTRIES = Object.freeze([
@@ -95,9 +97,11 @@ export function hookCommand(event, bin = DEFAULT_MEMORY_BIN, { gate = false } = 
 }
 
 // User-level hooks run for every project, so a cheap shell gate comes first:
-// node starts only when the session's git root (else its start dir) already
-// has `.aw/memory`.
-export const USER_GATE = 'd="${CLAUDE_PROJECT_DIR:-$PWD}"; r=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null || printf \'%s\' "$d"); [ -d "$r/.aw/memory" ] || exit 0';
+// node starts only when the session's git root (else its start dir) has
+// `.aw/memory`, or, in a linked worktree, when the main checkout has it
+// (`.aw/` is untracked, so a worktree usually has none of its own; the hooks
+// then read the main checkout's memory and never write it from the worktree).
+export const USER_GATE = 'd="${CLAUDE_PROJECT_DIR:-$PWD}"; r=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null || printf \'%s\' "$d"); c=$(git -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); [ -d "$r/.aw/memory" ] || [ -d "${c%/.git}/.aw/memory" ] || exit 0';
 
 // The user-level Claude settings file; AW_USER_SETTINGS overrides it (tests).
 export function userSettingsPath(env = process.env) {

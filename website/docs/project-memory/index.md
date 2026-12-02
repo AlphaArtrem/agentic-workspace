@@ -75,7 +75,7 @@ Memory addresses this with typed facts that carry evidence, a status, and supers
 flowchart TB
   subgraph capture[Capture]
     rec["Agent or person<br/>record, close-session"]
-    hooks["Hooks<br/>Stop, SessionEnd, post-commit"]
+    hooks["Hooks<br/>Stop, SessionEnd, PreCompact, post-commit"]
     imp["Importers<br/>docs, scripts, git, sessions, tests"]
   end
   rec --> inbox[("inbox.jsonl<br/>candidates")]
@@ -122,6 +122,8 @@ The full record contract, status transitions, and evidence kinds are in the [`wo
 ## What Works Today
 
 Phases 0 through 18 and 20 to 40 of the [design plan](./design/project-memory-system-plan.md) are implemented and covered by the memory test suite (run in CI). Every command shown with output on these pages was run in a scratch Git repository while writing them (September 2026, macOS, AI discovery off): the scaffold, record and review, auto-review and the digest, boot, the guard in both modes, hooks fed with sample hook input, the git `post-commit` hook on real commits with its background auto-review and freshness runs, `close-session`, `doctor`, `maintain --check`, upkeep, `schedule install --dry-run` and `schedule status`, federation between two local projects, and export and import. The launchd agent was also installed, loaded, and removed once on a Mac; a nightly run was not observed.
+
+Two features keep test results across a long session. The [attempt ledger](./project-memory-maintenance.md#attempts) records each idea tested, with its verdict and numbers, and shows it again after every compaction. Before Claude Code compacts the conversation, the `PreCompact` hook captures the transcript and tells the summariser to keep results, decisions and running work, and to list what is [not yet in memory](./hooks-and-guard.md#automatic-hooks). In a controlled test with five forced compactions, agents with the ledger recalled the exact numbers of past results far more often (0.93 against 0.36); the pre-compaction hook is covered by tests and has not yet been watched in a live session.
 
 ## Current Limitations
 

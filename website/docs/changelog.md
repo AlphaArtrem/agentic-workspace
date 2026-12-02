@@ -8,6 +8,12 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-02: Memory is saved before Claude Code compacts the conversation
+
+- **A new `pre-compact` hook captures the session and briefs the summariser.** Claude Code runs it as `PreCompact` (manual and auto). It does what `session-end` does (transcript candidates, background auto-review), then prints instructions that Claude Code adds to the compaction prompt: keep every test result with its numbers and verdict, decisions and why, and running work, and end with a "Not yet in memory" section. The hook always exits 0, since exit 2 would block compaction, and prints the instructions even when capture is skipped or fails. `aw-memory hooks install` (project and `--user`) adds the entry; Codex has no such event and is unchanged. Reinstall to pick it up.
+- **User-level hooks now run in linked worktrees of a memory project.** The shell check also looks at the main checkout's `.aw/memory`, so subagent and desktop-app worktree sessions get the session card and the summariser instructions. Re-run `aw-memory hooks install --user`.
+- **The session card nudges recording.** A project with no attempts yet now ends its card with the `aw-memory attempt` command (it used to show the longer "Trial and error" hint), and after a compaction the card tells the agent to record the summary's "Not yet in memory" items first.
+
 ## 2026-12-02: The attempts card narrows lines before it drops attempts
 
 - **Review fixes.** Full boot mode now fits the attempts card in what is left of the 10,000-character hook limit; redaction judges long tokens per segment, so `--ref` paths, git SHAs and model names survive while secrets stay masked; an untracked store in a linked worktree no longer hides the main checkout's memory (a warning names it); `handoff --stdin` and `--file` count as writes for the bare-repository refusal.

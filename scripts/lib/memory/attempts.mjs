@@ -541,7 +541,12 @@ export function buildAttemptsCard(attempts, { cli = 'aw-memory', maxChars = ATTE
 // start recording before the first attempt exists. It sits outside the
 // session card's cap, so it never displaces a trap or decision there.
 export function attemptsHint(cli = 'aw-memory') {
-  return `Trial and error: record each idea you test the same turn with \`${cli} attempt "<idea>" --thread <name> --verdict ${ATTEMPT_VERDICTS.join('|')}\`; recorded attempts are shown again after every compaction.\n`;
+  return `${recordLine(cli)}\n`;
+}
+
+// The shared instruction: record a test result the turn it happens.
+function recordLine(cli) {
+  return `Record each test result the same turn: \`${cli} attempt "<idea>" --thread <name> --verdict ${ATTEMPT_VERDICTS.join('|')} --result "<numbers>"\`.`;
 }
 
 // `records` are the parsed ledger records of a caller that already loaded the
