@@ -43,7 +43,7 @@ Memory starts itself: the first `aw-memory stage` or `aw-memory handoff` in a gi
 
 - A store is `.aw/memory` holding `events.jsonl` or `policy.yaml`; a folder with only a cache does not count.
 - The nearest store wins, searching from the current folder up to the git toplevel. If the toplevel also has memory, one line on stderr says so: `aw-memory: using nested store <path>; the toplevel <top> also has memory`.
-- Otherwise a submodule uses its superproject's store, and a linked worktree uses its main checkout's. Sessions opened in a submodule use the superproject's store too.
+- Otherwise a submodule uses its superproject's store, and a linked worktree uses its main checkout's. A linked worktree's own `.aw/memory` that git does not track is a stray: the main checkout's store is used and a warning names the ignored store (CLI stderr, `hook.log` for hooks) so its records can be moved; a tracked one keeps winning with a warning that it hides the main store. Sessions opened in a submodule use the superproject's store too.
 - Outside git, or when git fails, it walks up to the nearest real store, stopping before `$HOME`, and otherwise uses the current folder.
 - `init`, `scaffold`, `hooks`, `schedule` and `ai` always keep the current folder.
 - When the store is not in the folder you are in, one line on stderr (`aw-memory: using project memory at <root> (<reason>)`) says where; stdout is unchanged.

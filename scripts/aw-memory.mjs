@@ -1824,11 +1824,12 @@ async function main() {
   // Evidence commits are taken from where the user stands, not from the store's checkout.
   if (!options.rootGiven) options.evidenceDir = options.root;
   options.root = resolution.root;
-  const rootError = rootRefusal(resolution, command, options.positional);
+  const rootError = rootRefusal(resolution, command, options.positional, options);
   if (rootError) {
     process.stderr.write(`aw-memory: ${rootError}\n`);
     process.exit(1);
   }
+  if (resolution.warning) process.stderr.write(`aw-memory: ${resolution.warning}\n`);
   if (resolution.shadowedTop) process.stderr.write(`aw-memory: using nested store ${resolution.root}; the toplevel ${resolution.shadowedTop} also has memory\n`);
 
   // A headless AI reviewer may read memory but never write it

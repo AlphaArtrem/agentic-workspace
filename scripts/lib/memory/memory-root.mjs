@@ -11,11 +11,20 @@
 //    checkout's top (the first directory with a `.git` entry).
 //  - Failing that: a submodule uses its superproject's store, a linked
 //    worktree its main checkout's.
+//  - Exception: a linked worktree whose own store is not tracked by git (a
+//    stray `aw-memory init` or first write) would hide a real main-checkout
+//    store, so the main checkout's wins and the stray store is reported as
+//    ignored. A tracked worktree store keeps winning but is reported as
+//    hiding the main checkout's.
 //  - Outside git, the nearest real store up to (not including) $HOME; with
 //    none, the CLI uses the start directory.
+import { execFile as execFileCallback } from 'node:child_process';
 import { readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
+import { promisify } from 'node:util';
+
+const execFile = promisify(execFileCallback);
 
 // Setup commands that act on the directory they are run in.
 export const CWD_ROOT_COMMANDS = new Set(['init', 'scaffold', 'hooks', 'schedule', 'ai']);
@@ -32,13 +41,17 @@ const CHECKOUT_CHANGE_COMMANDS = new Set(['close-session', 'instructions']);
 const READ_COMMANDS = new Set(['search', 'boot', 'show', 'list', 'tool', 'guard', 'validate', 'doctor', 'report']);
 const READ_SUBCOMMANDS = { freshness: new Set(['status']), review: new Set(['list', 'digest']) };
 
-export function classifyCommand(command, positional = []) {
+export function classifyCommand(command, positional = [], options = {}) {
   if (CWD_ROOT_COMMANDS.has(command)) return 'cwd';
   // `instructions status` only reads; propose/apply write this checkout's files.
   if (command === 'instructions' && positional[0] === 'status') return 'read';
   if (CHECKOUT_CHANGE_COMMANDS.has(command)) return 'checkout-changes';
   if (READ_COMMANDS.has(command) || READ_SUBCOMMANDS[command]?.has(positional[0])) return 'read';
-  if (['attempt', 'stage', 'handoff'].includes(command) && positional.length === 0) return 'read';
+  // Bare, these read; with text from stdin or a file, or an attempt verdict, they write.
+  if (['attempt', 'stage', 'handoff'].includes(command) && positional.length === 0) {
+    const writes = Boolean(options.stdin || options.file || (command === 'attempt' && options.verdict));
+    return writes ? 'write' : 'read';
+  }
   return 'write';
 }
 
@@ -127,6 +140,38 @@ async function nearestStoreOutsideGit(start) {
   }
 }
 
+// True when git tracks `.aw/memory/events.jsonl` inside `dir`. Runs git, but
+// only for a linked worktree that has a store beside the main checkout's.
+async function isTracked(dir) {
+  try {
+    await execFile('git', ['ls-files', '--error-unmatch', '--', '.aw/memory/events.jsonl'], { cwd: dir });
+    return true;
+  } catch (error) {
+    if (typeof error.code === 'number') return false;
+    throw error;
+  }
+}
+
+// A linked worktree with a store of its own while the main checkout has one
+// too: an untracked worktree store is stray (it would silently hide the real
+// one), so the main checkout's store is used; a tracked one is the project's
+// own choice and stays, with a warning. Sets result.root, result.via and
+// result.warning.
+async function settleWorktreeStore(result, own, top) {
+  const described = await describeGitFile(top);
+  if (described?.kind !== 'worktree' || !described.main || !await isStore(described.main)) return;
+  const ownMemory = join(own, '.aw', 'memory');
+  if (await isTracked(own)) {
+    result.warning = `the git-tracked store ${ownMemory} in this linked worktree hides the main checkout's store ${join(described.main, '.aw', 'memory')}`;
+    return;
+  }
+  result.root = described.main;
+  result.via = 'worktree';
+  result.defaultRoot = described.main;
+  result.shadowedTop = null;
+  result.warning = `ignoring the untracked store ${ownMemory} in this linked worktree; using the main checkout's store ${join(described.main, '.aw', 'memory')}. Move its records into that store, then remove it`;
+}
+
 // Resolves one start directory. Returns
 // { root, defaultRoot, top, via, shadowedTop }:
 //  - root: the store to use, or null when there is none;
@@ -137,7 +182,7 @@ async function nearestStoreOutsideGit(start) {
 //  - shadowedTop: the toplevel when a nested store was chosen over a store
 //    that the toplevel also has.
 export async function resolveFrom(start, depth = 0) {
-  const result = { root: null, defaultRoot: null, top: null, via: null, shadowedTop: null, bare: false };
+  const result = { root: null, defaultRoot: null, top: null, via: null, shadowedTop: null, bare: false, warning: null };
   const located = await findTop(start);
   if (!located) {
     result.root = await nearestStoreOutsideGit(start);
@@ -151,6 +196,7 @@ export async function resolveFrom(start, depth = 0) {
   if (own) {
     result.root = own;
     if (own !== top && await isStore(top)) result.shadowedTop = top;
+    if (kind === 'file') await settleWorktreeStore(result, own, top);
     return result;
   }
   if (kind !== 'file') return result;
@@ -193,14 +239,14 @@ export async function resolveFromStarts(starts) {
 // shadowedTop, via, bare }. reason: explicit, command, no-git, found,
 // superproject, main-checkout, toplevel, bare-no-memory.
 export async function resolveCliRoot({ cwd, explicitRoot, command }) {
-  const base = { toplevel: null, crossCheckout: false, shadowedTop: null, via: null, bare: false };
+  const base = { toplevel: null, crossCheckout: false, shadowedTop: null, via: null, bare: false, warning: null };
   if (explicitRoot) return { ...base, root: resolve(explicitRoot), reason: 'explicit' };
   if (CWD_ROOT_COMMANDS.has(command)) return { ...base, root: cwd, reason: 'command' };
 
   const found = await resolveFrom(cwd);
   if (found.top === null) return { ...base, root: found.root ?? cwd, reason: 'no-git' };
   const shared = {
-    ...base, toplevel: found.top, shadowedTop: found.shadowedTop, via: found.via, bare: found.bare,
+    ...base, toplevel: found.top, shadowedTop: found.shadowedTop, via: found.via, bare: found.bare, warning: found.warning,
   };
   if (found.bare) return { ...shared, root: found.top, reason: 'bare-no-memory' };
   const root = found.root ?? found.defaultRoot;
@@ -212,8 +258,8 @@ export async function resolveCliRoot({ cwd, explicitRoot, command }) {
 }
 
 // The error a command must stop with under this resolution, or null.
-export function rootRefusal(resolution, command, positional = []) {
-  const kind = classifyCommand(command, positional);
+export function rootRefusal(resolution, command, positional = [], options = {}) {
+  const kind = classifyCommand(command, positional, options);
   if (kind === 'cwd' || kind === 'read') return null;
   if (resolution.bare) {
     return `this worktree belongs to a bare repository and has no project memory; ${command} cannot choose where to write, so pass --root <dir> to name the project memory`;

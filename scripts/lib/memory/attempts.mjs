@@ -97,33 +97,39 @@ export function ideaTag(displayIdea) {
   return `idea-${sha256(ideaKey(displayIdea)).slice(0, 12)}`;
 }
 
-// A run that redactSecrets' long-opaque-token rule masks: 24+ letters, digits,
-// `_` or `-` that mix letters and digits (addresses, keys, signatures).
-const OPAQUE_RUN = /[A-Za-z0-9_-]{24,}/g;
+// A segment that redactSecrets' opaque-token rule masks in segmented mode: 24+
+// letters or digits that mix both (addresses, keys, signatures). Identifiers
+// joined by `- _ . /` (model names, result file names) are judged per segment.
+const OPAQUE_RUN = /[A-Za-z0-9]{24,}/g;
 const isOpaqueRun = (run) => /[A-Za-z]/.test(run) && /\d/.test(run);
+// A git SHA in --ref: 7-40 lowercase hex characters.
+const isGitSha = (run) => /^[0-9a-f]{7,40}$/.test(run);
 
-function redactToken(token) {
-  if (redactSecrets(token) === token) return token;
+function redactToken(token, options) {
+  if (redactSecrets(token, options) === token) return token;
+  const opaque = (run) => isOpaqueRun(run) && !(options.keepHex && isGitSha(run));
   // If a pattern (password=, api_key=, URL credentials, ...) still fires once
   // the opaque runs are set aside, the token may hold a guessable secret: no
   // fingerprint, because a hash of it could be dictionary-recovered from a
   // git-tracked ledger.
-  const rest = token.replace(OPAQUE_RUN, (run) => (isOpaqueRun(run) ? 'X' : run));
-  if (redactSecrets(rest) !== rest) return '[redacted]';
+  const rest = token.replace(OPAQUE_RUN, (run) => (opaque(run) ? 'X' : run));
+  if (redactSecrets(rest, options) !== rest) return '[redacted]';
   // A 24+ character opaque run has too much entropy to guess, so its short
   // fingerprint only tells two such values apart.
-  return token.replace(OPAQUE_RUN, (run) => (isOpaqueRun(run) ? `[redacted:${sha256(run).slice(0, 6)}]` : run));
+  return token.replace(OPAQUE_RUN, (run) => (opaque(run) ? `[redacted:${sha256(run).slice(0, 6)}]` : run));
 }
 
 // Redacted text that keeps distinct opaque tokens (two wallet addresses)
 // distinguishable as `[redacted:<6 hex>]`; every other secret, including one
 // that spans tokens (`password: value`), becomes plain `[redacted]`.
-export function redactForDisplay(text) {
+// `ref` keeps git SHAs readable.
+export function redactForDisplay(text, { ref = false } = {}) {
+  const options = { segmented: true, keepHex: ref };
   const marked = text
     .split(/(\s+)/)
-    .map((part) => (part === '' || /^\s+$/.test(part) ? part : redactToken(part)))
+    .map((part) => (part === '' || /^\s+$/.test(part) ? part : redactToken(part, options)))
     .join('');
-  return redactSecrets(marked);
+  return redactSecrets(marked, options);
 }
 
 // The statement's own separators must not appear inside the text they delimit,
@@ -142,7 +148,7 @@ export function checkAttemptInput({ thread, idea, verdict, result, ref } = {}) {
   if (cleanIdea === '') throw new Error('attempt requires the idea tested, as the first argument');
   const cleanVerdict = oneLine(verdict).toLowerCase();
   if (!ATTEMPT_VERDICTS.includes(cleanVerdict)) throw new Error(`attempt requires --verdict ${ATTEMPT_VERDICTS.join('|')}`);
-  const display = (text) => neutralize(redactForDisplay(text));
+  const display = (text, options) => neutralize(redactForDisplay(text, options));
   const storedIdea = display(cleanIdea);
   return {
     thread: cleanThread,
@@ -150,7 +156,7 @@ export function checkAttemptInput({ thread, idea, verdict, result, ref } = {}) {
     idea: storedIdea,
     verdict: cleanVerdict,
     result: display(checkLength('result', oneLine(result), RESULT_MAX_CHARS)),
-    ref: display(checkLength('ref', oneLine(ref), REF_MAX_CHARS)),
+    ref: display(checkLength('ref', oneLine(ref), REF_MAX_CHARS), { ref: true }),
   };
 }
 
@@ -550,9 +556,9 @@ async function readAttemptsOrThrow(root, options, records = null) {
 // The text for the session-start hook: the card (threads idle past
 // ATTEMPT_CARD_DAYS days shrink to one line each), or the one-line hint when
 // there are no attempts. Throws when the ledger is invalid.
-export async function sessionAttemptsCard(root, { cli = 'aw-memory', now = new Date(), records = null } = {}) {
+export async function sessionAttemptsCard(root, { cli = 'aw-memory', now = new Date(), records = null, maxChars = ATTEMPT_CARD_CHARS } = {}) {
   const attempts = await readAttemptsOrThrow(root, { now }, records);
-  return attempts.length > 0 ? buildAttemptsCard(attempts, { cli, now, idleDays: ATTEMPT_CARD_DAYS }) : attemptsHint(cli);
+  return attempts.length > 0 ? buildAttemptsCard(attempts, { cli, now, idleDays: ATTEMPT_CARD_DAYS, maxChars }) : attemptsHint(cli);
 }
 
 // A short card for subagents, which never see the session card: how many ideas

@@ -93,7 +93,7 @@ import { normalizeContextConfig } from './context-config.mjs';
 import { buildBootCard, buildStatusLine, buildSubagentCard } from './boot-card.mjs';
 import { loadBootCardInputs } from './boot-card-data.mjs';
 import { isStore, resolveFrom } from './memory-root.mjs';
-import { sessionAttemptsCard, subagentAttemptsCard } from './attempts.mjs';
+import { ATTEMPT_CARD_CHARS, sessionAttemptsCard, subagentAttemptsCard } from './attempts.mjs';
 import { readDocCoverage } from './doc-coverage.mjs';
 import { listHumanDocs } from './human-docs.mjs';
 import { classifyToolCall, decideDocsAccess, detectDocsRequest, docsAccessMessage, sessionDocs, withSessionDocs } from './docs-access.mjs';
@@ -114,6 +114,9 @@ export const HOOK_BLOCK_EXIT_CODE = 2;
 export const HOOK_LIMITS = Object.freeze({
   bootBudget: 3000,
   contextChars: 6000,
+  // The harness cuts additionalContext at 10,000 characters; keep a margin.
+  totalContextChars: 10000,
+  contextMargin: 100,
   reasonChars: 4000,
   stdinBytes: 1024 * 1024,
   stdinTimeoutMs: 2000,
@@ -158,11 +161,11 @@ export async function resolveHookTarget({ root, input, env = process.env, cwd = 
   for (const start of starts) {
     const found = await resolveFrom(start);
     if (!found.root) continue;
-    if (found.via === null) return { root: found.root, pathRoot: found.root, note: null };
+    if (found.via === null) return { root: found.root, pathRoot: found.root, note: null, warning: found.warning };
     // The store belongs to another checkout (main of a linked worktree, or the superproject).
-    if (READ_ONLY_EVENTS.has(event)) return { root: found.root, pathRoot: found.top, note: null, shared: true };
+    if (READ_ONLY_EVENTS.has(event)) return { root: found.root, pathRoot: found.top, note: null, shared: true, warning: found.warning };
     const what = found.via === 'submodule' ? 'submodule' : 'linked worktree';
-    note ??= { root: found.root, message: `skipped in ${what} ${found.top}: it has no project memory of its own, and this event would write the other checkout's memory with this checkout's evidence` };
+    note ??= { root: found.root, warning: found.warning, message: `skipped in ${what} ${found.top}: it has no project memory of its own, and this event would write the other checkout's memory with this checkout's evidence` };
   }
   return { root: null, pathRoot: null, note };
 }
@@ -233,9 +236,9 @@ async function bootMode(root) {
 // The attempts card under its own budget, appended after the boot text so a
 // long boot never crowds it out. A failure leaves it out (logged) and the
 // rest of the session start still goes through.
-async function attemptsSection(root, cli, records = null) {
+async function attemptsSection(root, cli, records = null, maxChars = undefined) {
   try {
-    return { text: await sessionAttemptsCard(root, { cli, records }), log: null };
+    return { text: await sessionAttemptsCard(root, { cli, records, maxChars }), log: null };
   } catch (error) {
     return { text: '', log: `attempts card skipped: ${error.message}` };
   }
@@ -324,8 +327,11 @@ export async function sessionStartHook(root, input) {
   if (stale) lines.push(stale);
   const review = await upkeepReviewNote(root);
   if (review) lines.push(`${review}.`);
-  const attempts = await attemptsSection(root, cli);
-  const text = withAttempts(clip(`${lines.join('\n')}\n`, HOOK_LIMITS.contextChars), attempts);
+  // The card gets only what is left of the harness limit after the boot text.
+  const bootText = clip(`${lines.join('\n')}\n`, HOOK_LIMITS.contextChars);
+  const left = HOOK_LIMITS.totalContextChars - HOOK_LIMITS.contextMargin - bootText.trimEnd().length - 2;
+  const attempts = await attemptsSection(root, cli, null, Math.min(ATTEMPT_CARD_CHARS, left));
+  const text = withAttempts(bootText, attempts);
   return respond({ stdout: hookJson('SessionStart', text), log: attempts.log });
 }
 
@@ -748,9 +754,11 @@ export async function runHook(event, rawInput, { root: rootOption, env = process
     const target = await resolveHookTarget({ root: rootOption, input, env, cwd, event });
     if (!target.root) {
       if (target.note) await writeHookLog(target.note.root, event, 'info', target.note.message, { now });
+      if (target.note?.warning) await writeHookLog(target.note.root, event, 'warn', target.note.warning, { now });
       return respond();
     }
     root = target.root;
+    if (target.warning) await writeHookLog(root, event, 'warn', target.warning, { now });
     if (!HOOK_EVENTS.includes(event)) throw new Error(`unknown hook event: ${event}; expected one of ${HOOK_EVENTS.join(', ')}`);
     if (parseError) throw new Error(`invalid hook input: ${parseError.message}`);
 

@@ -48,6 +48,13 @@ async function worktreeOf(main, name = 'wt') {
   return path;
 }
 
+// A worktree's own store counts as the project's only when git tracks it;
+// an untracked one is stray and the main checkout's store wins.
+function trackStore(wt) {
+  git(wt, 'add', '-f', '.aw/memory/events.jsonl');
+  git(wt, '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'track store');
+}
+
 async function ledger(root) {
   return readFile(join(root, '.aw', 'memory', 'events.jsonl'), 'utf8');
 }
@@ -77,6 +84,7 @@ test('a worktree with its own memory uses it', async () => {
   const main = await repo();
   const wt = await worktreeOf(main);
   assert.equal((await run(['init', '--root', wt], { cwd: wt })).code, 0);
+  trackStore(wt);
   const result = await run(['attempt', 'own store idea', '--thread', 't1', '--verdict', 'running'], { cwd: wt });
   assert.equal(result.code, 0, result.stderr);
   assert.match(await ledger(wt), /own store idea/);
@@ -279,6 +287,7 @@ test('hooks and CLI choose the same store: project root, subfolder with store, s
   const wt = await worktreeOf(main);
   const own = await worktreeOf(main, 'own');
   assert.equal((await run(['init', '--root', own], { cwd: own })).code, 0);
+  trackStore(own);
   const expected = [[main, main], [plain, main], [subWithStore, subWithStore], [join(main, 'vendor', 'lib'), main], [wt, main], [own, own]];
   for (const [start, root] of expected) {
     assert.equal(await hookRoot(start), root, `hook from ${start}`);

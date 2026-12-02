@@ -176,7 +176,11 @@ export function heuristicRedactionNote(paths) {
 // opaque token (a key-shaped run of 24 or more letters, digits, `_` or `-`
 // that mixes letters and digits). For text that must be shown or stored even
 // though it came from a provider's error output.
-export function redactSecrets(text) {
+// `segmented` applies the opaque-token rule per alphanumeric segment (split on
+// `- _ . /`) so identifiers such as `claude-opus-4-5-20251101` or a result
+// file name survive; `keepHex` also keeps a 7-40 character lowercase hex
+// segment (a git SHA). Both default off: the strict whole-run rule.
+export function redactSecrets(text, { segmented = false, keepHex = false } = {}) {
   let result = String(text ?? '');
   for (const { pattern, find } of SECRET_PATTERNS) {
     if (find) {
@@ -186,7 +190,11 @@ export function redactSecrets(text) {
     }
     result = result.replace(new RegExp(pattern.source, `${pattern.flags.replace('g', '')}g`), REDACTED);
   }
-  return result.replace(/[A-Za-z0-9_-]{24,}/g, (token) => (/[A-Za-z]/.test(token) && /\d/.test(token) ? REDACTED : token));
+  const runs = segmented ? /[A-Za-z0-9]{24,}/g : /[A-Za-z0-9_-]{24,}/g;
+  return result.replace(runs, (token) => {
+    if (keepHex && /^[0-9a-f]{7,40}$/.test(token)) return token;
+    return /[A-Za-z]/.test(token) && /\d/.test(token) ? REDACTED : token;
+  });
 }
 
 function isObject(value) {
