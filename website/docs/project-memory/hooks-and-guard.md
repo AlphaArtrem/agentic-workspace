@@ -40,6 +40,8 @@ aw-memory hooks uninstall --user [--settings <path>]
 
 A backup `settings.json.aw-backup-<timestamp>` is written before any change, other settings and hooks are kept, and a re-run changes nothing.
 
+Each user-level command starts with a cheap shell check, so node runs only in projects that have memory: the session's git toplevel has `.aw/memory`, or, in a linked worktree, the main checkout has it. `.aw/` is untracked, so worktree sessions (subagents, desktop-app sessions) rely on the second case; they read the main checkout's memory and get the summariser instructions before compaction, but never write the main memory from the worktree. Re-run `aw-memory hooks install --user` after upgrading to pick up a changed check.
+
 Memory starts itself: the first `aw-memory stage` or `aw-memory handoff` in a git project creates `.aw/memory/` at the project's main checkout, never in a subfolder or a linked worktree. The CLI and the hooks use one shared resolver. Without `--root`, it picks the memory like this:
 
 - A store is `.aw/memory` holding `events.jsonl` or `policy.yaml`; a folder with only a cache does not count.

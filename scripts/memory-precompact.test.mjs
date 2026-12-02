@@ -9,7 +9,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fromRepoRoot } from './lib/paths.mjs';
 import { writeAttempt } from './lib/memory/attempts.mjs';
-import { applyHooks, applyUserHooks } from './lib/memory/hook-install.mjs';
+import { applyHooks, applyUserHooks, hookCommand } from './lib/memory/hook-install.mjs';
 import { HOOK_EVENTS, HOOK_LOG_FILENAME, compactInstructions } from './lib/memory/hooks.mjs';
 
 // Hermetic: no AI discovery, no real user-level hooks.
@@ -65,10 +65,15 @@ test('pre-compact is a hook event that writes memory', () => {
 test('compactInstructions names the CLI, stays short, and asks for a "Not yet in memory" section', () => {
   const text = compactInstructions('aw-memory');
   assert.ok(text.length <= 1200, `${text.length} characters`);
-  for (const command of ['attempt', 'stage', 'handoff', 'close-session']) assert.ok(text.includes(`aw-memory ${command}`), command);
+  assert.ok(text.includes('`aw-memory` (attempt, stage, handoff or close-session)'));
   assert.match(text, /Not yet in memory/);
   assert.match(text, /or "none"/);
-  assert.ok(compactInstructions('node /a b/aw-memory.mjs').includes('node /a b/aw-memory.mjs attempt'));
+  // A long project path appears once, so the closing request still fits.
+  const long = `/${'deep/'.repeat(40)}.aw/bin/aw-memory`;
+  const longText = compactInstructions(long);
+  assert.equal(longText.split(long).length - 1, 1);
+  assert.ok(longText.length <= 1200, `${longText.length} characters`);
+  assert.match(longText, /or "none"\.\n$/);
 });
 
 test('pre-compact (manual and auto) captures the transcript, prints the instructions as plain text, and exits 0', async () => {
@@ -138,7 +143,7 @@ test('user install adds the gated PreCompact entry once', async () => {
   const groups = JSON.parse(before).hooks.PreCompact;
   assert.equal(groups.length, 1);
   assert.equal(groups[0].matcher, 'manual|auto');
-  assert.match(groups[0].hooks[0].command, /\[ -d "\$r\/\.aw\/memory" \] \|\| exit 0; f=.*hook pre-compact$/);
+  assert.match(groups[0].hooks[0].command, /\[ -d "\$r\/\.aw\/memory" \] \|\| \[ -d "\$\{c%\/\.git\}\/\.aw\/memory" \] \|\| exit 0; f=.*hook pre-compact$/);
   assert.equal((await applyUserHooks({ settingsPath: settings })).changes[0].result, 'unchanged');
   assert.equal(await readFile(settings, 'utf8'), before);
 });
@@ -200,4 +205,31 @@ test('pre-compact in a linked worktree that borrows the main memory prints the i
   assert.equal(result.status, 0);
   assert.match(result.stdout, /Not yet in memory/);
   assert.equal(await readFile(inboxPath(main), 'utf8').catch(() => ''), before, 'the worktree must not file candidates into the main memory');
+});
+
+test('the user-level gated command runs pre-compact in a linked worktree of a memory project', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'aw-precompact-gate-'));
+  const main = join(base, 'main');
+  const wt = join(base, 'wt');
+  const plain = join(base, 'plain');
+  const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.email=t@example.com', '-c', 'user.name=t', ...args], { cwd, stdio: 'pipe' });
+  git(base, 'init', '-q', main);
+  git(main, 'commit', '-q', '--allow-empty', '-m', 'init');
+  assert.equal(cli(['init', '--root', main]).code, 0);
+  git(main, 'worktree', 'add', '-q', wt, '-b', 'wt');
+  git(base, 'init', '-q', plain);
+  const command = hookCommand('pre-compact', 'aw-memory', { gate: true });
+  const run = (dir) => spawnSync('/bin/sh', ['-c', command], {
+    cwd: dir,
+    env: { ...cleanEnv(), CLAUDE_PROJECT_DIR: dir, AW_MEMORY_BIN: cliPath },
+    input: JSON.stringify({ hook_event_name: 'PreCompact', trigger: 'auto', session_id: 's1', cwd: dir }),
+    encoding: 'utf8',
+  });
+  const inWorktree = run(wt);
+  assert.equal(inWorktree.status, 0);
+  assert.match(inWorktree.stdout, /Not yet in memory/);
+  // A repository without memory stays silent and never starts node's hook.
+  const inPlain = run(plain);
+  assert.equal(inPlain.status, 0);
+  assert.equal(inPlain.stdout, '');
 });

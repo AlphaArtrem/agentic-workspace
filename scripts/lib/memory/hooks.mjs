@@ -590,7 +590,9 @@ export function compactInstructions(cli) {
     'AW project memory is re-injected after this summary (session card and attempts ledger), so keep the summary for what memory may not have yet.',
     'Keep verbatim: (1) every test, benchmark, experiment or check run in this conversation, with its exact numbers (n, metric vs baseline, gate, pass or fail) and its verdict;',
     '(2) decisions made and why; (3) work still running: commands, ids, paths and what to check next.',
-    `End the summary with a section "Not yet in memory" listing each item from (1) and (2) that was not recorded with \`${cli} attempt\`, \`${cli} stage\`, \`${cli} handoff\` or \`${cli} close-session\` in this conversation, or "none".`,
+    // The shim path appears once, so a long project path cannot push the
+    // closing request past the harness's output cap.
+    `End the summary with a section "Not yet in memory" listing each item from (1) and (2) that was not recorded with \`${cli}\` (attempt, stage, handoff or close-session) in this conversation, or "none".`,
   ].join(' ') + '\n';
 }
 

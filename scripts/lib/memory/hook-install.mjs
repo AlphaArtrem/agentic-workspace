@@ -97,9 +97,11 @@ export function hookCommand(event, bin = DEFAULT_MEMORY_BIN, { gate = false } = 
 }
 
 // User-level hooks run for every project, so a cheap shell gate comes first:
-// node starts only when the session's git root (else its start dir) already
-// has `.aw/memory`.
-export const USER_GATE = 'd="${CLAUDE_PROJECT_DIR:-$PWD}"; r=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null || printf \'%s\' "$d"); [ -d "$r/.aw/memory" ] || exit 0';
+// node starts only when the session's git root (else its start dir) has
+// `.aw/memory`, or, in a linked worktree, when the main checkout has it
+// (`.aw/` is untracked, so a worktree usually has none of its own; the hooks
+// then read the main checkout's memory and never write it from the worktree).
+export const USER_GATE = 'd="${CLAUDE_PROJECT_DIR:-$PWD}"; r=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null || printf \'%s\' "$d"); c=$(git -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); [ -d "$r/.aw/memory" ] || [ -d "${c%/.git}/.aw/memory" ] || exit 0';
 
 // The user-level Claude settings file; AW_USER_SETTINGS overrides it (tests).
 export function userSettingsPath(env = process.env) {
