@@ -31,7 +31,7 @@
 // Caches (hook state, embeddings, the `auto` provider record) use separate
 // lightweight locks (withCacheLock) and are never needed for correctness.
 import { randomBytes } from 'node:crypto';
-import { mkdir, open, readdir, readFile, rename, rm, stat, truncate } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, readFile, rename, rm, stat, truncate } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { MEMORY_LAYOUT } from './schema.mjs';
 import { withFileLock } from './lock.mjs';
@@ -354,17 +354,28 @@ async function recoverOnAcquire(target, collect) {
   if (collect) collect.push(...found);
 }
 
+async function assertNoPendingJournal(stateDir) {
+  try {
+    await lstat(journalPath(stateDir));
+  } catch (error) {
+    if (error.code === 'ENOENT') return;
+    throw error;
+  }
+  throw new Error('project memory has a pending journal');
+}
+
 // Runs `fn` holding the target's memory lock, after recovery. Options:
 // waitMs, purpose, collect (an array that receives the recovery entries),
+// recover (false refuses pending journals instead of replaying project data),
 // onBusy ('throw', the default, or a function called instead of `fn` when the
 // lock cannot be taken within waitMs; its result is returned).
-export async function withWriteLock(target, fn, { waitMs = WRITE_LIMITS.lockWaitMs, purpose = 'memory write', collect = null, onBusy = 'throw' } = {}) {
+export async function withWriteLock(target, fn, { waitMs = WRITE_LIMITS.lockWaitMs, purpose = 'memory write', collect = null, onBusy = 'throw', recover = true } = {}) {
   const resolved = writeTargetFor(target);
   try {
     return await withFileLock(join(resolved.stateDir, MEMORY_LOCK_FILENAME), fn, {
       waitMs,
       purpose,
-      onAcquire: () => recoverOnAcquire(resolved, collect),
+      onAcquire: recover ? () => recoverOnAcquire(resolved, collect) : () => assertNoPendingJournal(resolved.stateDir),
     });
   } catch (error) {
     if (error.code === 'ELOCKTIMEOUT' && typeof onBusy === 'function') return onBusy(error);

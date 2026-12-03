@@ -4,6 +4,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 AW_HOME="${AW_HOME:-${HOME}}"
+AW_CODEX_HOME="${CODEX_HOME:-${AW_HOME}/.codex}"
+case "${AW_CODEX_HOME}" in
+  /*) ;;
+  *) AW_CODEX_HOME="${PWD}/${AW_CODEX_HOME}" ;;
+esac
 
 remove_path_if_present() {
   local target_path="$1"
@@ -58,7 +63,7 @@ USER_TARGETS=(
   "${AW_HOME}/.cursor/references"
   "${AW_HOME}/.claude/skills"
   "${AW_HOME}/.claude/references"
-  "${AW_HOME}/.codex/AGENTS.md"
+  "${AW_CODEX_HOME}/AGENTS.md"
   "${AW_HOME}/.claude/CLAUDE.md"
   "${AW_HOME}/.claude/rules"
 )
@@ -86,7 +91,7 @@ for agent_source in "${REPO_ROOT}/.agents/agents"/*.md; do
   USER_TARGETS+=("${AW_HOME}/.claude/agents/$(basename "${agent_source}")")
 done
 CODEX_AGENTS_SOURCE="${REPO_ROOT}/.agents/codex-agents"
-CODEX_AGENTS_TARGET="${AW_HOME}/.codex/agents"
+CODEX_AGENTS_TARGET="${AW_CODEX_HOME}/agents"
 # Keep restore hints for generated role names even when the user deleted a copy.
 for role_source in "${CODEX_AGENTS_SOURCE}"/*.toml; do
   [ -f "${role_source}" ] || continue
@@ -104,6 +109,7 @@ done
 if command -v node >/dev/null 2>&1; then
   node "${REPO_ROOT}/scripts/aw-skills.mjs" apply --user --remove --settings "${AW_HOME}/.claude/settings.json"
   node "${REPO_ROOT}/scripts/aw-memory.mjs" hooks uninstall --user --settings "${AW_HOME}/.claude/settings.json"
+  node "${REPO_ROOT}/scripts/aw-memory.mjs" hooks uninstall --user --targets codex --settings "${AW_CODEX_HOME}/hooks.json"
   node "${REPO_ROOT}/scripts/aw-skills.mjs" hooks uninstall --user --settings "${AW_HOME}/.claude/settings.json"
   node "${REPO_ROOT}/scripts/aw-model-split.mjs" uninstall --user --settings "${AW_HOME}/.claude/settings.json"
 else

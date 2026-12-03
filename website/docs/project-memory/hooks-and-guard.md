@@ -23,10 +23,10 @@ Examples use the `aw-memory` alias from the [Quickstart](./quickstart.mdx) and `
 | Before each commit | git `pre-commit` | The guard on the staged paths. | Opt-in |
 | Nightly | launchd, systemd timer, or cron | `aw-memory upkeep`: freshness, doc import (continues imported docs), auto-review, embeddings, index, projections, drift, compaction, digest, report. See [Scheduled Upkeep](./project-memory-maintenance.md#scheduled-upkeep). | On (macOS and Linux) |
 
-The scaffold installs the Claude Code and git hooks and the nightly schedule. Codex hooks and the git `pre-commit` guard are opt-in.
+The scaffold installs the Claude Code and git hooks and the nightly schedule. The workspace installer adds the user-level Codex hooks. Project-level Codex hooks and the git `pre-commit` guard are optional.
 
-:::note[Nothing outside the repository except the schedule]
-Hooks are written inside the project: `.claude/settings.json`, `.codex/hooks.json`, and the git hooks directory. Only the nightly schedule lives in your home directory, and `aw-memory schedule uninstall` removes it. See [Local Schedule](./project-memory-maintenance.md#local-schedule).
+:::note[Project-scoped files from the scaffold]
+The scaffold writes project hooks under the repository. User-level hook setup belongs to the workspace installer. See [Local Schedule](./project-memory-maintenance.md#local-schedule) for the separately managed nightly job.
 :::
 
 ## User-Level Hooks
@@ -56,7 +56,7 @@ Memory starts itself: the first `aw-memory stage` or `aw-memory handoff` in a gi
 
 Commit `.aw/memory/*.jsonl` and `policy.yaml`. The generated `.aw/memory/cache/` and `.aw/bin/` carry their own `.gitignore` (`*`), so your project's `.gitignore` needs no change.
 
-**Moving a project off project-level hooks:** run `aw-memory hooks uninstall --targets claude` in it. This removes its aw-memory entries from `.claude/settings.json` and deletes the file if nothing else is left. Until then, `hooks install` in a project reports the claude target as `skipped: user-level hooks cover this project` while still installing the git hook and shim. Codex hooks stay per project.
+**Moving a project off project-level hooks:** run `aw-memory hooks uninstall --targets claude` in it. This removes its aw-memory entries from `.claude/settings.json` and deletes the file if nothing else is left. Until then, `hooks install` in a project reports the claude target as `skipped: user-level hooks cover this project` while still installing the git hook and shim.
 
 ## Automatic Hooks
 
@@ -164,10 +164,12 @@ The project root is `--root`, else `CLAUDE_PROJECT_DIR`, else the nearest ancest
 
 ### Codex Hooks
 
-Codex supports lifecycle hooks with the same JSON shape (`<repo>/.codex/hooks.json`, events `SessionStart`, `PreToolUse`, `Stop`, and others), so `--hooks codex` gives it the same boot, guard, and capture. Differences to know:
+The workspace installer merges `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `Stop`, and `SubagentStart` into `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`). Codex requires review of each new or changed hook definition in `/hooks`. There is no further review per memory project. The uninstaller removes the AW entries and keeps any other hooks.
 
-- Project hooks load only after you trust the project's `.codex/` layer; approve them with `/hooks`.
-- Codex caps `SessionEnd` at 3 seconds, so aw-memory registers only `Stop` for capture. Codex has no `PreCompact` event, so it gets no pre-compaction capture or summariser instructions.
+- Hooks use the Codex working directory to find AW memory. In projects without memory they exit silently. A linked worktree with verified Git metadata can read the main checkout’s store. The user hooks favor that store when both exist and skip capture into a borrowed store.
+- The user-level guard and docs check provide advisory context. Stop captures transcript evidence without requesting another model turn. User-level hooks can run in untrusted Codex projects, so they skip background jobs, project-configured model providers, and document coverage scans in startup cards.
+- Existing project hook definitions remain in place. When Codex runs both registrations for the same start, the session gets one memory card. A later start can show a fresh card.
+- Codex caps `SessionEnd` at 3 seconds, so AW uses `Stop` for capture. The installed Codex release exposes `PreCompact` and `PostCompact`. AW integration for pre-compaction capture and summary guidance is separate work.
 - `apply_patch` puts the patch in `tool_input.command`; the hook guards every path the patch adds, updates, deletes, or moves to.
 - Codex describes the transcript format as unstable. The parser reads today's rollout lines (`exec_command`/`shell` calls, their outputs, and `apply_patch`) and skips anything else, so a format change reduces capture instead of breaking the hook.
 

@@ -73,6 +73,10 @@ Because the installer links the user-level files to the generated ones, the chan
 
 The instructions, like everything in this template, must stay project-neutral: the neutrality scan covers the canonical file.
 
+## Codex user directory
+
+When `CODEX_HOME` is set, the installers and uninstallers use it for Codex hooks, the instruction link, and role copies. Keep the same setting across install and uninstall.
+
 ## Subagents
 
 The `scout`, `runner`, `implementer`, and `advisor` (Opus, for hard judgement from a Sonnet main session) subagent definitions live in `.aw_registry/workspace/agents/`. Edit them there and run `node scripts/sync-instructions.mjs`, which mirrors them to `.agents/agents/` (gitignored). The installer links each file into `~/.claude/agents`; your own agents in that folder are never replaced.

@@ -7,8 +7,8 @@
 //   SessionEnd, and PreCompact entries into `<root>/.claude/settings.json`.
 // - `codex`: merges SessionStart, UserPromptSubmit, PreToolUse, and Stop entries into
 //   `<root>/.codex/hooks.json` (Codex caps SessionEnd at 3 seconds, so Stop
-//   does the capture; Codex has no PreCompact event). Codex asks the user to
-//   trust project hooks first.
+//   does the capture). The gated user install uses $CODEX_HOME/hooks.json and
+//   also adds SubagentStart. Codex reviews trust for both hook sources.
 // - `git`: a `post-commit` hook that imports each commit as a candidate.
 // - `pre-commit`: a git `pre-commit` hook that guards the staged paths.
 //
@@ -49,6 +49,7 @@ export const CHAINED_SUFFIX = '.aw-chained';
 export const GIT_HOOK_MARKER = '# aw-memory managed hook';
 export const SHIM_PATH = '.aw/bin/aw-memory';
 const SHIM_MARKER = '# aw-memory command shim';
+const CODEX_USER_HOOK_MARKER = '# AW_CODEX_USER_MEMORY_HOOK';
 
 // Default CLI path: this workspace's scripts/aw-memory.mjs.
 export const DEFAULT_MEMORY_BIN = fileURLToPath(new URL('../../aw-memory.mjs', import.meta.url));
@@ -68,6 +69,11 @@ const CODEX_ENTRIES = Object.freeze([
   ['UserPromptSubmit', null, 'user-prompt-submit', 10],
   ['PreToolUse', 'Bash|apply_patch|Edit|Write', 'pre-tool-use', 10],
   ['Stop', null, 'stop', 30],
+]);
+const CODEX_USER_ENTRIES = Object.freeze([
+  ['SessionStart', 'startup|resume|clear|compact|fork', 'session-start', 10],
+  ...CODEX_ENTRIES.slice(1),
+  ['SubagentStart', null, 'subagent-start', 10],
 ]);
 const GIT_HOOKS = Object.freeze({ git: 'post-commit', 'pre-commit': 'pre-commit' });
 
@@ -106,6 +112,10 @@ export const USER_GATE = 'd="${CLAUDE_PROJECT_DIR:-$PWD}"; r=$(git -C "$d" rev-p
 // The user-level Claude settings file; AW_USER_SETTINGS overrides it (tests).
 export function userSettingsPath(env = process.env) {
   return env.AW_USER_SETTINGS || join(homedir(), '.claude', 'settings.json');
+}
+
+function codexUserSettingsPath() {
+  return join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'hooks.json');
 }
 
 export function isAwHookCommand(command) {
@@ -157,10 +167,10 @@ function hookEntry(event, timeout, bin, gate = false) {
 
 // Removes our hooks from every group of one event and drops a group only when
 // removing ours left it empty.
-function withoutOurHooks(groups) {
+function withoutOurHooks(groups, ownsCommand) {
   return groups.flatMap((group) => {
     if (!Array.isArray(group?.hooks)) return [group];
-    const hooks = group.hooks.filter((hook) => !isAwHookCommand(hook?.command));
+    const hooks = group.hooks.filter((hook) => !ownsCommand(hook?.command));
     if (hooks.length === group.hooks.length) return [group];
     return hooks.length > 0 ? [{ ...group, hooks }] : [];
   });
@@ -168,7 +178,7 @@ function withoutOurHooks(groups) {
 
 // Pure: settings with our entries added or updated. Our hook stays in the
 // group it is already in; otherwise a new group is appended after the user's.
-export function mergeHookSettings(settings, entries, bin, { gate = false } = {}) {
+export function mergeHookSettings(settings, entries, bin, { gate = false, ownsCommand = isAwHookCommand, buildEntry = hookEntry } = {}) {
   const next = structuredClone(settings);
   if (next.hooks === undefined) next.hooks = {};
   if (next.hooks === null || typeof next.hooks !== 'object' || Array.isArray(next.hooks)) {
@@ -179,12 +189,13 @@ export function mergeHookSettings(settings, entries, bin, { gate = false } = {})
     if (next.hooks[eventName] !== undefined && !Array.isArray(next.hooks[eventName])) {
       throw new TypeError(`"hooks.${eventName}" is not an array`);
     }
-    const wanted = hookEntry(event, timeout, bin, gate);
-    const owner = groups.find((group) => Array.isArray(group?.hooks) && group.hooks.some((hook) => isAwHookCommand(hook?.command) && hook.command.includes(`hook ${event}`)));
+    const wanted = buildEntry(event, timeout, bin, gate);
+    const ownsEvent = (hook) => ownsCommand(hook?.command) && hook.command.includes(`hook ${event}`);
+    const owner = groups.find((group) => Array.isArray(group?.hooks) && group.hooks.some(ownsEvent));
     if (owner) {
-      owner.hooks = owner.hooks.map((hook) => (isAwHookCommand(hook?.command) && hook.command.includes(`hook ${event}`) ? { ...hook, ...wanted } : hook));
+      owner.hooks = owner.hooks.map((hook) => (ownsEvent(hook) ? { ...hook, ...wanted } : hook));
       // A group we share with user hooks keeps its matcher.
-      if (owner.hooks.every((hook) => isAwHookCommand(hook?.command))) {
+      if (owner.hooks.every((hook) => ownsCommand(hook?.command))) {
         if (matcher === null) delete owner.matcher;
         else owner.matcher = matcher;
       }
@@ -197,12 +208,12 @@ export function mergeHookSettings(settings, entries, bin, { gate = false } = {})
 }
 
 // Pure: settings with our entries removed; empty events and `hooks` dropped.
-export function removeHookSettings(settings) {
+export function removeHookSettings(settings, ownsCommand = isAwHookCommand) {
   const next = structuredClone(settings);
   if (!next.hooks || typeof next.hooks !== 'object' || Array.isArray(next.hooks)) return next;
   for (const [eventName, groups] of Object.entries(next.hooks)) {
     if (!Array.isArray(groups)) continue;
-    const kept = withoutOurHooks(groups);
+    const kept = withoutOurHooks(groups, ownsCommand);
     if (kept.length === 0) delete next.hooks[eventName];
     else next.hooks[eventName] = kept;
   }
@@ -254,21 +265,51 @@ export async function userHooksInstalled(settingsPath = userSettingsPath()) {
   return groups.some((list) => Array.isArray(list) && list.some((group) => Array.isArray(group?.hooks) && group.hooks.some((hook) => isAwHookCommand(hook?.command))));
 }
 
-// Installs or removes the gated hooks in the user-level Claude settings file.
+// User-wide Codex trust applies even in untrusted projects. Pin both paths
+// so a project cannot redirect the hook via PATH or AW_MEMORY_BIN.
+const shQuote = (path) => `'${path.replaceAll("'", `'"'"'`)}'`;
+const psQuote = (path) => `'${path.replaceAll("'", "''")}'`;
+
+function codexUserHookEntry(event, timeout, bin) {
+  const runtime = process.execPath;
+  const unixBin = shQuote(bin);
+  const unixRuntime = shQuote(runtime);
+  const windowsBin = psQuote(bin);
+  const windowsRuntime = psQuote(runtime);
+  return {
+    type: 'command',
+    command: `[ -f ${unixBin} ] && [ -x ${unixRuntime} ] || exit 0; ${unixRuntime} ${unixBin} hook ${event} --codex-user || exit 0 ${CODEX_USER_HOOK_MARKER}`,
+    commandWindows: `if ((Test-Path -LiteralPath ${windowsBin} -PathType Leaf) -and (Test-Path -LiteralPath ${windowsRuntime} -PathType Leaf)) { & ${windowsRuntime} ${windowsBin} hook ${event} --codex-user }; exit 0 ${CODEX_USER_HOOK_MARKER}`,
+    timeout,
+  };
+}
+
+function isCodexUserHookCommand(command) {
+  return typeof command === 'string' && command.endsWith(CODEX_USER_HOOK_MARKER);
+}
+
+// Installs or removes the gated hooks in a user-level harness settings file.
 // A timestamped backup is taken before any change; an unchanged file is not
 // touched. Returns { ok, action, dry_run, bin, changes }.
-export async function applyUserHooks({ action = 'install', settingsPath = userSettingsPath(), bin = DEFAULT_MEMORY_BIN, dryRun = false } = {}) {
-  const path = resolve(settingsPath);
-  const base = { target: 'claude', path };
+export async function applyUserHooks({ action = 'install', target = 'claude', settingsPath, bin = DEFAULT_MEMORY_BIN, dryRun = false } = {}) {
+  const codex = target === 'codex';
+  const path = resolve(settingsPath ?? (codex ? codexUserSettingsPath() : userSettingsPath()));
+  const base = { target, path };
   const done = (change) => ({ ok: true, action, dry_run: dryRun, bin, changes: [{ ...base, ...change }] });
   const current = await readJsonObject(path);
-  if (current.invalid) return done({ result: 'skipped', reason: `${current.invalid}; fix it or add the hooks by hand` });
+  const repair = codex ? 'correct the configuration before reinstalling' : 'fix it or add the hooks by hand';
+  if (current.invalid) return done({ result: 'skipped', reason: `${current.invalid}; ${repair}` });
   if (action === 'uninstall' && !current.exists) return done({ result: 'unchanged', reason: 'not installed' });
   let next;
   try {
-    next = action === 'install' ? mergeHookSettings(current.value, CLAUDE_ENTRIES, bin, { gate: true }) : removeHookSettings(current.value);
+    const entries = codex ? CODEX_USER_ENTRIES : CLAUDE_ENTRIES;
+    const ownsCommand = codex ? isCodexUserHookCommand : isAwHookCommand;
+    const buildEntry = codex ? codexUserHookEntry : hookEntry;
+    next = action === 'install'
+      ? mergeHookSettings(current.value, entries, codex ? resolve(bin) : bin, { gate: true, ownsCommand, buildEntry })
+      : removeHookSettings(current.value, ownsCommand);
   } catch (error) {
-    return done({ result: 'skipped', reason: `${error.message}; fix it or add the hooks by hand` });
+    return done({ result: 'skipped', reason: `${error.message}; ${repair}` });
   }
   if (JSON.stringify(next) === JSON.stringify(current.value)) {
     return done({ result: 'unchanged', reason: action === 'install' ? 'hooks already installed' : 'no aw-memory hooks' });
@@ -283,7 +324,9 @@ export async function applyUserHooks({ action = 'install', settingsPath = userSe
     await writeFile(path, renderJson(next), 'utf8');
   }
   const result = action === 'install' ? (current.exists ? 'updated' : 'created') : 'removed';
-  return done({ result, ...(backup ? { backup } : {}), reason: action === 'install' ? 'gated aw-memory hooks for every project; other settings and hooks kept' : 'aw-memory hooks removed; other settings and hooks kept' });
+  let reason = action === 'install' ? 'gated aw-memory hooks for every project; other settings and hooks kept' : 'aw-memory hooks removed; other settings and hooks kept';
+  if (codex && action === 'install') reason += '; Codex reviews new or changed definitions in /hooks';
+  return done({ result, ...(backup ? { backup } : {}), reason });
 }
 
 async function jsonTargetStatus(root, target, relativePath, entries) {
@@ -483,7 +526,12 @@ export async function ensureShim(root, { bin = DEFAULT_MEMORY_BIN } = {}) {
 
 // How an agent runs aw-memory in this project: the absolute path of the
 // installed shim, else node on this workspace's CLI.
-export async function memoryCommand(root, { bin = DEFAULT_MEMORY_BIN } = {}) {
+export async function memoryCommand(root, { bin = DEFAULT_MEMORY_BIN, preferShim = true } = {}) {
+  if (!preferShim) {
+    return process.platform === 'win32'
+      ? `& ${psQuote(process.execPath)} ${psQuote(bin)}`
+      : `${shQuote(process.execPath)} ${shQuote(bin)}`;
+  }
   const shim = join(resolve(root), SHIM_PATH);
   if (await fileKind(shim) === 'file' && (await readFile(shim, 'utf8')).includes(SHIM_MARKER)) return /\s/.test(shim) ? `"${shim}"` : shim;
   return `node ${/\s/.test(bin) ? `"${bin}"` : bin}`;
@@ -564,7 +612,7 @@ export async function hookStatus(root, { env = process.env } = {}) {
 // ---------------------------------------------------------------------------
 // Rendering
 
-export function renderHookChanges(result, { heading = '## Harness Hooks' } = {}) {
+export function renderHookChanges(result, { heading = '## Harness Hooks', codexUser = false } = {}) {
   const lines = [heading, ''];
   if (result.changes.length === 0) lines.push('- none requested (--hooks none)');
   for (const change of result.changes) {
@@ -576,7 +624,10 @@ export function renderHookChanges(result, { heading = '## Harness Hooks' } = {})
     lines.push(`- shim: \`${result.shim.path}\` ${verb}: ${result.shim.reason}`);
   }
   if (result.changes.some((change) => change.result !== 'skipped' && change.result !== 'removed') && result.action === 'install') {
-    lines.push('', `Hooks run \`node \${AW_MEMORY_BIN:-${result.bin}}\`; set AW_MEMORY_BIN where the workspace lives elsewhere.`);
+    const runtimeNote = codexUser
+      ? `Codex user hooks use the installed Node runtime and \`${result.bin}\`.`
+      : `Hooks run \`node \${AW_MEMORY_BIN:-${result.bin}}\`; set AW_MEMORY_BIN where the workspace lives elsewhere.`;
+    lines.push('', runtimeNote);
   }
   lines.push('');
   return lines.join('\n');

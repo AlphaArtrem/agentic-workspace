@@ -3,6 +3,8 @@ $ErrorActionPreference = 'Stop'
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repoRoot = (Resolve-Path (Join-Path $scriptDir '..')).Path
 $awHome = if ($env:AW_HOME) { $env:AW_HOME } elseif ($env:USERPROFILE) { $env:USERPROFILE } else { [Environment]::GetFolderPath('UserProfile') }
+$awCodexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $awHome '.codex' }
+$awCodexHome = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($awCodexHome)
 
 function Require-Command {
   param(
@@ -154,7 +156,7 @@ $cursorSkillsTarget = Join-Path $awHome '.cursor/skills'
 $cursorReferencesTarget = Join-Path $awHome '.cursor/references'
 $claudeSkillsTarget = Join-Path $awHome '.claude/skills'
 $claudeReferencesTarget = Join-Path $awHome '.claude/references'
-$codexInstructionsTarget = Join-Path $awHome '.codex/AGENTS.md'
+$codexInstructionsTarget = Join-Path $awCodexHome 'AGENTS.md'
 $claudeInstructionsTarget = Join-Path $awHome '.claude/CLAUDE.md'
 $claudeRulesTarget = Join-Path $awHome '.claude/rules'
 
@@ -179,8 +181,7 @@ if (Test-Path -LiteralPath $agentDefsSource) {
 
 # Install each Codex role without replacing the user's agents directory.
 $codexAgentsSource = Join-Path $repoRoot '.agents/codex-agents'
-$codexAgentsTarget = Join-Path $awHome '.codex/agents'
-$codexAgentsTarget = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($codexAgentsTarget)
+$codexAgentsTarget = Join-Path $awCodexHome 'agents'
 if (Test-Path -LiteralPath $codexAgentsSource) {
   foreach ($roleFile in Get-ChildItem -LiteralPath $codexAgentsSource -Filter '*.toml' -File) {
     Install-CodexRole -SourcePath $roleFile.FullName -TargetPath (Join-Path $codexAgentsTarget $roleFile.Name)
@@ -195,6 +196,9 @@ try {
   # Gated, user-level Claude Code hooks: they only start node where .aw/memory exists.
   & node 'scripts/aw-memory.mjs' 'hooks' 'install' '--user' '--settings' (Join-Path $awHome '.claude/settings.json')
   if ($LASTEXITCODE -ne 0) { throw 'aw-memory hooks install failed' }
+  # Codex requires review of newly registered command hooks.
+  & node 'scripts/aw-memory.mjs' 'hooks' 'install' '--user' '--targets' 'codex' '--settings' (Join-Path $awCodexHome 'hooks.json')
+  if ($LASTEXITCODE -ne 0) { throw 'aw-memory Codex hooks install failed' }
   # Skill nudge: a PostToolBatch hook that points big tasks at the orchestration skill.
   & node 'scripts/aw-skills.mjs' 'hooks' 'install' '--user' '--settings' (Join-Path $awHome '.claude/settings.json')
   if ($LASTEXITCODE -ne 0) { throw 'aw-skills hooks install failed' }

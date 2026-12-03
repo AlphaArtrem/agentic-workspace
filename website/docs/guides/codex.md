@@ -20,7 +20,7 @@ sidebar_position: 3
 
 :::caution `CODEX_HOME`
 
-Codex reads global instructions from its home directory, `~/.codex` unless the `CODEX_HOME` environment variable points elsewhere. The installer always links `~/.codex/AGENTS.md` (under `AW_HOME` if set) and does not look at `CODEX_HOME`. If you set `CODEX_HOME`, link the file yourself: `ln -s <clone>/AGENTS.md "$CODEX_HOME/AGENTS.md"`. An `AGENTS.override.md` in the Codex home directory takes precedence over `AGENTS.md`.
+Codex reads global instructions from its home directory, `~/.codex` unless the `CODEX_HOME` environment variable points elsewhere. The installer puts the instruction link and role copies in the same Codex home, with `AW_HOME` as the user-home override when `CODEX_HOME` is unset. An `AGENTS.override.md` in the Codex home directory takes precedence over `AGENTS.md`.
 
 :::
 
@@ -54,7 +54,7 @@ Codex joins the global file with every `AGENTS.md` from the repository root down
 
 ## Optional: project memory
 
-To give Codex a project's memory through MCP (`[mcp_servers.aw-memory]` in `~/.codex/config.toml`) and hooks, see [Project Memory MCP Server](../project-memory/project-memory-mcp.md#codex) and [Codex Hooks](../project-memory/hooks-and-guard.md#codex-hooks). The installer never registers it.
+The installer adds [Codex memory hooks](../project-memory/hooks-and-guard.md#codex-hooks) for all AW memory projects. Codex requires review of new and changed definitions in `/hooks`. [MCP registration](../project-memory/project-memory-mcp.md#codex) remains optional.
 
 ## See also
 

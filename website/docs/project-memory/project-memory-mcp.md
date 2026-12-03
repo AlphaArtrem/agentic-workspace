@@ -77,7 +77,7 @@ command = "node"
 args = ["<aw>/scripts/aw-memory-mcp.mjs", "--root", "<project>"]
 ```
 
-Codex also runs project lifecycle hooks; `aw-memory hooks install --hooks codex` adds boot, guard, and capture to `<project>/.codex/hooks.json`. See [Codex Hooks](./hooks-and-guard.md#codex-hooks).
+The workspace installer also adds user-level Codex hooks for boot, guard, and capture. See [Codex Hooks](./hooks-and-guard.md#codex-hooks).
 
 ## Cursor And Other Clients
 

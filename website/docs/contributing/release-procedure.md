@@ -55,8 +55,8 @@ No script checks the labels; the reviewer in step 4 does. Leave out the labels t
 
 A user who installed the workspace once should get every change without doing anything. When a change needs something set up on the user's machine (a new hook, a setting, the skill listing, a data migration), the installer does it, safely on every re-run, and a test covers it. A release that would need its users to run a command is not finished.
 
-The one-time install and opting a project into memory are the only setup. Two gaps remain open work: updating itself (other machines still pull and re-run the installer), and Codex hooks, which still install per project (`aw-memory hooks install --targets codex`). Until they close, no release adds a step beyond updating.
+The one-time install and opting a project into memory are the only AW setup. Codex reviews new or changed user-level hooks in `/hooks`. Supported installer authorization and automatic workspace updates remain open work.
 
 ## For other users
 
-Other machines pick up a release with the steps in [Update](../getting-started/update.md): pull, run the installer again, start a new session. Nothing more is needed for any release.
+Other machines pick up a release by following [Update](../getting-started/update.md). If Codex flags a new or changed hook definition, it presents the review in `/hooks`.

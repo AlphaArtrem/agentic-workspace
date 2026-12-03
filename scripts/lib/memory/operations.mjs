@@ -188,13 +188,16 @@ async function loadLedgerFresh(root) {
 
 // The corpus is ledger plus inbox. Inbox candidates may reference ledger records
 // before review, so supersession backlinks are not required here.
-export function loadValidatedCorpus(root) {
-  return withRecordsSnapshot(root, 'corpus', () => loadCorpusFresh(root));
+export function loadValidatedCorpus(root, { recover = true } = {}) {
+  // The records fingerprint omits the journal. Non-recovering callers must
+  // check the journal alongside the ledger and inbox on every read.
+  if (!recover) return loadCorpusFresh(root, false);
+  return withRecordsSnapshot(root, 'corpus', () => loadCorpusFresh(root, recover));
 }
 
-async function loadCorpusFresh(root) {
+async function loadCorpusFresh(root, recover) {
   const snapshot = await openSnapshot(root);
-  const corpus = await readMemoryCorpus(root);
+  const corpus = await readMemoryCorpus(root, { recover });
   if (corpus.diagnostics.length > 0) return failedLoad(snapshot, failure(corpus.diagnostics));
 
   if (!await snapshot.trusts('corpus_valid')) {
@@ -312,6 +315,7 @@ export async function bootMemory(root, {
   explain = false,
   rerank = true,
   rerankRuntime = {},
+  includeCoverage = true,
 } = {}) {
   const ledger = await loadValidatedLedger(root);
   if (!ledger.ok) return ledger;
@@ -350,8 +354,8 @@ export async function bootMemory(root, {
     budget: positiveInteger(budget, DEFAULT_BOOT_BUDGET),
     matches,
   });
-  const coverage = await memoryCoverage(root);
-  const note = coverageNote(coverage);
+  const coverage = includeCoverage ? await memoryCoverage(root) : null;
+  const note = coverage ? coverageNote(coverage) : null;
   // A topic that matches a part of a document no accepted fact comes from:
   // memory says so rather than answering from an older record
   // (reconcile-state.mjs, recorded by `aw-memory reconcile`).
@@ -849,14 +853,14 @@ async function withSemanticGuard(root, result, records, policy, input, { semanti
 // semantic.guard_budget_ms), or 'off'. When no record matches by path or
 // pattern, accepted traps, failures, and operator actions close in meaning to
 // the action are added as warn findings (semantic.mjs).
-export async function guardAction(root, input, { semantic = 'full', env = process.env, fetchImpl } = {}) {
+export async function guardAction(root, input, { semantic = 'full', env = process.env, fetchImpl, recover = true } = {}) {
   const inputIssues = checkGuardInput(input);
   if (inputIssues.length > 0) return failure(inputIssues);
 
   const policy = await loadPolicy(root);
   if (!policy.ok) return policy;
 
-  const corpus = await loadValidatedCorpus(root);
+  const corpus = await loadValidatedCorpus(root, { recover });
   if (!corpus.ok) return corpus;
 
   const result = evaluateGuard(corpus.records, policy.policy, {
@@ -934,6 +938,8 @@ export async function closeSession(root, input, {
   tags = [],
   extraItems = [],
   semantic = true,
+  collectGitState = true,
+  recover = true,
   env = process.env,
   fetchImpl,
   onBusy = 'wait',
@@ -941,10 +947,12 @@ export async function closeSession(root, input, {
   const inputIssues = checkSessionCloseInput(input);
   if (inputIssues.length > 0) return failure(inputIssues);
 
-  const corpus = await loadValidatedCorpus(root);
+  const corpus = await loadValidatedCorpus(root, { recover });
   if (!corpus.ok) return corpus;
 
-  const git = await readSessionGitState(root, { commits: input.commits ?? 0 });
+  const git = collectGitState
+    ? await readSessionGitState(root, { commits: input.commits ?? 0 })
+    : { available: false, head: null, commits: [], changed_files: [], code_changes: [] };
   const report = planSessionClose(corpus.records, input, { git, summaryRef, createdBy, now, tags, extraItems });
   if (semantic) {
     const sessionRecords = [...report.candidates, ...corpus.records.filter((record) => report.already_recorded.includes(record.id))];
@@ -956,7 +964,7 @@ export async function closeSession(root, input, {
   if (!report.dry_run && report.candidates.length > 0) {
     // skipExisting: a concurrent capture of the same session may have added
     // some of them already. onBusy 'spool' (hooks) never waits long.
-    const result = await appendInboxRecords(root, report.candidates, { skipExisting: true, onBusy });
+    const result = await appendInboxRecords(root, report.candidates, { skipExisting: true, onBusy, recover });
     if (result.diagnostics.length > 0) return failure(result.diagnostics);
     if (result.spooled > 0) report.spooled = result.spooled;
   }

@@ -284,7 +284,7 @@ function usage() {
     '                 schedule (default local; user-level, printed with how to remove it); never overwrites',
     '                 an existing file except to merge aw-memory hooks into .claude/settings.json',
     '  aw-memory hooks install|uninstall [--targets <claude,codex,git,pre-commit>] [--dry-run] [--root <dir>] [--json]',
-    '  aw-memory hooks install|uninstall --user [--settings <path>]   (gated Claude hooks for every project; default ~/.claude/settings.json)',
+    '  aw-memory hooks install|uninstall --user [--targets <claude|codex>] [--settings <path>]   (gated hooks; default target claude)',
     '  aw-memory hooks status [--root <dir>] [--json]',
     '                 merges hooks into .claude/settings.json or .codex/hooks.json, keeping user hooks;',
     '                 git hooks honour core.hooksPath and chain an existing hook',
@@ -1681,9 +1681,13 @@ async function commandHooks(options) {
     return;
   }
   if (options.user) {
-    const result = await applyUserHooks({ action, settingsPath: options.settings, dryRun: Boolean(options.dryRun) });
+    const targets = unwrap(normalizeHookTargets(options.hooks ?? 'claude')).targets;
+    if (targets.length !== 1 || !['claude', 'codex'].includes(targets[0])) {
+      throw new Error('user-level hooks require one target: claude or codex');
+    }
+    const result = await applyUserHooks({ action, target: targets[0], settingsPath: options.settings, dryRun: Boolean(options.dryRun) });
     if (options.json) writeStructured(result);
-    else process.stdout.write(renderHookChanges(result, { heading: `# User-level Memory Hooks (${action}${result.dry_run ? ', dry run' : ''})` }));
+    else process.stdout.write(renderHookChanges(result, { heading: `# User-level Memory Hooks (${action}${result.dry_run ? ', dry run' : ''})`, codexUser: targets[0] === 'codex' }));
     return;
   }
   const targets = unwrap(normalizeHookTargets(options.hooks)).targets;

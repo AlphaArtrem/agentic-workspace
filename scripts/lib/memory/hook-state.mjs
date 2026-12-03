@@ -24,6 +24,7 @@
 // commands failed in which recent sessions (session-failures.mjs), so a
 // failure becomes a candidate only when it recurs. At most 200 commands, five
 // sessions each. Losing it only delays a candidate until the failure recurs.
+import { createHash } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { memoryPaths } from './store.mjs';
@@ -33,6 +34,7 @@ import { normalizeFailureMap } from './session-failures.mjs';
 
 export const HOOK_STATE_FILENAME = 'hook-state.json';
 export const HOOK_STATE_SESSIONS = 100;
+const SESSION_START_PAIR_MS = 30_000;
 // Query vectors kept for the pre-tool-use semantic guard, least recently used
 // dropped first.
 export const HOOK_QUERY_VECTOR_LIMIT = 64;
@@ -127,6 +129,21 @@ export async function updateHookSession(root, key, update, { now = new Date(), w
     await saveSessions(root, sessions, offers ?? current.in_session_offers, failures ?? current.command_failures, current.query_vectors);
     return entry;
   }, { waitMs, onBusy: () => false });
+}
+
+// Older project hooks have no harness marker. Pair only opposite origins so
+// repeated SessionStart events from a single registration still show a card.
+export async function duplicateSessionStartCard(root, key, { source, transcriptPath, codexUser, now }) {
+  const signature = createHash('sha256').update(JSON.stringify([source, transcriptPath])).digest('hex');
+  const at = now.getTime();
+  let duplicate = false;
+  await updateHookSession(root, key, (entry) => {
+    const { session_start: previous, ...rest } = entry ?? {};
+    duplicate = previous?.signature === signature && previous.codex_user === !codexUser
+      && Math.abs(at - previous.at) <= SESSION_START_PAIR_MS;
+    return duplicate ? rest : { ...rest, session_start: { signature, codex_user: codexUser, at } };
+  }, { now });
+  return duplicate;
 }
 
 // The cached vector of `text` for the embeddings provider `providerKey`, or

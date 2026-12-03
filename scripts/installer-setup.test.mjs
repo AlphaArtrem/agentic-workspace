@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import {
-  copyFile, lstat, mkdir, mkdtemp, readdir, readFile, readlink, rm, stat, symlink, writeFile,
+  copyFile, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, stat, symlink, writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -48,7 +48,7 @@ test('installer scripts exist for Unix and Windows users', async () => {
     assert.match(contents, /\.cursor[\\/]+references/);
     assert.match(contents, /\.claude[\\/]+skills/);
     assert.match(contents, /\.claude[\\/]+references/);
-    assert.match(contents, /\.codex[\\/]+AGENTS\.md/);
+    assert.match(contents, /(?:AW_CODEX_HOME|awCodexHome)[^\n]*AGENTS\.md/);
     assert.match(contents, /\.claude[\\/]+CLAUDE\.md/);
   }
 
@@ -59,7 +59,7 @@ test('installer scripts exist for Unix and Windows users', async () => {
     assert.match(contents, /\.cursor[\\/]+references/);
     assert.match(contents, /\.claude[\\/]+skills/);
     assert.match(contents, /\.claude[\\/]+references/);
-    assert.match(contents, /\.codex[\\/]+AGENTS\.md/);
+    assert.match(contents, /(?:AW_CODEX_HOME|awCodexHome)[^\n]*AGENTS\.md/);
     assert.match(contents, /\.claude[\\/]+CLAUDE\.md/);
     assert.match(contents, /AGENTS\.md/);
     assert.match(contents, /CLAUDE\.md/);
@@ -137,7 +137,7 @@ function generatedCodexRole(name, contents = `name = "${name}"\n`) {
 // stub sync scripts, and minimal generated outputs, plus an empty home
 // directory. Running against this never touches the real clone or HOME.
 async function createInstallSandbox(t) {
-  const root = await mkdtemp(join(tmpdir(), 'aw-installer-'));
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'aw-installer-')));
   t.after(() => rm(root, { recursive: true, force: true }));
 
   const repo = join(root, 'repo');
@@ -182,9 +182,10 @@ async function createInstallSandbox(t) {
   await writeFile(join(repo, 'CLAUDE.md'), '# generated claude\n');
   await writeFile(join(repo, '.agents', 'skills', 'aw-example', 'SKILL.md'), '# example\n');
 
-  const run = (script) => execFileSync('bash', [join(repo, 'scripts', script)], {
+  const run = (script, codexHome = '') => execFileSync('bash', [join(repo, 'scripts', script)], {
+    cwd: home,
     encoding: 'utf8',
-    env: { ...process.env, HOME: home, AW_HOME: home },
+    env: { ...process.env, HOME: home, AW_HOME: home, CODEX_HOME: codexHome },
   });
 
   return { repo, home, run };
@@ -443,8 +444,11 @@ test('unix role uninstall reports backups for deleted active roles', unixOnly, a
 test('windows installer copies Codex roles and uninstaller removes managed role files', async () => {
   const install = await readFile(join(repoRoot, 'scripts', 'install-aw-windows.ps1'), 'utf8');
   const uninstall = await readFile(join(repoRoot, 'scripts', 'uninstall-aw-windows.ps1'), 'utf8');
+  for (const script of [install, uninstall]) {
+    assert.match(script, /\$codexAgentsTarget = Join-Path \$awCodexHome 'agents'/);
+  }
   assert.match(install, /'\.agents\/codex-agents'[\s\S]*-Filter '\*\.toml'[\s\S]*Install-CodexRole[^\n]*codexAgentsTarget/);
-  assert.match(uninstall, /'\.codex\/agents'[\s\S]*-Filter '\*\.toml'[\s\S]*Remove-CodexRole/);
+  assert.match(uninstall, /-LiteralPath \$codexAgentsTarget -Filter '\*\.toml' -File -Force\) \{\s+Remove-CodexRole/);
   assert.match(install, /Copy-Item -LiteralPath \$SourcePath/);
   assert.match(uninstall, /Generated from \.aw_registry\/workspace\/agents\//);
 });
@@ -482,6 +486,7 @@ test('unix installer runs the user-level hook install and writes ~/.agents/bin s
   const { repo, home, run } = await createInstallSandbox(t);
   const log = join(repo, 'aw-memory-calls.log');
   const settings = join(home, '.claude', 'settings.json');
+  const codexHooks = join(home, '.codex', 'hooks.json');
 
   run('install-aw-unix.sh');
   for (const tool of ['aw-memory', 'aw-skills']) {
@@ -496,19 +501,47 @@ test('unix installer runs the user-level hook install and writes ~/.agents/bin s
   run('uninstall-aw-unix.sh');
   assert.equal(
     await readFile(log, 'utf8'),
-    `hooks install --user --settings ${settings}\nhooks uninstall --user --settings ${settings}\n`,
+    `hooks install --user --settings ${settings}\n`
+    + `hooks install --user --targets codex --settings ${codexHooks}\n`
+    + `hooks uninstall --user --settings ${settings}\n`
+    + `hooks uninstall --user --targets codex --settings ${codexHooks}\n`,
   );
   for (const tool of ['aw-memory', 'aw-skills']) {
     await assert.rejects(stat(join(home, '.agents', 'bin', tool)));
   }
 });
 
+test('unix installers resolve relative CODEX_HOME from the calling directory', unixOnly, async (t) => {
+  const { repo, home, run } = await createInstallSandbox(t);
+  const workspaceSetting = 'Codex settings';
+  const codexHome = join(home, workspaceSetting);
+  const instructions = join(codexHome, 'AGENTS.md');
+  const role = join(codexHome, 'agents', 'scout.toml');
+  const hooks = join(codexHome, 'hooks.json');
+
+  run('install-aw-unix.sh', workspaceSetting);
+  assert.equal(await readlink(instructions), join(repo, '.agents/global/AGENTS.md'));
+  assert.ok((await lstat(role)).isFile(), 'Codex role is installed as a regular file');
+  assert.equal(await readFile(role, 'utf8'), await readFile(join(repo, '.agents/codex-agents/scout.toml'), 'utf8'));
+  assert.match(await readFile(join(repo, 'aw-memory-calls.log'), 'utf8'), /hooks install --user --targets codex/);
+  run('uninstall-aw-unix.sh', workspaceSetting);
+  await assert.rejects(lstat(instructions), { code: 'ENOENT' });
+  await assert.rejects(lstat(role), { code: 'ENOENT' });
+  const calls = (await readFile(join(repo, 'aw-memory-calls.log'), 'utf8')).split('\n');
+  assert.deepEqual(calls.filter((call) => call.includes('--targets codex')), [
+    `hooks install --user --targets codex --settings ${hooks}`,
+    `hooks uninstall --user --targets codex --settings ${hooks}`,
+  ]);
+});
+
 test('windows installers wire the user-level hooks and .cmd shims', async () => {
   const install = await readFile(join(repoRoot, 'scripts', 'install-aw-windows.ps1'), 'utf8');
   const uninstall = await readFile(join(repoRoot, 'scripts', 'uninstall-aw-windows.ps1'), 'utf8');
   assert.match(install, /aw-memory\.mjs'\s+'hooks'\s+'install'\s+'--user'/);
+  assert.match(install, /'install' '--user' '--targets' 'codex' '--settings' \(Join-Path \$awCodexHome 'hooks\.json'\)/);
   assert.match(install, /\.cmd/);
   assert.match(uninstall, /aw-memory\.mjs'\)\s+'hooks'\s+'uninstall'\s+'--user'/);
+  assert.match(uninstall, /'uninstall' '--user' '--targets' 'codex' '--settings' \(Join-Path \$awCodexHome 'hooks\.json'\)/);
   assert.match(uninstall, /\.cmd/);
 });
 
