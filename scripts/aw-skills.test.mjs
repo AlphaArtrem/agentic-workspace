@@ -75,9 +75,12 @@ test('apply merges, backs up once, is idempotent, and drops stale aw keys', asyn
   assert.equal(merged.skillOverrides['aw-workspace-code-review'], 'on');
   assert.equal((await backupsOf(dir)).length, 1);
 
+  const afterFirst = await readFile(settings, 'utf8');
   const second = run(['apply', '--user', '--settings', settings]);
   assert.equal(second.status, 0, second.stderr);
   assert.equal((await backupsOf(dir)).length, 1);
+  // The installer re-runs apply on every update, so a second run must change nothing.
+  assert.equal(await readFile(settings, 'utf8'), afterFirst);
 });
 
 test('apply --dry-run writes nothing and creates a missing file otherwise', async (t) => {

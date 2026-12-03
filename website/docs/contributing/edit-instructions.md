@@ -60,7 +60,9 @@ Because the installer links the user-level files to the generated ones, the chan
 
 | You want to | Edit |
 | --- | --- |
-| Change how agents behave in every project (answer format, memory use) | `global.md` |
+| Change how agents behave in every project (answer format, memory use) | `global.md`, only if every session in every project needs it; it is capped at 4,300 bytes |
+| Add guidance too long for `global.md` | A skill or reference, with a one-line pointer in `global.md`; or raise the cap in its own reviewed change |
+| Record a fact about one project | That project's AW memory (`aw-memory record`), not an instruction file and not Claude Code's auto memory |
 | Make agents use a skill for a kind of work without being asked | The skill's `tier` (`core`) and description, plus a routing line in `global.md` under Skills And Agents |
 | Change this workspace's own contract or validation steps | `agent-workspace.md` |
 | Change how a tested change is released (pull request, review, install here, changelog) | `agent-workspace.md` under Releasing A Change, and [Release procedure](./release-procedure.md) |

@@ -40,8 +40,17 @@ Every tested change to this workspace ships the same way, without the user havin
 2. In the same commits: tests for behaviour changes, the docs pages `node scripts/docs-impact.mjs` names, and a changelog entry in the release format (what and why, then Added, Improved, Fixed, Removed, How to use, as they apply).
 3. Run the Validation stack, push, and open a pull request.
 4. Have an independent reviewer read the diff; fix and re-run until no high-severity finding remains.
-5. Merge to `main` only when the required checks pass.
+5. Before merging, merge or rebase the branch onto the latest `origin/main`, push, and wait for CI on the new head; merge only when the required checks pass on that result.
 6. Deploy on this machine: in the main checkout run `git pull --ff-only` and `bash scripts/install-aw-unix.sh`, then check `node scripts/sync-skills.mjs --check` and that `aw-memory boot --lite` prints the session card in a memory project.
 7. Record the new stage with `aw-memory stage`.
 
 A project pinned to its own checkout of the workspace moves to the new release only on the user's explicit yes.
+
+## No Manual Steps For Users
+
+A user who installed the workspace once gets the benefit of every change, fix, update, and optimisation without running anything or editing settings. The one-time install (and its PATH hint, which has a fallback) and opting a project into memory are the only setup.
+
+- If a change needs something done on the user's machine (a new or changed hook, a setting, a skill listing, a data migration), the change makes the installer do it, idempotently, and a test covers it. Never ship a "run X to pick this up" step.
+- A changelog entry's **How to use** says what now happens on its own and how to notice it, not a command for the user.
+- Until updates install themselves, the only accepted manual step is updating (pull, then the installer). Open work: updates that install themselves, and Codex hooks at user level (Codex still needs `aw-memory hooks install --targets codex` in each project).
+- Agents, not users, decide where guidance lives: every-session lines in `global.md`, file-specific rules in the manifest, procedures in skills, project facts in AW memory. A line that will not fit goes into a skill with a one-line pointer, or the cap is raised in its own reviewed change.

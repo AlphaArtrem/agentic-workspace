@@ -19,7 +19,7 @@ The machine that maintains the workspace also runs it: the user-level links, hoo
 2. **Change, test, document.** In the same commits: tests for behaviour changes, the pages `node scripts/docs-impact.mjs` names, and a [changelog entry](#changelog-entry-format).
 3. **Validate.** Run the stack in [Validation and CI](./validation-and-ci.md), then push and open a pull request with the template filled in.
 4. **Review.** Have someone who did not write the change read the diff: a teammate, or a separate reviewer agent given the diff and the risk areas, not the author's conclusions. Fix what it finds and run the checks again, until no high-severity finding remains.
-5. **Merge.** Merge to `main` only when the required checks pass.
+5. **Merge.** Merge or rebase the branch onto the latest `origin/main`, push, and wait for CI on the new head, then merge only when the required checks pass on that result. Two changes that each pass alone can still break together: on 2026-12-03 two pull requests that each fit the user-level instruction size limit overflowed it once both merged, and the installer failed until a fix landed.
 6. **Deploy on this machine.** In the main checkout:
 
    ```bash
@@ -46,11 +46,17 @@ Each release adds one entry at the top of [the changelog](../changelog.md):
 - **Improved:** existing behaviour that works better, with the measurement when there is one.
 - **Fixed:** what was wrong, and what a user would have seen.
 - **Removed:** anything taken away, and what to use instead.
-- **How to use:** the command to run after pulling (for example `bash scripts/install-aw-unix.sh`), and the first thing to try.
+- **How to use:** what now happens on its own after the update, and how to notice it. Not a command for the user: see [No manual steps](#no-manual-steps-for-users).
 ```
 
 No script checks the labels; the reviewer in step 4 does. Leave out the labels that do not apply. Say what changed for the reader, not how the code changed, and add the pull request number once it exists. Routine refactors with no visible effect need no entry; use the `Docs-Impact: none — <reason>` commit trailer instead.
 
+## No manual steps for users
+
+A user who installed the workspace once should get every change without doing anything. When a change needs something set up on the user's machine (a new hook, a setting, the skill listing, a data migration), the installer does it, safely on every re-run, and a test covers it. A release that would need its users to run a command is not finished.
+
+The one-time install and opting a project into memory are the only setup. Two gaps remain open work: updating itself (other machines still pull and re-run the installer), and Codex hooks, which still install per project (`aw-memory hooks install --targets codex`). Until they close, no release adds a step beyond updating.
+
 ## For other users
 
-Other machines pick up a release with the steps in [Update](../getting-started/update.md): pull, run the installer again, start a new session. The release's **How to use** line names anything more it needs.
+Other machines pick up a release with the steps in [Update](../getting-started/update.md): pull, run the installer again, start a new session. Nothing more is needed for any release.

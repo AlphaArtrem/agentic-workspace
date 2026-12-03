@@ -30,13 +30,7 @@ The links in your home directory point at those generated paths inside the clone
    powershell -ExecutionPolicy Bypass -File .\scripts\install-aw-windows.ps1  # Windows
    ```
 
-   If you would rather not touch the links, run the three sync scripts yourself. They are the same scripts the installer runs, in the same order:
-
-   ```bash
-   node scripts/sync-rules.mjs
-   node scripts/sync-instructions.mjs
-   node scripts/sync-skills.mjs
-   ```
+   Use the installer, not the sync scripts alone. Besides the three sync scripts, it updates the Claude Code skill listing (`aw-skills apply --user`) and the user-level hooks (`aw-memory hooks install --user`), and that is where every release puts the setup it needs, so an update never asks you for anything else.
 
    :::caution
    A re-run of the installer leaves links that already point into the clone unchanged. If you put your own files at any of the eight paths since the last install, the installer moves them to `<path>.aw-backup-<UTC timestamp>` and prints a `Backed up` line (see the check in [Install](./install.mdx#2-check-what-would-be-moved-aside)).
