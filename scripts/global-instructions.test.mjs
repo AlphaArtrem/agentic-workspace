@@ -4,7 +4,7 @@ import { execFile as execFileCallback } from 'node:child_process';
 import { readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { fromRepoRoot } from './lib/paths.mjs';
-import { CODEX_MODEL_BY_CLAUDE_MODEL, buildAgentMirrors, buildCodexAgents, buildGeneratedInstructions, buildGlobalInstructions } from './sync-instructions.mjs';
+import { CODEX_MODEL_BY_CLAUDE_MODEL, buildAgentMirrors, buildCodexAgents, parseAgentDefinition, buildGeneratedInstructions, buildGlobalInstructions } from './sync-instructions.mjs';
 
 const execFile = promisify(execFileCallback);
 const sync = (...args) => execFile('node', [fromRepoRoot('scripts', 'sync-instructions.mjs'), ...args]);
@@ -119,6 +119,22 @@ test('each canonical agent becomes a Codex role with the mapped model, its effor
     assert.ok(toml.includes(`developer_instructions = '''\n${body}\n'''`), `${path} carries the agent's instructions verbatim`);
   }
   assert.equal(CODEX_MODEL_BY_CLAUDE_MODEL.haiku, 'gpt-6-luna');
+});
+
+test('agent frontmatter parses with CRLF endings and quotes, and refuses what would make broken TOML', () => {
+  const crlf = '---\r\nname: scout\r\ndescription: "Finds things."\r\nmodel: haiku\r\n---\r\n\r\nBody line.\r\n';
+  const { fields, body } = parseAgentDefinition('scout.md', crlf);
+  assert.deepEqual([fields.name, fields.description, fields.model, body], ['scout', 'Finds things.', 'haiku', 'Body line.']);
+  assert.throws(() => parseAgentDefinition('x.md', '---\nname: x\nmodel: haiku\n---\nb'), /needs a description/);
+  assert.throws(() => parseAgentDefinition('x.md', '---\nname: x\ndescription: >\nmodel: haiku\n---\nb'), /multi-line YAML/);
+});
+
+test('scout is read-only in Codex while runner and implementer may write', async () => {
+  const roles = await buildCodexAgents();
+  assert.match(roles['.agents/codex-agents/scout.toml'], /^sandbox_mode = "read-only"$/m);
+  assert.match(roles['.agents/codex-agents/runner.toml'], /^sandbox_mode = "workspace-write"$/m);
+  assert.match(roles['.agents/codex-agents/implementer.toml'], /^sandbox_mode = "workspace-write"$/m);
+  for (const toml of Object.values(roles)) assert.doesNotMatch(toml, /undefined/);
 });
 
 test('--check flags a stale Codex role file and a sync removes it', async () => {

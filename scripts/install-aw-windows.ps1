@@ -91,8 +91,11 @@ Require-Command -Name 'node'
 Push-Location $repoRoot
 try {
   & node 'scripts/sync-rules.mjs'
+  if ($LASTEXITCODE -ne 0) { throw 'sync-rules failed' }
   & node 'scripts/sync-instructions.mjs'
+  if ($LASTEXITCODE -ne 0) { throw 'sync-instructions failed' }
   & node 'scripts/sync-skills.mjs'
+  if ($LASTEXITCODE -ne 0) { throw 'sync-skills failed' }
 } finally {
   Pop-Location
 }

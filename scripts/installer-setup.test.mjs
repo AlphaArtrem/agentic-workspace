@@ -374,7 +374,8 @@ test('unix installer links each Codex role file, leaves the user\'s own roles, a
   run('install-aw-unix.sh');
   assert.equal((await lstat(join(codexAgents, 'runner.toml'))).ino, inode, 'a re-run leaves correct links unchanged');
 
-  run('uninstall-aw-unix.sh');
+  const uninstallOutput = run('uninstall-aw-unix.sh');
+  assert.match(uninstallOutput, /mv ".*scout\.toml\.aw-backup-[^"]*" ".*\.codex\/agents\/scout\.toml"/, 'the uninstaller tells the user how to restore their own role');
   const left = (await readdir(codexAgents)).sort();
   assert.deepEqual(left.filter((n) => !n.includes('.aw-backup-')), ['my-reviewer.toml']);
 });

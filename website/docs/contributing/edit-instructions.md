@@ -85,4 +85,4 @@ The same sync writes a Codex role for each agent into `.agents/codex-agents/<nam
 | `opus`, `sonnet` | `gpt-6.2-sol` |
 | `haiku` | `gpt-6-luna` |
 
-An agent that can run shell commands or edit files gets `sandbox_mode = "workspace-write"`, the same reach it has in Claude Code; any other gets `read-only`. A new Claude tier fails the sync until it is added to the map.
+An agent's `codexSandbox` frontmatter key (`read-only` or `workspace-write`) sets its Codex sandbox; `scout` uses `read-only`. Without it, an agent that can run shell commands or edit files gets `workspace-write`, the same reach it has in Claude Code, and any other gets `read-only`. Claude Code ignores the key. A new Claude tier fails the sync until it is added to the map.

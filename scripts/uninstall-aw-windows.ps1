@@ -86,12 +86,14 @@ $agentDefsSource = Join-Path $repoRoot '.agents/agents'
 if (Test-Path -LiteralPath $agentDefsSource) {
   foreach ($agentFile in Get-ChildItem -LiteralPath $agentDefsSource -Filter '*.md' -File) {
     Remove-WorkspaceLink -SourcePath $agentFile.FullName -TargetPath (Join-Path $awHome ".claude/agents/$($agentFile.Name)")
+    $userTargets += (Join-Path $awHome ".claude/agents/$($agentFile.Name)")
   }
 }
 $codexAgentsSource = Join-Path $repoRoot '.agents/codex-agents'
 if (Test-Path -LiteralPath $codexAgentsSource) {
   foreach ($roleFile in Get-ChildItem -LiteralPath $codexAgentsSource -Filter '*.toml' -File) {
     Remove-WorkspaceLink -SourcePath $roleFile.FullName -TargetPath (Join-Path $awHome ".codex/agents/$($roleFile.Name)")
+    $userTargets += (Join-Path $awHome ".codex/agents/$($roleFile.Name)")
   }
 }
 
