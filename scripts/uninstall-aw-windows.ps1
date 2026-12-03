@@ -88,6 +88,12 @@ if (Test-Path -LiteralPath $agentDefsSource) {
     Remove-WorkspaceLink -SourcePath $agentFile.FullName -TargetPath (Join-Path $awHome ".claude/agents/$($agentFile.Name)")
   }
 }
+$codexAgentsSource = Join-Path $repoRoot '.agents/codex-agents'
+if (Test-Path -LiteralPath $codexAgentsSource) {
+  foreach ($roleFile in Get-ChildItem -LiteralPath $codexAgentsSource -Filter '*.toml' -File) {
+    Remove-WorkspaceLink -SourcePath $roleFile.FullName -TargetPath (Join-Path $awHome ".codex/agents/$($roleFile.Name)")
+  }
+}
 
 # Drop the aw-* skill overrides the installer merged into the user's settings.
 if (Get-Command node -ErrorAction SilentlyContinue) {
@@ -116,6 +122,7 @@ Remove-PathIfPresent (Join-Path $repoRoot '.agents/references')
 Remove-PathIfPresent (Join-Path $repoRoot '.agents/global')
 Remove-PathIfPresent (Join-Path $repoRoot '.agents/rules')
 Remove-PathIfPresent (Join-Path $repoRoot '.agents/agents')
+Remove-PathIfPresent (Join-Path $repoRoot '.agents/codex-agents')
 
 # The installer moves pre-existing paths to <path>.aw-backup-<timestamp> rather
 # than deleting them. Backups are the user's data, so list them and leave them.

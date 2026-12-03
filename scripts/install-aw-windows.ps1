@@ -133,6 +133,15 @@ if (Test-Path -LiteralPath $agentDefsSource) {
   }
 }
 
+# The same roles for Codex, which discovers ~/.codex/agents/*.toml; also file by file.
+$codexAgentsSource = Join-Path $repoRoot '.agents/codex-agents'
+$codexAgentsTarget = Join-Path $awHome '.codex/agents'
+if (Test-Path -LiteralPath $codexAgentsSource) {
+  foreach ($roleFile in Get-ChildItem -LiteralPath $codexAgentsSource -Filter '*.toml' -File) {
+    New-WorkspaceLink -SourcePath $roleFile.FullName -TargetPath (Join-Path $codexAgentsTarget $roleFile.Name)
+  }
+}
+
 # Tier the skill listing: core skills stay in full, the rest list name-only.
 Push-Location $repoRoot
 try {
@@ -170,6 +179,7 @@ Write-Host "  $codexInstructionsTarget -> $codexInstructionsSource"
 Write-Host "  $claudeInstructionsTarget -> $claudeInstructionsSource"
 Write-Host "  $claudeRulesTarget -> $claudeRulesSource"
 Write-Host "  $claudeAgentsTarget\<name>.md -> $agentDefsSource\<name>.md (scout, runner, implementer)"
+Write-Host "  $codexAgentsTarget\<name>.toml -> $codexAgentsSource\<name>.toml (same roles for Codex)"
 
 if ($script:backupCount -gt 0) {
   Write-Host "Moved $($script:backupCount) existing path(s) aside instead of deleting them (see ""Backed up"" lines above)."

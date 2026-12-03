@@ -20,7 +20,7 @@ bash scripts/install-aw-unix.sh
 powershell -ExecutionPolicy Bypass -File .\scripts\install-aw-windows.ps1
 ```
 
-- **Does**: requires `node`, runs `sync-rules`, `sync-instructions`, and `sync-skills`, then links nine user-level paths, plus each subagent file in `~/.claude/agents`, into the clone and prints them, plus how to register the optional memory MCP server (it does not register it).
+- **Does**: requires `node`, runs `sync-rules`, `sync-instructions`, and `sync-skills`, then links nine user-level paths, plus each subagent file in `~/.claude/agents` and each Codex role file in `~/.codex/agents`, into the clone and prints them, plus how to register the optional memory MCP server (it does not register it).
 - **When**: first setup, and after pulling changes to skills or instructions. See [Install](../getting-started/install.mdx).
 - **Reads**: the canonical sources; `AW_HOME` (default `$HOME`, or `%USERPROFILE%` on Windows).
 - **Also**: runs `aw-skills.mjs apply --user` to merge the skill listing overrides into `~/.claude/settings.json` (backed up first), runs `aw-memory.mjs hooks install --user` to add the gated project-memory hooks to the same file, runs `aw-skills.mjs hooks install --user` to add the routing nudge hook, and writes `aw-memory` and `aw-skills` wrappers to `~/.agents/bin` (it prints a PATH line if needed and never edits shell profiles). The uninstallers undo these.
@@ -58,10 +58,10 @@ Each generator is deterministic: running it twice produces the same bytes. See [
 
 `node scripts/sync-instructions.mjs`
 
-- **Does**: joins the canonical instructions and the compiled rules digest into every repo instruction file, builds the small user-level files (`.agents/global/CLAUDE.md`, capped at 4,000 bytes, and `.agents/global/AGENTS.md`, capped at 7,000) and one path-scoped `.agents/rules/aw-<domain>.md` per domain with `domainPaths`, and mirrors the canonical subagents into `.agents/agents/`, and removes stale rule and agent files. Fails when the digest is over 8 KiB or a cap is exceeded. `--check` fails when any output is stale.
+- **Does**: joins the canonical instructions and the compiled rules digest into every repo instruction file, builds the small user-level files (`.agents/global/CLAUDE.md`, capped at 4,300 bytes, and `.agents/global/AGENTS.md`, capped at 7,000) and one path-scoped `.agents/rules/aw-<domain>.md` per domain with `domainPaths`, mirrors the canonical subagents into `.agents/agents/`, writes one Codex role file per subagent into `.agents/codex-agents/` (model from the Claude tier, same effort and instructions), and removes stale rule, agent, and role files. Fails when an agent names a Claude model with no Codex equivalent. Fails when the digest is over 8 KiB or a cap is exceeded. `--check` fails when any output is stale.
 - **When**: after editing the instruction source or the rule manifest (run `sync-rules` first).
 - **Reads**: `.aw_registry/workspace/instructions/agent-workspace.md` and `global.md`, the rule manifest, the registry.
-- **Writes**: `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/agentic-workspace.mdc`, `.agents/global/`, `.agents/rules/`, `.agents/agents/` (all gitignored).
+- **Writes**: `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/agentic-workspace.mdc`, `.agents/global/`, `.agents/rules/`, `.agents/agents/`, `.agents/codex-agents/` (all gitignored).
 
 ### `sync-skills.mjs`
 

@@ -78,6 +78,8 @@ CLAUDE_INSTRUCTIONS_TARGET="${AW_HOME}/.claude/CLAUDE.md"
 CLAUDE_RULES_TARGET="${AW_HOME}/.claude/rules"
 AGENT_DEFS_SOURCE="${REPO_ROOT}/.agents/agents"
 CLAUDE_AGENTS_TARGET="${AW_HOME}/.claude/agents"
+CODEX_AGENTS_SOURCE="${REPO_ROOT}/.agents/codex-agents"
+CODEX_AGENTS_TARGET="${AW_HOME}/.codex/agents"
 
 link_path "${AGENTS_SKILLS_SOURCE}" "${AGENTS_SKILLS_TARGET}"
 link_path "${AGENTS_REFERENCES_SOURCE}" "${AGENTS_REFERENCES_TARGET}"
@@ -93,6 +95,12 @@ link_path "${CLAUDE_RULES_SOURCE}" "${CLAUDE_RULES_TARGET}"
 for agent_source in "${AGENT_DEFS_SOURCE}"/*.md; do
   [ -e "${agent_source}" ] || continue
   link_path "${agent_source}" "${CLAUDE_AGENTS_TARGET}/$(basename "${agent_source}")"
+done
+
+# The same roles for Codex, which discovers ~/.codex/agents/*.toml; also file by file.
+for role_source in "${CODEX_AGENTS_SOURCE}"/*.toml; do
+  [ -e "${role_source}" ] || continue
+  link_path "${role_source}" "${CODEX_AGENTS_TARGET}/$(basename "${role_source}")"
 done
 
 # Tier the skill listing: core skills stay in full, the rest list name-only.
@@ -129,6 +137,7 @@ Installed Agentic Workspace links:
   ${CLAUDE_INSTRUCTIONS_TARGET} -> ${CLAUDE_INSTRUCTIONS_SOURCE}
   ${CLAUDE_RULES_TARGET} -> ${CLAUDE_RULES_SOURCE}
   ${CLAUDE_AGENTS_TARGET}/<name>.md -> ${AGENT_DEFS_SOURCE}/<name>.md (scout, runner, implementer)
+  ${CODEX_AGENTS_TARGET}/<name>.toml -> ${CODEX_AGENTS_SOURCE}/<name>.toml (same roles for Codex)
 EOF
 
 if [ "${BACKUP_COUNT}" -gt 0 ]; then

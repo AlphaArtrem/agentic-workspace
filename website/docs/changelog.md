@@ -8,6 +8,14 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-04: Codex gets the same scout, runner and implementer as Claude Code
+
+The installer now gives Codex the three subagent roles Claude Code already had, on the Codex models that match their Claude tiers, so delegation works the same way in both without any setup.
+
+- **Added:** `sync-instructions.mjs` writes `.agents/codex-agents/<name>.toml` from each canonical agent: same name, description, effort, and instructions, with the model mapped from the Claude tier (`haiku` to `gpt-6-luna`, `sonnet` and `opus` to `gpt-6.2-sol`, `fable` to `gpt-6.2-astra`). Both installers link each file into `~/.codex/agents/`, where Codex discovers roles; your own role files stay, and one with the same name is moved aside, not deleted. The uninstallers remove only these links. See [Subagents](./contributing/edit-instructions.md#subagents).
+- **Fixed:** the Scripts reference gave the user-level `CLAUDE.md` cap as 4,000 bytes; it is 4,300.
+- **How to use:** nothing; after the update a Codex session lists `scout`, `runner`, and `implementer` among its subagent roles. Codex spawns a role only when it decides to delegate; whether it does so unprompted is not yet measured.
+
 ## 2026-12-03: Users never have to run anything to get a change
 
 The workspace now has a rule for every change, fix, update, and optimisation: a user who installed it once gets the benefit without running anything or editing settings. Recent releases still said "re-run `aw-memory hooks install --user`" or "run `aw-skills apply --user`"; those steps now belong in the installer.

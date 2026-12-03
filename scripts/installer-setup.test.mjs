@@ -166,6 +166,10 @@ async function createInstallSandbox(t) {
   for (const name of ['scout', 'runner', 'implementer']) {
     await writeFile(join(repo, '.agents', 'agents', `${name}.md`), `# ${name}\n`);
   }
+  await mkdir(join(repo, '.agents', 'codex-agents'), { recursive: true });
+  for (const name of ['scout', 'runner', 'implementer']) {
+    await writeFile(join(repo, '.agents', 'codex-agents', `${name}.toml`), `name = "${name}"\n`);
+  }
   await writeFile(join(repo, 'AGENTS.md'), '# generated agents\n');
   await writeFile(join(repo, 'CLAUDE.md'), '# generated claude\n');
   await writeFile(join(repo, '.agents', 'skills', 'aw-example', 'SKILL.md'), '# example\n');
@@ -347,6 +351,39 @@ test('unix installer and uninstaller call aw-skills against the user settings', 
     `apply --user --settings ${settings}\nhooks install --user --settings ${settings}\n`
     + `apply --user --remove --settings ${settings}\nhooks uninstall --user --settings ${settings}\n`,
   );
+});
+
+test('unix installer links each Codex role file, leaves the user\'s own roles, and uninstall removes only its links', unixOnly, async (t) => {
+  const { repo, home, run } = await createInstallSandbox(t);
+  const codexAgents = join(home, '.codex', 'agents');
+  await mkdir(codexAgents, { recursive: true });
+  await writeFile(join(codexAgents, 'my-reviewer.toml'), 'name = "my-reviewer"\n');
+  await writeFile(join(codexAgents, 'scout.toml'), 'name = "my scout"\n');
+
+  run('install-aw-unix.sh');
+
+  for (const name of ['scout', 'runner', 'implementer']) {
+    assert.equal(await readlink(join(codexAgents, `${name}.toml`)), join(repo, '.agents', 'codex-agents', `${name}.toml`));
+  }
+  assert.equal((await lstat(codexAgents)).isSymbolicLink(), false, 'directory stays real');
+  assert.equal(await readFile(join(codexAgents, 'my-reviewer.toml'), 'utf8'), 'name = "my-reviewer"\n');
+  const backups = (await readdir(codexAgents)).filter((n) => n.startsWith('scout.toml.aw-backup-'));
+  assert.equal(backups.length, 1, 'the user\'s own scout.toml is moved aside, not deleted');
+
+  const inode = (await lstat(join(codexAgents, 'runner.toml'))).ino;
+  run('install-aw-unix.sh');
+  assert.equal((await lstat(join(codexAgents, 'runner.toml'))).ino, inode, 'a re-run leaves correct links unchanged');
+
+  run('uninstall-aw-unix.sh');
+  const left = (await readdir(codexAgents)).sort();
+  assert.deepEqual(left.filter((n) => !n.includes('.aw-backup-')), ['my-reviewer.toml']);
+});
+
+test('windows installer links and uninstaller removes the Codex role files', async () => {
+  const install = await readFile(join(repoRoot, 'scripts', 'install-aw-windows.ps1'), 'utf8');
+  const uninstall = await readFile(join(repoRoot, 'scripts', 'uninstall-aw-windows.ps1'), 'utf8');
+  assert.match(install, /'\.agents\/codex-agents'[\s\S]*-Filter '\*\.toml'[\s\S]*New-WorkspaceLink[^\n]*codexAgentsTarget/);
+  assert.match(uninstall, /'\.agents\/codex-agents'[\s\S]*-Filter '\*\.toml'[\s\S]*Remove-WorkspaceLink[^\n]*\.codex\/agents/);
 });
 
 test('windows installer and uninstaller call aw-skills apply', async () => {

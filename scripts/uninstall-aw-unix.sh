@@ -67,6 +67,10 @@ for agent_source in "${REPO_ROOT}/.agents/agents"/*.md; do
   [ -e "${agent_source}" ] || continue
   remove_workspace_link "${agent_source}" "${AW_HOME}/.claude/agents/$(basename "${agent_source}")"
 done
+for role_source in "${REPO_ROOT}/.agents/codex-agents"/*.toml; do
+  [ -e "${role_source}" ] || continue
+  remove_workspace_link "${role_source}" "${AW_HOME}/.codex/agents/$(basename "${role_source}")"
+done
 
 # Drop the aw-* skill overrides the installer merged into the user's settings.
 if command -v node >/dev/null 2>&1; then
@@ -96,6 +100,7 @@ remove_path_if_present "${REPO_ROOT}/.agents/references"
 remove_path_if_present "${REPO_ROOT}/.agents/global"
 remove_path_if_present "${REPO_ROOT}/.agents/rules"
 remove_path_if_present "${REPO_ROOT}/.agents/agents"
+remove_path_if_present "${REPO_ROOT}/.agents/codex-agents"
 
 # The installer moves pre-existing paths to <path>.aw-backup-<timestamp> rather
 # than deleting them. Backups are the user's data, so list them and leave them.

@@ -4,7 +4,7 @@ import { execFile as execFileCallback } from 'node:child_process';
 import { readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { fromRepoRoot } from './lib/paths.mjs';
-import { buildAgentMirrors, buildGeneratedInstructions, buildGlobalInstructions } from './sync-instructions.mjs';
+import { CODEX_MODEL_BY_CLAUDE_MODEL, buildAgentMirrors, buildCodexAgents, buildGeneratedInstructions, buildGlobalInstructions } from './sync-instructions.mjs';
 
 const execFile = promisify(execFileCallback);
 const sync = (...args) => execFile('node', [fromRepoRoot('scripts', 'sync-instructions.mjs'), ...args]);
@@ -100,6 +100,38 @@ test('repo instructions carry the release procedure and point at its docs page',
   assert.match(page, /## Changelog entry format/);
   const global = (await buildGlobalInstructions())['.agents/global/CLAUDE.md'];
   assert.doesNotMatch(global, /Releasing A Change/, 'the release procedure is for this workspace only');
+});
+
+test('each canonical agent becomes a Codex role with the mapped model, its effort and its instructions', async () => {
+  const mirrors = await buildAgentMirrors();
+  const roles = await buildCodexAgents();
+  assert.deepEqual(Object.keys(roles).sort(), ['.agents/codex-agents/implementer.toml', '.agents/codex-agents/runner.toml', '.agents/codex-agents/scout.toml']);
+  for (const [path, toml] of Object.entries(roles)) {
+    const name = path.split('/').pop().replace('.toml', '');
+    const claude = mirrors[`.agents/agents/${name}.md`];
+    const claudeModel = /^model: (\w+)$/m.exec(claude)[1];
+    const effort = /^effort: (\w+)$/m.exec(claude)?.[1];
+    assert.match(toml, new RegExp(`^name = "${name}"$`, 'm'));
+    assert.match(toml, new RegExp(`^model = "${CODEX_MODEL_BY_CLAUDE_MODEL[claudeModel]}"$`, 'm'), path);
+    if (effort) assert.match(toml, new RegExp(`^model_reasoning_effort = "${effort}"$`, 'm'), path);
+    assert.match(toml, /^sandbox_mode = "(read-only|workspace-write)"$/m);
+    const body = claude.split(/^---$/m)[2].trim();
+    assert.ok(toml.includes(`developer_instructions = '''\n${body}\n'''`), `${path} carries the agent's instructions verbatim`);
+  }
+  assert.equal(CODEX_MODEL_BY_CLAUDE_MODEL.haiku, 'gpt-6-luna');
+});
+
+test('--check flags a stale Codex role file and a sync removes it', async () => {
+  await sync();
+  const stale = fromRepoRoot('.agents', 'codex-agents', 'aw-stale-role.toml');
+  await writeFile(stale, 'name = "stale"\n');
+  try {
+    await assert.rejects(sync('--check'), /codex-agents\/aw-stale-role\.toml \(stale\)/);
+    await sync();
+    assert.ok(!(await readdir(fromRepoRoot('.agents', 'codex-agents'))).includes('aw-stale-role.toml'));
+  } finally {
+    await rm(stale, { force: true });
+  }
 });
 
 test('regenerating removes stale rule files and --check flags drift', async () => {
