@@ -76,3 +76,13 @@ The instructions, like everything in this template, must stay project-neutral: t
 ## Subagents
 
 The `scout`, `runner`, and `implementer` subagent definitions live in `.aw_registry/workspace/agents/`. Edit them there and run `node scripts/sync-instructions.mjs`, which mirrors them to `.agents/agents/` (gitignored). The installer links each file into `~/.claude/agents`; your own agents in that folder are never replaced.
+
+The same sync writes a Codex role for each agent into `.agents/codex-agents/<name>.toml`, which the installer links into `~/.codex/agents/` (Codex discovers roles there). The role keeps the agent's name, description, effort, and instructions; its model comes from the Claude tier in `CODEX_MODEL_BY_CLAUDE_MODEL` in `scripts/sync-instructions.mjs`:
+
+| Claude `model` | Codex model |
+| --- | --- |
+| `fable` | `gpt-6.2-astra` |
+| `opus`, `sonnet` | `gpt-6.2-sol` |
+| `haiku` | `gpt-6-luna` |
+
+An agent's `codexSandbox` frontmatter key (`read-only` or `workspace-write`) sets its Codex sandbox; `scout` uses `read-only`. Without it, an agent that can run shell commands or edit files gets `workspace-write`, the same reach it has in Claude Code, and any other gets `read-only`. Claude Code ignores the key. A new Claude tier fails the sync until it is added to the map.

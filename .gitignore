@@ -8,6 +8,7 @@ node_modules/
 .agents/global/
 .agents/rules/
 .agents/agents/
+.agents/codex-agents/
 .agents/skill-overrides.json
 .cursor/rules/agentic-workspace.mdc
 AGENT.md

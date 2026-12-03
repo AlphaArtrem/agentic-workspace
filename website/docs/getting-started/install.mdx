@@ -22,7 +22,7 @@ The installer runs from the cloned repository and does two things.
    | Script | Writes (inside the clone) |
    | --- | --- |
    | `scripts/sync-rules.mjs` | `.aw_rules/AGENTS.md`, a readable digest of the engineering rules |
-   | `scripts/sync-instructions.mjs` | `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/agentic-workspace.mdc`, `.agents/global/`, `.agents/rules/`, and `.agents/agents/` |
+   | `scripts/sync-instructions.mjs` | `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/agentic-workspace.mdc`, `.agents/global/`, `.agents/rules/`, `.agents/agents/`, and `.agents/codex-agents/` |
    | `scripts/sync-skills.mjs` | `.agents/skills/` (one folder per skill plus a `README.md` catalog) and `.agents/references/` |
 
    These outputs are not committed to Git, which is why a fresh clone needs this step.
@@ -37,9 +37,10 @@ The installer runs from the cloned repository and does two things.
    | `~/.claude/references` | `.agents/references` | References the skills link to |
    | `~/.cursor/skills` | `.agents/skills` | Cursor |
    | `~/.cursor/references` | `.agents/references` | References the skills link to |
-   | `~/.claude/CLAUDE.md` | `.agents/global/CLAUDE.md` | Claude Code user instructions (small, under 4,000 bytes) |
+   | `~/.claude/CLAUDE.md` | `.agents/global/CLAUDE.md` | Claude Code user instructions (small, under 4,300 bytes) |
    | `~/.claude/rules` | `.agents/rules` | Domain rules Claude Code loads only when matching files are touched |
    | `~/.claude/agents/<name>.md` | `.agents/agents/<name>.md` | Subagents `scout`, `runner`, `implementer`, linked file by file so your own agents stay |
+   | `~/.codex/agents/<name>.toml` | `.agents/codex-agents/<name>.toml` | The same three roles for Codex, each on the Codex model that matches its Claude tier, linked file by file so your own roles stay |
    | `~/.codex/AGENTS.md` | `.agents/global/AGENTS.md` | Codex global instructions (all rules, no path scoping) |
 
    Every `references` link sits next to a `skills` link because skills link to references with relative paths such as `../../references/<name>.md`.

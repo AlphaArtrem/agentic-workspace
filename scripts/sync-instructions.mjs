@@ -14,6 +14,17 @@ const MAX_GLOBAL_AGENTS_BYTES = 7000;
 const rulesDir = fromRepoRoot('.agents', 'rules');
 const agentsSourceDir = fromRepoRoot('.aw_registry', 'workspace', 'agents');
 const agentsDir = fromRepoRoot('.agents', 'agents');
+const codexAgentsDir = fromRepoRoot('.agents', 'codex-agents');
+// Claude model tier -> the Codex model with the same workflow role, checked
+// against Codex's bundled model catalog (codex debug models --bundled), 2026-12-04.
+// An agent naming a tier missing here fails the sync instead of guessing.
+export const CODEX_MODEL_BY_CLAUDE_MODEL = Object.freeze({
+  fable: 'gpt-6.2-astra',
+  opus: 'gpt-6.2-sol',
+  sonnet: 'gpt-6.2-sol',
+  haiku: 'gpt-6-luna',
+});
+const CODEX_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 const RULE_FILE_PATTERN = /^aw-.+\.md$/;
 
 function buildHeader(filename) {
@@ -120,6 +131,67 @@ export async function buildAgentMirrors() {
   return outputs;
 }
 
+// Reads the flat `key: value` frontmatter of a canonical agent. Windows checkouts
+// may have CRLF line endings, so they are normalised first; one pair of
+// surrounding quotes is dropped; multi-line YAML values are refused rather than
+// half-read, and the fields every role needs must be present.
+export function parseAgentDefinition(name, text) {
+  const match = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(text.replace(/\r\n/g, '\n'));
+  if (!match) throw new Error(`${name}: agent definition needs YAML frontmatter between --- lines`);
+  const fields = {};
+  for (const line of match[1].split('\n')) {
+    const field = /^([A-Za-z]+):\s*(.*)$/.exec(line);
+    if (!field) continue;
+    const value = field[2].trim().replace(/^(["'])(.*)\1$/, '$2');
+    if (/^[>|][-+]?$/.test(value)) throw new Error(`${name}: ${field[1]} uses a multi-line YAML value; keep it on one line`);
+    fields[field[1]] = value;
+  }
+  for (const required of ['name', 'description', 'model']) {
+    if (!fields[required]) throw new Error(`${name}: frontmatter needs a ${required}`);
+  }
+  return { fields, body: match[2].trim() };
+}
+
+// JSON string escapes are valid TOML basic-string escapes, except that TOML
+// also forbids a raw DEL character.
+const tomlString = (value) => JSON.stringify(value).replace(/\u007f/g, '\\u007F');
+const CODEX_SANDBOXES = new Set(['read-only', 'workspace-write']);
+
+// One Codex role file per canonical agent, so Codex gets the same scout,
+// runner and implementer as Claude Code. Codex discovers role files in
+// ~/.codex/agents/*.toml; the installer links each one there.
+export async function buildCodexAgents() {
+  const names = (await readdir(agentsSourceDir)).filter((name) => name.endsWith('.md')).sort();
+  const outputs = {};
+  for (const name of names) {
+    const { fields, body } = parseAgentDefinition(name, await readFile(resolve(agentsSourceDir, name), 'utf8'));
+    const model = CODEX_MODEL_BY_CLAUDE_MODEL[fields.model];
+    if (!model) throw new Error(`${name}: no Codex model for Claude model "${fields.model}"; add it to CODEX_MODEL_BY_CLAUDE_MODEL`);
+    if (fields.effort && !CODEX_EFFORTS.has(fields.effort)) throw new Error(`${name}: effort "${fields.effort}" has no Codex equivalent`);
+    if (body.includes("'''")) throw new Error(`${name}: the body cannot contain ''' (it ends a TOML literal string)`);
+    const tools = (fields.tools ?? '').split(',').map((tool) => tool.trim());
+    // In Codex the sandbox is the main guard. An agent may set `codexSandbox`
+    // (Claude Code ignores keys it does not know); otherwise one that can run
+    // shell commands or edit files may write in the workspace, as in Claude Code.
+    if (fields.codexSandbox && !CODEX_SANDBOXES.has(fields.codexSandbox)) {
+      throw new Error(`${name}: codexSandbox must be read-only or workspace-write`);
+    }
+    const sandbox = fields.codexSandbox
+      || (tools.some((tool) => ['Bash', 'Edit', 'Write'].includes(tool)) ? 'workspace-write' : 'read-only');
+    const lines = [
+      `# Generated from .aw_registry/workspace/agents/${name} by scripts/sync-instructions.mjs; do not edit.`,
+      `name = ${tomlString(fields.name)}`,
+      `description = ${tomlString(fields.description)}`,
+      `model = ${tomlString(model)}`,
+      ...(fields.effort ? [`model_reasoning_effort = ${tomlString(fields.effort)}`] : []),
+      `sandbox_mode = ${tomlString(sandbox)}`,
+      `developer_instructions = '''\n${body}\n'''`,
+    ];
+    outputs[`.agents/codex-agents/${name.replace(/\.md$/, '.toml')}`] = `${lines.join('\n')}\n`;
+  }
+  return outputs;
+}
+
 async function staleFiles(dir, relativeDir, pattern, expected) {
   const existing = await readdir(dir).catch((error) => {
     if (error.code === 'ENOENT') return [];
@@ -130,9 +202,10 @@ async function staleFiles(dir, relativeDir, pattern, expected) {
 
 const staleRuleFiles = (expected) => staleFiles(rulesDir, '.agents/rules', RULE_FILE_PATTERN, expected);
 const staleAgentFiles = (expected) => staleFiles(agentsDir, '.agents/agents', /\.md$/, expected);
+const staleCodexAgentFiles = (expected) => staleFiles(codexAgentsDir, '.agents/codex-agents', /\.toml$/, expected);
 
 async function main() {
-  const outputs = { ...(await buildGeneratedInstructions()), ...(await buildGlobalInstructions()), ...(await buildAgentMirrors()) };
+  const outputs = { ...(await buildGeneratedInstructions()), ...(await buildGlobalInstructions()), ...(await buildAgentMirrors()), ...(await buildCodexAgents()) };
 
   if (process.argv.includes('--check')) {
     const problems = [];
@@ -142,6 +215,7 @@ async function main() {
     }
     problems.push(...(await staleRuleFiles(outputs)).map((name) => `.agents/rules/${name} (stale)`));
     problems.push(...(await staleAgentFiles(outputs)).map((name) => `.agents/agents/${name} (stale)`));
+    problems.push(...(await staleCodexAgentFiles(outputs)).map((name) => `.agents/codex-agents/${name} (stale)`));
     if (problems.length > 0) {
       process.stderr.write(`Generated instructions are out of sync: ${problems.join(', ')}. Run \`node scripts/sync-instructions.mjs\`.\n`);
       process.exit(1);
@@ -155,7 +229,8 @@ async function main() {
   }
   for (const name of await staleRuleFiles(outputs)) await rm(resolve(rulesDir, name));
   for (const name of await staleAgentFiles(outputs)) await rm(resolve(agentsDir, name));
-  process.stdout.write('Synced canonical instructions into repo instruction files, .agents/global/, .agents/rules/, and .agents/agents/.\n');
+  for (const name of await staleCodexAgentFiles(outputs)) await rm(resolve(codexAgentsDir, name));
+  process.stdout.write('Synced canonical instructions into repo instruction files, .agents/global/, .agents/rules/, .agents/agents/, and .agents/codex-agents/.\n');
 }
 
 // Runs only as a script, so tests can import buildGeneratedInstructions.

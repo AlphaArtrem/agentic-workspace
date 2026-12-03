@@ -86,6 +86,14 @@ $agentDefsSource = Join-Path $repoRoot '.agents/agents'
 if (Test-Path -LiteralPath $agentDefsSource) {
   foreach ($agentFile in Get-ChildItem -LiteralPath $agentDefsSource -Filter '*.md' -File) {
     Remove-WorkspaceLink -SourcePath $agentFile.FullName -TargetPath (Join-Path $awHome ".claude/agents/$($agentFile.Name)")
+    $userTargets += (Join-Path $awHome ".claude/agents/$($agentFile.Name)")
+  }
+}
+$codexAgentsSource = Join-Path $repoRoot '.agents/codex-agents'
+if (Test-Path -LiteralPath $codexAgentsSource) {
+  foreach ($roleFile in Get-ChildItem -LiteralPath $codexAgentsSource -Filter '*.toml' -File) {
+    Remove-WorkspaceLink -SourcePath $roleFile.FullName -TargetPath (Join-Path $awHome ".codex/agents/$($roleFile.Name)")
+    $userTargets += (Join-Path $awHome ".codex/agents/$($roleFile.Name)")
   }
 }
 
@@ -116,6 +124,7 @@ Remove-PathIfPresent (Join-Path $repoRoot '.agents/references')
 Remove-PathIfPresent (Join-Path $repoRoot '.agents/global')
 Remove-PathIfPresent (Join-Path $repoRoot '.agents/rules')
 Remove-PathIfPresent (Join-Path $repoRoot '.agents/agents')
+Remove-PathIfPresent (Join-Path $repoRoot '.agents/codex-agents')
 
 # The installer moves pre-existing paths to <path>.aw-backup-<timestamp> rather
 # than deleting them. Backups are the user's data, so list them and leave them.
