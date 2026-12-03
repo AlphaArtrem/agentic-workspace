@@ -94,6 +94,7 @@ test('repo instructions carry the release procedure and point at its docs page',
   for (const path of ['CLAUDE.md', 'AGENTS.md']) {
     assert.ok(outputs[path].includes('## Releasing A Change'), `${path} keeps the release procedure`);
     assert.match(outputs[path], /git pull --ff-only/);
+    assert.ok(outputs[path].includes('## No Manual Steps For Users'), `${path} keeps the no-manual-steps rule`);
   }
   const page = await readFile(fromRepoRoot('website', 'docs', 'contributing', 'release-procedure.md'), 'utf8');
   assert.match(page, /## Changelog entry format/);

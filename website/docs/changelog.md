@@ -8,6 +8,15 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-03: Users never have to run anything to get a change
+
+The workspace now has a rule for every change, fix, update, and optimisation: a user who installed it once gets the benefit without running anything, editing settings, or setting up each project. Recent releases still said "re-run `aw-memory hooks install --user`" or "run `aw-skills apply --user`"; those steps now belong in the installer.
+
+- **Added:** a `## No Manual Steps For Users` section in this repository's agent instructions and in [Release procedure](./contributing/release-procedure.md#no-manual-steps-for-users). A change that needs something set up on a user's machine makes the installer do it, idempotently, with a test. **How to use** in a changelog entry now says what happens on its own, not a command.
+- **Added:** [What goes where](./contributing/edit-instructions.md#what-goes-where) now covers guidance too long for the user-level file and facts about one project.
+- **Improved:** the release procedure updates a branch with the latest `main` and reruns CI before merging. Earlier today two pull requests that each passed alone broke the installer together.
+- **How to use:** nothing; agents working on this repository follow the rule from their next session. Updating itself (pull, then the installer) is still manual; making updates install themselves is open work.
+
 ## 2026-12-03: A hook tells agents when a task has grown big enough to orchestrate
 
 Agents now hear about `aw-workspace-subagent-orchestration` when a task is research-heavy or concentrated in a few files, not only when it is wide. The instruction rule alone missed these: in headless trials, research and deep prompts never loaded the skill (0 of 5), even after edits to 5 or 6 files.
