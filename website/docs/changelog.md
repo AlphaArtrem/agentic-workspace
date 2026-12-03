@@ -8,6 +8,11 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-03: The session card teaches two more compaction habits
+
+- **After a compaction the card asks the agent to check the summary's record ids.** The summariser can cite an id that does not exist, so the agent runs `aw-memory show <id>` on one or two and records again any item whose id is missing. Before this, a session had to be told this in a pasted prompt.
+- **Every card's record line now says to save before a manual `/compact`.** The pre-compact hook still captures what the transcript shows; saving first lets the summary's "Not yet in memory" list honestly say none.
+
 ## 2026-12-02: Memory is saved before Claude Code compacts the conversation
 
 - **A new `pre-compact` hook captures the session and briefs the summariser.** Claude Code runs it as `PreCompact` (manual and auto). It does what `session-end` does (transcript candidates, background auto-review), then prints instructions that Claude Code adds to the compaction prompt: keep every test result with its numbers and verdict, decisions and why, and running work, and end with a "Not yet in memory" section. The hook always exits 0, since exit 2 would block compaction, and prints the instructions even when capture is skipped or fails. `aw-memory hooks install` (project and `--user`) adds the entry; Codex has no such event and is unchanged. Reinstall to pick it up.

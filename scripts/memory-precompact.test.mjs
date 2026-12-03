@@ -233,3 +233,23 @@ test('the user-level gated command runs pre-compact in a linked worktree of a me
   assert.equal(inPlain.status, 0);
   assert.equal(inPlain.stdout, '');
 });
+
+// The two habits the card teaches beyond recording: check the ids a summary
+// cites after compaction, and save before a manual /compact.
+const CHECK_IDS = /check one or two record ids the summary cites with `\S+ show <id>`/;
+const BEFORE_MANUAL = /Before a manual \/compact, record anything not yet saved\./;
+
+test('after compaction the card asks the agent to check the ids the summary cites', async () => {
+  const root = await project();
+  assert.match(sessionStart(root, 'compact'), CHECK_IDS);
+  assert.doesNotMatch(sessionStart(root, 'startup'), CHECK_IDS);
+});
+
+test('every session card says to save before a manual /compact, with and without attempts', async () => {
+  const root = await project();
+  assert.match(sessionStart(root, 'startup'), BEFORE_MANUAL);
+  await writeAttempt(root, { thread: 'speed', idea: 'cache warmup', verdict: 'confirmed', result: 'n=10 36 vs 38 min' });
+  const withAttempts = sessionStart(root, 'resume');
+  assert.match(withAttempts, /cache warmup/);
+  assert.match(withAttempts, BEFORE_MANUAL);
+});

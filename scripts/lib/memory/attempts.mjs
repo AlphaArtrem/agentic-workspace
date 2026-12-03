@@ -516,7 +516,7 @@ export function buildAttemptsCard(attempts, { cli = 'aw-memory', maxChars = ATTE
     for (const thread of idleThreads) summaries.push(summaryLine(thread, stats.get(thread), cli, true));
     out.push(...summaries.slice(0, SUMMARY_LINES_MAX));
     if (summaries.length > SUMMARY_LINES_MAX) out.push(`+${summaries.length - SUMMARY_LINES_MAX} more threads: ${cli} attempt --all`);
-    out.push(`Record each test the same turn: \`${cli} attempt "<idea>" --thread <name> --verdict ${ATTEMPT_VERDICTS.join('|')} --result "<numbers>"\`.`);
+    out.push(`Record each test the same turn: \`${cli} attempt "<idea>" --thread <name> --verdict ${ATTEMPT_VERDICTS.join('|')} --result "<numbers>"\`. ${BEFORE_MANUAL_COMPACT}`);
     return `${out.join('\n')}\n`;
   };
   // Shrink the lines before dropping any attempt: the widest width at which all fit.
@@ -546,8 +546,13 @@ export function attemptsHint(cli = 'aw-memory') {
 
 // The shared instruction: record a test result the turn it happens.
 function recordLine(cli) {
-  return `Record each test result the same turn: \`${cli} attempt "<idea>" --thread <name> --verdict ${ATTEMPT_VERDICTS.join('|')} --result "<numbers>"\`.`;
+  return `Record each test result the same turn: \`${cli} attempt "<idea>" --thread <name> --verdict ${ATTEMPT_VERDICTS.join('|')} --result "<numbers>"\`. ${BEFORE_MANUAL_COMPACT}`;
 }
+
+// The pre-compact hook saves what the transcript shows, but a manual /compact
+// is the agent's own choice, so it can save first and let the summary's
+// "Not yet in memory" list honestly say none.
+const BEFORE_MANUAL_COMPACT = 'Before a manual /compact, record anything not yet saved.';
 
 // `records` are the parsed ledger records of a caller that already loaded the
 // validated ledger (the hooks load it once); otherwise it is loaded here.
