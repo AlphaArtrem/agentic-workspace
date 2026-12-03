@@ -67,6 +67,7 @@ const sidebars = {
         'contributing/add-a-rule',
         'contributing/edit-instructions',
         'contributing/validation-and-ci',
+        'contributing/release-procedure',
         'contributing/docs-site',
         'contributing/writing-docs',
         'contributing/portable-restoration-backlog',

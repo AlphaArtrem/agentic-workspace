@@ -83,6 +83,24 @@ test('repo instruction files keep the workspace sections and the full digest', a
   }
 });
 
+test('global CLAUDE.md keeps project facts out of Claude auto memory', async () => {
+  const claude = (await buildGlobalInstructions())['.agents/global/CLAUDE.md'];
+  assert.match(claude, /not in Claude's auto memory/);
+  assert.match(claude, /don't fill gaps from docs/);
+});
+
+test('repo instructions carry the release procedure and point at its docs page', async () => {
+  const outputs = await buildGeneratedInstructions();
+  for (const path of ['CLAUDE.md', 'AGENTS.md']) {
+    assert.ok(outputs[path].includes('## Releasing A Change'), `${path} keeps the release procedure`);
+    assert.match(outputs[path], /git pull --ff-only/);
+  }
+  const page = await readFile(fromRepoRoot('website', 'docs', 'contributing', 'release-procedure.md'), 'utf8');
+  assert.match(page, /## Changelog entry format/);
+  const global = (await buildGlobalInstructions())['.agents/global/CLAUDE.md'];
+  assert.doesNotMatch(global, /Releasing A Change/, 'the release procedure is for this workspace only');
+});
+
 test('regenerating removes stale rule files and --check flags drift', async () => {
   const stale = fromRepoRoot('.agents', 'rules', 'aw-stale-test.md');
   await sync();

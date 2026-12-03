@@ -2,7 +2,7 @@
 
 In any project with AW memory (`.aw/memory/`), project context comes from memory only.
 
-- **Memory for facts.** Facts, stage, handoff, traps, and decisions come from the boot card, `aw-memory search "<topic>"`, `aw-memory tool find "<intent>"`, and the guard. If memory is silent, say so; don't fill gaps from docs.
+- **Memory for facts.** Facts, stage, handoff, traps, and decisions come from the boot card, `aw-memory search "<topic>"`, `aw-memory tool find "<intent>"`, and the guard. If memory is silent, say so; don't fill gaps from docs. Save project facts there, not in Claude's auto memory.
 - **Instruction files for how to work.** The project's `AGENTS.md`/`CLAUDE.md` govern working style, output, validation, and safety; take facts from memory even where they point at docs.
 - **Docs for humans.** Read project docs (`docs/`, handoff, tracker) for context only when the user explicitly asks for it in this session for a task they define, or to edit them.
 - **Change behaviour, update both.** Update the related human docs concisely and capture learnings with `aw-memory close-session`.
