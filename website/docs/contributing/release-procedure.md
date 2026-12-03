@@ -19,7 +19,7 @@ The machine that maintains the workspace also runs it: the user-level links, hoo
 2. **Change, test, document.** In the same commits: tests for behaviour changes, the pages `node scripts/docs-impact.mjs` names, and a [changelog entry](#changelog-entry-format).
 3. **Validate.** Run the stack in [Validation and CI](./validation-and-ci.md), then push and open a pull request with the template filled in.
 4. **Review.** Have someone who did not write the change read the diff: a teammate, or a separate reviewer agent given the diff and the risk areas, not the author's conclusions. Fix what it finds and run the checks again, until no high-severity finding remains.
-5. **Merge.** Update the branch with the latest `main` and let CI run again, then merge only when the required checks pass on that result. Two changes that each pass alone can still break together: on 2026-12-03 two pull requests that each fit the user-level instruction size limit overflowed it once both merged, and the installer failed until a fix landed.
+5. **Merge.** Merge or rebase the branch onto the latest `origin/main`, push, and wait for CI on the new head, then merge only when the required checks pass on that result. Two changes that each pass alone can still break together: on 2026-12-03 two pull requests that each fit the user-level instruction size limit overflowed it once both merged, and the installer failed until a fix landed.
 6. **Deploy on this machine.** In the main checkout:
 
    ```bash
@@ -55,7 +55,7 @@ No script checks the labels; the reviewer in step 4 does. Leave out the labels t
 
 A user who installed the workspace once should get every change without doing anything. When a change needs something set up on the user's machine (a new hook, a setting, the skill listing, a data migration), the installer does it, safely on every re-run, and a test covers it. A release that would need its users to run a command is not finished.
 
-The one gap today is updating itself: other machines still pull and re-run the installer. Making updates install themselves is open work; until then, no release adds a step beyond that one.
+The one-time install and opting a project into memory are the only setup. Two gaps remain open work: updating itself (other machines still pull and re-run the installer), and Codex hooks, which still install per project (`aw-memory hooks install --targets codex`). Until they close, no release adds a step beyond updating.
 
 ## For other users
 
