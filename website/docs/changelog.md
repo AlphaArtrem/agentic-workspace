@@ -8,6 +8,13 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-03: Fix: the installer failed after two instruction changes merged together
+
+Pull requests #10 and #11 each kept the user-level `CLAUDE.md` under its 4,300-byte limit, but together they made it 4,345 bytes, so `sync-instructions.mjs`, the installer and CI on `main` failed.
+
+- **Fixed:** the Skills line in `global.md` drops filler ("before acting", and a clause saying how the skill list is shown, which the list itself shows). The routing rule and its exclusions are unchanged. The file is 4,293 bytes.
+- **How to use:** nothing; the next update installs cleanly.
+
 ## 2026-12-03: A standard release procedure, and a clear split between the two agent memories
 
 Every tested change now follows one written procedure: it reaches GitHub through a reviewed pull request, is installed on the maintainer's machine, and gets a changelog entry in a fixed format. This was being asked for by hand on every change.

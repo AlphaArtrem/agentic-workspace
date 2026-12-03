@@ -33,7 +33,7 @@ Which files a domain loads for is the manifest's `domainPaths` map (glob lists p
 
 ## Change the instructions
 
-1. Edit `agent-workspace.md` (Workspace Contract, Rules And Sources, Working Style, Validation, Releasing A Change) for this workspace, or `global.md` (Project Context, Answer Shape, Skills And Agents) for every project. Keep them short: `global.md` is loaded in every session on the machine and the generator fails if the global `CLAUDE.md` passes 4,300 bytes. Put long guidance in a reference or a skill and point to it.
+1. Edit `agent-workspace.md` (Workspace Contract, Rules And Sources, Working Style, Validation, Releasing A Change) for this workspace, or `global.md` (Project Context, Answer Shape, Skills And Agents) for every project. Keep them short: `global.md` is loaded in every session on the machine and the generator fails if the global `CLAUDE.md` passes 4,300 bytes. Put long guidance in a reference or a skill and point to it. Two pull requests that each fit can overflow together, so update a `global.md` branch with the latest `main` and let CI run again before merging.
 2. Regenerate the instruction files, the mirror (the file is also a registered reference, copied to `.agents/references/`), and its catalog page:
 
    ```bash
