@@ -22,6 +22,12 @@ First check fit. Orchestrate when any one of these holds:
 Answer questions, write summaries, review code, and make small edits directly, without this skill. In Claude Code a
 hook may tell you mid-task that one of these lines was crossed; run this check then.
 
+Use the installed `scout` role for read-only research, `runner` for test and build evidence, and
+`implementer` for a file-owned change. These assignments are part of the workflow when the fit check
+passes, even when the user describes only the engineering goal. Select the named role through the
+harness's role selector when available. If the harness only lets you name a task, name the task for
+the role and include its responsibilities in the brief.
+
 Then pick the shape. Steps 1 and 6 to 10 apply to every shape; steps 2 to 5 change:
 
 - **Research first:** send read-only research agents out in parallel, one question each, and fold their findings
@@ -50,11 +56,11 @@ Then pick the shape. Steps 1 and 6 to 10 apply to every shape; steps 2 to 5 chan
    - the done-when commands, including the full test suite;
    - to report in under 400 words, naming failures caused by other slices instead of fixing them.
 5. **Launch with limits.**
-   - Run at most about 3 implementers at once, in the background.
+   - Run at most three implementers at once. Launch them asynchronously and use the harness wait tool when no independent work remains.
    - Check free disk (`df -h /`) and memory (`vm_stat` or `free`) before each launch.
    - Never poll. Do independent orchestrator work meanwhile, such as building the test harness.
 6. **Gate each slice as it lands.** Read its diff before trusting its report. Rerun its tests.
-   - Send fixes to the same agent with SendMessage, so it keeps its context.
+   - Send fixes to the same agent using the harness tool for a message or follow-up, so it keeps its context.
    - Do not spawn a fresh agent for a follow-up.
 7. **Verify (orchestrator model).**
    - Run the whole suite.
@@ -115,8 +121,8 @@ often cheaper than a weaker model that needs retries.
 - A subagent's report is a claim. Check its diff and rerun its tests before building on it.
 - A test runner never sets or relaxes its own pass criteria, and never sees hidden ground truth.
 - Concurrent test runs see other slices mid-edit; attribute each failure to the slice that owns the file.
-- Background agents die with the session. After a restart, check the files on disk against the plan file's resume
-  point before relaunching.
+- After a session restart, check surviving agents and the files on disk against the plan file's resume
+  point before relaunching work.
 - Scratch copies only for experiments; strip secrets; restrict tools; cap spend. Never point a test agent at a live
   system that moves money or data.
 - Destructive commands use guarded paths (`"${DIR:?}/x"`) and never run against directories you did not create.
