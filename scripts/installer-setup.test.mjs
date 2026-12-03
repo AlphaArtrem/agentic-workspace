@@ -344,7 +344,8 @@ test('unix installer and uninstaller call aw-skills against the user settings', 
 
   assert.equal(
     await readFile(log, 'utf8'),
-    `apply --user --settings ${settings}\napply --user --remove --settings ${settings}\n`,
+    `apply --user --settings ${settings}\nhooks install --user --settings ${settings}\n`
+    + `apply --user --remove --settings ${settings}\nhooks uninstall --user --settings ${settings}\n`,
   );
 });
 
@@ -353,6 +354,8 @@ test('windows installer and uninstaller call aw-skills apply', async () => {
   const uninstall = await readFile(join(repoRoot, 'scripts', 'uninstall-aw-windows.ps1'), 'utf8');
   assert.match(install, /aw-skills\.mjs'\s+'apply'\s+'--user'/);
   assert.match(uninstall, /aw-skills\.mjs'\)\s+'apply'\s+'--user'\s+'--remove'/);
+  assert.match(install, /aw-skills\.mjs'\s+'hooks'\s+'install'\s+'--user'/);
+  assert.match(uninstall, /aw-skills\.mjs'\)\s+'hooks'\s+'uninstall'\s+'--user'/);
 });
 
 test('unix installer runs the user-level hook install and writes ~/.agents/bin shims; uninstaller removes both', unixOnly, async (t) => {

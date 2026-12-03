@@ -93,6 +93,7 @@ if (Test-Path -LiteralPath $agentDefsSource) {
 if (Get-Command node -ErrorAction SilentlyContinue) {
   & node (Join-Path $repoRoot 'scripts/aw-skills.mjs') 'apply' '--user' '--remove' '--settings' (Join-Path $awHome '.claude/settings.json')
   & node (Join-Path $repoRoot 'scripts/aw-memory.mjs') 'hooks' 'uninstall' '--user' '--settings' (Join-Path $awHome '.claude/settings.json')
+  & node (Join-Path $repoRoot 'scripts/aw-skills.mjs') 'hooks' 'uninstall' '--user' '--settings' (Join-Path $awHome '.claude/settings.json')
 } else {
   Write-Host 'Skipped skill override cleanup: node not found'
 }

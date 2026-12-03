@@ -141,6 +141,9 @@ try {
   # Gated, user-level Claude Code hooks: they only start node where .aw/memory exists.
   & node 'scripts/aw-memory.mjs' 'hooks' 'install' '--user' '--settings' (Join-Path $awHome '.claude/settings.json')
   if ($LASTEXITCODE -ne 0) { throw 'aw-memory hooks install failed' }
+  # Skill nudge: a PostToolBatch hook that points big tasks at the orchestration skill.
+  & node 'scripts/aw-skills.mjs' 'hooks' 'install' '--user' '--settings' (Join-Path $awHome '.claude/settings.json')
+  if ($LASTEXITCODE -ne 0) { throw 'aw-skills hooks install failed' }
 } finally {
   Pop-Location
 }

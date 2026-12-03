@@ -102,6 +102,9 @@ node scripts/aw-skills.mjs apply --user --settings "${AW_HOME}/.claude/settings.
 # start node where .aw/memory exists.
 node scripts/aw-memory.mjs hooks install --user --settings "${AW_HOME}/.claude/settings.json"
 
+# Skill nudge: a PostToolBatch hook that points big tasks at the orchestration skill.
+node scripts/aw-skills.mjs hooks install --user --settings "${AW_HOME}/.claude/settings.json"
+
 # Command shims so `aw-memory` and `aw-skills` run without editing shell rc files.
 BIN_DIR="${AW_HOME}/.agents/bin"
 mkdir -p "${BIN_DIR}"

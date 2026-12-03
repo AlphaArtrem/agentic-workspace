@@ -23,7 +23,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install-aw-windows.ps1
 - **Does**: requires `node`, runs `sync-rules`, `sync-instructions`, and `sync-skills`, then links nine user-level paths, plus each subagent file in `~/.claude/agents`, into the clone and prints them, plus how to register the optional memory MCP server (it does not register it).
 - **When**: first setup, and after pulling changes to skills or instructions. See [Install](../getting-started/install.mdx).
 - **Reads**: the canonical sources; `AW_HOME` (default `$HOME`, or `%USERPROFILE%` on Windows).
-- **Also**: runs `aw-skills.mjs apply --user` to merge the skill listing overrides into `~/.claude/settings.json` (backed up first), runs `aw-memory.mjs hooks install --user` to add the gated project-memory hooks to the same file, and writes `aw-memory` and `aw-skills` wrappers to `~/.agents/bin` (it prints a PATH line if needed and never edits shell profiles). The uninstallers undo these.
+- **Also**: runs `aw-skills.mjs apply --user` to merge the skill listing overrides into `~/.claude/settings.json` (backed up first), runs `aw-memory.mjs hooks install --user` to add the gated project-memory hooks to the same file, runs `aw-skills.mjs hooks install --user` to add the routing nudge hook, and writes `aw-memory` and `aw-skills` wrappers to `~/.agents/bin` (it prints a PATH line if needed and never edits shell profiles). The uninstallers undo these.
 - **Writes**: the generated instruction files and mirror, and the links `~/.agents/skills`, `~/.agents/references`, `~/.cursor/skills`, `~/.cursor/references`, `~/.claude/skills`, `~/.claude/references`, `~/.codex/AGENTS.md`, and `~/.claude/CLAUDE.md`. A link that already points into the clone is left unchanged, so re-runs are idempotent. Anything else at one of those paths (a file, a directory, or a link elsewhere) is renamed to `<path>.aw-backup-<UTC timestamp>` and reported, never deleted.
 
 ### `uninstall-aw-unix.sh` and `uninstall-aw-windows.ps1`
@@ -74,12 +74,20 @@ Each generator is deterministic: running it twice produces the same bytes. See [
 
 ### `aw-skills.mjs`
 
-`node scripts/aw-skills.mjs report | apply --user | find "<query>" | use <stack...>`
+`node scripts/aw-skills.mjs report | apply --user | hooks install|uninstall|status --user | find "<query>" | use <stack...>`
 
-- **Does**: `report` estimates the Claude Code skill-listing size, `apply --user [--remove]` merges or removes the generated `aw-*` `skillOverrides` in the user settings (with a backup), `find` searches skills and references by keyword (top 3 by default), `use` enables stacks for one project. Details in [Skill tiers](../concepts/skills-and-naming.md#skill-tiers).
+- **Does**: `report` estimates the Claude Code skill-listing size, `apply --user [--remove]` merges or removes the generated `aw-*` `skillOverrides` in the user settings (with a backup), `hooks install|uninstall|status --user` manages the routing nudge hook in the same file, `find` searches skills and references by keyword (top 3 by default), `use` enables stacks for one project. Details in [Skill tiers](../concepts/skills-and-naming.md#skill-tiers).
 - **When**: run by the installers and uninstallers; run `report` to see the saving and `use` when a project needs a stack in full.
 - **Reads**: `.agents/skill-overrides.json`, the registry, and the Claude settings files.
 - **Writes**: only the settings file you point it at (default `~/.claude/settings.json`) or the project's `.claude/settings.local.json`.
+
+### `skill-nudge-hook.mjs`
+
+Run by Claude Code, not by hand: the `PostToolBatch` hook that `aw-skills hooks install --user` adds.
+
+- **Does**: counts, per prompt in the main session, the files read and searches run before the first edit, the files edited, and the lines changed; the first time a task crosses 12 reads and searches before its first edit, 6 edited files, or about 200 changed lines, it adds one line telling the agent to load `aw-workspace-subagent-orchestration` (at most once per prompt, never after the skill is loaded). Prints nothing otherwise. See [Routing nudge for big tasks](../concepts/skills-and-naming.md#routing-nudge-for-big-tasks).
+- **Reads**: the hook input on stdin. `AW_SKILLS_NUDGE=off` silences it.
+- **Writes**: per-session counts in `~/.cache/aw-skills/nudge/` (`AW_SKILLS_STATE_DIR` overrides), pruned after 7 days, and errors to `hook.log` there. Never exits non-zero.
 
 ### `sync-docs.mjs`
 
@@ -151,6 +159,13 @@ Each generator is deterministic: running it twice produces the same bytes. See [
 
 - **Does**: checks `find` ranking and a routing eval (top-3 recall over `scripts/fixtures/skill-routing.json`), sibling-file mirroring, tier resolution, the generated `skill-overrides.json`, and `aw-skills` `report`, `apply`, and `use` against temporary settings files, never your real `~/.claude`.
 - **When**: after changing tiers, the registry `tier`/`stacks` fields, or `aw-skills.mjs`.
+
+### `skill-nudge.test.mjs` and `skill-nudge-install.test.mjs`
+
+`node --test scripts/skill-nudge.test.mjs scripts/skill-nudge-install.test.mjs`
+
+- **Does**: checks the nudge thresholds, once-per-prompt firing, the skill-loaded and subagent exclusions, the off switch, the hook's output shape and silent failure; and that installing and removing the hook keeps every other hook, including the aw-memory ones, against temporary settings files.
+- **When**: after changing `skill-nudge-hook.mjs`, `scripts/lib/skill-nudge*.mjs`, or the `hooks` command in `aw-skills.mjs`. CI runs both.
 
 ### `global-instructions.test.mjs`
 

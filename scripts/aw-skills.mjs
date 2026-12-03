@@ -4,6 +4,7 @@
 //   apply   merge/remove the generated aw-* overrides in the user settings
 //   find    search skills and references for a task
 //   use     turn whole stacks fully on for one project (settings.local.json)
+//   hooks   install/uninstall/status of the skill-nudge PostToolBatch hook
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -11,6 +12,7 @@ import { buildReferenceMirrorMap } from './lib/mirror.mjs';
 import { repoRoot } from './lib/paths.mjs';
 import { KNOWN_STACKS, loadRegisteredReferences, loadRegisteredSkills } from './lib/registry.mjs';
 import { buildSkillIndex, searchSkills } from './lib/skill-find.mjs';
+import { mergeNudgeHook, nudgeCommand, nudgeHookInstalled, removeNudgeHook } from './lib/skill-nudge-install.mjs';
 import {
   OVERRIDE_PREFIX,
   buildSkillOverrides,
@@ -22,7 +24,8 @@ const USAGE = `Usage:
   aw-skills apply --user [--settings <path>] [--dry-run] [--remove]
   aw-skills find "<query>" [--limit N] [--type skill|reference] [--json]
   aw-skills use <stack...> [--project <dir>]
-  aw-skills use --list | --clear [--project <dir>]`;
+  aw-skills use --list | --clear [--project <dir>]
+  aw-skills hooks install|uninstall|status --user [--settings <path>] [--dry-run] [--json]`;
 
 class UsageError extends Error {}
 
@@ -122,6 +125,40 @@ async function applyCommand(argv) {
   }
   await writeSettings(path, next, { backup: true });
   console.log(`Updated ${path} (${remove ? 'removed' : 'applied'} aw-* skillOverrides)`);
+}
+
+// Installs, removes, or reports the skill-nudge hook in the user settings.
+// Same safety as apply: invalid JSON is refused, an unchanged file is not
+// written, and a timestamped backup is taken before any change.
+async function hooksCommand(argv) {
+  const [action, ...rest] = argv;
+  if (!['install', 'uninstall', 'status'].includes(action)) {
+    throw new UsageError('hooks needs install, uninstall, or status');
+  }
+  const { flags } = parseArgs(rest, ['--settings'], ['--user', '--dry-run', '--json']);
+  if (!flags['--user']) throw new UsageError(`hooks ${action} needs --user`);
+  const path = resolve(flags['--settings'] ?? join(homedir(), '.claude', 'settings.json'));
+  const settings = await readSettings(path);
+  const installed = nudgeHookInstalled(settings);
+
+  if (action === 'status') {
+    if (flags['--json']) console.log(JSON.stringify({ path, installed }, null, 2));
+    else console.log(`skill-nudge hook ${installed ? 'installed' : 'not installed'}: ${path}`);
+    return;
+  }
+  const install = action === 'install';
+  const next = install ? mergeNudgeHook(settings, nudgeCommand()) : removeNudgeHook(settings);
+  if (JSON.stringify(next) === JSON.stringify(settings)) {
+    console.log(`No change: ${path}`);
+    return;
+  }
+  const verb = install ? 'install' : 'remove';
+  if (flags['--dry-run']) {
+    console.log(`Would update ${path} (${verb} skill-nudge hook)`);
+    return;
+  }
+  await writeSettings(path, next, { backup: true });
+  console.log(`Updated ${path} (${install ? 'installed' : 'removed'} skill-nudge hook)`);
 }
 
 async function useCommand(argv) {
@@ -252,7 +289,7 @@ async function findCommand(argv) {
   console.log(hits.map((hit) => `${hit.name} — ${hit.description}\n${join(repoRoot, hit.path)}`).join('\n\n'));
 }
 
-const commands = { find: findCommand, report: reportCommand, apply: applyCommand, use: useCommand };
+const commands = { find: findCommand, report: reportCommand, apply: applyCommand, use: useCommand, hooks: hooksCommand };
 
 try {
   const [command, ...rest] = process.argv.slice(2);

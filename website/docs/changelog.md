@@ -8,6 +8,16 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-03: A hook tells agents when a task has grown big enough to orchestrate
+
+Agents now hear about `aw-workspace-subagent-orchestration` when a task is research-heavy or concentrated in a few files, not only when it is wide. The instruction rule alone missed these: in headless trials, research and deep prompts never loaded the skill (0 of 5), even after edits to 5 or 6 files.
+
+- **Added:** a Claude Code `PostToolBatch` hook, installed by the installers and managed with `node scripts/aw-skills.mjs hooks install|uninstall|status --user`. Per prompt in the main session, it counts reads and searches before the first edit, files edited and lines changed. The first time a task reaches 12 reads and searches before its first edit, 6 edited files, or about 200 changed lines, it adds one line (about 45 tokens) telling the agent to load the skill and run its fit check, or to say why the task does not need it. See [Routing nudge for big tasks](./concepts/skills-and-naming.md#routing-nudge-for-big-tasks).
+- **Improved:** the skill's fit check and the global Skills line now name three triggers: research first, more than five files, or about 200+ lines even in one file. Questions, summaries and small edits are still done directly.
+- **Cost, measured:** on every batch where it does not fire, the hook prints nothing, so it adds no tokens. It stayed silent in all 3 question, summary and small-edit trials; those cost $0.12 to $0.13 each, the same as earlier runs without the hook ($0.12 to $0.13). When it fires it adds the one line once per prompt. Each batch takes 25 ms (p50, 26 ms p95, n=100), so about half a second for a 20-batch prompt.
+- **Effect, measured** (headless Opus, one run each, 7 runs, $1.87): the injected line reaches the agent; a canary test confirmed it. In one research run the hook fired at the first edit, and the agent ran the fit check and declined in one line: "the change is a one-line filter plus a test", which was correct for a 43-line change. In a deep run it fired near the end, at 211 lines and 6 files. Wide and deep can only fire once work is under way. One research run made 9 reads and searches before editing, so nothing fired. An earlier version counted only Read calls and missed a run that researched with 13 greps and reads; searches now count too.
+- **How to use:** pull and rerun the installer, or run `node scripts/aw-skills.mjs hooks install --user`. Set `AW_SKILLS_NUDGE=off` to silence it.
+
 ## 2026-12-03: Fix: the installer failed after two instruction changes merged together
 
 Pull requests #10 and #11 each kept the user-level `CLAUDE.md` under its 4,300-byte limit, but together they made it 4,345 bytes, so `sync-instructions.mjs`, the installer and CI on `main` failed.
