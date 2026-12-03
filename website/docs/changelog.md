@@ -6,7 +6,16 @@ keywords: [changelog, history, release notes, milestones]
 
 # Changelog
 
-Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
+Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
+
+## 2026-12-03: A standard release procedure, and a clear split between the two agent memories
+
+Every tested change now follows one written procedure: it reaches GitHub through a reviewed pull request, is installed on the maintainer's machine, and gets a changelog entry in a fixed format. This was being asked for by hand on every change.
+
+- **Added:** [Release procedure](./contributing/release-procedure.md), and a matching `## Releasing A Change` section in this repository's agent instructions, so agents follow it unasked: worktree branch, tests and docs, validation, pull request, independent review, merge on green checks, `git pull --ff-only` and the installer in the main checkout, then `aw-memory stage`. A project pinned to its own checkout moves only on its owner's yes.
+- **Added:** a changelog entry format with **Added**, **Improved**, **Fixed**, **Removed**, and **How to use** labels.
+- **Improved:** the user-level instructions now say where project facts belong: in AW project memory, not in Claude Code's auto memory, which keeps only how the user wants agents to work. Two stores holding the same fact can drift apart; on the maintainer's machine 5 of 11 auto-memory notes were project facts and have moved.
+- **How to use:** pull, then run `bash scripts/install-aw-unix.sh` (or the Windows installer) and start a new session. If your Claude Code auto memory holds project facts for a project with AW memory, record them with `aw-memory record` and remove them from the auto-memory folder.
 
 ## 2026-12-03: Background runs have a hard stop, and tests must not leave processes behind
 
@@ -468,4 +477,4 @@ A local, cited, reviewable memory of a project's decisions, traps, scripts, and 
 
 ## Adding an entry
 
-Add a bullet to the top milestone, or a new `## <date>: <milestone>` heading above it, in the same pull request as any change a user or contributor would notice: a new or removed skill, reference, or rule, a changed command, configuration key, or default, or a new docs section. Say what changed from the reader's side, and add the commit hash once it exists (or leave it out, as in the latest entry). Routine fixes and internal refactors do not need an entry.
+Every release adds an entry at the top, in the same pull request as the change, using the format in [Release procedure](./contributing/release-procedure.md#changelog-entry-format): a `## <date>: <milestone>` heading, one or two sentences on what changed and why, then **Added**, **Improved**, **Fixed**, **Removed**, and **How to use** bullets as they apply. Say what changed from the reader's side and add the pull request number once it exists. Entries before 2026-12-03 use an older free-form style. Routine fixes and internal refactors do not need an entry.

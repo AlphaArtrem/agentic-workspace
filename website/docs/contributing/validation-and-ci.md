@@ -48,7 +48,7 @@ Enable them once per clone:
 ./.githooks/install.sh
 ```
 
-- **pre-commit** runs `sync-rules --check`, `sync-skills --check`, the workspace tests, `sync-docs --check`, `docs-impact --references`, and `git diff --check`, and stops the commit on the first failure. It skips the memory tests and the docs build to stay fast. Because it checks generated files, run `node scripts/sync-skills.mjs` and `node scripts/sync-docs.mjs` once after cloning (the installer covers the first).
+- **pre-commit** runs `sync-rules --check`, `sync-skills --check`, the workspace tests, `sync-docs --check`, `docs-impact --references`, and `git diff --check`, and stops the commit on the first failure. It skips the memory tests and the docs build to stay fast. Because it checks generated files, run `node scripts/sync-skills.mjs` and `node scripts/sync-docs.mjs` once after cloning (the installer covers the first), and in every new worktree, which starts with no generated files (see [Release procedure](./release-procedure.md#steps)).
 - **commit-msg** runs `node scripts/docs-impact.mjs --staged --message-file <file>`: a commit that changes a mapped area must also change one of its docs pages and the changelog, or carry a `Docs-Impact: none — <reason>` trailer. It needs the message, which is why it is not part of pre-commit. See [Writing docs](./writing-docs.md#docs-travel-with-the-change).
 
 `git commit --no-verify` skips both hooks; CI runs the same checks.

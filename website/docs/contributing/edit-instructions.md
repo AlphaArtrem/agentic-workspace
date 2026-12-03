@@ -7,7 +7,7 @@ keywords: [agent instructions, agent-workspace.md, AGENTS.md, CLAUDE.md, AGENT.m
 
 # Edit the agent instructions
 
-Instruction files are generated from two canonical files plus the rule manifest: `agent-workspace.md` (this workspace only: contract, sources, working style, validation) and `global.md` (cross-project: Project Context, Answer Shape, Skills And Agents), followed by the compiled engineering rules.
+Instruction files are generated from two canonical files plus the rule manifest: `agent-workspace.md` (this workspace only: contract, sources, working style, validation, release procedure) and `global.md` (cross-project: Project Context, Answer Shape, Skills And Agents), followed by the compiled engineering rules.
 
 | Generated file | Read by | Linked to |
 | --- | --- | --- |
@@ -33,7 +33,7 @@ Which files a domain loads for is the manifest's `domainPaths` map (glob lists p
 
 ## Change the instructions
 
-1. Edit `agent-workspace.md` (Workspace Contract, Rules And Sources, Working Style, Validation) for this workspace, or `global.md` (Project Context, Answer Shape, Skills And Agents) for every project. Keep them short: `global.md` is loaded in every session on the machine and the generator fails if the global `CLAUDE.md` passes 4,300 bytes. Put long guidance in a reference or a skill and point to it.
+1. Edit `agent-workspace.md` (Workspace Contract, Rules And Sources, Working Style, Validation, Releasing A Change) for this workspace, or `global.md` (Project Context, Answer Shape, Skills And Agents) for every project. Keep them short: `global.md` is loaded in every session on the machine and the generator fails if the global `CLAUDE.md` passes 4,300 bytes. Put long guidance in a reference or a skill and point to it.
 2. Regenerate the instruction files, the mirror (the file is also a registered reference, copied to `.agents/references/`), and its catalog page:
 
    ```bash
@@ -61,6 +61,7 @@ Because the installer links the user-level files to the generated ones, the chan
 | --- | --- |
 | Change how agents behave in every project (answer format, memory use) | `global.md` |
 | Change this workspace's own contract or validation steps | `agent-workspace.md` |
+| Change how a tested change is released (pull request, review, install here, changelog) | `agent-workspace.md` under Releasing A Change, and [Release procedure](./release-procedure.md) |
 | Change which files trigger a domain's rules | `domainPaths` in `.aw_rules/rule-manifest.json` |
 | Add a checkable engineering rule | `.aw_rules/rule-manifest.json`; see [Add a rule](./add-a-rule.md) |
 | Add a step-by-step workflow agents load on demand | A skill; see [Add a skill](./add-a-skill.md) |

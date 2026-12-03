@@ -34,6 +34,7 @@ Running the installer on your development clone means your own agents use your w
 3. Update the human docs the change affects and add a changelog entry, in the same commit. `node scripts/docs-impact.mjs` lists the pages; see [Writing docs](./writing-docs.md).
 4. Validate with the stack in [Validation and CI](./validation-and-ci.md).
 5. Open a pull request with the template filled in. Keep it small and about one thing.
+6. Release it: review, merge on green checks, install on your machine, and record the stage. See [Release procedure](./release-procedure.md).
 
 Never edit a generated file (`AGENTS.md`, `CLAUDE.md`, `.agents/`, `website/docs/catalog/`, `website/docs/reference/generated/`); the next sync overwrites it.
 
@@ -46,6 +47,7 @@ Never edit a generated file (`AGENTS.md`, `CLAUDE.md`, `.agents/`, `website/docs
 | Add or change an engineering rule | [Add a rule](./add-a-rule.md) |
 | Change what every agent is told at session start | [Edit the agent instructions](./edit-instructions.md) |
 | Understand the checks and CI | [Validation and CI](./validation-and-ci.md) |
+| Ship a tested change: pull request, review, merge, install here, changelog | [Release procedure](./release-procedure.md) |
 | Write or restructure docs pages | [Docs site](./docs-site.md) |
 | Write clear docs, and know which pages a change must update | [Writing docs](./writing-docs.md) |
 | Pick up a skill still to be restored | [Portable Restoration Backlog](./portable-restoration-backlog.md) |
