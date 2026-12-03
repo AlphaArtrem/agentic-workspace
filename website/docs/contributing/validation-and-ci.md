@@ -24,6 +24,7 @@ Three layers run the same checks with different weight: the Git hooks (fast, loc
 | Check generated mirror | `node scripts/sync-skills.mjs --check` | Confirms the generator is deterministic and the mirror matches the registry. |
 | Run workspace tests | `node --test scripts/generic-workspace.test.mjs` | Neutrality and secret scan, registry contract, mirror, links, rules digest. |
 | Run installer setup tests | `node --test scripts/installer-setup.test.mjs` | Installers and README stay consistent. |
+| Run skill search and instructions tests | `node --test scripts/aw-skills.test.mjs scripts/global-instructions.test.mjs` | `aw-skills` commands, the mirror's sibling files, and the routing eval: natural prompts in `scripts/fixtures/skill-routing.json` must find their expected skill in the top 3 of `aw-skills find` at least 80% of the time, so a new skill that crowds out others fails CI. Also the generated global instructions and agent mirrors. |
 | Run project memory tests | `node --test scripts/project-memory-contract.test.mjs scripts/memory-*.test.mjs` | The memory tests. `sqlite3` and `git` are preinstalled on the runner; the code falls back when they are missing. |
 | Validate canonical skill quality | `node scripts/validate-skill-quality.mjs` | The skill rubric and the duplication checks. |
 | Run deterministic skill evals | `node scripts/run-skill-evals.mjs` | Skills keep their required concepts. |
@@ -65,6 +66,7 @@ node scripts/sync-rules.mjs --check
 node scripts/sync-skills.mjs && node scripts/sync-skills.mjs --check
 node --test scripts/generic-workspace.test.mjs
 node --test scripts/installer-setup.test.mjs
+node --test scripts/aw-skills.test.mjs scripts/global-instructions.test.mjs
 node --test scripts/project-memory-contract.test.mjs scripts/memory-*.test.mjs
 node scripts/validate-skill-quality.mjs && node scripts/run-skill-evals.mjs && node scripts/installability-smoke-test.mjs
 node scripts/sync-docs.mjs && node scripts/sync-docs.mjs --check && node --test scripts/sync-docs.test.mjs

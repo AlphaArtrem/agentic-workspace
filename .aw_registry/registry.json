@@ -1116,14 +1116,14 @@
       "name": "platform-sdet:testing-e2e",
       "type": "skill",
       "path": "platform/sdet/skills/testing-e2e/SKILL.md",
-      "description": "Workflow for designing end-to-end coverage around critical user journeys and stable environments.",
+      "description": "Workflow for designing end-to-end tests that drive a browser or app through critical user journeys such as checkout, on stable environments.",
       "phases": [
         "plan",
         "build"
       ],
       "status": "stable",
       "domain": "platform-sdet",
-      "reviewedAt": "2026-07-02"
+      "reviewedAt": "2026-12-03"
     },
     {
       "name": "platform-services:api-design",
@@ -1450,7 +1450,8 @@
       ],
       "status": "experimental",
       "domain": "workspace",
-      "reviewedAt": "2026-11-21"
+      "reviewedAt": "2026-12-03",
+      "tier": "core"
     },
     {
       "name": "workspace:incident-postmortem",
@@ -1615,13 +1616,13 @@
       "name": "workspace:project-docs-scaffold",
       "type": "skill",
       "path": "workspace/skills/project-docs-scaffold/SKILL.md",
-      "description": "Workflow for scaffolding a new project document set: state tracker, phased plan, dated external-fact reference, and hazards.",
+      "description": "Workflow for setting up a new repo's docs folder: state tracker, phased plan, dated external-fact reference, and hazards.",
       "phases": [
         "plan"
       ],
       "status": "stable",
       "domain": "workspace",
-      "reviewedAt": "2026-09-18"
+      "reviewedAt": "2026-12-03"
     },
     {
       "name": "workspace:project-memory-boot",

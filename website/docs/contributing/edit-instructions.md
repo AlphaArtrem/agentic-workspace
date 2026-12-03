@@ -47,6 +47,7 @@ Which files a domain loads for is the manifest's `domainPaths` map (glob lists p
    ```bash
    node --test scripts/generic-workspace.test.mjs
    node --test scripts/installer-setup.test.mjs
+   node --test scripts/aw-skills.test.mjs scripts/global-instructions.test.mjs
    node scripts/sync-skills.mjs --check
    node scripts/sync-docs.mjs --check
    ```
@@ -60,6 +61,7 @@ Because the installer links the user-level files to the generated ones, the chan
 | You want to | Edit |
 | --- | --- |
 | Change how agents behave in every project (answer format, memory use) | `global.md` |
+| Make agents use a skill for a kind of work without being asked | The skill's `tier` (`core`) and description, plus a routing line in `global.md` under Skills And Agents |
 | Change this workspace's own contract or validation steps | `agent-workspace.md` |
 | Change which files trigger a domain's rules | `domainPaths` in `.aw_rules/rule-manifest.json` |
 | Add a checkable engineering rule | `.aw_rules/rule-manifest.json`; see [Add a rule](./add-a-rule.md) |

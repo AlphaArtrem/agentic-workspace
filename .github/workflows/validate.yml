@@ -64,6 +64,12 @@ jobs:
       - name: Run installer setup tests
         run: node --test scripts/installer-setup.test.mjs
 
+      # aw-skills includes the routing eval: natural prompts must find their
+      # expected skill in the top 3 of `aw-skills find` for at least 80% of
+      # scripts/fixtures/skill-routing.json. Needs the mirror generated above.
+      - name: Run skill search and instructions tests
+        run: node --test scripts/aw-skills.test.mjs scripts/global-instructions.test.mjs
+
       # sqlite3 and git are preinstalled on ubuntu-latest; the memory index and
       # git-based importers use them and fall back gracefully when absent.
       - name: Run project memory tests

@@ -30,8 +30,9 @@ Take a skill from idea to published, discoverable, and validated, with canonical
    already point at the mirror, so start a new agent session to pick the skill up.
 9. Docs and changelog: `git add` the changes, run `node scripts/docs-impact.mjs --staged`, update the pages it
    names (always the human guide when the process changed), and add a `website/docs/changelog.md` entry.
-10. Validate: `sync-skills.mjs --check`, `validate-skill-quality.mjs`, `run-skill-evals.mjs`, both
-    `node --test` suites (`generic-workspace`, `installer-setup`), `installability-smoke-test.mjs`,
+10. Validate: `sync-skills.mjs --check`, `validate-skill-quality.mjs`, `run-skill-evals.mjs`, the
+    `node --test` suites (`generic-workspace`, `installer-setup`, `aw-skills` with its routing eval at a 0.8
+    top-3 recall bar, `global-instructions`), `installability-smoke-test.mjs`,
     `sync-docs.mjs --check`, `docs-impact.mjs --references`, `npm --prefix website ci && npm --prefix website run build`,
     and `git diff --check`.
 11. Publish: commit the canonical source, registry, eval, docs, and changelog together (generated `.agents/` is
