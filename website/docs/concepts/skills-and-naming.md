@@ -58,11 +58,11 @@ Claude Code lists every skill's name and description in each session. To keep th
 
 | Tier | Listed as | Which skills |
 | --- | --- | --- |
-| `core` | name and description | Eight everyday workspace skills: code review, debugging triage, implementation planning, codebase discovery, docs update, project memory boot and capture, ponytail. |
+| `core` | name and description | Ten everyday workspace skills: code review, debugging triage, implementation planning, codebase discovery, docs update, project memory boot and capture, ponytail, skill find, and subagent orchestration. |
 | `stack` | name only | Skills tied to a technology area (stack): flutter, frontend, services, data, design, qa, product, review. |
 | `rare` | name only | Everything else, such as most workspace and platform-core skills. |
 
-Deprecated skills are hidden. A name-only skill can still be found and loaded by the agent, and you can still invoke it by name. The tier comes from the registry `tier` and `stacks` fields, or from the skill's domain when they are absent. `node scripts/sync-skills.mjs` writes the result to `.agents/skill-overrides.json`, and the installer merges it into your Claude Code user settings as `skillOverrides`.
+An agent picks a skill on its own only when it can see what the skill is for, so a skill agents should choose without being asked belongs in `core`, with a description that says when to use it and when not to. Deprecated skills are hidden. A name-only skill can still be found and loaded by the agent, and you can still invoke it by name. The tier comes from the registry `tier` and `stacks` fields, or from the skill's domain when they are absent. `node scripts/sync-skills.mjs` writes the result to `.agents/skill-overrides.json`, and the installer merges it into your Claude Code user settings as `skillOverrides`.
 
 Three commands manage this (`node scripts/aw-skills.mjs ...`):
 

@@ -17,4 +17,4 @@ Full technical answer first, then a short plain-language summary: "and", never "
 
 ## Skills And Agents
 
-Use a relevant skill before acting. Core skills list in full, others by name; if unsure, use `aw-workspace-skill-find`. Delegate broad searches to `scout`, noisy commands to `runner`, and planned slices to `implementer`, giving each only the facts it needs.
+Use a relevant skill before acting; core skills list in full, others by name (unsure: `aw-workspace-skill-find`). Before editing more than five files, load `aw-workspace-subagent-orchestration`; do questions, summaries and small edits directly. Give `scout` searches, `runner` noisy commands and `implementer` slices, each with only the facts it needs.

@@ -8,6 +8,13 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-03: Agents pick subagent orchestration on their own for multi-slice work
+
+- **`aw-workspace-subagent-orchestration` is now a `core` skill with a concrete routing rule.** Before, Claude Code listed it by name only and nothing said when to use it, so agents never chose it. Its description and `global.md` now say to load it before editing more than five files, or when work splits into independent slices, and not for questions, summaries, or small edits. The skill opens with the same fit check, so a small task it is loaded for is done directly. A vaguer rule ("work that splits into independent slices") changed nothing: the agent explored, decided to do the work itself, and edited about 10 files.
+- **Measured in headless Claude Code runs on a scratch copy of this repo** (Opus, read-only shell commands allowed, 10 to 20 turns): a change to about 10 scripts loaded the skill in 2 of 2 runs, before its first edit; a new export command with tests, docs, and changelog did not (0 of 2), and in the run that finished it edited 6 files directly; three questions and summaries never loaded it (0 of 3 per round, in every round). Before the change, no prompt loaded it. Small sample: borderline tasks near five files can go either way.
+- **Skill search finds the right skill again.** The routing eval in `scripts/aw-skills.test.mjs` had dropped from 21/26 to 19/26 (below its 0.8 bar) as the two newest skills started winning an end-to-end test query and a docs-folder query. `aw-sdet-testing-e2e` and `aw-workspace-project-docs-scaffold` now name those situations in their descriptions, and recall is back to 21/26.
+- **To pick it up, run `node scripts/aw-skills.mjs apply --user`** after pulling, so your Claude Code listing shows the skill in full; new sessions read the updated global instructions.
+
 ## 2026-12-03: Background runs have a hard stop, and tests must not leave processes behind
 
 - **A detached `--background` run can no longer run forever.** Upkeep, auto-review and freshness runs check their time box between steps, so a step waiting on a child that never exits (a hung `git` that ignores SIGTERM, for example) kept the run and the child alive with nothing left to stop them. A hard stop now kills the run and every process it started after `AW_MEMORY_BACKGROUND_MAX_S` seconds (default 7200, above any policy budget) and writes an `error` line to `hook.log`. A healthy run never reaches it.

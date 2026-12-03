@@ -39,14 +39,14 @@ test('resolveSkillTier honours explicit fields and falls back to the domain map'
   assert.ok(KNOWN_STACKS.includes('flutter') && KNOWN_STACKS.includes('review'));
 });
 
-test('generated overrides: core on, deprecated off, the rest name-only, exactly 9 core', async () => {
+test('generated overrides: core on, deprecated off, the rest name-only, exactly 10 core', async () => {
   const skills = await loadRegisteredSkills();
   const overrides = buildSkillOverrides(skills);
   const onDisk = JSON.parse(await readFile(join(repo, '.agents', 'skill-overrides.json'), 'utf8'));
   assert.deepEqual(onDisk, overrides);
   assert.equal(Object.keys(overrides).length, skills.length);
   assert.deepEqual(Object.keys(overrides), Object.keys(overrides).sort());
-  assert.equal(Object.values(overrides).filter((value) => value === 'on').length, 9);
+  assert.equal(Object.values(overrides).filter((value) => value === 'on').length, 10);
   assert.equal(overrides['aw-workspace-code-review'], 'on');
   assert.equal(overrides['aw-flutter-design-system-ui'], 'name-only');
 
@@ -145,7 +145,7 @@ test('report shows effective listing smaller than the all-on baseline', async (t
   assert.equal(run(['apply', '--user', '--settings', settings]).status, 0);
   const out = JSON.parse(execFileSync('node', [cli, 'report', '--json', '--settings', settings, '--project', dir], { encoding: 'utf8' }));
   assert.ok(out.effective.chars < out.baseline.chars);
-  assert.equal(out.effective.counts.on, 9);
+  assert.equal(out.effective.counts.on, 10);
 
   const text = run(['report', '--settings', settings, '--project', dir]);
   assert.match(text.stdout, /baseline/i);

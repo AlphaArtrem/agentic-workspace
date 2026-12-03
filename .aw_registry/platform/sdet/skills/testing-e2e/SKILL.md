@@ -1,6 +1,6 @@
 ---
 name: platform-sdet:testing-e2e
-description: Use when defining end-to-end coverage so user workflows, environment setup, and selector strategy remain intentional.
+description: Use when writing or planning end-to-end tests that drive a browser or app through user flows such as login or checkout, so coverage, environments, and selectors stay intentional.
 ---
 
 # End-To-End Testing

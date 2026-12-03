@@ -1,6 +1,6 @@
 ---
 name: workspace:subagent-orchestration
-description: Use when a large change should be planned, built by parallel subagents, reviewed, fixed and tested in loops, with cheaper models running tests, while keeping memory, disk and cost in check.
+description: Use when about to edit more than five files, or when work splits into independent slices: plan, build with parallel subagents, review and test in loops. Not for questions, summaries or small edits.
 ---
 
 # Subagent Orchestration
@@ -11,6 +11,9 @@ Ship a large change faster by planning on the strongest model and implementing s
 Review, fix and test in rounds until no high-severity finding remains. Never exhaust the machine or any agent's context.
 
 ## Workflow
+
+First check fit. Orchestrate when the work will edit more than five files or splits into two or more independent
+slices. Answer questions, write summaries, review code, and make single-area edits directly, without this skill.
 
 1. **Plan (orchestrator).** Read the code the change touches. Write one plan file in the scratchpad for every agent
    to read. It holds:

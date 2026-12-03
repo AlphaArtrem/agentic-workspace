@@ -1,6 +1,6 @@
 ---
 name: workspace:project-docs-scaffold
-description: Use when starting a new project that needs a durable agent-facing document set covering current state, plan, external facts, and known hazards.
+description: Use when setting up the docs folder of a new repo or project: a durable agent-facing document set covering current state, plan, external facts, and known hazards.
 ---
 
 # Project Docs Scaffold
