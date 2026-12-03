@@ -138,6 +138,10 @@ project memory is busy: could not take <path> within <n> ms; retry, or remove th
 
 Another aw-memory process (a hook, a background review, upkeep, the MCP server) held the memory lock for more than 30 seconds. Retry. If no aw-memory process is running, the lock is stale and the next command replaces it: a lock whose process is gone is replaced at once, one from another host after 30 seconds without a heartbeat. Hooks never wait: a capture that finds memory busy is spooled to `.aw/memory/cache/spool/` and added at the next command. `auto-review.lock` and `upkeep.lock` in the same folder only keep two background runs from overlapping (a second run says it is in progress and skips); a lock left by a dead run is taken over by the next run, so never delete them by hand.
 
+### `hook.log` says "stopped by the N s hard stop for background runs"
+
+A detached background run (upkeep, auto-review, or a freshness check) was still going after `AW_MEMORY_BACKGROUND_MAX_S` seconds (default 7200), so it was killed together with every process it had started. Each run has its own, much shorter time box, so this means one step never returned: usually a `git`, `sqlite3`, or AI CLI process that hung and ignored the request to stop. Nothing is lost; the next trigger starts a fresh run, and a lock left by the killed run is taken over. If it repeats, run the same command in the foreground (for example `aw-memory upkeep`) and watch which step stalls.
+
 ### Quarantine items reported by `doctor`
 
 After a crash, `doctor`, `validate`, and `upkeep` repair what they can: an interrupted write is finished or rolled back, a truncated last line is cut off, and leftover temp files are removed. Anything cut out is copied to `.aw/memory/cache/quarantine/` as a `.data` file with a `.json` report of where it came from and why. Nothing there is deleted automatically: read the report, re-record anything still needed with `aw-memory record`, then delete the pair. See [Self-Repair And Quarantine](./project-memory-maintenance.md#self-repair-and-quarantine).

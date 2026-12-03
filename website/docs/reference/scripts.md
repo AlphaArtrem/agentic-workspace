@@ -117,6 +117,13 @@ Each generator is deterministic: running it twice produces the same bytes. See [
 - **Checks** (20 tests): the project-neutrality and secret scan over every text file (patterns in `.aw_registry/quality/neutrality-patterns.json`); documentation entry points; the registry schema and contract (every registered file exists, every canonical file is registered, unique names, paths, and mirror slugs, domain to category mapping, no slug stutter, lifecycle metadata, phases); frontmatter names matching the registry; the mirror matching the registry; relative Markdown links in registry files, hand-written docs, and the README (links into generated pages are checked against the generator output); the rules digest in every instruction file; the restoration backlog; and skill quality.
 - **When**: before every commit; the pre-commit hook runs it.
 
+### `memory-background-hard-stop.test.mjs`
+
+`node --test scripts/memory-background-hard-stop.test.mjs`
+
+- **Does**: checks the hard stop for detached `--background` runs: the default and `AW_MEMORY_BACKGROUND_MAX_S`, the unref'd timer, the group kill and its fallback, and end to end that a freshness run stuck on a `git` that ignores SIGTERM is killed with that `git` and logs the stop to `hook.log`. Every process it starts carries its own temp dir, and only those are killed.
+- **When**: after changing `background-hard-stop.mjs` or the `--background` commands in `aw-memory.mjs`.
+
 ### `memory-baseline-cut.test.mjs`
 
 `node --test scripts/memory-baseline-cut.test.mjs`

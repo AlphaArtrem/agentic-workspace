@@ -81,3 +81,4 @@ MUST rules are required for merge or release readiness. SHOULD rules are the def
 - SHOULD: Prefer stable selectors and public APIs over implementation details in tests.
 - SHOULD: Make test failures actionable with clear names and diagnostics.
 - SHOULD: Keep end-to-end tests focused on critical user journeys.
+- MUST: Stop every process a test or harness starts on every exit path (pass, fail, timeout, kill): kill its process group in teardown, make detached children exit on their own when their parent dies or a time limit passes, and match their working directories by resolved path (macOS reports /tmp as /private/tmp) before deleting them.

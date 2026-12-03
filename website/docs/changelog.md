@@ -8,6 +8,11 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-03: Background runs have a hard stop, and tests must not leave processes behind
+
+- **A detached `--background` run can no longer run forever.** Upkeep, auto-review and freshness runs check their time box between steps, so a step waiting on a child that never exits (a hung `git` that ignores SIGTERM, for example) kept the run and the child alive with nothing left to stop them. A hard stop now kills the run and every process it started after `AW_MEMORY_BACKGROUND_MAX_S` seconds (default 7200, above any policy budget) and writes an `error` line to `hook.log`. A healthy run never reaches it.
+- **New rule `qa/no-orphan-processes` (MUST).** Tests and harnesses stop every process they start on every exit path, make detached children exit on their own, and match working directories by resolved path before deleting them. It comes from 240 orphaned processes left by an A/B test harness whose cleanup ran only when its test passed, and from trial cleanup that looked under `/tmp` while macOS reports `/private/tmp`.
+
 ## 2026-12-03: The session card teaches two more compaction habits
 
 - **After a compaction the card asks the agent to check the summary's record ids.** The summariser can cite an id that does not exist, so the agent runs `aw-memory show <id>` on one or two and records again any item whose id is missing. Before this, a session had to be told this in a pasted prompt.
