@@ -1,19 +1,34 @@
 ---
 name: workspace:subagent-orchestration
-description: Use when about to edit more than five files, or when work splits into independent slices: plan, build with parallel subagents, review and test in loops. Not for questions, summaries or small edits.
+description: Use when a change needs research before editing, edits more than five files, or changes ~200+ lines even in one file: plan, build, review and test with subagents. Not for questions or small edits.
 ---
 
 # Subagent Orchestration
 
 ## Goal
 
-Ship a large change faster by planning on the strongest model and implementing slices on cheaper parallel subagents.
+Ship a large, deep or research-heavy change by planning on the strongest model and handing research, building and
+testing to cheaper subagents.
 Review, fix and test in rounds until no high-severity finding remains. Never exhaust the machine or any agent's context.
 
 ## Workflow
 
-First check fit. Orchestrate when the work will edit more than five files or splits into two or more independent
-slices. Answer questions, write summaries, review code, and make single-area edits directly, without this skill.
+First check fit. Orchestrate when any one of these holds:
+
+- **Research first:** deciding the approach means reading many files, docs or outside sources.
+- **Wide:** the change edits more than five files.
+- **Deep:** the change is about 200 lines or more, even if it sits in one or two files.
+
+Answer questions, write summaries, review code, and make small edits directly, without this skill. In Claude Code a
+hook may tell you mid-task that one of these lines was crossed; run this check then.
+
+Then pick the shape. Steps 1 and 6 to 10 apply to every shape; steps 2 to 5 change:
+
+- **Research first:** send read-only research agents out in parallel, one question each, and fold their findings
+  into the plan before choosing a build shape.
+- **Wide:** parallel implementers, one per disjoint set of files (steps 2 to 5 as written).
+- **Deep:** one implementer, or the orchestrator, builds the concentrated change in stages; two agents never edit the
+  same file. The plan, gates, independent review and test loops are what pay off here.
 
 1. **Plan (orchestrator).** Read the code the change touches. Write one plan file in the scratchpad for every agent
    to read. It holds:

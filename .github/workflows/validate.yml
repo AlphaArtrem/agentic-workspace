@@ -70,6 +70,9 @@ jobs:
       - name: Run skill search and instructions tests
         run: node --test scripts/aw-skills.test.mjs scripts/global-instructions.test.mjs
 
+      - name: Run skill nudge tests
+        run: node --test scripts/skill-nudge.test.mjs scripts/skill-nudge-install.test.mjs
+
       # sqlite3 and git are preinstalled on ubuntu-latest; the memory index and
       # git-based importers use them and fall back gracefully when absent.
       - name: Run project memory tests

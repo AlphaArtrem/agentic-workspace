@@ -64,10 +64,23 @@ Claude Code lists every skill's name and description in each session. To keep th
 
 An agent picks a skill on its own only when it can see what the skill is for, so a skill agents should choose without being asked belongs in `core`, with a description that says when to use it and when not to. Deprecated skills are hidden. A name-only skill can still be found and loaded by the agent, and you can still invoke it by name. The tier comes from the registry `tier` and `stacks` fields, or from the skill's domain when they are absent. `node scripts/sync-skills.mjs` writes the result to `.agents/skill-overrides.json`, and the installer merges it into your Claude Code user settings as `skillOverrides`.
 
-Three commands manage this (`node scripts/aw-skills.mjs ...`):
+### Routing nudge for big tasks
+
+Instruction text alone does not reliably make an agent load `aw-workspace-subagent-orchestration`: agents start working and never stop to check the rule. So the installer also adds a small Claude Code hook (`PostToolBatch`) that watches what the agent actually does in the main session, per prompt, and adds one short line to its context the first time a task crosses one of these lines:
+
+| Signal | Fires when |
+| --- | --- |
+| Research first | the agent made 12 or more reads and searches before its first edit (distinct files read, plus Grep, Glob and read-only shell commands such as `grep`, `cat` or `git log`) |
+| Wide | it has edited 6 or more files |
+| Deep | it has changed about 200 lines or more, even in one file |
+
+The line tells the agent to load the skill and follow its fit check, or to say why the task does not need it. The research signal fires at the first edit, before the work is built. The wide and deep signals can only fire once the work is under way, often near its end, so they mostly bring the skill's review and test steps. It fires at most once per prompt, never after the skill is loaded, never for subagents' own tool calls, and never for questions that only read. It prints nothing on every other batch, so it adds no tokens to simple tasks. Counts are kept in `~/.cache/aw-skills/nudge/` (file paths and numbers only, never file contents) and pruned after 7 days. Set `AW_SKILLS_NUDGE=off` to silence it, or remove it with `node scripts/aw-skills.mjs hooks uninstall --user`. Claude Code only: Codex and Cursor have no equivalent event.
+
+Four commands manage skills (`node scripts/aw-skills.mjs ...`):
 
 - `report [--project <dir>] [--settings <file>] [--json]` estimates the listing size (characters and about chars/4 tokens) with everything on, and with your user, project, and project-local `skillOverrides` applied (local wins).
 - `apply --user [--settings <file>] [--dry-run] [--remove]` merges the generated overrides into the user settings file. It writes `<file>.aw-backup-<timestamp>` before any change, changes nothing when already current, leaves other keys and non-`aw-` overrides alone, and refuses to touch a file that is not valid JSON. `--remove` deletes the `aw-*` overrides.
+- `hooks install|uninstall|status --user [--settings <file>] [--dry-run] [--json]` adds, removes, or reports the routing nudge hook in the user settings file, with the same backup and safety rules as `apply`; other hooks, including the aw-memory ones, stay.
 - `use <stack...> [--project <dir>]` turns every skill in the stacks fully on in the project's `.claude/settings.local.json`. `use --list` shows stacks with skill counts and `use --clear` removes the `aw-*` entries from that file.
 
 ## Phases

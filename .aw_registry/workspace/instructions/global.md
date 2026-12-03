@@ -17,4 +17,4 @@ Full technical answer first, then a short plain-language summary: "and", never "
 
 ## Skills And Agents
 
-Use a relevant skill first (unsure: `aw-workspace-skill-find`). Before editing more than five files, load `aw-workspace-subagent-orchestration`; do questions, summaries and small edits directly. Give `scout` searches, `runner` noisy commands and `implementer` slices, each with only the facts needed.
+Use a relevant skill first (unsure: `aw-workspace-skill-find`). Load `aw-workspace-subagent-orchestration` for changes needing research, over five files or ~200+ lines, not questions or small edits. Give `scout` searches, `runner` noisy commands and `implementer` slices, each with only the facts needed.
