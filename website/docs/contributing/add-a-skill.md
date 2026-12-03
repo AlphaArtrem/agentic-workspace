@@ -181,6 +181,7 @@ node scripts/validate-skill-quality.mjs
 node scripts/run-skill-evals.mjs
 node --test scripts/generic-workspace.test.mjs
 node --test scripts/installer-setup.test.mjs
+node --test scripts/aw-skills.test.mjs scripts/global-instructions.test.mjs
 node scripts/installability-smoke-test.mjs
 node scripts/sync-docs.mjs --check
 node --test scripts/sync-docs.test.mjs
@@ -190,7 +191,7 @@ npm --prefix website ci && npm --prefix website run build
 git diff --check
 ```
 
-`docs-impact --staged` reads the staged files, so `git add` your changes first.
+`docs-impact --staged` reads the staged files, so `git add` your changes first. The `aw-skills` tests include the routing eval: if adding your skill pushes top-3 recall over `scripts/fixtures/skill-routing.json` below 0.8, they fail (and so does CI); sharpen the descriptions that now win the wrong prompts.
 
 With the sample skill all of these passed: 105 skills validated, the 20 workspace tests and 8 docs tests passed, 223 generated docs files, and the site built. Preview the page with `npm --prefix website run start`.
 
@@ -205,6 +206,7 @@ With the sample skill all of these passed: 105 skills validated, the 20 workspac
 | Frontmatter `name` differs from the registry | workspace tests | `registry=<name> frontmatter=<name>` for the file |
 | Skill edited, mirror not regenerated | `sync-skills --check` | "generated skill content mismatch for" the mirror file |
 | Skill edited, docs not regenerated | `sync-docs --check` | `changed:` and the catalog page path |
+| New skill crowds others out of skill search | `aw-skills` tests | `skill routing top-3 recall: <hits>/<total>` and the test "routing eval: top-3 recall over the fixture prompts" |
 | Eval on an experimental skill | workspace tests | the test "skills with deterministic eval fixtures are marked stable", naming the skill |
 
 "Skill quality" is `node scripts/validate-skill-quality.mjs` and "workspace tests" is `node --test scripts/generic-workspace.test.mjs`.

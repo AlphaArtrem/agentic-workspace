@@ -26,6 +26,7 @@
 - Before considering workspace changes ready, run:
   - `node --test scripts/generic-workspace.test.mjs`
   - `node --test scripts/installer-setup.test.mjs`
+  - `node --test scripts/aw-skills.test.mjs scripts/global-instructions.test.mjs` (includes the skill routing eval: top-3 recall must stay at or above 0.8)
   - `node scripts/sync-docs.mjs --check`
   - `node scripts/docs-impact.mjs --staged` and `node scripts/docs-impact.mjs --references`
   - `npm --prefix website ci && npm --prefix website run build`

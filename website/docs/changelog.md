@@ -8,6 +8,11 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone lists the commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-03: CI fails when skill search stops finding the right skill
+
+- **CI now runs `node --test scripts/aw-skills.test.mjs scripts/global-instructions.test.mjs`.** Before, neither file ran in **Validate Workspace**, so when two new skills pushed the routing eval's top-3 recall from 21/26 to 19/26 (below its 0.8 bar) nothing failed and nobody noticed until a later commit restored it. The routing eval checks that natural prompts in `scripts/fixtures/skill-routing.json` find their expected skill in the top 3 of `aw-skills find`. The two files take about 2 seconds and need the generated mirror, which CI builds earlier in the job. Every other `scripts/*.test.mjs` file already ran in CI.
+- **The validation lists name the new step**: the workspace instructions, [Validation and CI](./contributing/validation-and-ci.md), step 8 of [Add a skill](./contributing/add-a-skill.md), [Edit instructions](./contributing/edit-instructions.md), and the Validate step of `aw-core-skills-developer`. Search behaviour is unchanged.
+
 ## 2026-12-03: Agents pick subagent orchestration on their own for multi-slice work
 
 - **`aw-workspace-subagent-orchestration` is now a `core` skill with a concrete routing rule.** Before, Claude Code listed it by name only and nothing said when to use it, so agents never chose it. Its description and `global.md` now say to load it before editing more than five files, or when work splits into independent slices, and not for questions, summaries, or small edits. The skill opens with the same fit check, so a small task it is loaded for is done directly. A vaguer rule ("work that splits into independent slices") changed nothing: the agent explored, decided to do the work itself, and edited about 10 files.

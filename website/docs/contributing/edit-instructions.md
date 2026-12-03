@@ -47,6 +47,7 @@ Which files a domain loads for is the manifest's `domainPaths` map (glob lists p
    ```bash
    node --test scripts/generic-workspace.test.mjs
    node --test scripts/installer-setup.test.mjs
+   node --test scripts/aw-skills.test.mjs scripts/global-instructions.test.mjs
    node scripts/sync-skills.mjs --check
    node scripts/sync-docs.mjs --check
    ```
