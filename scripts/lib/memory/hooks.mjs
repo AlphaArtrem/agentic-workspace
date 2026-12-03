@@ -246,9 +246,11 @@ async function attemptsSection(root, cli, records = null, maxChars = undefined) 
 
 // After a compaction the summary may end with "Not yet in memory" (see
 // compactInstructions); the card tells the agent to record those items first.
+// The summariser can also cite a record id that does not exist, so the agent
+// spot-checks a few and records again any item whose id is missing.
 function afterCompactNote(source, cli) {
   if (source !== 'compact') return '';
-  return `If the summary above has a "Not yet in memory" section, record those items now (\`${cli} attempt\` for results, \`${cli} handoff\` for running work) before anything else.\n`;
+  return `If the summary above has a "Not yet in memory" section, record those items now (\`${cli} attempt\` for results, \`${cli} handoff\` for running work) before anything else. Then check one or two record ids the summary cites with \`${cli} show <id>\`; record again any item whose id is missing.\n`;
 }
 
 function withAttempts(text, attempts, note = '') {
