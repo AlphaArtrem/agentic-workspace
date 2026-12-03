@@ -74,6 +74,7 @@ import { planAdoption, scaffoldProject } from './lib/memory/scaffold.mjs';
 import { docImportPlanPayload, planDocImport, renderDocImportPlan } from './lib/memory/doc-import-plan.mjs';
 import { applyInstructions, instructionsStatus, proposeInstructions } from './lib/memory/instructions.mjs';
 import { runHookCli, writeHookLog } from './lib/memory/hooks.mjs';
+import { armBackgroundHardStop, backgroundHardStopSeconds, hardStopProcess } from './lib/memory/background-hard-stop.mjs';
 import { isRedirected, resolveCliRoot, rootRefusal } from './lib/memory/memory-root.mjs';
 import { headlessWriteRefusal } from './lib/memory/headless-guard.mjs';
 import { resolveSince, runBackgroundAutoReview, runTriage } from './lib/memory/auto-review.mjs';
@@ -1147,9 +1148,28 @@ async function commandImport(options) {
   throw new Error('import requires docs, scripts, git, sessions, tests, or bundle');
 }
 
+// A detached `--background` run has no terminal and no parent waiting on it,
+// so nothing else would ever stop it. Its own time budget is checked between
+// steps; this hard stop also ends a step that never returns, and the child it
+// waits on (background-hard-stop.mjs). The hook.log line is best effort and may
+// take at most 2 s.
+function armHardStop(root, event) {
+  const seconds = backgroundHardStopSeconds();
+  armBackgroundHardStop({
+    seconds,
+    onStop: async () => {
+      const note = writeHookLog(root, event, 'error', `stopped by the ${seconds} s hard stop for background runs; a step did not finish`)
+        .catch((error) => process.stderr.write(`aw-memory ${event}: hard stop; hook.log not written: ${error.message}\n`));
+      await Promise.race([note, new Promise((resolve) => setTimeout(resolve, 2000))]);
+      hardStopProcess();
+    },
+  });
+}
+
 // `review auto --background` is what hooks start detached: no stdout, a
 // one-line summary in hook.log, and never a non-zero exit.
 async function commandReviewAutoBackground(options) {
+  armHardStop(options.root, 'auto-review');
   try {
     const result = await runBackgroundAutoReview(options.root);
     await writeHookLog(options.root, 'auto-review', result.ok ? 'info' : 'warn', result.summary);
@@ -1192,6 +1212,7 @@ async function commandReviewDigest(options) {
 // `freshness check --background` is what the post-commit hook starts
 // detached: no stdout, a one-line summary in hook.log, never a non-zero exit.
 async function commandFreshnessBackground(options) {
+  armHardStop(options.root, 'freshness');
   try {
     const result = await runBackgroundFreshness(options.root, { head: Boolean(options.head) });
     await writeHookLog(options.root, 'freshness', result.ok ? 'info' : 'warn', result.summary);
@@ -1674,6 +1695,7 @@ async function commandHooks(options) {
 // `upkeep --background` is what the scheduler and the session-start catch-up
 // run: no stdout, a one-line summary in hook.log, never a non-zero exit.
 async function commandUpkeepBackground(options) {
+  armHardStop(options.root, 'upkeep');
   try {
     const result = await runBackgroundUpkeep(options.root);
     await writeHookLog(options.root, 'upkeep', result.ok ? 'info' : 'warn', result.summary);

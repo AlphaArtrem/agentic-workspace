@@ -289,6 +289,12 @@
       "severity": "SHOULD",
       "domains": ["qa"],
       "statement": "Keep end-to-end tests focused on critical user journeys."
+    },
+    {
+      "id": "qa/no-orphan-processes",
+      "severity": "MUST",
+      "domains": ["qa"],
+      "statement": "Stop every process a test or harness starts on every exit path (pass, fail, timeout, kill): kill its process group in teardown, make detached children exit on their own when their parent dies or a time limit passes, and match their working directories by resolved path (macOS reports /tmp as /private/tmp) before deleting them."
     }
   ]
 }

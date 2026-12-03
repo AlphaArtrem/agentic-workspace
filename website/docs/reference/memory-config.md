@@ -475,6 +475,7 @@ Precedence for the non-secret settings is environment, then this file, then the 
 | --- | --- |
 | `AW_MEMORY_DISCOVERY` | `off`, `0`, `false`, or `no` turns off AI CLI discovery, the LM Studio probe, the user config, and Keychain reads. Use it in CI and tests. |
 | `AW_MEMORY_RECORDS_SNAPSHOT` | `off`, `0`, `false`, or `no` makes every load read and annotate the JSONL and never read or write `cache/corpus-records.bin` or `cache/ledger-records.bin`. |
+| `AW_MEMORY_BACKGROUND_MAX_S` | Hard stop, in whole seconds (1 to 86400), for detached `--background` runs (upkeep, auto-review, freshness). Default 7200, above the largest time budget a policy allows. A run still going at the limit is killed with every process it started, and `cache/hook.log` gets an `error` line. Other values are ignored. |
 | `AW_MEMORY_LEXICAL_STORE` | `off`, `0`, `false`, or `no` makes search tokenize in memory and never read or write `cache/lexical-store.bin`. |
 | `AW_MEMORY_AI_PROVIDER` | Pins the reviewer (same values as `ai.provider` in the user config) when the policy says `auto`. |
 | `AW_MEMORY_AI_BASE_URL`, `AW_MEMORY_AI_MODEL`, `AW_MEMORY_AI_ESCALATION_MODEL` | The owner's OpenAI-compatible chat endpoint. `BASE_URL` needs `MODEL`; invalid values are reported and ignored. |
