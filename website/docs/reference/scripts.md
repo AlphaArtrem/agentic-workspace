@@ -161,14 +161,14 @@ Run by Claude Code, not by hand: the hook `aw-model-split install --user` adds.
 
 `node --test scripts/memory-precompact.test.mjs`
 
-- **Does**: checks the `pre-compact` hook (exit 0 and the summariser instructions on stdout for manual and auto, transcript capture, no transcript, invalid input, no memory), the `PreCompact` entry in project and user installs (once, idempotent, none for Codex), and the session card's record-each-test and after-compaction lines, in temporary directories.
+- **Does**: checks the `pre-compact` hook (exit 0 and the summariser instructions on stdout for manual and auto, transcript capture, no transcript, invalid input, no memory) and the session card's record-each-test and after-compaction lines in temporary directories. It verifies a single, idempotent `PreCompact` entry in Claude project and user installs and confirms that the Codex project target omits the entry.
 - **When**: after changing `preCompactHook` or `compactInstructions` in `hooks.mjs`, the hook entries in `hook-install.mjs`, or the attempts hint in `attempts.mjs`.
 
 ### `codex-user-hooks.test.mjs`
 
 `node --test scripts/codex-user-hooks.test.mjs`
 
-- **Does**: exercises gated Codex user hooks using recorded hook payloads and scratch projects. Covers settings ownership, repeat installation, warning-only guard output, and worktree handling.
+- **Does**: exercises gated Codex user hooks using recorded hook payloads and scratch projects. Covers settings ownership, repeat installation, advisory guard output, worktree handling, pre-compaction capture, and session card replay.
 - **When**: after changing Codex user hook installation or dispatch.
 
 ### `memory-user-hooks.test.mjs`
