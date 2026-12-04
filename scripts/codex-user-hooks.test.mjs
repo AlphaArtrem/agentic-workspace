@@ -6,6 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fromRepoRoot } from './lib/paths.mjs';
 import { applyHooks, applyUserHooks } from './lib/memory/hook-install.mjs';
+import { writeAttempt } from './lib/memory/attempts.mjs';
 import { triggerAutoReview } from './lib/memory/auto-review.mjs';
 import { runHook } from './lib/memory/hooks.mjs';
 import { loadValidatedCorpus } from './lib/memory/operations.mjs';
@@ -63,8 +64,9 @@ test('Codex CLI-targeted user installation is byte-stable and touches only its o
   assert.equal(cliHooks('install', env).changes[0].result, 'updated');
   const installed = await readFile(settings, 'utf8');
   const hooks = JSON.parse(installed).hooks;
-  assert.deepEqual(Object.keys(hooks).sort(), ['PreToolUse', 'SessionStart', 'Stop', 'SubagentStart', 'UserPromptSubmit']);
+  assert.deepEqual(Object.keys(hooks).sort(), ['PreCompact', 'PreToolUse', 'SessionStart', 'Stop', 'SubagentStart', 'UserPromptSubmit']);
   assert.match(hooks.SessionStart[0].matcher, /\bfork\b/);
+  assert.equal(hooks.PreCompact[0].matcher, 'manual|auto');
   for (const group of Object.values(hooks)) {
     const aw = group.at(-1).hooks[0];
     assert.ok(aw.command.includes(process.execPath));
@@ -273,6 +275,76 @@ test('Codex user Stop captures once alongside a legacy Stop and keeps the projec
   assert.equal((hookLog.match(/captured \d+ candidate/g) ?? []).length, 1);
 });
 
+for (const trigger of ['manual', 'auto']) {
+  test(`Codex ${trigger} PreCompact captures once and compact SessionStart replays memory`, async (t) => {
+    const root = await fixture(t);
+    await initMemoryProject(root);
+    await writeStageOrHandoff(root, 'state', 'compaction fixture stage');
+    await writeAttempt(root, { thread: 'codex-parity', idea: 'Measure hook replay', verdict: 'confirmed', result: '3 of 3 samples' });
+
+    const sessionId = `codex-compact-${trigger}`;
+    const transcriptPath = join(root, 'fixture.jsonl');
+    const log = [
+      { type: 'session_meta', payload: { id: sessionId } },
+      { type: 'response_item', payload: { type: 'custom_tool_call', name: 'apply_patch', call_id: '1', input: '*** Begin Patch\n*** Add File: bin/compact-check.sh\n+echo hi\n*** End Patch' } },
+      { type: 'response_item', payload: { type: 'custom_tool_call_output', call_id: '1', output: 'Exit code: 0\nSuccess.' } },
+    ];
+    await writeFile(transcriptPath, log.map((entry) => JSON.stringify(entry)).join('\n'));
+    // Fields recorded by Codex 0.173.0-alpha.4.1, with scratch paths and IDs.
+    const input = {
+      session_id: sessionId,
+      transcript_path: transcriptPath,
+      cwd: root,
+      hook_event_name: 'PreCompact',
+      model: 'gpt-6-luna',
+      turn_id: 'turn-fixture',
+      trigger,
+    };
+    const options = { codexUser: true, env: {} };
+    const silent = { exitCode: 0, stdout: '', stderr: '' };
+    const before = await readFile(join(root, '.aw', 'memory', 'events.jsonl'), 'utf8');
+    assert.deepEqual(await runHook('pre-compact', JSON.stringify(input), options), silent);
+
+    const inbox = join(root, '.aw', 'memory', 'inbox.jsonl');
+    const captured = await readFile(inbox, 'utf8');
+    assert.equal(captured.trim().split('\n').length, 1);
+    assert.match(captured, /bin\/compact-check\.sh/);
+    const stop = { ...input, hook_event_name: 'Stop' };
+    delete stop.trigger;
+    assert.deepEqual(await runHook('stop', JSON.stringify(stop), options), silent);
+    assert.equal(await readFile(inbox, 'utf8'), captured);
+    assert.equal(await readFile(join(root, '.aw', 'memory', 'events.jsonl'), 'utf8'), before);
+
+    const start = { ...stop, hook_event_name: 'SessionStart', source: 'compact' };
+    const replay = hookContext(await runHook('session-start', JSON.stringify(start), options), 'SessionStart');
+    assert.match(replay, /re-injected after context compaction/);
+    assert.match(replay, /compaction fixture stage/);
+    assert.match(replay, /Measure hook replay/);
+    assert.match(replay, /3 of 3 samples/);
+  });
+}
+
+test('Codex PreCompact stays silent on stdout when capture fails', async (t) => {
+  const root = await fixture(t);
+  await initMemoryProject(root);
+  const file = join(root, 'file');
+  await writeFile(file, '');
+  const input = {
+    session_id: 'bad-transcript',
+    transcript_path: join(file, 'fixture.jsonl'),
+    cwd: root,
+    hook_event_name: 'PreCompact',
+    model: 'gpt-6-luna',
+    turn_id: 'turn-fixture',
+    trigger: 'manual',
+  };
+  const result = await runHook('pre-compact', JSON.stringify(input), { codexUser: true, env: {} });
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.stdout, '');
+  const hookLog = await readFile(join(root, '.aw', 'memory', 'cache', 'hook.log'), 'utf8');
+  assert.match(hookLog, /ENOTDIR|transcript not found/);
+});
+
 test('Codex linked worktree borrows the card and guard without filing its edits in main memory', async (t) => {
   const dir = await fixture(t);
   const main = join(dir, 'main');
@@ -297,6 +369,11 @@ test('Codex linked worktree borrows the card and guard without filing its edits 
   const stop = await runHook('stop', JSON.stringify({ ...event, hook_event_name: 'Stop' }), options);
   assert.equal(stop.exitCode, 0);
   assert.equal(stop.stdout, '');
+  assert.equal(await readFile(inbox, 'utf8'), before);
+  const preCompact = { ...event, hook_event_name: 'PreCompact', trigger: 'manual' };
+  const compact = await runHook('pre-compact', JSON.stringify(preCompact), options);
+  assert.equal(compact.exitCode, 0);
+  assert.equal(compact.stdout, '');
   assert.equal(await readFile(inbox, 'utf8'), before);
   const hookLog = await readFile(join(main, '.aw', 'memory', 'cache', 'hook.log'), 'utf8');
   assert.match(hookLog, /skipped in linked worktree/);

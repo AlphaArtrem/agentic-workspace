@@ -8,7 +8,7 @@
 // - `codex`: merges SessionStart, UserPromptSubmit, PreToolUse, and Stop entries into
 //   `<root>/.codex/hooks.json` (Codex caps SessionEnd at 3 seconds, so Stop
 //   does the capture). The gated user install uses $CODEX_HOME/hooks.json and
-//   also adds SubagentStart. Codex reviews trust for both hook sources.
+//   also adds PreCompact and SubagentStart. Codex reviews trust for both sources.
 // - `git`: a `post-commit` hook that imports each commit as a candidate.
 // - `pre-commit`: a git `pre-commit` hook that guards the staged paths.
 //
@@ -73,6 +73,7 @@ const CODEX_ENTRIES = Object.freeze([
 const CODEX_USER_ENTRIES = Object.freeze([
   ['SessionStart', 'startup|resume|clear|compact|fork', 'session-start', 10],
   ...CODEX_ENTRIES.slice(1),
+  ['PreCompact', 'manual|auto', 'pre-compact', 30],
   ['SubagentStart', null, 'subagent-start', 10],
 ]);
 const GIT_HOOKS = Object.freeze({ git: 'post-commit', 'pre-commit': 'pre-commit' });

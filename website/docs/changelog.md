@@ -8,6 +8,13 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-04: Codex captures AW memory before compaction
+
+Codex now captures transcript evidence before it shrinks the conversation. Its compact lifecycle then reloads the memory card and recorded attempts. [PR #20](https://github.com/AlphaArtrem/agentic-workspace/pull/20)
+
+- **Added** a gated Codex `PreCompact` hook for manual and automatic compaction.
+- **How to use** after the new hook definition is reviewed in `/hooks`, AW captures before compaction and reloads recorded project context for the next model request. Keep recording significant results and decisions as the work happens. See [Codex Hooks](./project-memory/hooks-and-guard.md#codex-hooks).
+
 ## 2026-12-04: Codex memory hooks install once per user
 
 Both workspace installers now register AW memory hooks for Codex sessions across memory projects. [PR #19](https://github.com/AlphaArtrem/agentic-workspace/pull/19)

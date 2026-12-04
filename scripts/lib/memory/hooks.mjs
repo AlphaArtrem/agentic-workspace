@@ -34,6 +34,8 @@
 //   describe files the session changed without touching them (doc-update.mjs);
 //   both are asked together at most once each, never while
 //   `stop_hook_active` is set.
+// - Codex user pre-compact: captures like Stop before the summary, without
+//   returning output. The SessionStart compact event replays the ledger card.
 // - pre-commit (git): guards the staged paths; block and needs_human exit 2.
 // - post-commit (git): imports HEAD as a candidate.
 // - After a stop/session-end capture or a post-commit import, when the policy's
@@ -886,15 +888,15 @@ export async function runHook(event, rawInput, { root: rootOption, env = process
       if (target.note) await writeHookLog(target.note.root, event, 'info', target.note.message, { now });
       if (target.note?.warning) await writeHookLog(target.note.root, event, 'warn', target.note.warning, { now });
       // A linked worktree that borrows another checkout's memory skips the
-      // capture (it would file this checkout's evidence there), but the
-      // summariser instructions write nothing, so it still gets them.
-      if (event === 'pre-compact' && target.note?.root) return respond({ stdout: compactInstructions(await memoryCommand(target.note.root)) });
+      // capture (it would file this checkout's evidence there). Claude still
+      // gets its summariser instructions. Codex ignores plain stdout.
+      if (!codexUser && event === 'pre-compact' && target.note?.root) return respond({ stdout: compactInstructions(await memoryCommand(target.note.root)) });
       return respond();
     }
     root = target.root;
     if (target.warning) await writeHookLog(root, event, 'warn', target.warning, { now });
     if (!HOOK_EVENTS.includes(event)) throw new Error(`unknown hook event: ${event}; expected one of ${HOOK_EVENTS.join(', ')}`);
-    // Compaction must go on, with the instructions, whatever the input was.
+    // Preserve Claude's compaction instructions even when its input is bad.
     if (parseError && event === 'pre-compact') await writeHookLog(root, event, 'warn', `invalid hook input: ${parseError.message}`, { now });
     else if (parseError) throw new Error(`invalid hook input: ${parseError.message}`);
 
@@ -908,8 +910,11 @@ export async function runHook(event, rawInput, { root: rootOption, env = process
     } else if (event === 'subagent-start') response = await subagentStartHook(root, bootOptions);
     else if (event === 'user-prompt-submit') response = await userPromptSubmitHook(root, input, { pathRoot: target.pathRoot, now });
     else if (event === 'pre-tool-use') response = await preToolUseHook(root, input, { pathRoot: target.pathRoot, now, advisory: codexUser });
-    else if (event === 'stop' || event === 'session-end') response = await sessionCaptureHook(root, input, event, { now, requestFollowUp: !codexUser, collectGitState: !codexUser, recover: !codexUser });
-    else if (event === 'pre-compact') response = await preCompactHook(root, input, { now });
+    else if (event === 'stop' || event === 'session-end' || (codexUser && event === 'pre-compact')) {
+      response = await sessionCaptureHook(root, input, event, {
+        now, requestFollowUp: !codexUser, collectGitState: !codexUser, recover: !codexUser,
+      });
+    } else if (event === 'pre-compact') response = await preCompactHook(root, input, { now });
     else if (event === 'pre-commit') response = await preCommitHook(root, { gitRoot: target.pathRoot });
     else response = await postCommitHook(root, { now });
 
@@ -929,7 +934,11 @@ export async function runHook(event, rawInput, { root: rootOption, env = process
     } catch {
       // Logging is best effort; the hook still fails open below.
     }
-    return { exitCode: 0, stdout: await failedPreCompactStdout(root, event), stderr: `aw-memory hook ${event}: ${error.message} (continuing; see .aw/memory/cache/${HOOK_LOG_FILENAME})\n` };
+    return {
+      exitCode: 0,
+      stdout: codexUser ? '' : await failedPreCompactStdout(root, event),
+      stderr: `aw-memory hook ${event}: ${error.message} (continuing; see .aw/memory/cache/${HOOK_LOG_FILENAME})\n`,
+    };
   }
 }
 
