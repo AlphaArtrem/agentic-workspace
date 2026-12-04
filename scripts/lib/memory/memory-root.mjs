@@ -19,7 +19,7 @@
 //  - Outside git, the nearest real store up to (not including) $HOME; with
 //    none, the CLI uses the start directory.
 import { execFile as execFileCallback } from 'node:child_process';
-import { readFile, stat } from 'node:fs/promises';
+import { lstat, readFile, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
@@ -80,10 +80,25 @@ async function readGitPointer(top) {
   }
 }
 
+// A borrowed main store is appropriate only if its registered worktree
+// points back to this checkout. A standalone .git pointer can be fabricated.
+async function registeredWorktree(top, gitDir, common) {
+  try {
+    const realGitDir = await realpath(gitDir);
+    if (dirname(realGitDir) !== join(await realpath(common), 'worktrees')) return false;
+    const backlink = (await readFile(join(realGitDir, 'gitdir'), 'utf8')).trim();
+    return await realpath(resolve(realGitDir, backlink)) === join(await realpath(top), '.git');
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return false;
+    throw error;
+  }
+}
+
 // What a checkout whose `.git` is a file points at:
 // { kind: 'worktree', main } (main null for a bare repository), or
 // { kind: 'submodule', superproject }, or null for anything unreadable.
-async function describeGitFile(top) {
+async function describeGitFile(top, untrusted) {
+  if (untrusted && !(await lstat(join(top, '.git'))).isFile()) return null;
   const gitDir = await readGitPointer(top);
   if (!gitDir) return null;
   let common = null;
@@ -92,7 +107,11 @@ async function describeGitFile(top) {
   } catch (error) {
     if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
   }
-  if (common) return { kind: 'worktree', main: basename(common) === '.git' ? dirname(common) : null };
+  if (common) {
+    if (untrusted && !await registeredWorktree(top, gitDir, common)) return null;
+    return { kind: 'worktree', main: basename(common) === '.git' ? dirname(common) : null };
+  }
+  if (untrusted) return null;
   // A submodule's git dir lives at <superproject>/.git/modules/<name>.
   const parts = gitDir.split(sep);
   const at = parts.indexOf('.git');
@@ -157,11 +176,11 @@ async function isTracked(dir) {
 // one), so the main checkout's store is used; a tracked one is the project's
 // own choice and stays, with a warning. Sets result.root, result.via and
 // result.warning.
-async function settleWorktreeStore(result, own, top) {
-  const described = await describeGitFile(top);
+async function settleWorktreeStore(result, own, top, untrusted) {
+  const described = await describeGitFile(top, untrusted);
   if (described?.kind !== 'worktree' || !described.main || !await isStore(described.main)) return;
   const ownMemory = join(own, '.aw', 'memory');
-  if (await isTracked(own)) {
+  if (!untrusted && await isTracked(own)) {
     result.warning = `the git-tracked store ${ownMemory} in this linked worktree hides the main checkout's store ${join(described.main, '.aw', 'memory')}`;
     return;
   }
@@ -169,7 +188,8 @@ async function settleWorktreeStore(result, own, top) {
   result.via = 'worktree';
   result.defaultRoot = described.main;
   result.shadowedTop = null;
-  result.warning = `ignoring the untracked store ${ownMemory} in this linked worktree; using the main checkout's store ${join(described.main, '.aw', 'memory')}. Move its records into that store, then remove it`;
+  result.warning = !untrusted ? `ignoring the untracked store ${ownMemory} in this linked worktree; using the main checkout's store ${join(described.main, '.aw', 'memory')}. Move its records into that store, then remove it`
+    : 'using the main checkout memory; the Codex user hook does not inspect the Git index to choose between linked-worktree stores';
 }
 
 // Resolves one start directory. Returns
@@ -181,7 +201,7 @@ async function settleWorktreeStore(result, own, top) {
 //  - via: 'worktree' or 'submodule' when root is another checkout's;
 //  - shadowedTop: the toplevel when a nested store was chosen over a store
 //    that the toplevel also has.
-export async function resolveFrom(start, depth = 0) {
+export async function resolveFrom(start, depth = 0, { untrusted = false } = {}) {
   const result = { root: null, defaultRoot: null, top: null, via: null, shadowedTop: null, bare: false, warning: null };
   const located = await findTop(start);
   if (!located) {
@@ -196,17 +216,17 @@ export async function resolveFrom(start, depth = 0) {
   if (own) {
     result.root = own;
     if (own !== top && await isStore(top)) result.shadowedTop = top;
-    if (kind === 'file') await settleWorktreeStore(result, own, top);
+    if (kind === 'file') await settleWorktreeStore(result, own, top, untrusted);
     return result;
   }
   if (kind !== 'file') return result;
 
-  const described = await describeGitFile(top);
+  const described = await describeGitFile(top, untrusted);
   if (!described) return result;
   if (described.kind === 'submodule') {
     result.via = 'submodule';
     if (depth >= 5) return result;
-    const outer = await resolveFrom(described.superproject, depth + 1);
+    const outer = await resolveFrom(described.superproject, depth + 1, { untrusted });
     result.defaultRoot = outer.root ?? outer.defaultRoot ?? top;
     result.root = outer.root;
     return result;

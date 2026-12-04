@@ -3,6 +3,8 @@ $ErrorActionPreference = 'Stop'
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repoRoot = (Resolve-Path (Join-Path $scriptDir '..')).Path
 $awHome = if ($env:AW_HOME) { $env:AW_HOME } elseif ($env:USERPROFILE) { $env:USERPROFILE } else { [Environment]::GetFolderPath('UserProfile') }
+$awCodexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $awHome '.codex' }
+$awCodexHome = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($awCodexHome)
 
 function Remove-PathIfPresent {
   param(
@@ -90,7 +92,7 @@ $userLinks = @(
   @{ Target = (Join-Path $awHome '.cursor/references'); Source = $agentsReferencesSource },
   @{ Target = (Join-Path $awHome '.claude/skills'); Source = $agentsSkillsSource },
   @{ Target = (Join-Path $awHome '.claude/references'); Source = $agentsReferencesSource },
-  @{ Target = (Join-Path $awHome '.codex/AGENTS.md'); Source = (Join-Path $repoRoot '.agents/global/AGENTS.md') },
+  @{ Target = (Join-Path $awCodexHome 'AGENTS.md'); Source = (Join-Path $repoRoot '.agents/global/AGENTS.md') },
   @{ Target = (Join-Path $awHome '.claude/CLAUDE.md'); Source = (Join-Path $repoRoot '.agents/global/CLAUDE.md') },
   @{ Target = (Join-Path $awHome '.claude/rules'); Source = (Join-Path $repoRoot '.agents/rules') }
 )
@@ -109,8 +111,7 @@ if (Test-Path -LiteralPath $agentDefsSource) {
   }
 }
 $codexAgentsSource = Join-Path $repoRoot '.agents/codex-agents'
-$codexAgentsTarget = Join-Path $awHome '.codex/agents'
-$codexAgentsTarget = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($codexAgentsTarget)
+$codexAgentsTarget = Join-Path $awCodexHome 'agents'
 # Keep restore hints for generated role names even when the user deleted a copy.
 if (Test-Path -LiteralPath $codexAgentsSource -PathType Container) {
   foreach ($roleFile in Get-ChildItem -LiteralPath $codexAgentsSource -Filter '*.toml' -File) {
@@ -130,6 +131,8 @@ if (Test-Path -LiteralPath $codexAgentsTarget -PathType Container) {
 if (Get-Command node -ErrorAction SilentlyContinue) {
   & node (Join-Path $repoRoot 'scripts/aw-skills.mjs') 'apply' '--user' '--remove' '--settings' (Join-Path $awHome '.claude/settings.json')
   & node (Join-Path $repoRoot 'scripts/aw-memory.mjs') 'hooks' 'uninstall' '--user' '--settings' (Join-Path $awHome '.claude/settings.json')
+  & node (Join-Path $repoRoot 'scripts/aw-memory.mjs') 'hooks' 'uninstall' '--user' '--targets' 'codex' '--settings' (Join-Path $awCodexHome 'hooks.json')
+  if ($LASTEXITCODE -ne 0) { throw 'aw-memory Codex hooks uninstall failed' }
   & node (Join-Path $repoRoot 'scripts/aw-skills.mjs') 'hooks' 'uninstall' '--user' '--settings' (Join-Path $awHome '.claude/settings.json')
   & node (Join-Path $repoRoot 'scripts/aw-model-split.mjs') 'uninstall' '--user' '--settings' (Join-Path $awHome '.claude/settings.json')
 } else {

@@ -20,11 +20,12 @@ bash scripts/install-aw-unix.sh
 powershell -ExecutionPolicy Bypass -File .\scripts\install-aw-windows.ps1
 ```
 
-- **Does**: requires `node`, runs `sync-rules`, `sync-instructions`, and `sync-skills`, links the shared assets and Claude subagents, and copies Codex role files into `~/.codex/agents`. It prints the installed paths and instructions for registering the optional memory MCP server.
+- **Does**: requires `node`, runs `sync-rules`, `sync-instructions`, and `sync-skills`, links the shared assets and Claude subagents, and copies Codex role files into the Codex home `agents/` directory. It prints the installed paths and instructions for registering the optional memory MCP server.
 - **When**: first setup, and after pulling changes to skills or instructions. See [Install](../getting-started/install.mdx).
-- **Reads**: the canonical sources; `AW_HOME` (default `$HOME`, or `%USERPROFILE%` on Windows).
+- **Reads**: the canonical sources, `AW_HOME` (default `$HOME`, or `%USERPROFILE%` on Windows), and `CODEX_HOME` (default `.codex/` under `AW_HOME`).
 - **Also**: runs `aw-skills.mjs apply --user` to merge the skill listing overrides into `~/.claude/settings.json` (backed up first), runs `aw-memory.mjs hooks install --user` to add the gated project-memory hooks to the same file, runs `aw-skills.mjs hooks install --user` to add the routing nudge hook, runs `aw-model-split.mjs install --user` to add the Sonnet-main and Opus-advisor hooks (and `"model": "sonnet"` when no model is set), and writes `aw-memory` and `aw-skills` wrappers to `~/.agents/bin` (it prints a PATH line if needed and never edits shell profiles). The uninstallers undo these.
 - **Writes**: the generated instruction files and mirror, links to shared assets and Claude subagents, and regular Codex role files. A re-run leaves links to the clone unchanged at paths that still use links and updates copies with the generated role header. The installer moves custom files it needs to replace to `<path>.aw-backup-<UTC timestamp>` and reports the backup.
+- **Codex hooks**: the installers add user-level AW memory hooks to the Codex home `hooks.json`. The uninstallers remove those AW entries.
 
 ### `uninstall-aw-unix.sh` and `uninstall-aw-windows.ps1`
 
@@ -38,7 +39,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\uninstall-aw-windows.ps1
 
 - **Does**: removes workspace symlinks, Codex role copies carrying the generated header, and files generated inside the clone. It lists the retained installer backups (`<path>.aw-backup-*`) with the command to restore each.
 - **When**: to remove the workspace from a machine. See [Uninstall](../getting-started/uninstall.mdx).
-- **Reads**: `AW_HOME`.
+- **Reads**: `AW_HOME` and `CODEX_HOME`.
 - **Writes**: deletes only. It leaves `.aw_rules/AGENTS.md` (committed) and the now-empty `~/.agents`, `~/.claude`, `~/.codex`, and `~/.cursor` folders.
 
 ## Generators
@@ -162,6 +163,13 @@ Run by Claude Code, not by hand: the hook `aw-model-split install --user` adds.
 
 - **Does**: checks the `pre-compact` hook (exit 0 and the summariser instructions on stdout for manual and auto, transcript capture, no transcript, invalid input, no memory), the `PreCompact` entry in project and user installs (once, idempotent, none for Codex), and the session card's record-each-test and after-compaction lines, in temporary directories.
 - **When**: after changing `preCompactHook` or `compactInstructions` in `hooks.mjs`, the hook entries in `hook-install.mjs`, or the attempts hint in `attempts.mjs`.
+
+### `codex-user-hooks.test.mjs`
+
+`node --test scripts/codex-user-hooks.test.mjs`
+
+- **Does**: exercises gated Codex user hooks using recorded hook payloads and scratch projects. Covers settings ownership, repeat installation, warning-only guard output, and worktree handling.
+- **When**: after changing Codex user hook installation or dispatch.
 
 ### `memory-user-hooks.test.mjs`
 

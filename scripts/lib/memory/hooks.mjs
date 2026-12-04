@@ -71,16 +71,18 @@
 // breaks the harness. Errors are logged to `.aw/memory/cache/hook.log` (when
 // the project has memory) and the hook exits 0. Only a guard block exits 2.
 import { execFile as execFileCallback } from 'node:child_process';
-import { appendFile, mkdir, readFile, rename, stat } from 'node:fs/promises';
+import { appendFile, lstat, mkdir, readdir, readFile, rename, stat } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { memoryPaths, readMemoryCorpus } from './store.mjs';
+import { JOURNAL_FILENAME } from './journal.mjs';
+import { QUARANTINE_DIRNAME, RECOVERY_LOG_FILENAME, SPOOL_DIRNAME } from './write-layer.mjs';
 import { appendImportCandidates, bootMemory, closeSession, GUARD_LIMITS, guardAction } from './operations.mjs';
 import { GUARD_EXIT_CODES, outcomeSeverity } from './guard.mjs';
 import { guardSeenSet, renderHookFindings, selectHookFindings, suppressibleKeys, withGuardSeen } from './hook-guard.mjs';
 import { importGitCandidates } from './importers/git.mjs';
 import { parseTranscript, patchPaths, readTranscriptTail, sessionCloseInputFromTranscript } from './transcript.mjs';
-import { HOOK_STATE_FILENAME, HOOK_STATE_SESSIONS, readHookState, transcriptLabel, updateHookSession } from './hook-state.mjs';
+import { duplicateSessionStartCard, HOOK_STATE_FILENAME, HOOK_STATE_SESSIONS, readHookState, transcriptLabel, updateHookSession } from './hook-state.mjs';
 import { triggerAutoReview } from './auto-review.mjs';
 import { staleNote, triggerFreshness } from './freshness.mjs';
 import { loadPolicy } from './policy.mjs';
@@ -92,6 +94,7 @@ import { memoryCommand } from './hook-install.mjs';
 import { normalizeContextConfig } from './context-config.mjs';
 import { buildBootCard, buildStatusLine, buildSubagentCard } from './boot-card.mjs';
 import { loadBootCardInputs } from './boot-card-data.mjs';
+import { MEMORY_DATA_NOTICE } from './projections.mjs';
 import { isStore, resolveFrom } from './memory-root.mjs';
 import { ATTEMPT_CARD_CHARS, sessionAttemptsCard, subagentAttemptsCard } from './attempts.mjs';
 import { readDocCoverage } from './doc-coverage.mjs';
@@ -147,19 +150,19 @@ function clip(text, limit) {
 // skipped on purpose in a linked worktree or submodule. `--root` is taken as
 // given; otherwise `CLAUDE_PROJECT_DIR`, the hook's `cwd`, and the process
 // cwd are tried in order through the same resolver the CLI uses
-// (memory-root.mjs), so both choose the same store.
-export async function resolveHookTarget({ root, input, env = process.env, cwd = process.cwd(), event = 'session-start' } = {}) {
+// (memory-root.mjs). Global Codex hooks use only their own input cwd.
+export async function resolveHookTarget({ root, input, env = process.env, cwd = process.cwd(), event = 'session-start', codexUser = false } = {}) {
   if (root) {
     const given = resolve(root);
     return { root: await isStore(given) ? given : null, pathRoot: given, note: null };
   }
   const starts = [];
-  if (env.CLAUDE_PROJECT_DIR) starts.push(resolve(env.CLAUDE_PROJECT_DIR));
+  if (!codexUser && env.CLAUDE_PROJECT_DIR) starts.push(resolve(env.CLAUDE_PROJECT_DIR));
   if (typeof input?.cwd === 'string' && isAbsolute(input.cwd)) starts.push(input.cwd);
-  starts.push(resolve(cwd));
+  if (!codexUser) starts.push(resolve(cwd));
   let note = null;
   for (const start of starts) {
-    const found = await resolveFrom(start);
+    const found = await resolveFrom(start, 0, { untrusted: codexUser });
     if (!found.root) continue;
     if (found.via === null) return { root: found.root, pathRoot: found.root, note: null, warning: found.warning };
     // The store belongs to another checkout (main of a linked worktree, or the superproject).
@@ -173,6 +176,51 @@ export async function resolveHookTarget({ root, input, env = process.env, cwd = 
 // The memory project root for a hook, or null (see resolveHookTarget).
 export async function resolveHookRoot(options = {}) {
   return (await resolveHookTarget(options)).root;
+}
+
+// A user hook can run in untrusted Codex projects. Check the layout before
+// operations that may append, recover, or read through these paths. Leave a
+// pending journal for an explicit AW command to recover.
+async function localNode(path, directory = false) {
+  try {
+    const info = await lstat(path);
+    return directory ? info.isDirectory() : info.isFile() && info.nlink === 1;
+  } catch (error) {
+    if (error.code === 'ENOENT') return true;
+    throw error;
+  }
+}
+
+async function safeCodexMemoryLayout(root) {
+  const paths = memoryPaths(root);
+  const aw = join(root, '.aw');
+  const bin = join(aw, 'bin');
+  const spool = join(paths.cache, SPOOL_DIRNAME);
+  const directories = [aw, paths.dir, bin, paths.cache, paths.projections, spool, join(paths.cache, QUARANTINE_DIRNAME)];
+  for (const path of directories) {
+    if (!await localNode(path, true)) return false;
+  }
+
+  const files = [
+    paths.events, paths.inbox, paths.freshness, paths.schemasLock, paths.policy,
+    join(bin, 'aw-memory'), join(bin, '.gitignore'), join(paths.cache, '.gitignore'),
+    join(paths.cache, HOOK_STATE_FILENAME), join(paths.cache, HOOK_LOG_FILENAME), join(paths.cache, RECOVERY_LOG_FILENAME),
+  ];
+  if (!(await Promise.all(files.map((path) => localNode(path)))).every(Boolean)) return false;
+
+  try {
+    await lstat(join(paths.cache, JOURNAL_FILENAME));
+    return false;
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  try {
+    const spooled = (await readdir(spool)).filter((name) => name.endsWith('.jsonl'));
+    return (await Promise.all(spooled.map((name) => localNode(join(spool, name))))).every(Boolean);
+  } catch (error) {
+    if (error.code === 'ENOENT') return true;
+    throw error;
+  }
 }
 
 // Appends one line to hook.log, rotating it to hook.log.1 past the size cap.
@@ -199,7 +247,8 @@ function respond({ exitCode = 0, stdout = '', stderr = '', log = null, level = '
   return { exitCode, stdout, stderr, log, level, trigger };
 }
 
-function hookJson(eventName, additionalContext) {
+function hookJson(eventName, text, { memoryNotice = false } = {}) {
+  const additionalContext = memoryNotice ? `${MEMORY_DATA_NOTICE}\n\n${text}` : text;
   return `${JSON.stringify({ hookSpecificOutput: { hookEventName: eventName, additionalContext } })}\n`;
 }
 
@@ -260,9 +309,9 @@ function withAttempts(text, attempts, note = '') {
 
 // Boot failed on an unreadable ledger: say so, so the agent does not act as
 // if the project had no memory. Exits 0 like every hook.
-async function unreadableMemory(root, diagnostics, event = 'SessionStart') {
+async function unreadableMemory(root, diagnostics, event = 'SessionStart', preferShim = true) {
   const codes = [...new Set(diagnostics.map((item) => item.code ?? 'unknown'))];
-  const cli = await memoryCommand(root);
+  const cli = await memoryCommand(root, { preferShim });
   const text = event === 'SubagentStart'
     ? `Project memory is unreadable (${codes.slice(0, 5).join(', ')}): run \`${cli} validate\`. This subagent has no project memory or attempts list; say so, do not guess.`
     : `Project memory is unreadable (${codes.slice(0, 5).join(', ')}): run \`${cli} validate\`. This session has no project memory or attempts list until it is fixed; say so, do not guess.`;
@@ -271,11 +320,11 @@ async function unreadableMemory(root, diagnostics, event = 'SessionStart') {
 
 // The small card (context.boot lite): stage, handoff, a few traps and
 // decisions, the protocol, then the same notes the full output carries.
-async function sessionStartCard(root, input) {
-  const inputs = await loadBootCardInputs(root);
-  if (!inputs.ok) return unreadableMemory(root, inputs.diagnostics);
+async function sessionStartCard(root, input, { preferShim, memoryNotice, includeCoverage }) {
+  const inputs = await loadBootCardInputs(root, { includeCoverage });
+  if (!inputs.ok) return unreadableMemory(root, inputs.diagnostics, 'SessionStart', preferShim);
   const source = typeof input?.source === 'string' ? input.source : 'startup';
-  const cli = await memoryCommand(root);
+  const cli = await memoryCommand(root, { preferShim });
   const notes = [...inputs.liveStateNotes];
   const pending = await countLines(memoryPaths(root).inbox);
   const upkeep = await readUpkeepRecord(root);
@@ -290,15 +339,15 @@ async function sessionStartCard(root, input) {
   const text = buildBootCard({ stage: inputs.stage, handoff: inputs.handoff, traps: inputs.traps, decisions: inputs.decisions, counts: inputs.counts, cli, notes, header: SESSION_START_HEADERS[source] ?? 'Project memory for this session.' });
   // The card above already names the shim once, so the attempts card uses the bare name.
   const attempts = await attemptsSection(root, 'aw-memory', inputs.records);
-  return respond({ stdout: hookJson('SessionStart', withAttempts(text, attempts, afterCompactNote(source, 'aw-memory'))), log: attempts.log });
+  return respond({ stdout: hookJson('SessionStart', withAttempts(text, attempts, afterCompactNote(source, 'aw-memory')), { memoryNotice }), log: attempts.log });
 }
 
 // The subagent card: read-only, never blocks, empty without a stage, traps or
 // ruled-out attempts. The attempts part is skipped (and logged) if it fails.
-export async function subagentStartHook(root) {
-  const inputs = await loadBootCardInputs(root);
-  if (!inputs.ok) return unreadableMemory(root, inputs.diagnostics, 'SubagentStart');
-  const cli = await memoryCommand(root);
+export async function subagentStartHook(root, { preferShim = true, memoryNotice = false, includeCoverage = true } = {}) {
+  const inputs = await loadBootCardInputs(root, { includeCoverage });
+  if (!inputs.ok) return unreadableMemory(root, inputs.diagnostics, 'SubagentStart', preferShim);
+  const cli = await memoryCommand(root, { preferShim });
   let attempts = '';
   let log = null;
   try {
@@ -307,18 +356,18 @@ export async function subagentStartHook(root) {
     log = `subagent attempts skipped: ${error.message}`;
   }
   const text = [buildSubagentCard({ stage: inputs.stage, traps: inputs.traps, cli }), attempts].filter((part) => part !== '').join('\n');
-  return text === '' ? respond({ log }) : respond({ stdout: hookJson('SubagentStart', text), log });
+  return text === '' ? respond({ log }) : respond({ stdout: hookJson('SubagentStart', text, { memoryNotice }), log });
 }
 
-export async function sessionStartHook(root, input) {
-  if (await bootMode(root) === 'lite') return sessionStartCard(root, input);
-  const boot = await bootMemory(root, { budget: HOOK_LIMITS.bootBudget });
-  if (!boot.ok) return unreadableMemory(root, boot.diagnostics);
+export async function sessionStartHook(root, input, { preferShim = true, memoryNotice = false, includeCoverage = true } = {}) {
+  if (await bootMode(root) === 'lite') return sessionStartCard(root, input, { preferShim, memoryNotice, includeCoverage });
+  const boot = await bootMemory(root, { budget: HOOK_LIMITS.bootBudget, includeCoverage });
+  if (!boot.ok) return unreadableMemory(root, boot.diagnostics, 'SessionStart', preferShim);
 
   const source = typeof input?.source === 'string' ? input.source : 'startup';
   const pending = await countLines(memoryPaths(root).inbox);
   // The command that works here: `aw-memory` is usually not on PATH.
-  const cli = await memoryCommand(root);
+  const cli = await memoryCommand(root, { preferShim });
   const lines = [
     SESSION_START_HEADERS[source] ?? 'Project memory for this session.',
     '',
@@ -337,6 +386,7 @@ export async function sessionStartHook(root, input) {
   if (stale) lines.push(stale);
   const review = await upkeepReviewNote(root);
   if (review) lines.push(`${review}.`);
+  // Full boot already includes the memory data notice.
   // The card and the after-compaction note get only what is left of the
   // harness limit after the boot text.
   const bootText = clip(`${lines.join('\n')}\n`, HOOK_LIMITS.contextChars);
@@ -355,6 +405,21 @@ export async function sessionStartHook(root, input) {
 function sessionKeyOf(input) {
   if (typeof input?.session_id === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(input.session_id)) return input.session_id;
   return typeof input?.transcript_path === 'string' && isAbsolute(input.transcript_path) ? `path:${input.transcript_path}` : null;
+}
+
+async function withSessionStartPair(root, input, response, { codexUser, now }) {
+  const key = sessionKeyOf(input);
+  if (!key || !response.stdout) return response;
+  const source = typeof input?.source === 'string' ? input.source : 'startup';
+  const transcriptPath = typeof input?.transcript_path === 'string' && isAbsolute(input.transcript_path) ? input.transcript_path : null;
+  try {
+    const duplicate = await duplicateSessionStartCard(root, key, { source, transcriptPath, codexUser, now });
+    return duplicate ? { ...response, stdout: '' } : response;
+  } catch (error) {
+    // A missing or unwritable optional cache must not drop the startup card.
+    const note = `could not pair session-start cards (${error.code ?? error.name})`;
+    return { ...response, log: response.log ? `${response.log}; ${note}` : note };
+  }
 }
 
 // The effective docs-access settings: { mode, globs, covered, coverage }. An
@@ -387,7 +452,7 @@ export async function userPromptSubmitHook(root, input, { pathRoot = root, now =
 
 // The docs-access step of pre-tool-use. Records edit intents, then decides a
 // read. Returns {} (nothing to say), { note } (warn), or { block, message }.
-async function docsAccessStep(root, input, { pathRoot, now }) {
+async function docsAccessStep(root, input, { pathRoot, now, advisory }) {
   const context = await loadDocsContext(root);
   if (context.mode === 'off') return {};
   const call = classifyToolCall(input, { docs: context, pathRoot });
@@ -398,9 +463,10 @@ async function docsAccessStep(root, input, { pathRoot, now }) {
     await updateHookSession(root, key, (entry) => withSessionDocs(entry, { intents: call.edits }), { now });
     session.intents.push(...call.edits);
   }
-  const decision = decideDocsAccess({ mode: context.mode, reads: call.reads, session });
+  const mode = advisory && context.mode === 'block' ? 'warn' : context.mode;
+  const decision = decideDocsAccess({ mode, reads: call.reads, session });
   if (decision.action === 'allow') return {};
-  const message = docsAccessMessage(decision, { cli: await memoryCommand(root), tool: input.tool_name });
+  const message = docsAccessMessage(decision, { cli: await memoryCommand(root, { preferShim: !advisory }), tool: input.tool_name });
   if (decision.action === 'block') return { block: true, message, log: `docs read denied: ${decision.paths.join(', ')}` };
   if (key) await updateHookSession(root, key, (entry) => withSessionDocs(entry, { warned: decision.paths }), { now });
   return { note: message };
@@ -445,19 +511,19 @@ function relativeToCheckout(action, pathRoot, root) {
   };
 }
 
-export async function preToolUseHook(root, input, { pathRoot = root, now = new Date() } = {}) {
-  const docs = await docsAccessStep(root, input, { pathRoot, now });
+export async function preToolUseHook(root, input, { pathRoot = root, now = new Date(), advisory = false } = {}) {
+  const docs = await docsAccessStep(root, input, { pathRoot, now, advisory });
   if (docs.block) return respond({ exitCode: HOOK_BLOCK_EXIT_CODE, stderr: clip(docs.message, HOOK_LIMITS.reasonChars), log: docs.log, level: 'info' });
   const noted = (text) => (docs.note ? `${docs.note}\n\n${text}` : text);
-  const allow = () => (docs.note ? respond({ stdout: hookJson('PreToolUse', clip(docs.note, HOOK_LIMITS.reasonChars)) }) : respond());
+  const allow = () => (docs.note ? respond({ stdout: hookJson('PreToolUse', clip(docs.note, HOOK_LIMITS.reasonChars), { memoryNotice: advisory }) }) : respond());
 
   const guarded = guardInputForTool(input);
   if (!guarded) return allow();
   const action = relativeToCheckout(guarded, pathRoot, root);
 
-  // The semantic step only reads cached record vectors and stays inside
-  // semantic.guard_budget_ms, or it is skipped (semantic.mjs).
-  const result = await guardAction(root, action, { semantic: 'cache-only' });
+  // A cache-only lookup may still compute a query vector remotely. Global
+  // Codex hooks use only lexical and path rules from project policy.
+  const result = await guardAction(root, action, { semantic: advisory ? 'off' : 'cache-only', recover: !advisory });
   if (!result.ok) return respond({ log: `guard failed: ${result.diagnostics.map((item) => item.code).join(', ')}` });
 
   // Speak only when specific, once per session, and briefly (hook-guard.mjs).
@@ -468,18 +534,19 @@ export async function preToolUseHook(root, input, { pathRoot = root, now = new D
   if (selected.length === 0) return allow();
   const gating = GUARD_EXIT_CODES[result.outcome] === HOOK_BLOCK_EXIT_CODE;
   const top = selected[0].outcome;
-  const lead = gating
-    ? `aw-memory guard stopped this ${input.tool_name} call (${result.outcome}). Read the cited records; ask the user before retrying or working around it.`
-    : top === 'warn'
-      ? 'aw-memory guard warning: read the cited records before relying on this action.'
-      : 'aw-memory guard: this action depends on an open question or a review-level rule. Resolve it or tell the user before going further.';
+  let lead = top === 'warn'
+    ? 'aw-memory guard warning: read the cited records before relying on this action.'
+    : 'aw-memory guard: this action depends on an open question or a review-level rule. Resolve it or tell the user before going further.';
+  if (gating) lead = advisory
+    ? `aw-memory guard warning (${result.outcome}): the project policy flags this ${input.tool_name} call. Read the cited records and consult the user before continuing.`
+    : `aw-memory guard stopped this ${input.tool_name} call (${result.outcome}). Read the cited records; ask the user before retrying or working around it.`;
   const { text, shown } = renderHookFindings(selected, result.records, lead);
   // Findings that were left out ("+N more") are not marked seen, so they can
   // still show later. A busy hook state only costs one repeated warning.
   const keys = suppressibleKeys(shown);
   if (key && keys.length > 0) await updateHookSession(root, key, (entry) => withGuardSeen(entry, keys), { now });
-  if (gating) return respond({ exitCode: HOOK_BLOCK_EXIT_CODE, stderr: clip(text, HOOK_LIMITS.reasonChars) });
-  return respond({ stdout: hookJson('PreToolUse', noted(clip(text, HOOK_LIMITS.reasonChars))) });
+  if (gating && !advisory) return respond({ exitCode: HOOK_BLOCK_EXIT_CODE, stderr: clip(text, HOOK_LIMITS.reasonChars) });
+  return respond({ stdout: hookJson('PreToolUse', noted(clip(text, HOOK_LIMITS.reasonChars)), { memoryNotice: advisory }) });
 }
 
 // ---------------------------------------------------------------------------
@@ -517,7 +584,8 @@ async function recurringFailureItems(root, key, failures, { now }) {
     .filter(Boolean);
 }
 
-export async function sessionCaptureHook(root, input, event, { now = new Date() } = {}) {
+export async function sessionCaptureHook(root, input, event, { now = new Date(), requestFollowUp = true, collectGitState = true, recover = true } = {}) {
+  const askOnStop = event === 'stop' && requestFollowUp;
   const transcriptPath = input?.transcript_path;
   if (typeof transcriptPath !== 'string' || !isAbsolute(transcriptPath) || !transcriptPath.endsWith('.jsonl')) {
     return respond({ log: 'capture skipped: no absolute .jsonl transcript_path in hook input' });
@@ -536,7 +604,7 @@ export async function sessionCaptureHook(root, input, event, { now = new Date() 
   const key = sessionKey(input, transcriptPath);
   const previous = (await readHookState(root)).sessions[key];
   if (previous && previous.size === info.size && previous.mtime_ms === info.mtimeMs) {
-    return event === 'stop' ? withStopRequests(root, input, key, respond(), { now }) : respond();
+    return askOnStop ? withStopRequests(root, input, key, respond(), { now }) : respond();
   }
 
   const parsed = parseTranscript(await readTranscriptTail(transcriptPath, info.size), { root });
@@ -554,6 +622,8 @@ export async function sessionCaptureHook(root, input, event, { now = new Date() 
       now,
       // Suggestions are for a reader; the hook skips them to stay fast.
       semantic: false,
+      collectGitState,
+      recover,
       // A busy memory lock spools the candidates instead of blocking.
       onBusy: 'spool',
     });
@@ -578,7 +648,7 @@ export async function sessionCaptureHook(root, input, event, { now = new Date() 
     level: 'info',
     trigger: true,
   });
-  return event === 'stop' ? withStopRequests(root, input, key, response, { now }) : response;
+  return askOnStop ? withStopRequests(root, input, key, response, { now }) : response;
 }
 
 // ---------------------------------------------------------------------------
@@ -797,7 +867,7 @@ async function failedPreCompactStdout(root, event) {
 
 // Runs one hook event. Never throws: any error is logged and becomes exit 0.
 // Returns { exitCode, stdout, stderr }.
-export async function runHook(event, rawInput, { root: rootOption, env = process.env, cwd = process.cwd(), now = new Date(), spawnImpl } = {}) {
+export async function runHook(event, rawInput, { root: rootOption, env = process.env, cwd = process.cwd(), now = new Date(), spawnImpl, codexUser = false } = {}) {
   let root = null;
   if (hooksDisabled(env)) return { exitCode: 0, stdout: '', stderr: '' };
   try {
@@ -809,7 +879,9 @@ export async function runHook(event, rawInput, { root: rootOption, env = process
       parseError = error;
     }
     // Resolve the root first so even a bad event or input can be logged.
-    const target = await resolveHookTarget({ root: rootOption, input, env, cwd, event });
+    const target = await resolveHookTarget({ root: rootOption, input, env, cwd, event, codexUser });
+    const memoryRoot = target.root ?? target.note?.root;
+    if (codexUser && memoryRoot && !await safeCodexMemoryLayout(memoryRoot)) return respond();
     if (!target.root) {
       if (target.note) await writeHookLog(target.note.root, event, 'info', target.note.message, { now });
       if (target.note?.warning) await writeHookLog(target.note.root, event, 'warn', target.note.warning, { now });
@@ -827,21 +899,28 @@ export async function runHook(event, rawInput, { root: rootOption, env = process
     else if (parseError) throw new Error(`invalid hook input: ${parseError.message}`);
 
     let response;
-    if (event === 'session-start') response = await sessionStartHook(root, input);
-    else if (event === 'subagent-start') response = await subagentStartHook(root);
+    // User hooks can run in untrusted projects. Coverage follows configured
+    // document paths, so only trusted callers include it in the boot cards.
+    const bootOptions = { preferShim: !codexUser, memoryNotice: codexUser, includeCoverage: !codexUser };
+    if (event === 'session-start') {
+      response = await sessionStartHook(root, input, bootOptions);
+      response = await withSessionStartPair(root, input, response, { codexUser, now });
+    } else if (event === 'subagent-start') response = await subagentStartHook(root, bootOptions);
     else if (event === 'user-prompt-submit') response = await userPromptSubmitHook(root, input, { pathRoot: target.pathRoot, now });
-    else if (event === 'pre-tool-use') response = await preToolUseHook(root, input, { pathRoot: target.pathRoot, now });
-    else if (event === 'stop' || event === 'session-end') response = await sessionCaptureHook(root, input, event, { now });
+    else if (event === 'pre-tool-use') response = await preToolUseHook(root, input, { pathRoot: target.pathRoot, now, advisory: codexUser });
+    else if (event === 'stop' || event === 'session-end') response = await sessionCaptureHook(root, input, event, { now, requestFollowUp: !codexUser, collectGitState: !codexUser, recover: !codexUser });
     else if (event === 'pre-compact') response = await preCompactHook(root, input, { now });
     else if (event === 'pre-commit') response = await preCommitHook(root, { gitRoot: target.pathRoot });
     else response = await postCommitHook(root, { now });
 
     if (response.log) await writeHookLog(root, event, response.level, response.log, { now });
-    if (response.trigger) await startAutoReview(root, event, { env, now, spawnImpl });
-    if (response.trigger && event === 'post-commit') await startFreshness(root, event, { env, now, spawnImpl });
-    // A linked worktree borrowing the main checkout's memory never starts
-    // background work on it.
-    if (event === 'session-start' && !target.shared) await startUpkeepCatchUp(root, event, { env, now, spawnImpl });
+    // A global Codex hook can see untrusted policy. Background operations
+    // may execute a configured reviewer or contact an external endpoint.
+    if (!codexUser) {
+      if (response.trigger) await startAutoReview(root, event, { env, now, spawnImpl });
+      if (response.trigger && event === 'post-commit') await startFreshness(root, event, { env, now, spawnImpl });
+      if (event === 'session-start' && !target.shared) await startUpkeepCatchUp(root, event, { env, now, spawnImpl });
+    }
     return { exitCode: response.exitCode, stdout: response.stdout, stderr: response.stderr };
   } catch (error) {
     const message = `${error.message}${error.stack ? ` | ${error.stack.split('\n').slice(1, 3).map((line) => line.trim()).join(' | ')}` : ''}`;
@@ -893,11 +972,13 @@ export async function runHookCli(argv) {
   if (hooksDisabled()) return;
   const [event, ...rest] = argv;
   let root;
+  let codexUser = false;
   for (let index = 0; index < rest.length; index += 1) {
     if (rest[index] === '--root' && rest[index + 1]) root = rest[++index];
+    else if (rest[index] === '--codex-user') codexUser = true;
   }
   const raw = GIT_EVENTS.has(event) ? '' : await readHookStdin();
-  const result = await runHook(event, raw, { root });
+  const result = await runHook(event, raw, { root, codexUser });
   if (result.stdout) process.stdout.write(result.stdout);
   if (result.stderr) process.stderr.write(result.stderr);
   process.exitCode = result.exitCode;

@@ -4,6 +4,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 AW_HOME="${AW_HOME:-${HOME}}"
+AW_CODEX_HOME="${CODEX_HOME:-${AW_HOME}/.codex}"
+case "${AW_CODEX_HOME}" in
+  /*) ;;
+  *) AW_CODEX_HOME="${PWD}/${AW_CODEX_HOME}" ;;
+esac
 
 require_command() {
   local command_name="$1"
@@ -117,13 +122,13 @@ CURSOR_SKILLS_TARGET="${AW_HOME}/.cursor/skills"
 CURSOR_REFERENCES_TARGET="${AW_HOME}/.cursor/references"
 CLAUDE_SKILLS_TARGET="${AW_HOME}/.claude/skills"
 CLAUDE_REFERENCES_TARGET="${AW_HOME}/.claude/references"
-CODEX_INSTRUCTIONS_TARGET="${AW_HOME}/.codex/AGENTS.md"
+CODEX_INSTRUCTIONS_TARGET="${AW_CODEX_HOME}/AGENTS.md"
 CLAUDE_INSTRUCTIONS_TARGET="${AW_HOME}/.claude/CLAUDE.md"
 CLAUDE_RULES_TARGET="${AW_HOME}/.claude/rules"
 AGENT_DEFS_SOURCE="${REPO_ROOT}/.agents/agents"
 CLAUDE_AGENTS_TARGET="${AW_HOME}/.claude/agents"
 CODEX_AGENTS_SOURCE="${REPO_ROOT}/.agents/codex-agents"
-CODEX_AGENTS_TARGET="${AW_HOME}/.codex/agents"
+CODEX_AGENTS_TARGET="${AW_CODEX_HOME}/agents"
 
 link_path "${AGENTS_SKILLS_SOURCE}" "${AGENTS_SKILLS_TARGET}"
 link_path "${AGENTS_REFERENCES_SOURCE}" "${AGENTS_REFERENCES_TARGET}"
@@ -153,6 +158,9 @@ node scripts/aw-skills.mjs apply --user --settings "${AW_HOME}/.claude/settings.
 # Gated, user-level Claude Code hooks: every project gets them, and they only
 # start node where .aw/memory exists.
 node scripts/aw-memory.mjs hooks install --user --settings "${AW_HOME}/.claude/settings.json"
+
+# Codex requires review of newly registered command hooks.
+node scripts/aw-memory.mjs hooks install --user --targets codex --settings "${AW_CODEX_HOME}/hooks.json"
 
 # Skill nudge: a PostToolBatch hook that points big tasks at the orchestration skill.
 node scripts/aw-skills.mjs hooks install --user --settings "${AW_HOME}/.claude/settings.json"

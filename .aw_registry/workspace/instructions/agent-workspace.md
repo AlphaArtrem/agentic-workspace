@@ -52,5 +52,5 @@ A user who installed the workspace once gets the benefit of every change, fix, u
 
 - If a change needs something done on the user's machine (a new or changed hook, a setting, a skill listing, a data migration), the change makes the installer do it, idempotently, and a test covers it. Never ship a "run X to pick this up" step.
 - A changelog entry's **How to use** says what now happens on its own and how to notice it, not a command for the user.
-- Until updates install themselves, the only accepted manual step is updating (pull, then the installer). Open work: updates that install themselves, and Codex hooks at user level (Codex still needs `aw-memory hooks install --targets codex` in each project).
+- Until updates install themselves, updating (pull, then the installer) remains manual. Codex requires review of new or changed user-level hooks in `/hooks`. Supported installer authorization remains open work.
 - Agents, not users, decide where guidance lives: every-session lines in `global.md`, file-specific rules in the manifest, procedures in skills, project facts in AW memory. A line that will not fit goes into a skill with a one-line pointer, or the cap is raised in its own reviewed change.

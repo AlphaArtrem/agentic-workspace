@@ -8,6 +8,15 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-04: Codex memory hooks install once per user
+
+Both workspace installers now register AW memory hooks for Codex sessions across memory projects. [PR #19](https://github.com/AlphaArtrem/agentic-workspace/pull/19)
+
+- **Added** user-level boot, prompt, advisory guard, capture, and subagent hooks. The installers preserve other hooks, and the uninstallers remove the AW entries.
+- **Improved** handling of `CODEX_HOME`. Codex hooks, instructions, and roles now land in the same configured directory.
+- **Fixed** duplicate startup cards when the user hook and an existing AW project hook both run. Together they emit one card.
+- **How to use** Codex asks you to review the AW definitions in `/hooks` when they are new or changed. After that, memory projects need no per-project setup. Supported installer authorization remains open work. See [Codex Hooks](./project-memory/hooks-and-guard.md#codex-hooks).
+
 ## 2026-12-04: Orchestration instructions work across agent harnesses
 
 The workspace orchestration skill now describes how to assign work, wait, and follow up in Claude Code and Codex. [PR #17](https://github.com/AlphaArtrem/agentic-workspace/pull/17)

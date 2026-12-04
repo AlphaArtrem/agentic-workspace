@@ -119,7 +119,7 @@ async function corpusSignature(paths) {
 // candidate in both files. The read is repeated while a journal exists or
 // either file changed underneath it; a journal that stays (a writer crashed)
 // is recovered through the lock before the last read.
-export async function readMemoryCorpus(root = process.cwd()) {
+export async function readMemoryCorpus(root = process.cwd(), { recover = true } = {}) {
   const paths = memoryPaths(root);
   let ledger;
   let inbox;
@@ -128,10 +128,13 @@ export async function readMemoryCorpus(root = process.cwd()) {
     ledger = await readMemoryLedger(root);
     inbox = await readMemoryInbox(root);
     const after = await corpusSignature(paths);
+    if (!recover && (before[2] !== 'missing' || after[2] !== 'missing')) {
+      throw new Error('project memory has a pending journal');
+    }
     const settled = before.join('|') === after.join('|') && after[2] === 'missing';
     if (settled) break;
     if (attempt === SNAPSHOT_ATTEMPTS) {
-      if (after[2] !== 'missing' && (await recoverPendingWrites(root)).length > 0) {
+      if (recover && after[2] !== 'missing' && (await recoverPendingWrites(root)).length > 0) {
         ledger = await readMemoryLedger(root);
         inbox = await readMemoryInbox(root);
       }
@@ -208,14 +211,14 @@ export async function appendMemoryRecords(root, input) {
 // - onBusy: 'wait' (default) waits up to waitMs and then throws; 'spool'
 //   (hooks) waits up to waitMs (default WRITE_LIMITS.hookLockWaitMs) and then
 //   writes the records to the spool, which the next lock holder drains.
-export async function appendInboxRecords(root, input, { skipExisting = false, onBusy = 'wait', waitMs } = {}) {
+export async function appendInboxRecords(root, input, { skipExisting = false, onBusy = 'wait', waitMs, recover = true } = {}) {
   const { records, notes } = scrubNewRecords(input);
   const paths = await initMemoryProject(root);
   if (records.length === 0) return { appended: 0, skipped: 0, spooled: 0, diagnostics: [] };
 
   const spool = onBusy === 'spool';
   return withMemoryLock(root, async () => {
-    const corpus = await readMemoryCorpus(root);
+    const corpus = await readMemoryCorpus(root, { recover });
 
     if (corpus.diagnostics.length > 0) {
       return { appended: 0, skipped: 0, spooled: 0, diagnostics: corpus.diagnostics };
@@ -236,6 +239,7 @@ export async function appendInboxRecords(root, input, { skipExisting = false, on
     return { appended: wanted.length, skipped, spooled: 0, diagnostics: [], warnings: notes };
   }, {
     purpose: 'inbox append',
+    recover,
     waitMs: waitMs ?? (spool ? WRITE_LIMITS.hookLockWaitMs : WRITE_LIMITS.lockWaitMs),
     onBusy: spool
       ? async () => {

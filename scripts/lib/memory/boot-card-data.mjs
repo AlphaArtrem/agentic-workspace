@@ -34,7 +34,7 @@ export function staleLiveStateNotes(records) {
   });
 }
 
-export async function loadBootCardInputs(root) {
+export async function loadBootCardInputs(root, { includeCoverage = true } = {}) {
   const ledger = await loadValidatedLedger(root);
   if (!ledger.ok) return ledger;
   const eligible = projectionEligibleRecords(ledger.records, { includeCandidates: false });
@@ -43,7 +43,7 @@ export async function loadBootCardInputs(root) {
   const decisions = items(groups, 'Recent Decisions', 'decision')
     .map((item) => ({ title: item.decisionTitle, created_at: item.created_at }))
     .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
-  const coverage = await memoryCoverage(root);
+  const coverage = includeCoverage ? await memoryCoverage(root) : null;
   return {
     ok: true,
     // The validated ledger, so the hook's attempts card does not load it again.
@@ -53,9 +53,9 @@ export async function loadBootCardInputs(root) {
     traps: traps.map(({ title, created_at }) => ({ title, created_at })),
     decisions,
     coverage,
-    coverageNote: coverageNote(coverage),
-    coverageFragment: coverageFragment(coverage),
-    coverageIncomplete: coverage.missing.length + coverage.changed.length + coverage.incomplete.length > 0,
+    coverageNote: coverage ? coverageNote(coverage) : null,
+    coverageFragment: coverage ? coverageFragment(coverage) : null,
+    coverageIncomplete: Boolean(coverage && (coverage.missing.length + coverage.changed.length + coverage.incomplete.length > 0)),
     liveStateNotes: staleLiveStateNotes(eligible),
     possiblyStale: countPossiblyStale(ledger.records),
     counts: { traps: traps.length, decisions: decisions.length },
