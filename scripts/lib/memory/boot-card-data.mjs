@@ -5,7 +5,7 @@ import { coverageFragment, coverageNote } from './human-docs.mjs';
 import { countPossiblyStale, loadValidatedLedger, memoryCoverage } from './operations.mjs';
 import { projectionEligibleRecords } from './search.mjs';
 import { rankBootRecords } from './projections.mjs';
-import { currentHandoff, currentStage } from './stage-handoff.mjs';
+import { summarizeCurrent } from './stage-handoff.mjs';
 
 function items(groups, titlePrefix, type) {
   const group = groups.find((entry) => entry.title.startsWith(titlePrefix));
@@ -34,6 +34,26 @@ export function staleLiveStateNotes(records) {
   });
 }
 
+// Accepted traps in boot priority order, as { title, created_at }.
+function rankedTraps(records) {
+  const { groups } = rankBootRecords(projectionEligibleRecords(records, { includeCandidates: false }));
+  return items(groups, 'Traps', 'trap');
+}
+
+// What a subagent card needs and nothing else: stage, traps and the loaded
+// records (for its attempts part). No doc coverage, decisions, live-state
+// notes or staleness count: the card never shows them and they cost ~0.5 s.
+export async function loadSubagentInputs(root) {
+  const ledger = await loadValidatedLedger(root);
+  if (!ledger.ok) return ledger;
+  return {
+    ok: true,
+    records: ledger.records,
+    stage: summarizeCurrent(ledger.records, 'state'),
+    traps: rankedTraps(ledger.records).map(({ title, created_at }) => ({ title, created_at })),
+  };
+}
+
 export async function loadBootCardInputs(root, { includeCoverage = true } = {}) {
   const ledger = await loadValidatedLedger(root);
   if (!ledger.ok) return ledger;
@@ -48,8 +68,8 @@ export async function loadBootCardInputs(root, { includeCoverage = true } = {}) 
     ok: true,
     // The validated ledger, so the hook's attempts card does not load it again.
     records: ledger.records,
-    stage: await currentStage(root),
-    handoff: await currentHandoff(root),
+    stage: summarizeCurrent(ledger.records, 'state'),
+    handoff: summarizeCurrent(ledger.records, 'handoff'),
     traps: traps.map(({ title, created_at }) => ({ title, created_at })),
     decisions,
     coverage,

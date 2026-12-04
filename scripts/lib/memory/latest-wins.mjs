@@ -1,15 +1,23 @@
 // Latest-wins writes for records the CLI accepts at once (stage, handoff,
 // attempt). Under the memory lock: find the current record the new one
-// replaces, mark it superseded, append the new one, validate the whole
-// ledger, and commit through the journal. Nothing here enters the review
-// queue; callers build fully reviewed, accepted records.
+// replaces, append the new one (its `supersedes` names the old one), validate
+// the whole ledger as readers see it, and commit through the journal. Nothing
+// here enters the review queue; callers build fully reviewed, accepted records.
+//
+// Append-only: the old line is never rewritten. Readers derive its
+// `superseded_by`, status and valid_until with foldSupersession (store.mjs,
+// re-exported here), so a re-record costs one appended line instead of a
+// rewrite of the whole ledger, and two branches that each record a stage merge
+// without a conflict on the old stage's line.
 import { execFile as execFileCallback } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { validateMemoryRecords } from './validate.mjs';
-import { appendText, parseJsonl, replaceJsonlLines } from './jsonl.mjs';
+import { appendText, parseJsonl } from './jsonl.mjs';
 import { commitJournaled } from './journal.mjs';
-import { initMemoryProject } from './store.mjs';
+import { foldSupersession, initMemoryProject, isLatestWinsRecord } from './store.mjs';
+
+export { foldSupersession, isLatestWinsRecord };
 import { withMemoryLock } from './write-layer.mjs';
 
 const execFile = promisify(execFileCallback);
@@ -29,7 +37,8 @@ export async function gitShortSha(root) {
   }
 }
 
-// The ledger text and its parsed records ('' and [] when there is no ledger yet).
+// The ledger text and its parsed records, supersession folded ('' and [] when
+// there is no ledger yet).
 export async function readLedger(eventsPath) {
   let text = '';
   try {
@@ -37,7 +46,8 @@ export async function readLedger(eventsPath) {
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
   }
-  return { text, ...parseJsonl(text) };
+  const parsed = parseJsonl(text);
+  return { text, records: foldSupersession(parsed.records), diagnostics: parsed.diagnostics };
 }
 
 // True for an accepted record nothing has superseded yet.
@@ -45,42 +55,56 @@ export function isCurrent(record) {
   return record.status === 'accepted' && (record.superseded_by ?? []).length === 0;
 }
 
-function supersededCopy(current, record) {
-  // A replacement dated before the old record (clock skew) closes it at its own start.
-  const closesAt = Date.parse(record.valid_from) < Date.parse(current.valid_from ?? '') ? current.valid_from : record.valid_from;
-  return {
-    ...current,
-    status: 'superseded',
-    valid_until: current.valid_until ?? closesAt,
-    superseded_by: [...new Set([...(current.superseded_by ?? []), record.id])],
-  };
+// The idea identity of an attempt (`idea-<hex>` tag), or null.
+const IDEA_TAG = /^idea-[0-9a-f]{12}$/;
+function ideaTag(record) {
+  return (record.tags ?? []).find((tag) => IDEA_TAG.test(tag)) ?? null;
+}
+
+// Other current records in the same slot as `current`: same type and
+// subject, or for attempts the same idea tag. Two exist after a merge of two
+// branches that each recorded the slot.
+function sameSlot(record, current) {
+  if (record.id === current.id || record.type !== current.type || !isLatestWinsRecord(record)) return false;
+  const tag = ideaTag(current);
+  return tag !== null ? ideaTag(record) === tag : record.subject === current.subject;
+}
+
+// Adds every other current record of the slot to the new record's
+// `supersedes`, so the next write closes them all, not only the one
+// findCurrent picked. A caller with findAllCurrent has already done this.
+function withOtherCurrent(record, records, current) {
+  if (!current) return record;
+  const replaced = new Set(records.flatMap((item) => item.supersedes ?? []));
+  const extra = records.filter((item) => isCurrent(item) && !replaced.has(item.id) && sameSlot(item, current)).map((item) => item.id);
+  const supersedes = [...new Set([...(record.supersedes ?? []), ...extra])];
+  return supersedes.length === (record.supersedes ?? []).length ? record : { ...record, supersedes };
 }
 
 // findCurrent(records) -> the record the new one replaces, or null.
-// isUnchanged(current) -> true when writing would repeat it (a no-op).
-// build(current) -> the new accepted record (with supersedes set by the caller).
+// findAllCurrent(records) -> optional: every current record the new one closes
+//   (two after a merge of two branches); defaults to [findCurrent's result].
+// isUnchanged(current) -> true when writing would repeat it (a no-op); only
+//   asked when there is a single current record.
+// build(current, all) -> the new accepted record (with supersedes set by the
+//   caller to the ids of `all`).
 // Returns { ok, changed: false, current } | { ok, changed: true, record, superseded }
 // | { ok: false, diagnostics }.
-export async function writeLatestWins(root, { purpose, journal, findCurrent, isUnchanged, build }) {
+export async function writeLatestWins(root, { purpose, journal, findCurrent, findAllCurrent = null, isUnchanged, build }) {
   const paths = await initMemoryProject(root);
   return withMemoryLock(root, async () => {
     const { text, records, diagnostics } = await readLedger(paths.events);
     if (diagnostics.length > 0) return { ok: false, diagnostics };
     const current = findCurrent(records);
-    if (current && isUnchanged(current)) return { ok: true, changed: false, current };
+    const all = findAllCurrent ? findAllCurrent(records) : (current ? [current] : []);
+    if (current && all.length <= 1 && isUnchanged(current)) return { ok: true, changed: false, current };
 
-    const record = build(current);
-    const replacements = new Map();
-    if (current) replacements.set(current.id, supersededCopy(current, record));
-
-    const next = [...records.map((item) => replacements.get(item.id) ?? item), record];
-    const errors = validateMemoryRecords(next);
+    const record = withOtherCurrent(build(current, all), records, current);
+    // Validated as readers will see it: the new line folded onto the ledger.
+    const errors = validateMemoryRecords(foldSupersession([...records, record]));
     if (errors.length > 0) return { ok: false, diagnostics: errors };
 
-    const step = replacements.size > 0
-      ? { path: paths.events, contents: replaceJsonlLines(text, replacements, [record]) }
-      : { path: paths.events, append: appendText(text, [record]) };
-    await commitJournaled(paths.cache, journal, [step]);
+    await commitJournaled(paths.cache, journal, [{ path: paths.events, append: appendText(text, [record]) }]);
     return { ok: true, changed: true, record, superseded: current?.id ?? null };
   }, { purpose });
 }

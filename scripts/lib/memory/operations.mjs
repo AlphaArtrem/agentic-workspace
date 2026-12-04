@@ -62,7 +62,8 @@ import { candidateRecord, isoNow, stableMemoryId } from './importers/common.mjs'
 import { loadPolicy } from './policy.mjs';
 import { readHookState } from './hook-state.mjs';
 import { normalizeReconcileConfig } from './reconcile-config.mjs';
-import { evaluateGuard, outcomeSeverity, renderGuardResult } from './guard.mjs';
+import { COMMAND_PARSE_LIMIT, evaluateGuard, isDocImported, outcomeSeverity, renderGuardResult } from './guard.mjs';
+import { loadGuardRecords } from './guard-index.mjs';
 import { createAiReviewer } from './ai-reviewer.mjs';
 import { normalizeAutoReviewConfig } from './auto-review-config.mjs';
 import { openSemantic, semanticGuardFindings, suggestAnsweredQuestions, suggestParaphrasedClaims, warmSemanticCache } from './semantic.mjs';
@@ -118,8 +119,13 @@ export const REVIEW_ACTIONS = Object.freeze(['list', 'accept', 'reject', 'supers
 
 // Bounds for agent-authored candidates. The schema validator still checks
 // enums, tags, quote length, and redaction after these.
+// `command` is parsed in full up to 1 MiB (the hook input cap), so a
+// dangerous step deep inside a long agent-written script is still seen. A
+// longer command is still accepted: the guard checks policy over its raw
+// text and asks for a human (guard.mjs commandAnalysis), never allows it
+// unchecked. The MCP tool schema keeps this as its explicit maximum.
 export const GUARD_LIMITS = Object.freeze({
-  command: 4000,
+  command: COMMAND_PARSE_LIMIT,
   item: 500,
   paths: 100,
   scripts: 50,
@@ -792,8 +798,8 @@ function checkGuardInput(input) {
     return [diagnostic('schema.type', '$', 'guard input must be an object')];
   }
   const diagnostics = [];
-  if (input.command !== undefined && (typeof input.command !== 'string' || input.command.length > GUARD_LIMITS.command)) {
-    diagnostics.push(diagnostic('input.invalid', 'command', `must be a string of at most ${GUARD_LIMITS.command} characters`));
+  if (input.command !== undefined && typeof input.command !== 'string') {
+    diagnostics.push(diagnostic('input.invalid', 'command', 'must be a string'));
   }
   checkGuardList(diagnostics, input.paths, 'paths', GUARD_LIMITS.paths);
   checkGuardList(diagnostics, input.scripts, 'scripts', GUARD_LIMITS.scripts);
@@ -860,10 +866,13 @@ export async function guardAction(root, input, { semantic = 'full', env = proces
   const policy = await loadPolicy(root);
   if (!policy.ok) return policy;
 
-  const corpus = await loadValidatedCorpus(root, { recover });
-  if (!corpus.ok) return corpus;
+  // Only the slice of memory the guard can act on, cached and rebuilt on a
+  // store change without the full corpus validation (guard-index.mjs).
+  // recover: false refuses a pending journal instead of recovering it.
+  const guardRecords = await loadGuardRecords(root, { recover });
+  if (!guardRecords.ok) return guardRecords;
 
-  const result = evaluateGuard(corpus.records, policy.policy, {
+  const result = evaluateGuard(guardRecords.records, policy.policy, {
     command: input.command ?? '',
     paths: input.paths ?? [],
     scripts: input.scripts ?? [],
@@ -871,8 +880,11 @@ export async function guardAction(root, input, { semantic = 'full', env = proces
     preconditions: input.preconditions ?? [],
   }, { root, policySource: policy.source });
 
-  const combined = await withSemanticGuard(root, result, corpus.records, policy.policy, {
-    command: input.command ?? '',
+  // Doc-imported facts match only by exact path, never by meaning (guard.mjs).
+  const semanticRecords = guardRecords.records.filter((record) => !isDocImported(record));
+  const combined = await withSemanticGuard(root, result, semanticRecords, policy.policy, {
+    // The advisory semantic step sees at most the parse limit.
+    command: (input.command ?? '').slice(0, COMMAND_PARSE_LIMIT),
     paths: input.paths ?? [],
     scripts: input.scripts ?? [],
     tags: input.tags ?? [],

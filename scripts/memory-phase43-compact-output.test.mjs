@@ -88,11 +88,11 @@ test('the session card is compact: one shim mention, 3 steps, one status line, n
   const [card, hint = ''] = context.split('\n\nRecord each test result');
   assert.ok(hint.length > 0 && hint.length <= 220, `attempts hint is ${hint.length} characters`);
 
-  assert.ok(card.length <= 1300, `card is ${card.length} characters:\n${card}`);
+  assert.ok(card.length <= 2000, `card is ${card.length} characters:\n${card}`);
   const shim = join(root, '.aw', 'bin', 'aw-memory');
   assert.equal(card.split(shim).length - 1, 1, 'the shim path is named once');
   assert.match(card, /^`aw-memory` = /m);
-  assert.match(card, /Stage: .{1,230}…/);
+  assert.match(card, /Stage: .{1,370}…/);
   for (const step of ['1. Operator', '2. Rotate', '3. Review']) assert.ok(card.includes(step), step);
   assert.doesNotMatch(card, /Fourth step|Fifth step|## |Everything else/);
   assert.match(card, /full: `aw-memory handoff`/);

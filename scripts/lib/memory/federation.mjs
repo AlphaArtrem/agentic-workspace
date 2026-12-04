@@ -30,7 +30,7 @@ import { findNeutralityMatches, loadNeutralityPatterns } from '../neutrality.mjs
 import { extractRelativeMarkdownLinks } from '../markdown.mjs';
 import { loadRegistry, loadRegistrySchema } from '../registry.mjs';
 import { MEMORY_SCHEMA_VERSION } from './schema.mjs';
-import { appendJsonlRecords, memoryPaths, readJsonlFile } from './store.mjs';
+import { appendJsonlRecords, foldSupersession, memoryPaths, readJsonlFile } from './store.mjs';
 import { SHARED_STATE_DIRNAME, withQueueLock } from './write-layer.mjs';
 import { validateMemoryRecord, validateMemoryRecords } from './validate.mjs';
 import { loadPolicy } from './policy.mjs';
@@ -288,12 +288,15 @@ function shareabilityIssues(record, config, id) {
 async function readValidatedJsonl(path, { required = false, backlinks = true } = {}) {
   const file = await readJsonlFile(path, { required });
   if (file.diagnostics.length > 0) return failure(file.diagnostics);
-  const diagnostics = validateMemoryRecords(file.records, {
+  // Re-records (stage, handoff, attempt) are append-only: fold their backlinks
+  // as every other ledger reader does (store.mjs foldSupersession).
+  const records = foldSupersession(file.records);
+  const diagnostics = validateMemoryRecords(records, {
     requireSupersessionBacklinks: backlinks,
     requireSupersededStatus: backlinks,
   });
   if (diagnostics.length > 0) return failure(diagnostics);
-  return { ok: true, records: file.records };
+  return { ok: true, records };
 }
 
 async function readSharedStore(store) {

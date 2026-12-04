@@ -46,11 +46,15 @@ Run the installer from the cloned repository.
 
 3. **Copies the Codex role files** from `.agents/codex-agents/` to `~/.codex/agents/`. Codex 0.173 can list symlinked roles and still fail to spawn them. The installer converts its old links to regular files, refreshes copies marked as generated, and backs up a custom file if it has the same name.
 
-The installer also runs `node scripts/aw-skills.mjs apply --user`, which adds `skillOverrides` for the `aw-*` skills to `~/.claude/settings.json` so Claude Code lists only the core skills in full. It writes a `settings.json.aw-backup-<timestamp>` first, leaves your other settings alone, and changes nothing on a re-run. See [Skill tiers](../concepts/skills-and-naming.md#skill-tiers).
+The installer also runs `node scripts/aw-skills.mjs apply --user`, which adds `skillOverrides` for the `aw-*` skills to `~/.claude/settings.json` so Claude Code lists only the core skills in full, and lists seven bundled Claude Code skills (`claude-api`, `dataviz`, `loop`, `plugin-authoring`, `run`, `schedule`, `workflow-authoring`) name-only when you have no entry for them, noting what it added in `~/.claude/aw-added-settings.json`. It writes a `settings.json.aw-backup-<timestamp>` first, leaves your other settings alone, and changes nothing on a re-run. See [Skill tiers](../concepts/skills-and-naming.md#skill-tiers).
 
 The installer also runs `node scripts/aw-memory.mjs hooks install --user`, which adds gated project-memory hooks to the same `settings.json` (see [user-level hooks](../project-memory/hooks-and-guard.md#user-level-hooks)), and writes `aw-memory` and `aw-skills` command wrappers to `~/.agents/bin`. It does not edit your shell profile; if `~/.agents/bin` is not on your `PATH` it prints the line to add: `export PATH="$HOME/.agents/bin:$PATH"`. On Windows the wrappers are `.cmd` files.
 
 Both installers also add AW memory hooks to `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`). Codex asks for a review in `/hooks` for new or changed hook definitions. Once reviewed, the same hooks cover every AW memory project. If you set `CODEX_HOME`, the installer places the Codex instruction link and role copies there too.
+
+The installer also adds `modelSettings.<model>.autoCompactWindow` to `~/.claude/settings.json` for each model that has none: 400,000 for the Opus, Sonnet, and Fable models, 200,000 for Haiku. A value you set is never changed, and a `settings.json` that is not valid JSON is skipped with a message.
+
+A teammate joining a project that already has memory only needs this install; see [Set up a teammate](./team-setup.md).
 
 The installer does not register the optional project memory MCP server. It only prints the server path and points to [its setup page](../project-memory/project-memory-mcp.md).
 
@@ -79,7 +83,7 @@ cd agentic-workspace
 ```bash
 for p in .agents/skills .agents/references \
          .cursor/skills .cursor/references \
-         .claude/skills .claude/references \
+         .claude/skills .claude/references .claude/rules \
          .codex/AGENTS.md .claude/CLAUDE.md; do
   t="$HOME/$p"
   if [ -e "$t" ] && [ ! -L "$t" ]; then echo "Will be backed up: $t"; fi
@@ -92,7 +96,7 @@ done
 ```powershell
 $paths = '.agents\skills', '.agents\references',
          '.cursor\skills', '.cursor\references',
-         '.claude\skills', '.claude\references',
+         '.claude\skills', '.claude\references', '.claude\rules',
          '.codex\AGENTS.md', '.claude\CLAUDE.md'
 foreach ($p in $paths) {
   $t = Join-Path $env:USERPROFILE $p
@@ -133,7 +137,7 @@ The output lists the sync steps, installed paths, backups, and the optional MCP 
 
 ```text
 Synced rule-manifest.json into .aw_rules/AGENTS.md.
-Synced canonical instructions into AGENTS.md, CLAUDE.md, AGENT.md, and .cursor/rules/agentic-workspace.mdc.
+Synced canonical instructions into AGENTS.md, CLAUDE.md, AGENT.md, .cursor/rules/agentic-workspace.mdc, .agents/global, .agents/rules, .agents/agents, and .agents/codex-agents.
 Synced canonical skills into .agents/skills.
 Backed up /home/you/.claude/CLAUDE.md -> /home/you/.claude/CLAUDE.md.aw-backup-20260919T101500Z
 Installed Agentic Workspace links:

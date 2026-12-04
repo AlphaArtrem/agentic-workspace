@@ -71,6 +71,7 @@ import {
   appendFreshnessEvents,
   buildFreshnessEvent,
   checkKey,
+  repeatsFreshnessState,
   effectiveRecord,
   foldFreshness,
   isCheckableAnchor,
@@ -355,7 +356,9 @@ function chooseEvent(entries, state, { baseline, periodic }) {
   if (baseline) return 'baseline';
   const stale = entries.some((entry) => STALE_CLASSES.has(entry.class));
   if (stale) return state.state === 'needs_recheck' && state.check_key === checkKey(entries) ? null : 'needs_recheck';
-  if (entries.some((entry) => entry.class === 'moved')) return 'reanchor';
+  // A re-anchor that repeats the last one would only add a row; with nothing
+  // to re-anchor, the record is handled like an unchanged one below.
+  if (entries.some((entry) => entry.class === 'moved') && !repeatsFreshnessState(state, 'reanchor', entries)) return 'reanchor';
   if (state.state === 'needs_recheck' || periodic) return 'verify';
   return null;
 }

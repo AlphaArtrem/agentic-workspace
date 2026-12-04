@@ -114,7 +114,10 @@ const SECRET_PATTERNS = Object.freeze([
   {
     code: 'redaction.url_userinfo',
     description: 'URL with embedded credentials',
-    pattern: /[a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:[^/\s@]+@/i,
+    // The lookbehind lets a scheme start only at a token boundary; without
+    // it a long word was rescanned from every character (quadratic: a 1 MiB
+    // command took minutes in the guard).
+    pattern: /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:[^/\s@]+@/i,
   },
   {
     code: 'redaction.url_secret_query',
@@ -190,12 +193,62 @@ export function redactSecrets(text, { segmented = false, keepHex = false } = {})
     }
     result = result.replace(new RegExp(pattern.source, `${pattern.flags.replace('g', '')}g`), REDACTED);
   }
+  result = result.replace(AWS_SECRET, (run, offset, whole) => (isPathLike(run, whole.slice(offset + run.length)) ? run : REDACTED));
   const runs = segmented ? /[A-Za-z0-9]{24,}/g : /[A-Za-z0-9_-]{24,}/g;
-  return result.replace(runs, (token) => {
+  return result.replace(runs, (token, offset, whole) => {
     if (keepHex && /^[0-9a-f]{7,40}$/.test(token)) return token;
-    return /[A-Za-z]/.test(token) && /\d/.test(token) ? REDACTED : token;
+    if (!/[A-Za-z]/.test(token) || !/\d/.test(token)) return token;
+    // Part of a path or filename: preceded by `/` or followed by `.ext`.
+    const inPath = whole[offset - 1] === '/' || /^\.[A-Za-z0-9]{1,8}(?![A-Za-z0-9])/.test(whole.slice(offset + token.length));
+    return isWordSeparatedName(token, { inPath }) ? token : REDACTED;
   });
 }
+
+// A run joined by `-` or `_` is a file or model name (`deshred-baseline-20261203`)
+// only when every segment is plainly a name part: lowercase letters (up to 12),
+// digits, a short all-caps label (up to 6), or a lowercase label with a number
+// (`v3`, `2026q4`); at least one segment is a real-looking word of 4+ letters;
+// and no letter part looks random. A mixed-case or mixed-digit segment
+// (`AbCd1234`) is key-shaped, a run of hex groups is a key, and four or more
+// plain words with a short number (`correct-horse-battery-staple-42`) is a
+// passphrase. In all those cases the whole run stays redacted. A run with no
+// separator is never a name.
+const NAME_SEGMENT = [/^[a-z]{1,12}$/, /^\d+$/, /^[A-Z]{1,6}$/, /^[a-z]{1,12}\d{1,8}$/, /^\d{1,8}[a-z]{1,12}$/];
+
+// Letters that read like a word: some vowels (y counts) and no 5-consonant run.
+function looksRandom(letters) {
+  if (letters.length < 5) return false;
+  const vowels = (letters.match(/[aeiouy]/g) ?? []).length;
+  return vowels / letters.length < 0.2 || /[^aeiouy]{5}/.test(letters);
+}
+
+function isWordSeparatedName(run, { inPath = false } = {}) {
+  if (!/[-_]/.test(run)) return false;
+  const segments = run.split(/[-_]+/).filter((segment) => segment !== '');
+  if (!segments.every((segment) => NAME_SEGMENT.some((shape) => shape.test(segment)))) return false;
+  if (/^[0-9a-f-_]+$/.test(run)) return false;
+  if (segments.some((segment) => looksRandom(segment.replace(/\d/g, '')))) return false;
+  if (!segments.some((segment) => /^[a-z]{4,}$/.test(segment))) return false;
+  const words = segments.filter((segment) => /^[a-z]{4,9}$/.test(segment)).length;
+  // Inside a path or filename, plain words with a number are a name, not a passphrase.
+  return inPath || !(words >= 4 && segments.some((segment) => /^\d{1,4}$/.test(segment)));
+}
+
+// An AWS-style secret access key: 40-44 base64 characters with a `/` or `+`,
+// mixed case and a digit. Each run between separators is under 24 characters,
+// so the long-run rule above never sees it.
+// A path is not a secret: followed by `.ext`, or `/`-separated segments that
+// are plain name parts (`Components`, `Chart2`). Random-looking segments or a
+// `+` keep the run redacted.
+const PATH_PART = /^[A-Za-z][a-z]{1,}\d{0,3}$/;
+function isPathLike(run, after) {
+  if (run.includes('+')) return false;
+  if (/^\.[A-Za-z0-9]{1,8}(?![A-Za-z0-9])/.test(after) && run.includes('/')) return true;
+  const parts = run.split('/').filter((part) => part !== '');
+  return run.includes('/') && parts.every((part) => PATH_PART.test(part) && !looksRandom(part.replace(/\d/g, '').toLowerCase()));
+}
+
+const AWS_SECRET = /(?<![A-Za-z0-9/+])(?=[A-Za-z0-9/+]*[/+])(?=[A-Za-z0-9/+]*[a-z])(?=[A-Za-z0-9/+]*[A-Z])(?=[A-Za-z0-9/+]*\d)[A-Za-z0-9/+]{40,44}(?![A-Za-z0-9/+])/g;
 
 function isObject(value) {
   return value !== null && typeof value === 'object';

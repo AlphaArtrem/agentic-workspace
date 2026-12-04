@@ -12,6 +12,11 @@ import { projectWriteTarget, recoverPendingWrites, spoolInboxRecords, withMemory
 
 export { parseJsonl, parseMemoryInput, readJsonlFile } from './jsonl.mjs';
 
+// The cold archive (retention.mjs archiveInactive): inactive records moved out
+// of events.jsonl, one JSONL line each, byte-for-byte as they were. Hot loads
+// never read it; id checks and `findArchived` do.
+export const ARCHIVE_FILENAME = 'events.archive.jsonl';
+
 function layoutPath(root, key) {
   return join(root, ...MEMORY_LAYOUT[key]);
 }
@@ -29,6 +34,7 @@ export function memoryPaths(root = process.cwd()) {
     projections: layoutPath(projectRoot, 'projections'),
     cache: layoutPath(projectRoot, 'cache'),
     index: layoutPath(projectRoot, 'index'),
+    archive: join(layoutPath(projectRoot, 'dir'), ARCHIVE_FILENAME),
   };
 }
 
@@ -84,8 +90,136 @@ export async function initMemoryProject(root = process.cwd(), { now = new Date()
   return paths;
 }
 
+// ---------------------------------------------------------------------------
+// Supersession fold
+
+// The time a superseded record stops being valid: the replacement's start, or
+// its own start when the replacement is dated before it (clock skew).
+function closingTime(target, replacement) {
+  return Date.parse(replacement.valid_from) < Date.parse(target.valid_from ?? '') ? target.valid_from : replacement.valid_from;
+}
+
+// The tag each latest-wins writer puts on its records (stage-handoff.mjs
+// buildRecord, attempts.mjs): only these are written append-only.
+const LATEST_WINS_TAGS = Object.freeze({ state: 'stage', handoff: 'handoff', experiment: 'attempt' });
+
+// True for a record written by writeLatestWins (latest-wins.mjs): a stage,
+// handoff or attempt the CLI accepted itself (agent-created, auto-reviewed,
+// carrying its writer's tag).
+export function isLatestWinsRecord(record) {
+  const tag = LATEST_WINS_TAGS[record?.type];
+  return tag !== undefined && record.created_by === 'agent' && record.review?.reviewed_by === 'auto' && Array.isArray(record.tags) && record.tags.includes(tag);
+}
+
+// Records whose `supersedes` the fold completes: decided latest-wins records
+// only. Any other one-sided link (a hand edit, a broken import) stays as it
+// is on disk, so validate keeps reporting it. A candidate's `supersedes` is
+// only a proposal until review accepts it.
+function canSupersede(record) {
+  return record?.status !== 'candidate' && record?.status !== 'rejected' && isLatestWinsRecord(record)
+    && Array.isArray(record.supersedes) && record.supersedes.length > 0;
+}
+
+// The thread of an attempt record (`attempt <thread>: <idea>`), or null.
+const ATTEMPT_SUBJECT = /^attempt ([a-z0-9][a-z0-9-]{0,39}): /;
+function attemptThread(record) {
+  return ATTEMPT_SUBJECT.exec(String(record?.subject ?? ''))?.[1] ?? null;
+}
+
+// A latest-wins record may only close one of its own kind: a stage closes
+// stages, a handoff handoffs, an attempt attempts of the same thread. Any
+// other target (a trap, an invariant, a hand-made record) keeps its one-sided
+// link on disk, so validate reports it and the guard keeps the rule.
+function closesTarget(replacement, target) {
+  if (!isLatestWinsRecord(target) || target.type !== replacement.type) return false;
+  if (target.status !== 'accepted' && target.status !== 'superseded') return false;
+  if (replacement.type !== 'experiment') return true;
+  const thread = attemptThread(replacement);
+  return thread !== null && thread === attemptThread(target);
+}
+
+// Derives at read time what an in-place supersession used to store in the old
+// line: for every decided latest-wins record R and every id T in R.supersedes
+// that is in `records`, is the same kind (closesTarget) and does not link back
+// yet, T gets R.id in superseded_by, status superseded and valid_until. Re-records (stage, handoff, attempt) are written
+// append-only (latest-wins.mjs), so the old line stays untouched on disk.
+//
+// Invariant: a ledger that validated before this change already carries every
+// backlink (validate.mjs requires them), so the fold returns it unchanged.
+// Pure: changed records are shallow copies; the input array is not mutated.
+export function foldSupersession(records) {
+  if (!Array.isArray(records)) return records;
+  const indexById = new Map();
+  records.forEach((record, index) => {
+    if (typeof record?.id === 'string' && !indexById.has(record.id)) indexById.set(record.id, index);
+  });
+  let folded = null;
+  for (const replacement of records) {
+    if (!canSupersede(replacement)) continue;
+    for (const targetId of replacement.supersedes) {
+      const index = indexById.get(targetId);
+      if (index === undefined || targetId === replacement.id) continue;
+      const target = (folded ?? records)[index];
+      if (!closesTarget(replacement, target) || (target.superseded_by ?? []).includes(replacement.id)) continue;
+      folded ??= [...records];
+      folded[index] = {
+        ...target,
+        status: 'superseded',
+        valid_until: target.valid_until ?? closingTime(target, replacement),
+        superseded_by: [...(target.superseded_by ?? []), replacement.id],
+      };
+    }
+  }
+  return folded ?? records;
+}
+
+// The ledger as readers see it: parsed, with supersession folded.
 export async function readMemoryLedger(root = process.cwd()) {
-  return readJsonlFile(memoryPaths(root).events, { required: true });
+  const ledger = await readJsonlFile(memoryPaths(root).events, { required: true });
+  return { ...ledger, records: foldSupersession(ledger.records) };
+}
+
+// ---------------------------------------------------------------------------
+// Cold archive ids
+
+// The id of one archive line. The archive writer copies ledger lines, whose
+// top-level `id` comes before any nested object, so a match with no `{` or
+// `[` before it is the top-level id; anything else is parsed in full.
+const LEADING_ID = /"id":"(mem_[a-z0-9_]+)"/;
+export function archiveLineId(line) {
+  const match = LEADING_ID.exec(line);
+  if (match && !/[{[]/.test(line.slice(1, match.index))) return match[1];
+  try {
+    const id = JSON.parse(line)?.id;
+    return typeof id === 'string' ? id : null;
+  } catch (error) {
+    // A torn last line (a crash mid-append) carries no usable id; the journal
+    // recovery truncates it. Anything else is reported by the caller's read.
+    if (error instanceof SyntaxError) return null;
+    throw error;
+  }
+}
+
+// Ids of every archived record (an empty set without an archive).
+export async function readArchivedIds(root = process.cwd()) {
+  const ids = new Set();
+  const text = await readTextOrEmpty(memoryPaths(root).archive);
+  for (const line of text.split('\n')) {
+    if (line.trim() === '') continue;
+    const id = archiveLineId(line);
+    if (id !== null) ids.add(id);
+  }
+  return ids;
+}
+
+function archivedDuplicates(records, archivedIds) {
+  const diagnostics = [];
+  records.forEach((record, index) => {
+    if (archivedIds.has(record?.id)) {
+      diagnostics.push({ code: 'ledger.duplicate_id', path: `$[${index}].id`, message: `${record.id} already exists in the cold archive (${ARCHIVE_FILENAME})` });
+    }
+  });
+  return diagnostics;
 }
 
 export async function readMemoryInbox(root = process.cwd()) {
@@ -104,6 +238,7 @@ async function fileSignature(path) {
 
 const SNAPSHOT_ATTEMPTS = 40;
 const SNAPSHOT_RETRY_MS = 5;
+const SNAPSHOT_READS = 3;
 
 async function corpusSignature(paths) {
   return [
@@ -113,36 +248,70 @@ async function corpusSignature(paths) {
   ];
 }
 
-// Reads the ledger and the inbox as one consistent snapshot without taking
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Polls only stat(journal.json) until it is gone, at most `polls` times.
+// Returns true when no journal remains.
+async function journalCleared(journal, polls) {
+  for (let poll = 0; poll < polls; poll += 1) {
+    if (await fileSignature(journal) === 'missing') return true;
+    await sleep(SNAPSHOT_RETRY_MS);
+  }
+  return await fileSignature(journal) === 'missing';
+}
+
+async function readBoth(root) {
+  return { ledger: await readMemoryLedger(root), inbox: await readMemoryInbox(root) };
+}
+
+// One read inside the memory lock: no writer is mid-operation there, and
+// taking the lock recovers a journal a crashed writer left. A lock that stays
+// busy falls back to a plain read (the lock holder is a live writer).
+function readUnderLock(root) {
+  return withMemoryLock(root, () => readBoth(root), {
+    purpose: 'consistent read',
+    waitMs: WRITE_LIMITS.hookLockWaitMs,
+    onBusy: () => readBoth(root),
+  });
+}
+
+// Reads the ledger and the inbox as one consistent snapshot, normally without
 // the memory lock. A review appends to the ledger and then rewrites the inbox
 // under a journal (journal.mjs), so a reader in between would see the
-// candidate in both files. The read is repeated while a journal exists or
-// either file changed underneath it; a journal that stays (a writer crashed)
-// is recovered through the lock before the last read.
+// candidate in both files. While a journal exists only its stat is polled
+// (re-reading a 20 MB ledger on every poll cost seconds); once it is gone the
+// files are read once, and again only when they changed during the read. A
+// journal that stays (a writer crashed), or a store still changing after
+// SNAPSHOT_READS reads, is read once under the lock instead of using a torn
+// read.
+//
+// recover: false (Codex user-scope hooks) never waits on, recovers, or locks
+// past a journal: any journal seen is an error, and a store still changing
+// after SNAPSHOT_READS reads returns the last read rather than taking the lock.
 export async function readMemoryCorpus(root = process.cwd(), { recover = true } = {}) {
   const paths = memoryPaths(root);
-  let ledger;
-  let inbox;
-  for (let attempt = 0; ; attempt += 1) {
+  const journal = join(paths.cache, JOURNAL_FILENAME);
+  let read = null;
+  let last = null;
+  for (let attempt = 0; attempt <= SNAPSHOT_READS; attempt += 1) {
+    if (!await journalCleared(journal, recover ? SNAPSHOT_ATTEMPTS : 0)) {
+      if (!recover) throw new Error('project memory has a pending journal');
+      break;
+    }
     const before = await corpusSignature(paths);
-    ledger = await readMemoryLedger(root);
-    inbox = await readMemoryInbox(root);
+    const candidate = await readBoth(root);
     const after = await corpusSignature(paths);
     if (!recover && (before[2] !== 'missing' || after[2] !== 'missing')) {
       throw new Error('project memory has a pending journal');
     }
-    const settled = before.join('|') === after.join('|') && after[2] === 'missing';
-    if (settled) break;
-    if (attempt === SNAPSHOT_ATTEMPTS) {
-      if (recover && after[2] !== 'missing' && (await recoverPendingWrites(root)).length > 0) {
-        ledger = await readMemoryLedger(root);
-        inbox = await readMemoryInbox(root);
-      }
+    last = candidate;
+    if (before.join('|') === after.join('|') && after[2] === 'missing') {
+      read = candidate;
       break;
     }
-    await new Promise((resolve) => setTimeout(resolve, SNAPSHOT_RETRY_MS));
+    await sleep(SNAPSHOT_RETRY_MS);
   }
-
+  const { ledger, inbox } = read ?? (recover ? await readUnderLock(root) : last);
   return {
     records: [...ledger.records, ...inbox.records],
     diagnostics: [...ledger.diagnostics, ...inbox.diagnostics],
@@ -182,18 +351,19 @@ export async function appendMemoryRecords(root, input) {
   const paths = await initMemoryProject(root);
   return withMemoryLock(root, async () => {
     const text = await readTextOrEmpty(paths.events);
-    const ledger = parseJsonl(text, { source: relative(process.cwd(), paths.events) || paths.events });
+    const parsed = parseJsonl(text, { source: relative(process.cwd(), paths.events) || paths.events });
 
-    if (ledger.diagnostics.length > 0) {
-      return { appended: 0, diagnostics: ledger.diagnostics };
+    if (parsed.diagnostics.length > 0) {
+      return { appended: 0, diagnostics: parsed.diagnostics };
     }
 
-    const existingDiagnostics = validateMemoryRecords(ledger.records);
+    const ledger = foldSupersession(parsed.records);
+    const existingDiagnostics = validateMemoryRecords(ledger);
     if (existingDiagnostics.length > 0) {
       return { appended: 0, diagnostics: existingDiagnostics };
     }
 
-    const diagnostics = validateAppendRecords(ledger.records, records);
+    const diagnostics = [...validateAppendRecords(ledger, records), ...archivedDuplicates(records, await readArchivedIds(root))];
     if (diagnostics.length > 0) {
       return { appended: 0, diagnostics };
     }
@@ -224,13 +394,19 @@ export async function appendInboxRecords(root, input, { skipExisting = false, on
       return { appended: 0, skipped: 0, spooled: 0, diagnostics: corpus.diagnostics };
     }
 
-    const existingIds = new Set(corpus.records.map((record) => record.id));
+    // Archived ids still count as known, so a nightly re-import does not
+    // propose an archived rejection again.
+    const archivedIds = await readArchivedIds(root);
+    const existingIds = new Set([...corpus.records.map((record) => record.id), ...archivedIds]);
     const wanted = skipExisting ? records.filter((record) => !existingIds.has(record.id)) : records;
     const skipped = records.length - wanted.length;
-    const diagnostics = validateMemoryRecords([...corpus.records, ...wanted], {
-      requireSupersessionBacklinks: false,
-      requireSupersededStatus: false,
-    });
+    const diagnostics = [
+      ...validateMemoryRecords([...corpus.records, ...wanted], {
+        requireSupersessionBacklinks: false,
+        requireSupersededStatus: false,
+      }),
+      ...archivedDuplicates(wanted, archivedIds),
+    ];
     if (diagnostics.length > 0) {
       return { appended: 0, skipped, spooled: 0, diagnostics };
     }

@@ -37,8 +37,8 @@ test('user install creates the file with gated commands and is idempotent', asyn
   assert.deepEqual(Object.keys(json.hooks).sort(), ['PreCompact', 'SessionEnd', 'SessionStart', 'Stop', 'SubagentStart', 'UserPromptSubmit', 'PreToolUse'].sort());
   for (const groups of Object.values(json.hooks)) {
     for (const hook of groups.flatMap((group) => group.hooks)) {
-      assert.match(hook.command, /^d="\$\{CLAUDE_PROJECT_DIR:-\$PWD\}"; r=\$\(git -C "\$d" rev-parse --show-toplevel.*--git-common-dir/);
-      assert.match(hook.command, /\[ -d "\$r\/\.aw\/memory" \] \|\| \[ -d "\$\{c%\/\.git\}\/\.aw\/memory" \] \|\| exit 0; f=/);
+      assert.match(hook.command, /^d="\$\{CLAUDE_PROJECT_DIR:-\$PWD\}"; if \[ ! -d "\$d\/\.aw\/memory" \]; then r=\$\(git -C "\$d" rev-parse --show-toplevel.*--git-common-dir/);
+      assert.match(hook.command, /\[ -d "\$r\/\.aw\/memory" \] \|\| \[ -d "\$\{c%\/\.git\}\/\.aw\/memory" \] \|\| exit 0; fi; if \[ -d "\$d\/\.git" \]; then g=.*AW_MEMORY_BIN/);
     }
   }
   const before = await readFile(settings, 'utf8');

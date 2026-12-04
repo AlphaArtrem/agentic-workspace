@@ -383,7 +383,7 @@ The nightly `aw-memory upkeep` job and its session-start catch-up.
 | `time` | string or null | `null` | Local 24-hour `HH:MM` written into the schedule by `schedule install`. `null` derives a fixed time between 02:00 and 04:59 from the project path. Re-run `schedule install` after changing it. |
 | `time_budget_s` | integer | `600` | Seconds for the slow steps (freshness, doc-import, auto-review), 30 to 3600; the last 10% (5 to 60 s) is kept for embeddings. `--time-budget` overrides it for one run. |
 | `catch_up_hours` | integer | `0` | Above 0 (at most 720), the session-start hook starts a background run when the last one is older than this. `0` turns catch-up off. |
-| `steps` | string[] | `["freshness", "doc-import", "auto-review", "embeddings", "index", "projections", "doc-blocks", "docs-drift", "compaction", "digest", "report"]` | Which steps run; they always run in this order. Validation always runs and cannot be listed (`validate` is an error). No duplicates. `doc-import` only continues docs already imported. |
+| `steps` | string[] | `["freshness", "doc-import", "auto-review", "embeddings", "index", "projections", "doc-blocks", "docs-drift", "compaction", "retention", "digest", "report"]` | Which steps run; they always run in this order. Validation always runs and cannot be listed (`validate` is an error). No duplicates. `doc-import` only continues docs already imported. |
 
 ## `doc_import`
 

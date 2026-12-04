@@ -157,6 +157,55 @@ Run by Claude Code, not by hand: the hook `aw-model-split install --user` adds.
 - **Does**: checks `aw-memory review triage --before`: candidates before the cut are rejected, kept types survive unless they have an accepted near-duplicate, `--keep-types` changes the list, and accepted records are untouched. Also `aw-memory review auto --since`: only recent candidates are reviewed.
 - **When**: after changing `runTriage` or the `since` option of `runAutoReview` in `auto-review.mjs`.
 
+### `memory-cli-friction.test.mjs`
+
+`node --test scripts/memory-cli-friction.test.mjs`
+
+- **Does**: checks the CLI's error handling: `<command> --help` prints only that command's usage, a usage error prints one line plus that command's usage (never the full help), tags are normalised to lowercase with a warning, and over-length attempt fields are shortened at a word boundary with a warning.
+- **When**: after changing argument parsing or usage text in `aw-memory.mjs`.
+
+### `memory-context-cards.test.mjs`
+
+`node --test scripts/memory-context-cards.test.mjs`
+
+- **Does**: checks the session and subagent cards: attempts budgets (1,500 and 600 characters), cuts at word boundaries, the stale-handoff marker, local dates, the write-syntax line, and that redaction keeps file names while still masking real secrets.
+- **When**: after changing `boot-card.mjs`, `attempts.mjs`, `stage-handoff.mjs`, or `redaction.mjs`.
+
+### `memory-guard-precision.test.mjs`
+
+`node --test scripts/memory-guard-precision.test.mjs`
+
+- **Does**: checks that the guard reads commands precisely (heredoc bodies as data, data arguments of `grep` and similar, write-then-run detection, stricter path tokens, doc-imported facts matching only an exact path) and that the guard index in `scripts/lib/memory/guard-index.mjs` gives the same answers as a full load.
+- **When**: after changing `guard.mjs`, `guard-index.mjs`, or the guard path in `operations.mjs`.
+
+### `memory-hooks-lean.test.mjs`
+
+`node --test scripts/memory-hooks-lean.test.mjs`
+
+- **Does**: checks the leaner hooks: oversized input, the guard-unavailable notice, per-subagent warnings, incremental Stop reading, resume and compact cards, and the worktree "capture is off" line.
+- **When**: after changing `hooks.mjs` or `hook-state.mjs`.
+
+### `memory-retention.test.mjs`
+
+`node --test scripts/memory-retention.test.mjs`
+
+- **Does**: checks append-only supersession, the cold archive, freshness compaction, cache pruning in `scripts/lib/memory/retention.mjs`, the once-a-day `retention` upkeep step, and that archived records are still found by `show`.
+- **When**: after changing `retention.mjs`, `latest-wins.mjs`, `freshness*.mjs`, `store.mjs`, or `upkeep.mjs`.
+
+### `memory-ledger-merge.test.mjs`
+
+`node --test scripts/memory-ledger-merge.test.mjs`
+
+- **Does**: checks the three-way ledger merge in `scripts/lib/memory/ledger-merge.mjs` and the `aw-memory merge-driver` command, including a real two-clone git merge, the later-timestamp rule, and unparseable input falling back to a git conflict.
+- **When**: after changing `ledger-merge.mjs`, the merge driver wiring in `hook-install.mjs`, or ledger formats.
+
+### `memory-spool-archive.test.mjs`
+
+`node --test scripts/memory-spool-archive.test.mjs`
+
+- **Does**: checks that draining the write spool skips ids already moved to `events.archive.jsonl`.
+- **When**: after changing `write-layer.mjs` or retention.
+
 ### `memory-precompact.test.mjs`
 
 `node --test scripts/memory-precompact.test.mjs`
@@ -185,6 +234,13 @@ Run by Claude Code, not by hand: the hook `aw-model-split install --user` adds.
 - **Does**: checks `find` ranking and a routing eval (top-3 recall over `scripts/fixtures/skill-routing.json`), sibling-file mirroring, tier resolution, the generated `skill-overrides.json`, and `aw-skills` `report`, `apply`, and `use` against temporary settings files, never your real `~/.claude`.
 - **When**: after changing tiers, the registry `tier`/`stacks` fields, or `aw-skills.mjs`.
 
+### `context-trim.test.mjs`
+
+`node --test scripts/context-trim.test.mjs`
+
+- **Checks**: the bundled-skill `skillOverrides`: the seven name-only skills are added only where the user has no entry, what AW added is recorded, and `apply --remove` deletes only entries still holding AW's value.
+- **When**: after changing `skill-overrides.mjs` or `apply` in `aw-skills.mjs`.
+
 ### `skill-nudge.test.mjs` and `skill-nudge-install.test.mjs`
 
 `node --test scripts/skill-nudge.test.mjs scripts/skill-nudge-install.test.mjs`
@@ -211,6 +267,13 @@ Run by Claude Code, not by hand: the hook `aw-model-split install --user` adds.
 
 - **Checks**: the installers exist and print the MCP server path and the MCP docs page without registering anything, the instruction source exists, and the README documents clone-and-run usage for both platforms.
 - **When**: after changing an installer, the README install section, or the MCP docs page.
+
+### `installer-team.test.mjs`
+
+`node --test scripts/installer-team.test.mjs`
+
+- **Checks**: the team-sharing setup: the hook command resolution chain and the "not installed" notice, the committed `.aw/memory/.gitignore` and `.gitattributes` lines, and that the installers add `autoCompactWindow` per model only when absent.
+- **When**: after changing the installers or `hook-install.mjs`.
 
 ### `validate-skill-quality.mjs`
 

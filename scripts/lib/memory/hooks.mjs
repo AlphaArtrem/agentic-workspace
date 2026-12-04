@@ -26,7 +26,10 @@
 //   transcript, adding candidates only: new scripts, and failed commands that
 //   recur (session-failures.mjs; a no-match probe, a harness refusal, or a
 //   one-off failure is never captured). Skipped when the transcript has not
-//   changed since the last capture for that session. Always exit 0, because a
+//   changed since the last capture for that session; otherwise only the lines
+//   added since the session's last run are parsed (a byte offset and the
+//   session's failures so far are kept in hook-state), so a long session's
+//   Stop costs what its last turn added. Always exit 0, because a
 //   Stop hook that exits 2 would force the agent to keep going. Once per
 //   session, a Stop may instead answer {"decision": "block", "reason": ...} to
 //   ask the agent to review a few low-risk candidates no AI reviewer could
@@ -72,8 +75,12 @@
 // Fail-open: an internal error, bad input, or an unscaffolded project never
 // breaks the harness. Errors are logged to `.aw/memory/cache/hook.log` (when
 // the project has memory) and the hook exits 0. Only a guard block exits 2.
+// When the guard itself cannot run (invalid memory), pre-tool-use still
+// allows the call but tells the agent once per session ("guard
+// unavailable"). An input over 1 MiB is parsed and slimmed to the fields the
+// hooks read, so a large Write is still guarded.
 import { execFile as execFileCallback } from 'node:child_process';
-import { appendFile, lstat, mkdir, readdir, readFile, rename, stat } from 'node:fs/promises';
+import { appendFile, lstat, mkdir, open, readdir, readFile, rename, stat } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { memoryPaths, readMemoryCorpus } from './store.mjs';
@@ -83,7 +90,7 @@ import { appendImportCandidates, bootMemory, closeSession, GUARD_LIMITS, guardAc
 import { GUARD_EXIT_CODES, outcomeSeverity } from './guard.mjs';
 import { guardSeenSet, renderHookFindings, selectHookFindings, suppressibleKeys, withGuardSeen } from './hook-guard.mjs';
 import { importGitCandidates } from './importers/git.mjs';
-import { parseTranscript, patchPaths, readTranscriptTail, sessionCloseInputFromTranscript } from './transcript.mjs';
+import { parseTranscript, patchPaths, sessionCloseInputFromTranscript, TRANSCRIPT_LIMITS, TRANSCRIPT_TAIL_BYTES } from './transcript.mjs';
 import { duplicateSessionStartCard, HOOK_STATE_FILENAME, HOOK_STATE_SESSIONS, readHookState, transcriptLabel, updateHookSession } from './hook-state.mjs';
 import { triggerAutoReview } from './auto-review.mjs';
 import { staleNote, triggerFreshness } from './freshness.mjs';
@@ -92,10 +99,10 @@ import { normalizeFreshnessConfig } from './freshness-config.mjs';
 import { readUpkeepRecord, triggerUpkeepCatchUp, upkeepReviewNote } from './upkeep.mjs';
 import { inboxCandidateIds, isFollowUpStop, planInSessionReview, reconcileOffers } from './in-session-review.mjs';
 import { HOOKS_DISABLED_ENV } from './ai-cli.mjs';
-import { memoryCommand } from './hook-install.mjs';
+import { ensureTeamFiles, memoryCommand } from './hook-install.mjs';
 import { normalizeContextConfig } from './context-config.mjs';
 import { buildBootCard, buildStatusLine, buildSubagentCard } from './boot-card.mjs';
-import { loadBootCardInputs } from './boot-card-data.mjs';
+import { loadBootCardInputs, loadSubagentInputs } from './boot-card-data.mjs';
 import { MEMORY_DATA_NOTICE } from './projections.mjs';
 import { isStore, resolveFrom } from './memory-root.mjs';
 import { ATTEMPT_CARD_CHARS, sessionAttemptsCard, subagentAttemptsCard } from './attempts.mjs';
@@ -103,7 +110,8 @@ import { readDocCoverage } from './doc-coverage.mjs';
 import { listHumanDocs } from './human-docs.mjs';
 import { classifyToolCall, decideDocsAccess, detectDocsRequest, docsAccessMessage, sessionDocs, withSessionDocs } from './docs-access.mjs';
 import { planDocUpdate } from './doc-update.mjs';
-import { recordSessionFailures, recurringFailureItem } from './session-failures.mjs';
+import { normalizeFailureCommand, recordSessionFailures, recurringFailureItem } from './session-failures.mjs';
+import { redactSecrets } from './redaction.mjs';
 
 const execFile = promisify(execFileCallback);
 
@@ -123,9 +131,17 @@ export const HOOK_LIMITS = Object.freeze({
   totalContextChars: 10000,
   contextMargin: 100,
   reasonChars: 4000,
+  // Past stdinBytes the input is still parsed, but only the fields the hooks
+  // read are kept (slimHookInput); past stdinMaxBytes it is not parsed and
+  // those fields are salvaged from its head (salvageHookInput).
   stdinBytes: 1024 * 1024,
+  stdinMaxBytes: 64 * 1024 * 1024,
   stdinTimeoutMs: 2000,
   logBytes: 256 * 1024,
+  // One hook.log line, so a burst of diagnostics cannot fill the log.
+  logLineChars: 2000,
+  // Text kept from a large tool_input.content / new_string / old_string.
+  slimTextChars: 4096,
   stateSessions: HOOK_STATE_SESSIONS,
 });
 
@@ -168,16 +184,24 @@ export async function resolveHookTarget({ root, input, env = process.env, cwd = 
     if (!found.root) continue;
     if (found.via === null) return { root: found.root, pathRoot: found.root, note: null, warning: found.warning };
     // The store belongs to another checkout (main of a linked worktree, or the superproject).
-    if (READ_ONLY_EVENTS.has(event)) return { root: found.root, pathRoot: found.top, note: null, shared: true, warning: found.warning };
+    if (READ_ONLY_EVENTS.has(event)) return { root: found.root, pathRoot: found.top, note: null, shared: true, via: found.via, warning: found.warning };
     const what = found.via === 'submodule' ? 'submodule' : 'linked worktree';
     note ??= { root: found.root, warning: found.warning, message: `skipped in ${what} ${found.top}: it has no project memory of its own, and this event would write the other checkout's memory with this checkout's evidence` };
   }
   return { root: null, pathRoot: null, note };
 }
 
-// The memory project root for a hook, or null (see resolveHookTarget).
-export async function resolveHookRoot(options = {}) {
-  return (await resolveHookTarget(options)).root;
+// Diagnostic codes as one short list, repeats counted: `schema.enum ×20000,
+// schema.required`. At most `limit` distinct codes are named.
+export function codeSummary(diagnostics, limit = 10) {
+  const counts = new Map();
+  for (const item of diagnostics ?? []) {
+    const code = item?.code ?? 'unknown';
+    counts.set(code, (counts.get(code) ?? 0) + 1);
+  }
+  const parts = [...counts].slice(0, limit).map(([code, count]) => (count > 1 ? `${code} ×${count}` : code));
+  if (counts.size > limit) parts.push(`+${counts.size - limit} more codes`);
+  return parts.join(', ');
 }
 
 // A user hook can run in untrusted Codex projects. Check the layout before
@@ -225,8 +249,15 @@ async function safeCodexMemoryLayout(root) {
   }
 }
 
-// Appends one line to hook.log, rotating it to hook.log.1 past the size cap.
-// Input values are never logged; they may hold secrets.
+function logLine(message) {
+  const text = String(message).replace(/\s+/g, ' ').trim();
+  if (text.length <= HOOK_LIMITS.logLineChars) return text;
+  return `${text.slice(0, HOOK_LIMITS.logLineChars - 40)} … [+${text.length - HOOK_LIMITS.logLineChars + 40} chars]`;
+}
+
+// Appends one line (at most HOOK_LIMITS.logLineChars of message) to hook.log,
+// rotating it to hook.log.1 past the size cap. Input values are never logged;
+// they may hold secrets.
 export async function writeHookLog(root, event, level, message, { now = new Date() } = {}) {
   if (!root) return;
   const { cache } = memoryPaths(root);
@@ -237,7 +268,7 @@ export async function writeHookLog(root, event, level, message, { now = new Date
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
   }
-  await appendFile(path, `${now.toISOString()} ${event} ${level} ${String(message).replace(/\s+/g, ' ').trim()}\n`, 'utf8');
+  await appendFile(path, `${now.toISOString()} ${event} ${level} ${logLine(message)}\n`, 'utf8');
 }
 
 // ---------------------------------------------------------------------------
@@ -260,8 +291,40 @@ function hookJson(eventName, text, { memoryNotice = false } = {}) {
 const SESSION_START_HEADERS = Object.freeze({
   compact: 'Project memory, re-injected after context compaction. It replaces any earlier copy.',
   clear: 'Project memory, re-injected after the conversation was cleared.',
-  resume: 'Project memory for this resumed session.',
+  resume: 'Project memory for this resumed session. It replaces any earlier copy.',
 });
+
+// A resumed or compacted session already saw the startup card once: the
+// backlog, staleness and live-state notes are left out of the copy that
+// replaces it (they are housekeeping, shown at startup and clear only).
+function repeatsEarlierCard(source) {
+  return source === 'resume' || source === 'compact';
+}
+
+// The current git branch of `dir`, or '' (detached HEAD, no git, an error).
+async function currentBranch(dir) {
+  if (!dir) return '';
+  try {
+    return (await execFile('git', ['symbolic-ref', '--short', '-q', 'HEAD'], { cwd: dir, timeout: 2000 })).stdout.trim();
+  } catch (error) {
+    // Not on a branch, not a repository, or no git: the focus falls back to
+    // the stage text. Anything else is a real error.
+    if (typeof error.code === 'number' || ['ENOENT', 'ENOTDIR'].includes(error.code) || error.killed) return '';
+    throw error;
+  }
+}
+
+// One line in a linked worktree (or submodule) that reads the main
+// checkout's memory: the write events skip capture there (resolveHookTarget).
+function sharedStoreNotice(via, cli) {
+  if (!via) return '';
+  const where = via === 'submodule' ? 'submodule' : 'linked worktree';
+  return `Capture is off in this ${where}: it reads the main checkout's memory, and Stop and SessionEnd record nothing here. Record by hand: \`${cli} close-session --learned "<what and why>"\` and \`${cli} attempt "<idea>" ...\`.`;
+}
+
+function withNotice(text, notice) {
+  return notice ? `${text.trimEnd()}\n${notice}\n` : text;
+}
 
 async function countLines(path) {
   try {
@@ -287,9 +350,9 @@ async function bootMode(root) {
 // The attempts card under its own budget, appended after the boot text so a
 // long boot never crowds it out. A failure leaves it out (logged) and the
 // rest of the session start still goes through.
-async function attemptsSection(root, cli, records = null, maxChars = undefined) {
+async function attemptsSection(root, cli, records = null, maxChars = undefined, focus = '') {
   try {
-    return { text: await sessionAttemptsCard(root, { cli, records, maxChars }), log: null };
+    return { text: await sessionAttemptsCard(root, { cli, records, maxChars, focus }), log: null };
   } catch (error) {
     return { text: '', log: `attempts card skipped: ${error.message}` };
   }
@@ -317,16 +380,11 @@ async function unreadableMemory(root, diagnostics, event = 'SessionStart', prefe
   const text = event === 'SubagentStart'
     ? `Project memory is unreadable (${codes.slice(0, 5).join(', ')}): run \`${cli} validate\`. This subagent has no project memory or attempts list; say so, do not guess.`
     : `Project memory is unreadable (${codes.slice(0, 5).join(', ')}): run \`${cli} validate\`. This session has no project memory or attempts list until it is fixed; say so, do not guess.`;
-  return respond({ stdout: hookJson(event, text), log: `boot failed: ${codes.join(', ')}` });
+  return respond({ stdout: hookJson(event, text), log: `boot failed: ${codeSummary(diagnostics)}` });
 }
 
-// The small card (context.boot lite): stage, handoff, a few traps and
-// decisions, the protocol, then the same notes the full output carries.
-async function sessionStartCard(root, input, { preferShim, memoryNotice, includeCoverage }) {
-  const inputs = await loadBootCardInputs(root, { includeCoverage });
-  if (!inputs.ok) return unreadableMemory(root, inputs.diagnostics, 'SessionStart', preferShim);
-  const source = typeof input?.source === 'string' ? input.source : 'startup';
-  const cli = await memoryCommand(root, { preferShim });
+// The startup/clear notes: live-state notes, then the one "Memory:" status line.
+async function startupNotes(root, inputs) {
   const notes = [...inputs.liveStateNotes];
   const pending = await countLines(memoryPaths(root).inbox);
   const upkeep = await readUpkeepRecord(root);
@@ -338,22 +396,52 @@ async function sessionStartCard(root, input, { preferShim, memoryNotice, include
     stale: await freshnessNoteEnabled(root) ? inputs.possiblyStale : 0,
   });
   if (status) notes.push(status);
-  const text = buildBootCard({ stage: inputs.stage, handoff: inputs.handoff, traps: inputs.traps, decisions: inputs.decisions, counts: inputs.counts, cli, notes, header: SESSION_START_HEADERS[source] ?? 'Project memory for this session.' });
+  return notes;
+}
+
+// What the session-start attempts card is focused on: the branch name and
+// the current stage text (the user's prompt is not known yet).
+async function sessionFocus(pathRoot, stage = null) {
+  return [await currentBranch(pathRoot), stage?.text ?? ''].filter(Boolean).join(' ');
+}
+
+// The small card (context.boot lite): stage, handoff, a few traps and
+// decisions, the protocol, then the same notes the full output carries.
+async function sessionStartCard(root, input, { pathRoot = root, via = null, preferShim = true, memoryNotice = false, includeCoverage = true } = {}) {
+  const inputs = await loadBootCardInputs(root, { includeCoverage });
+  if (!inputs.ok) return unreadableMemory(root, inputs.diagnostics, 'SessionStart', preferShim);
+  const source = typeof input?.source === 'string' ? input.source : 'startup';
+  const cli = await memoryCommand(root, { preferShim });
+  const notes = repeatsEarlierCard(source) ? [] : await startupNotes(root, inputs);
+  const card = buildBootCard({ stage: inputs.stage, handoff: inputs.handoff, traps: inputs.traps, decisions: inputs.decisions, counts: inputs.counts, cli, notes, header: SESSION_START_HEADERS[source] ?? 'Project memory for this session.' });
+  const text = withNotice(card, sharedStoreNotice(via, 'aw-memory'));
   // The card above already names the shim once, so the attempts card uses the bare name.
-  const attempts = await attemptsSection(root, 'aw-memory', inputs.records);
+  const attempts = await attemptsSection(root, 'aw-memory', inputs.records, undefined, await sessionFocus(pathRoot, inputs.stage));
   return respond({ stdout: hookJson('SessionStart', withAttempts(text, attempts, afterCompactNote(source, 'aw-memory')), { memoryNotice }), log: attempts.log });
+}
+
+// What a subagent's attempts card is focused on: its prompt or description
+// when the harness sends one (Claude Code's SubagentStart sends only
+// agent_id and agent_type today), else the branch name.
+async function subagentFocus(input, pathRoot) {
+  for (const field of ['prompt', 'description']) {
+    if (typeof input?.[field] === 'string' && input[field].trim() !== '') return input[field].slice(0, 2000);
+  }
+  return currentBranch(pathRoot);
 }
 
 // The subagent card: read-only, never blocks, empty without a stage, traps or
 // ruled-out attempts. The attempts part is skipped (and logged) if it fails.
-export async function subagentStartHook(root, { preferShim = true, memoryNotice = false, includeCoverage = true } = {}) {
-  const inputs = await loadBootCardInputs(root, { includeCoverage });
+// Subagent cards never read doc coverage (loadSubagentInputs), so a
+// caller's includeCoverage is accepted and has nothing to turn off.
+export async function subagentStartHook(root, input = {}, { pathRoot = root, preferShim = true, memoryNotice = false } = {}) {
+  const inputs = await loadSubagentInputs(root);
   if (!inputs.ok) return unreadableMemory(root, inputs.diagnostics, 'SubagentStart', preferShim);
   const cli = await memoryCommand(root, { preferShim });
   let attempts = '';
   let log = null;
   try {
-    attempts = await subagentAttemptsCard(root, { cli, records: inputs.records });
+    attempts = await subagentAttemptsCard(root, { cli, records: inputs.records, focus: await subagentFocus(input, pathRoot) });
   } catch (error) {
     log = `subagent attempts skipped: ${error.message}`;
   }
@@ -361,13 +449,14 @@ export async function subagentStartHook(root, { preferShim = true, memoryNotice 
   return text === '' ? respond({ log }) : respond({ stdout: hookJson('SubagentStart', text, { memoryNotice }), log });
 }
 
-export async function sessionStartHook(root, input, { preferShim = true, memoryNotice = false, includeCoverage = true } = {}) {
-  if (await bootMode(root) === 'lite') return sessionStartCard(root, input, { preferShim, memoryNotice, includeCoverage });
+export async function sessionStartHook(root, input, { pathRoot = root, via = null, preferShim = true, memoryNotice = false, includeCoverage = true } = {}) {
+  if (await bootMode(root) === 'lite') return sessionStartCard(root, input, { pathRoot, via, preferShim, memoryNotice, includeCoverage });
   const boot = await bootMemory(root, { budget: HOOK_LIMITS.bootBudget, includeCoverage });
   if (!boot.ok) return unreadableMemory(root, boot.diagnostics, 'SessionStart', preferShim);
 
   const source = typeof input?.source === 'string' ? input.source : 'startup';
-  const pending = await countLines(memoryPaths(root).inbox);
+  const repeat = repeatsEarlierCard(source);
+  const pending = repeat ? 0 : await countLines(memoryPaths(root).inbox);
   // The command that works here: `aw-memory` is usually not on PATH.
   const cli = await memoryCommand(root, { preferShim });
   const lines = [
@@ -384,17 +473,20 @@ export async function sessionStartHook(root, input, { preferShim = true, memoryN
     `\`${cli} boot --task "<task>"\`.`,
   ];
   if (pending > 0) lines.push(`${pending} candidate(s) wait for review: \`${cli} review list\`.`);
-  const stale = await freshnessNoteEnabled(root) ? staleNote(boot.possibly_stale) : null;
+  const stale = !repeat && await freshnessNoteEnabled(root) ? staleNote(boot.possibly_stale) : null;
   if (stale) lines.push(stale);
-  const review = await upkeepReviewNote(root);
+  const review = repeat ? null : await upkeepReviewNote(root);
   if (review) lines.push(`${review}.`);
   // Full boot already includes the memory data notice.
+  const notice = sharedStoreNotice(via, cli);
+  if (notice) lines.push(notice);
   // The card and the after-compaction note get only what is left of the
   // harness limit after the boot text.
   const bootText = clip(`${lines.join('\n')}\n`, HOOK_LIMITS.contextChars);
   const note = afterCompactNote(source, cli);
   const left = HOOK_LIMITS.totalContextChars - HOOK_LIMITS.contextMargin - bootText.trimEnd().length - 2 - note.length;
-  const attempts = await attemptsSection(root, cli, null, Math.min(ATTEMPT_CARD_CHARS, left));
+  // Full mode loads no records here, so its focus is the branch alone.
+  const attempts = await attemptsSection(root, cli, null, Math.min(ATTEMPT_CARD_CHARS, left), await sessionFocus(pathRoot));
   const text = withAttempts(bootText, attempts, note);
   return respond({ stdout: hookJson('SessionStart', text), log: attempts.log });
 }
@@ -434,14 +526,30 @@ async function loadDocsContext(root) {
   return { mode: config.docs_access, globs: config.human_docs, covered: new Set(Object.keys(coverage.docs)), coverage };
 }
 
+// Harness wrappers that arrive as a "user prompt" but were not typed by the
+// user: a background agent's completion report, a system reminder.
+const WRAPPER_TAGS = ['task-notification', 'system-reminder'];
+const WRAPPER_BLOCK = new RegExp(`<(${WRAPPER_TAGS.join('|')})\\b[^>]*>[\\s\\S]*?</\\1\\s*>`, 'gi');
+const WRAPPER_OPEN = new RegExp(`^<(?:${WRAPPER_TAGS.join('|')})\\b`, 'i');
+
+// The prompt text the user wrote: wrapper blocks removed; '' when what is
+// left still opens with a wrapper (an unclosed one) or is empty.
+export function userWrittenPrompt(prompt) {
+  const text = String(prompt ?? '').replace(WRAPPER_BLOCK, '').trim();
+  return WRAPPER_OPEN.test(text) ? '' : text;
+}
+
 export async function userPromptSubmitHook(root, input, { pathRoot = root, now = new Date() } = {}) {
   const key = sessionKeyOf(input);
   if (!key || typeof input?.prompt !== 'string') return respond();
+  // A task notification or system reminder never counts as the user asking.
+  const prompt = userWrittenPrompt(input.prompt);
+  if (prompt === '') return respond();
   const context = await loadDocsContext(root);
   if (context.mode === 'off') return respond();
   if (sessionDocs((await readHookState(root)).sessions[key]).asked_at) return respond();
   const docs = await listHumanDocs(pathRoot, { globs: context.globs, covered: context.covered });
-  const detected = detectDocsRequest(input.prompt, { docs, root: pathRoot });
+  const detected = detectDocsRequest(prompt, { docs, root: pathRoot });
   if (!detected.asked) return respond();
   const saved = await updateHookSession(root, key, (entry) => withSessionDocs(entry, { asked_at: now.toISOString(), asked_reason: detected.reason }), { now });
   if (!saved) return respond({ log: 'docs request not recorded: hook state busy' });
@@ -477,6 +585,14 @@ async function docsAccessStep(root, input, { pathRoot, now, advisory }) {
 // ---------------------------------------------------------------------------
 // pre-tool-use
 
+// The command text the guard checks: always the whole command. guardAction
+// parses up to GUARD_LIMITS.command characters; past that (or past its parse
+// budget) it matches policy patterns over the raw text and asks for a human,
+// so no part of a long command goes unchecked (review r3, M4).
+function guardCommandText(command) {
+  return command;
+}
+
 // The guard action for a tool call, or null when the tool is not guarded.
 export function guardInputForTool(input) {
   const tool = input?.tool_name;
@@ -485,7 +601,7 @@ export function guardInputForTool(input) {
     let command = toolInput.command ?? toolInput.cmd;
     if (Array.isArray(command)) command = command.join(' ');
     if (typeof command !== 'string' || command.trim() === '') return null;
-    return { command: command.slice(0, GUARD_LIMITS.command) };
+    return { command: guardCommandText(command) };
   }
   if (EDIT_TOOLS.has(tool)) {
     const path = toolInput.file_path ?? toolInput.notebook_path;
@@ -513,6 +629,46 @@ function relativeToCheckout(action, pathRoot, root) {
   };
 }
 
+// The subagent a tool hook fires in (Claude Code adds agent_id to tool hook
+// input inside a subagent), or null in the main session.
+function agentIdOf(input) {
+  return typeof input?.agent_id === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(input.agent_id) ? input.agent_id : null;
+}
+
+// Subagents tracked per session for guard_seen; the oldest is dropped first.
+const SEEN_AGENTS = 20;
+
+// The guard_seen holder for this call: the session entry, or for a subagent
+// its own slot under `agents`, so a warning the parent saw is still shown to
+// the subagent that makes the edit (once).
+function seenHolder(entry, agent) {
+  return agent ? entry?.agents?.[agent] ?? null : entry;
+}
+
+function withAgentGuardSeen(entry, agent, keys) {
+  if (!agent) return withGuardSeen(entry, keys);
+  const agents = { ...(entry?.agents ?? {}) };
+  const next = withGuardSeen(agents[agent] ?? null, keys);
+  if (!next) return null;
+  delete agents[agent];
+  agents[agent] = next;
+  const kept = Object.entries(agents).slice(-SEEN_AGENTS);
+  return { ...(entry ?? {}), agents: Object.fromEntries(kept) };
+}
+
+// The guard could not run (invalid memory, an internal error): the action is
+// allowed, and the agent is told once per session, so the guard is never
+// off silently. Advisory (Codex user) hooks name the installed CLI, not the
+// project's shim, and carry the memory data notice.
+async function guardUnavailable(root, input, reason, { now, allow, noted, advisory = false }) {
+  const key = sessionKeyOf(input);
+  const log = `guard failed: ${reason}`;
+  if (key && (await readHookState(root)).sessions[key]?.guard_unavailable_at) return { ...allow(), log };
+  if (key) await updateHookSession(root, key, (entry) => ({ ...(entry ?? {}), guard_unavailable_at: now.toISOString() }), { now });
+  const text = `aw-memory guard unavailable: ${clip(reason, 200).trim()}; run \`${await memoryCommand(root, { preferShim: !advisory })} validate\`. Actions are not checked until it is fixed; tell the user.`;
+  return respond({ stdout: hookJson('PreToolUse', noted(text), { memoryNotice: advisory }), log });
+}
+
 export async function preToolUseHook(root, input, { pathRoot = root, now = new Date(), advisory = false } = {}) {
   const docs = await docsAccessStep(root, input, { pathRoot, now, advisory });
   if (docs.block) return respond({ exitCode: HOOK_BLOCK_EXIT_CODE, stderr: clip(docs.message, HOOK_LIMITS.reasonChars), log: docs.log, level: 'info' });
@@ -523,15 +679,25 @@ export async function preToolUseHook(root, input, { pathRoot = root, now = new D
   if (!guarded) return allow();
   const action = relativeToCheckout(guarded, pathRoot, root);
 
-  // A cache-only lookup may still compute a query vector remotely. Global
-  // Codex hooks use only lexical and path rules from project policy.
-  const result = await guardAction(root, action, { semantic: advisory ? 'off' : 'cache-only', recover: !advisory });
-  if (!result.ok) return respond({ log: `guard failed: ${result.diagnostics.map((item) => item.code).join(', ')}` });
+  // The semantic step only reads cached record vectors and stays inside
+  // semantic.guard_budget_ms, or it is skipped (semantic.mjs). A cache-only
+  // lookup may still compute a query vector remotely, so global Codex hooks
+  // (advisory) use only lexical and path rules from project policy and never
+  // recover a pending journal.
+  let result;
+  try {
+    result = await guardAction(root, action, { semantic: advisory ? 'off' : 'cache-only', recover: !advisory });
+  } catch (error) {
+    return guardUnavailable(root, input, `internal error (${error.message})`, { now, allow, noted, advisory });
+  }
+  if (!result.ok) return guardUnavailable(root, input, `memory invalid (${codeSummary(result.diagnostics, 3)})`, { now, allow, noted, advisory });
 
-  // Speak only when specific, once per session, and briefly (hook-guard.mjs).
-  // block and needs_human findings always pass: they gate the action.
+  // Speak only when specific, once per session (per subagent), and briefly
+  // (hook-guard.mjs). block and needs_human findings always pass: they gate
+  // the action.
   const key = sessionKeyOf(input);
-  const seen = guardSeenSet(key ? (await readHookState(root)).sessions[key] : null);
+  const agent = agentIdOf(input);
+  const seen = guardSeenSet(key ? seenHolder((await readHookState(root)).sessions[key], agent) : null);
   const selected = selectHookFindings(result, { seen });
   if (selected.length === 0) return allow();
   const gating = GUARD_EXIT_CODES[result.outcome] === HOOK_BLOCK_EXIT_CODE;
@@ -546,7 +712,7 @@ export async function preToolUseHook(root, input, { pathRoot = root, now = new D
   // Findings that were left out ("+N more") are not marked seen, so they can
   // still show later. A busy hook state only costs one repeated warning.
   const keys = suppressibleKeys(shown);
-  if (key && keys.length > 0) await updateHookSession(root, key, (entry) => withGuardSeen(entry, keys), { now });
+  if (key && keys.length > 0) await updateHookSession(root, key, (entry) => withAgentGuardSeen(entry, agent, keys), { now });
   if (gating && !advisory) return respond({ exitCode: HOOK_BLOCK_EXIT_CODE, stderr: clip(text, HOOK_LIMITS.reasonChars) });
   return respond({ stdout: hookJson('PreToolUse', noted(clip(text, HOOK_LIMITS.reasonChars)), { memoryNotice: advisory }) });
 }
@@ -569,7 +735,11 @@ function transcriptRef(key) {
 // project-wide `command_failures` map remembers. A failure seen once is only
 // remembered. When the hook state is busy the map is not updated and only this
 // session's own count decides.
-async function recurringFailureItems(root, key, failures, { now }) {
+//
+// `fresh` names the failure keys seen in the lines parsed by this run: only
+// those can become items, so a Stop that parsed nothing new runs no
+// close-session for failures it already reported.
+async function recurringFailureItems(root, key, failures, { now, fresh = null }) {
   let totals = null;
   const saved = await updateHookSession(root, key, () => null, {
     now,
@@ -582,8 +752,99 @@ async function recurringFailureItems(root, key, failures, { now }) {
     },
   });
   return failures
+    .filter((failure) => !fresh || fresh.has(failure.key))
     .map((failure) => recurringFailureItem(failure, saved === false || !totals ? { count: failure.count, sessions: 1 } : totals.get(failure.key)))
     .filter(Boolean);
+}
+
+// Failing commands remembered across a session's Stop runs (`failure_carry`
+// in its hook-state entry), so a run that parses only the new transcript lines
+// still knows the session's earlier failures: { [key]: { command, error,
+// count, failing } }, at most CARRY_LIMIT keys, oldest dropped first.
+const CARRY_LIMIT = 50;
+
+function isCarryEntry(value) {
+  return value && typeof value === 'object' && typeof value.command === 'string' && typeof value.error === 'string'
+    && Number.isInteger(value.count) && value.count > 0 && typeof value.failing === 'boolean';
+}
+
+// Merges a parsed chunk into the carry. A carried command that ran in the
+// chunk without a lasting failure is marked fixed (an approximation: the
+// chunk parser reports only lasting failures, so a benign last failure reads
+// as fixed). A lasting failure adds its count.
+export function mergeFailureCarry(previous, parsed) {
+  const carry = new Map(Object.entries(previous && typeof previous === 'object' ? previous : {}).filter(([, entry]) => isCarryEntry(entry)));
+  const failed = new Set(parsed.failures.map((failure) => failure.key));
+  const ran = new Set(parsed.commands.map((command) => normalizeFailureCommand(command)));
+  for (const [key, entry] of carry) if (!failed.has(key) && ran.has(key)) carry.set(key, { ...entry, failing: false });
+  for (const failure of parsed.failures) {
+    const before = carry.get(failure.key);
+    carry.delete(failure.key);
+    // Redacted here: the carry is written to hook-state.json.
+    carry.set(failure.key, { command: redactSecrets(failure.command), error: redactSecrets(failure.error), count: (before?.count ?? 0) + failure.count, failing: true });
+  }
+  return Object.fromEntries([...carry].slice(-CARRY_LIMIT));
+}
+
+// The session's lasting failures from the carry, in the parser's shape.
+function carriedFailures(carry) {
+  return Object.entries(carry)
+    .filter(([, entry]) => entry.failing)
+    .map(([key, entry]) => ({ command: entry.command, error: entry.error, key, count: entry.count }))
+    .slice(-TRANSCRIPT_LIMITS.failures);
+}
+
+// Reads the part of a transcript this run parses, as complete lines only.
+// Incremental from the session's saved byte `offset` when it is still valid
+// (same path, not past the end, at most TRANSCRIPT_TAIL_BYTES behind);
+// otherwise the last TRANSCRIPT_TAIL_BYTES, dropping a partial first line.
+// A partial last line (the harness still writing) is left for the next run.
+// Returns { text, end, incremental, continued }: `end` is the byte offset
+// after the last complete line read; `continued` is true when this is the
+// same transcript as the last run (even if a turn larger than the window
+// forced a tail read), so the session's carry and files are kept.
+// True when the bytes after the last newline (from `head` on) form one
+// complete JSON value, so the unterminated last line can be parsed now.
+function endsWithCompleteLine(buffer, head) {
+  if (buffer.length === 0 || buffer[buffer.length - 1] === 0x0a) return false;
+  const tail = buffer.subarray(Math.max(head, buffer.lastIndexOf(0x0a) + 1)).toString('utf8').trim();
+  if (tail === '') return false;
+  try {
+    JSON.parse(tail);
+    return true;
+  } catch (error) {
+    // A torn line (the harness still writing) waits for the next run.
+    if (error instanceof SyntaxError) return false;
+    throw error;
+  }
+}
+
+export async function readTranscriptChunk(path, size, previous = null) {
+  const offset = previous?.transcript_path === path && Number.isInteger(previous?.offset) ? previous.offset : null;
+  const continued = offset !== null && offset > 0 && offset <= size;
+  const incremental = continued && size - offset <= TRANSCRIPT_TAIL_BYTES;
+  const start = incremental ? offset : Math.max(0, size - TRANSCRIPT_TAIL_BYTES);
+  const buffer = Buffer.alloc(size - start);
+  const handle = await open(path, 'r');
+  try {
+    await handle.read(buffer, 0, buffer.length, start);
+  } finally {
+    await handle.close();
+  }
+  const head = !incremental && start > 0 ? buffer.indexOf(0x0a) + 1 : 0;
+  // A last line with no newline is complete when it parses as JSON (some
+  // harnesses, Codex fixtures among them, end the file without one); a line
+  // still being written does not parse and is left for the next run.
+  const last = endsWithCompleteLine(buffer, head) ? buffer.length - 1 : buffer.lastIndexOf(0x0a);
+  if (last < head) return { text: '', end: incremental ? offset : start + head, incremental, continued };
+  const text = buffer.subarray(head, last + 1).toString('utf8');
+  return { text: text.endsWith('\n') ? text : `${text}\n`, end: start + last + 1, incremental, continued };
+}
+
+function mergedFiles(previous, files) {
+  const all = [...(Array.isArray(previous) ? previous.filter((path) => typeof path === 'string') : []), ...files];
+  const unique = [...new Set(all.reverse())].reverse();
+  return unique.slice(-TRANSCRIPT_LIMITS.files);
 }
 
 export async function sessionCaptureHook(root, input, event, { now = new Date(), requestFollowUp = true, collectGitState = true, recover = true } = {}) {
@@ -609,9 +870,15 @@ export async function sessionCaptureHook(root, input, event, { now = new Date(),
     return askOnStop ? withStopRequests(root, input, key, respond(), { now }) : respond();
   }
 
-  const parsed = parseTranscript(await readTranscriptTail(transcriptPath, info.size), { root });
-  const closeInput = sessionCloseInputFromTranscript(parsed);
-  const failureItems = await recurringFailureItems(root, key, parsed.failures, { now });
+  // Only the lines added since this session's last run are parsed; the
+  // session's earlier failures and edited files come from its entry.
+  const chunk = await readTranscriptChunk(transcriptPath, info.size, previous);
+  const parsed = parseTranscript(chunk.text, { root });
+  const carry = mergeFailureCarry(chunk.continued ? previous.failure_carry : null, parsed);
+  const files = mergedFiles(chunk.continued ? previous.files : [], parsed.files);
+  const closeInput = sessionCloseInputFromTranscript({ ...parsed, files });
+  const fresh = new Set(parsed.failures.map((failure) => failure.key));
+  const failureItems = await recurringFailureItems(root, key, carriedFailures(carry), { now, fresh });
   let captured = 0;
   let already = 0;
   let spooled = 0;
@@ -629,7 +896,7 @@ export async function sessionCaptureHook(root, input, event, { now = new Date(),
       // A busy memory lock spools the candidates instead of blocking.
       onBusy: 'spool',
     });
-    if (!result.ok) return respond({ log: `close-session failed: ${result.diagnostics.map((item) => item.code).join(', ')}` });
+    if (!result.ok) return respond({ log: `close-session failed: ${codeSummary(result.diagnostics)}` });
     captured = result.candidates.length;
     already = result.already_recorded.length;
     spooled = result.spooled ?? 0;
@@ -643,10 +910,12 @@ export async function sessionCaptureHook(root, input, event, { now = new Date(),
     captured_at: now.toISOString(),
     event,
     transcript_path: transcriptPath,
-    files: parsed.files,
+    offset: chunk.end,
+    failure_carry: carry,
+    files,
   }), { now });
   const response = respond({
-    log: `captured ${captured} candidate(s)${spooled > 0 ? ` (spooled ${spooled}: memory was busy)` : ''}, ${already} already recorded (${parsed.format} transcript: ${parsed.commands.length} command(s), ${parsed.files.length} edited file(s), ${parsed.failures.length} lasting failure(s))${saved ? '' : '; hook state busy, not saved'}`,
+    log: `captured ${captured} candidate(s)${spooled > 0 ? ` (spooled ${spooled}: memory was busy)` : ''}, ${already} already recorded (${parsed.format} transcript${chunk.incremental ? ', new lines' : ''}: ${parsed.commands.length} command(s), ${parsed.files.length} edited file(s), ${parsed.failures.length} lasting failure(s))${saved ? '' : '; hook state busy, not saved'}`,
     level: 'info',
     trigger: true,
   });
@@ -686,6 +955,10 @@ export async function preCompactHook(root, input, { now = new Date() } = {}) {
 
 // The Stop hook's doc-update request (doc-update.mjs) for this session.
 async function planStopDocUpdate(root, input, entry) {
+  // The cheap checks first: the corpus is read only when a request may go out.
+  if (input?.stop_hook_active === true) return { ask: false, why: 'stop_hook_active' };
+  if (entry?.doc_update_at) return { ask: false, why: 'already asked this session' };
+  if (!Array.isArray(entry?.files) || entry.files.length === 0) return { ask: false, why: 'no changed files' };
   const context = await loadDocsContext(root);
   if (context.mode === 'off') return { ask: false, why: 'context.docs_access is off' };
   const corpus = await readMemoryCorpus(root);
@@ -779,7 +1052,7 @@ export async function preCommitHook(root, { gitRoot = root } = {}) {
   const reports = [];
   for (let index = 0; index < staged.length; index += GUARD_LIMITS.paths) {
     const result = await guardAction(root, { paths: staged.slice(index, index + GUARD_LIMITS.paths).map((path) => path.slice(0, GUARD_LIMITS.item)) }, { semantic: 'off' });
-    if (!result.ok) return respond({ log: `guard failed: ${result.diagnostics.map((item) => item.code).join(', ')}` });
+    if (!result.ok) return respond({ log: `guard failed: ${codeSummary(result.diagnostics)}` });
     if (result.outcome !== 'allow') reports.push(result.text);
     if (!worst || outcomeSeverity(result.outcome) > outcomeSeverity(worst)) worst = result.outcome;
   }
@@ -797,7 +1070,7 @@ export async function postCommitHook(root, { now = new Date() } = {}) {
   const files = (await git(root, ['show', '--name-only', '--pretty=format:', '-z', 'HEAD'])).split(/[\0\n]/).filter(Boolean);
   if (files.length > 0 && files.every((path) => path === '.aw' || path.startsWith('.aw/'))) return respond();
   const added = await appendImportCandidates(root, await importGitCandidates(root, { limit: 1, now }), { onBusy: 'spool' });
-  if (!added.ok) return respond({ log: `commit import failed: ${added.diagnostics.map((item) => item.code).join(', ')}` });
+  if (!added.ok) return respond({ log: `commit import failed: ${codeSummary(added.diagnostics)}` });
   if (added.spooled > 0) return respond({ log: `spooled ${added.spooled} commit candidate(s): memory was busy`, level: 'info', trigger: true });
   return respond({ log: `imported ${added.appended} commit candidate(s)`, level: 'info', trigger: true });
 }
@@ -838,18 +1111,123 @@ async function startUpkeepCatchUp(root, event, { env, now, spawnImpl }) {
   }
 }
 
+// Keeps the committed team files (.aw/memory/.gitignore, .gitattributes and
+// the ledger merge driver; hook-install.mjs) in place for projects that
+// existed before them. Cheap when already in place. A failure is logged and
+// never changes the hook result.
+async function ensureTeamFilesQuietly(root, event, { now }) {
+  try {
+    const changes = await ensureTeamFiles(root);
+    // A file that could not be fixed (e.g. a directory in its place) is
+    // reported, so the reason is findable; written files are only noted.
+    // A project that is not a git work tree has no merge driver to set:
+    // expected, so not a warning on every session.
+    const skipped = Array.isArray(changes) ? changes.filter((change) => change?.result === 'skipped' && !/^not a git work tree/.test(String(change.reason ?? ''))) : [];
+    const written = Array.isArray(changes) ? changes.filter((change) => ['created', 'updated'].includes(change?.result)) : [];
+    if (skipped.length > 0) await writeHookLog(root, event, 'warn', `team files not ensured: ${skipped.map((change) => change.reason).join('; ')}`, { now });
+    if (written.length > 0) await writeHookLog(root, event, 'info', `team files: ${written.map((change) => `${change.result} ${change.path}`).join(', ')}`, { now });
+  } catch (error) {
+    await writeHookLog(root, event, 'warn', `team files not ensured: ${error.message}`, { now });
+  }
+}
+
 // True when AW_MEMORY_HOOKS_DISABLED is set to 1, true, or yes.
 export function hooksDisabled(env = process.env) {
   return ['1', 'true', 'yes'].includes(String(env[HOOKS_DISABLED_ENV] ?? '').trim().toLowerCase());
 }
 
+// Top-level input fields any hook reads; everything else is dropped from an
+// oversized input.
+const SLIM_FIELDS = Object.freeze(['session_id', 'transcript_path', 'cwd', 'hook_event_name', 'source', 'permission_mode', 'stop_hook_active', 'agent_id', 'agent_type', 'tool_name', 'tool_use_id', 'prompt', 'description']);
+// tool_input fields the guard and the docs check read, kept whole (bounded).
+const SLIM_TOOL_FIELDS = Object.freeze(['file_path', 'notebook_path', 'path', 'paths', 'pattern', 'glob', 'command', 'cmd']);
+// Large text fields kept only as a prefix.
+const SLIM_TEXT_FIELDS = Object.freeze(['content', 'new_string', 'old_string', 'new_source']);
+// Patch fields (Codex apply_patch): only the `*** ...` header lines name paths.
+const PATCH_FIELDS = Object.freeze(['input', 'patch']);
+const SLIM_STRING_CHARS = 64 * 1024;
+
+function slimString(value, limit) {
+  return typeof value === 'string' && value.length > limit ? value.slice(0, limit) : value;
+}
+
+// A command is always kept whole (stdin up to HOOK_LIMITS.stdinMaxBytes is
+// parsed in full), so the guard sees all of it; see guardCommandText.
+function wholeCommand(value) {
+  return Array.isArray(value) ? value.join(' ') : value;
+}
+
+function patchHeaders(value) {
+  if (typeof value !== 'string') return value;
+  return value.split('\n').filter((line) => line.startsWith('*** ')).join('\n').slice(0, SLIM_STRING_CHARS);
+}
+
+// The fields of a parsed oversized input that hooks read: identity and event
+// fields, tool_name, and from tool_input: paths (each up to 64 KiB), the
+// command (always whole), patch header lines,
+// and large text cut to a prefix.
+export function slimHookInput(value) {
+  const slim = {};
+  for (const field of SLIM_FIELDS) if (Object.hasOwn(value, field)) slim[field] = slimString(value[field], SLIM_STRING_CHARS);
+  const tool = value.tool_input;
+  if (tool && typeof tool === 'object' && !Array.isArray(tool)) {
+    const kept = {};
+    for (const field of SLIM_TOOL_FIELDS) {
+      if (!Object.hasOwn(tool, field)) continue;
+      const value = tool[field];
+      if (field === 'command' || field === 'cmd') kept[field] = wholeCommand(value);
+      else kept[field] = Array.isArray(value) ? value.slice(0, 200).map((item) => slimString(item, SLIM_STRING_CHARS)) : slimString(value, SLIM_STRING_CHARS);
+    }
+    for (const field of SLIM_TEXT_FIELDS) if (Object.hasOwn(tool, field)) kept[field] = slimString(tool[field], HOOK_LIMITS.slimTextChars);
+    for (const field of PATCH_FIELDS) if (Object.hasOwn(tool, field)) kept[field] = patchHeaders(tool[field]);
+    // A Codex apply_patch sends the patch as `command`; keep only its headers.
+    if (value.tool_name === 'apply_patch' && typeof tool.command === 'string') kept.command = patchHeaders(tool.command);
+    slim.tool_input = kept;
+  }
+  return slim;
+}
+
+// One JSON string field from the head of an input too large to parse, or
+// undefined. The value may be cut short; a dangling escape is dropped.
+function salvageField(text, field) {
+  const match = new RegExp(`"${field}"\\s*:\\s*"((?:[^"\\\\]|\\\\.){0,${SLIM_STRING_CHARS}})`).exec(text);
+  if (!match) return undefined;
+  try {
+    return JSON.parse(`"${match[1].replace(/\\$/, '')}"`);
+  } catch (error) {
+    // Cut inside an escape sequence (\uXXXX): keep the raw text.
+    if (error instanceof SyntaxError) return match[1];
+    throw error;
+  }
+}
+
+// An input past HOOK_LIMITS.stdinMaxBytes: the fields the guard needs, taken
+// from its first 1 MiB, as a JSON object string (never malformed). Only the
+// first 64 KiB of the command is seen here; the tail of a 64 MiB input is not
+// read.
+export function salvageHookInput(head) {
+  const value = {};
+  for (const field of ['session_id', 'transcript_path', 'cwd', 'hook_event_name', 'tool_name', 'agent_id']) {
+    const found = salvageField(head, field);
+    if (found !== undefined) value[field] = found;
+  }
+  const toolInput = {};
+  for (const field of ['file_path', 'notebook_path', 'command', 'cmd']) {
+    const found = salvageField(head, field);
+    if (found !== undefined) toolInput[field] = found;
+  }
+  if (Object.keys(toolInput).length > 0) value.tool_input = toolInput;
+  return JSON.stringify(value);
+}
+
 // Parses hook stdin. Empty input is `{}`; anything else must be a JSON object.
+// An input over HOOK_LIMITS.stdinBytes is parsed in full, then slimmed.
 export function parseHookInput(raw) {
   const text = String(raw ?? '').trim();
   if (text === '') return {};
   const value = JSON.parse(text);
   if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('hook input must be a JSON object');
-  return value;
+  return text.length > HOOK_LIMITS.stdinBytes ? slimHookInput(value) : value;
 }
 
 // An internal error must not cost the summariser its instructions.
@@ -905,9 +1283,9 @@ export async function runHook(event, rawInput, { root: rootOption, env = process
     // document paths, so only trusted callers include it in the boot cards.
     const bootOptions = { preferShim: !codexUser, memoryNotice: codexUser, includeCoverage: !codexUser };
     if (event === 'session-start') {
-      response = await sessionStartHook(root, input, bootOptions);
+      response = await sessionStartHook(root, input, { ...bootOptions, pathRoot: target.pathRoot, via: target.shared ? target.via : null });
       response = await withSessionStartPair(root, input, response, { codexUser, now });
-    } else if (event === 'subagent-start') response = await subagentStartHook(root, bootOptions);
+    } else if (event === 'subagent-start') response = await subagentStartHook(root, input, { ...bootOptions, pathRoot: target.pathRoot });
     else if (event === 'user-prompt-submit') response = await userPromptSubmitHook(root, input, { pathRoot: target.pathRoot, now });
     else if (event === 'pre-tool-use') response = await preToolUseHook(root, input, { pathRoot: target.pathRoot, now, advisory: codexUser });
     else if (event === 'stop' || event === 'session-end' || (codexUser && event === 'pre-compact')) {
@@ -920,11 +1298,15 @@ export async function runHook(event, rawInput, { root: rootOption, env = process
 
     if (response.log) await writeHookLog(root, event, response.level, response.log, { now });
     // A global Codex hook can see untrusted policy. Background operations
-    // may execute a configured reviewer or contact an external endpoint.
+    // may execute a configured reviewer or contact an external endpoint, and
+    // team-file setup would write into a project the user may not trust.
     if (!codexUser) {
       if (response.trigger) await startAutoReview(root, event, { env, now, spawnImpl });
       if (response.trigger && event === 'post-commit') await startFreshness(root, event, { env, now, spawnImpl });
+      // A linked worktree borrowing the main checkout's memory never starts
+      // background work on it.
       if (event === 'session-start' && !target.shared) await startUpkeepCatchUp(root, event, { env, now, spawnImpl });
+      if (event === 'session-start' && !target.shared) await ensureTeamFilesQuietly(root, event, { now });
     }
     return { exitCode: response.exitCode, stdout: response.stdout, stderr: response.stderr };
   } catch (error) {
@@ -942,13 +1324,17 @@ export async function runHook(event, rawInput, { root: rootOption, env = process
   }
 }
 
-// Reads stdin with a size cap and a timeout, and never from a terminal, so a
-// hook run by hand or by git cannot hang.
+// Reads stdin with a timeout, and never from a terminal, so a hook run by hand
+// or by git cannot hang. Up to HOOK_LIMITS.stdinMaxBytes is returned whole
+// (parseHookInput slims a large one); past that, the guard's fields are
+// salvaged from the first stdinBytes (salvageHookInput), so a huge Write is
+// still guarded instead of failing open on malformed JSON.
 export async function readHookStdin(stream = process.stdin) {
   if (stream.isTTY) return '';
   return new Promise((resolvePromise) => {
     const chunks = [];
     let size = 0;
+    let overflow = false;
     const finish = () => {
       clearTimeout(timer);
       stream.removeAllListeners('data');
@@ -956,18 +1342,16 @@ export async function readHookStdin(stream = process.stdin) {
       stream.removeAllListeners('error');
       stream.pause();
       if (typeof stream.unref === 'function') stream.unref();
-      resolvePromise(Buffer.concat(chunks).toString('utf8'));
+      const text = Buffer.concat(chunks).toString('utf8');
+      resolvePromise(overflow ? salvageHookInput(text.slice(0, HOOK_LIMITS.stdinBytes)) : text);
     };
     const timer = setTimeout(finish, HOOK_LIMITS.stdinTimeoutMs);
     stream.on('data', (chunk) => {
       size += chunk.length;
-      if (size > HOOK_LIMITS.stdinBytes) {
-        chunks.length = 0;
-        chunks.push(Buffer.from('{"__oversized__":true'));
-        finish();
-        return;
-      }
-      chunks.push(chunk);
+      // Over the hard cap: keep what was read (its head names the tool and
+      // path) and drain the rest unread.
+      if (size > HOOK_LIMITS.stdinMaxBytes) overflow = true;
+      if (!overflow) chunks.push(chunk);
     });
     stream.on('end', finish);
     stream.on('error', finish);

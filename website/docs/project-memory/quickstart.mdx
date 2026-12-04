@@ -170,6 +170,8 @@ aw-memory record trap --subject "build output" \
 Recorded candidate mem_record_f744ddf9de96 in the review queue. It stays out of boot context and default search until reviewed.
 ```
 
+A command that does not fit the usage prints one line naming the problem and that command's usage, not the full help. `aw-memory <command> --help` prints one command's usage; running `aw-memory` alone prints all of it. Near-miss input is fixed with a warning instead of failing: tags become lowercase letters, digits and hyphens (`"Build Output"` is stored as `build-output`), and an over-long `attempt` idea, result or ref is shortened at a word boundary.
+
 Let auto-review triage the queue. `--dry-run` shows the decisions without writing:
 
 ```bash

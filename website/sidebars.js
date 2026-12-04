@@ -24,6 +24,7 @@ const sidebars = {
         'getting-started/install',
         'getting-started/first-session',
         'getting-started/update',
+        'getting-started/team-setup',
         'getting-started/uninstall',
       ],
     },

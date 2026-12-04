@@ -12,7 +12,7 @@ import { appendMemoryRecords, initMemoryProject } from './lib/memory/store.mjs';
 import { loadValidatedCorpus, loadValidatedLedger } from './lib/memory/operations.mjs';
 import { disputedRecords } from './lib/memory/projections.mjs';
 import { ledgerFingerprint, openSnapshot, readSnapshot, snapshotStats, SNAPSHOT_FILENAME } from './lib/memory/validated-snapshot.mjs';
-import { HOOK_QUERY_VECTOR_LIMIT, readHookState, readQueryVector, rememberQueryVector } from './lib/memory/hook-state.mjs';
+import { HOOK_QUERY_VECTOR_LIMIT, QUERY_VECTOR_FILENAME, readQueryVector, rememberQueryVector } from './lib/memory/hook-state.mjs';
 import { semanticGuardFindings, warmSemanticCache } from './lib/memory/semantic.mjs';
 import { clearProbeCache } from './lib/memory/retrieval-adapters/embedding-providers.mjs';
 
@@ -266,8 +266,9 @@ test('the query-vector cache is keyed by provider, bounded, and keeps the sessio
   assert.equal(await readQueryVector(root, 'provider-b', 'ls'), null, 'another provider key is a different entry');
 
   for (let index = 0; index < HOOK_QUERY_VECTOR_LIMIT + 5; index += 1) await rememberQueryVector(root, 'provider-a', `command ${index}`, [index]);
-  const state = await readHookState(root);
-  assert.equal(state.query_vectors.length, HOOK_QUERY_VECTOR_LIMIT);
+  // Vectors live in their own cache file, not in hook-state.json (review slice S4).
+  const cached = JSON.parse(await readFile(join(root, '.aw', 'memory', 'cache', QUERY_VECTOR_FILENAME), 'utf8'));
+  assert.equal(cached.entries.length, HOOK_QUERY_VECTOR_LIMIT);
   assert.equal(await readQueryVector(root, 'provider-a', 'ls'), null, 'the least recently stored entry was dropped');
   assert.deepEqual(await readQueryVector(root, 'provider-a', `command ${HOOK_QUERY_VECTOR_LIMIT + 4}`), [HOOK_QUERY_VECTOR_LIMIT + 4]);
 });

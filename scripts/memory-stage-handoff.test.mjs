@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fromRepoRoot } from './lib/paths.mjs';
+import { foldSupersession } from './lib/memory/latest-wins.mjs';
 import { currentHandoff, currentStage } from './lib/memory/stage-handoff.mjs';
 
 const cliPath = fromRepoRoot('scripts', 'aw-memory.mjs');
@@ -27,9 +28,11 @@ async function project() {
   return root;
 }
 
+// The ledger as readers see it: re-records are append-only, so the
+// supersession backlinks are folded in at read time.
 async function ledger(root) {
   const text = await readFile(join(root, '.aw', 'memory', 'events.jsonl'), 'utf8');
-  return text.split('\n').filter(Boolean).map((line) => JSON.parse(line));
+  return foldSupersession(text.split('\n').filter(Boolean).map((line) => JSON.parse(line)));
 }
 
 test('stage writes and reads back, with json shapes', async () => {

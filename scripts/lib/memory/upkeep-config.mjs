@@ -8,7 +8,7 @@
 //     "time_budget_s": 600,
 //     "catch_up_hours": 36,
 //     "steps": ["freshness", "doc-import", "auto-review", "embeddings", "index", "projections",
-//               "doc-blocks", "docs-drift", "compaction", "digest", "report"]
+//               "doc-blocks", "docs-drift", "compaction", "retention", "digest", "report"]
 //   }
 // }
 //
@@ -34,6 +34,7 @@ export const UPKEEP_STEPS = Object.freeze([
   'doc-blocks',
   'docs-drift',
   'compaction',
+  'retention',
   'digest',
   'report',
 ]);

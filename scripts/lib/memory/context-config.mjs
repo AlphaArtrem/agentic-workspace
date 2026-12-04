@@ -22,7 +22,7 @@
 //
 // `boot` sets what the SessionStart hook injects: `lite` (default) a small
 // card (stage, handoff, a few traps and decisions, how to fetch more; at most
-// 3,200 characters), `full` the whole retrieval-ranked boot text.
+// 2,000 characters, BOOT_CARD_CHARS in boot-card.mjs), `full` the whole retrieval-ranked boot text.
 //
 // Without the section, `docs_access` is `off`, so existing projects keep
 // their behaviour until they opt in. The scaffold writes `warn` with

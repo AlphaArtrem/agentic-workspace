@@ -461,27 +461,41 @@ test('init writes a default policy once and never overwrites an existing one', a
   assert.match((await runCli(['validate', '--root', root])).stdout, /default policy \(policy file has only comments\)/);
 });
 
+// Requests are answered one at a time, in order (aw-memory-mcp.mjs), so a
+// response settles the oldest pending request when its id is missing or
+// null (a transport error), and every request has a timeout, so a protocol
+// mismatch fails the test instead of hanging it.
+const MCP_REQUEST_TIMEOUT_MS = 30000;
+
 async function withMcp(root, run) {
   const child = spawn(process.execPath, [serverPath, '--root', root], { stdio: ['pipe', 'pipe', 'pipe'] });
   const pending = new Map();
   createInterface({ input: child.stdout }).on('line', (line) => {
     const message = JSON.parse(line);
-    pending.get(message.id)?.(message);
-    pending.delete(message.id);
+    const id = pending.has(message.id) ? message.id : pending.keys().next().value;
+    pending.get(id)?.resolve(message);
+    pending.delete(id);
   });
   let nextId = 1;
   const request = (method, params) => {
     const id = nextId++;
-    const response = new Promise((resolveResponse) => pending.set(id, resolveResponse));
+    const response = new Promise((resolveResponse, rejectResponse) => {
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        rejectResponse(new Error(`MCP ${method} request ${id} got no response within ${MCP_REQUEST_TIMEOUT_MS} ms`));
+      }, MCP_REQUEST_TIMEOUT_MS);
+      pending.set(id, { resolve: (message) => { clearTimeout(timer); resolveResponse(message); } });
+    });
     child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
     return response;
   };
   try {
     await request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'guard-test', version: '0' } });
-    return await run(async (name, args) => (await request('tools/call', { name, arguments: args })).result);
+    return await run(async (name, args) => (await request('tools/call', { name, arguments: args })).result, request);
   } finally {
     child.stdin.end();
-    await new Promise((resolveClose) => child.once('close', resolveClose));
+    child.kill();
+    await new Promise((resolveClose) => (child.exitCode !== null || child.signalCode !== null ? resolveClose() : child.once('close', resolveClose)));
   }
 }
 
@@ -515,11 +529,25 @@ test('MCP aw_memory_guard returns the same decision as the CLI', async () => {
       [{}, 'input.required'],
       [{ command: 'ls', root: '/' }, 'input.unknown_field'],
       [{ tags: ['Live Data'] }, 'input.invalid'],
-      [{ command: 'x'.repeat(5000) }, 'input.invalid'],
     ]) {
       const result = await call('aw_memory_guard', args);
       assert.equal(result.isError, true, JSON.stringify(args));
       assert.equal(result.structuredContent.diagnostics[0].code, code);
     }
   });
+
+  // A command over 1 MiB cannot travel over stdio: the server caps a message
+  // at 1 MiB and answers with a transport error that carries the request id.
+  await withMcp(root, async (_call, request) => {
+    const response = await request('tools/call', { name: 'aw_memory_guard', arguments: { command: 'x'.repeat(1024 * 1024 + 1) } });
+    assert.equal(response.error?.code, -32600);
+    assert.equal(response.id, 2, 'the error names the request it answers');
+  });
+
+  // The guard checks commands in full up to 1 MiB (GUARD_LIMITS.command); the
+  // schema limit itself is checked in process.
+  const { callMemoryTool, findTool } = await import('./lib/memory/mcp-tools.mjs');
+  const tooLong = await callMemoryTool(root, findTool('aw_memory_guard'), { command: 'x'.repeat(1024 * 1024 + 1) });
+  assert.equal(tooLong.isError, true);
+  assert.equal(tooLong.structuredContent.diagnostics[0].code, 'input.invalid');
 });

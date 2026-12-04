@@ -80,11 +80,12 @@ import { headlessWriteRefusal } from './lib/memory/headless-guard.mjs';
 import { resolveSince, runBackgroundAutoReview, runTriage } from './lib/memory/auto-review.mjs';
 import { runBackgroundFreshness } from './lib/memory/freshness.mjs';
 import { aiStatus, resetAvailability, setKey } from './lib/memory/ai-status.mjs';
-import { readJsonlFile } from './lib/memory/store.mjs';
+import { foldSupersession, readJsonlFile } from './lib/memory/store.mjs';
+import { findArchived, runRetention } from './lib/memory/retention.mjs';
 import { buildBootCard } from './lib/memory/boot-card.mjs';
 import { loadBootCardInputs } from './lib/memory/boot-card-data.mjs';
 import { currentHandoff, currentStage, writeStageOrHandoff } from './lib/memory/stage-handoff.mjs';
-import { ATTEMPT_CARD_DAYS, buildAttemptsCard, listAttempts, writeAttempt } from './lib/memory/attempts.mjs';
+import { ATTEMPT_CARD_DAYS, IDEA_MAX_CHARS, REF_MAX_CHARS, RESULT_MAX_CHARS, buildAttemptsCard, listAttempts, writeAttempt } from './lib/memory/attempts.mjs';
 import {
   applyHooks,
   applyUserHooks,
@@ -97,9 +98,13 @@ import {
 // `maintain` exit code when problems are found (1 stays "error").
 const MAINTAIN_PROBLEM_EXIT_CODE = 2;
 
-function usage() {
+const USAGE_HEADER = [
+  'Usage:',
+  '  aw-memory <command> --help       that command\'s usage only (also: aw-memory help <command>)',
+];
+
+function usageBody() {
   return [
-    'Usage:',
     '  aw-memory init [--root <dir>]',
     '  aw-memory append [--candidate] [--root <dir>] [--file <json-or-jsonl>]',
     '                 writes straight to the accepted ledger (events.jsonl); with --candidate the records go to the',
@@ -291,7 +296,50 @@ function usage() {
     '  aw-memory hook session-start|user-prompt-submit|pre-tool-use|stop|session-end|pre-compact|subagent-start|pre-commit|post-commit [--root <dir>]',
     '                 harness hook entrypoint: reads hook JSON on stdin; fails open (exit 0) on errors;',
     '                 exit 2 only when the guard blocks',
-  ].join('\n');
+    '  aw-memory merge-driver <base> <ours> <theirs> [<pathname>]',
+    '                 git merge driver for the ledger files (.gitattributes merge=aw-ledger): merges by record id,',
+    '                 writes the result to <ours>, silent on success, exit 1 leaves the conflict to git',
+    '  aw-memory retention [--dry-run] [--root <dir>] [--json]',
+    '                 archives long-inactive records, compacts freshness.jsonl and prunes old caches; safe to repeat',
+  ];
+}
+
+// Full help: only for bare `aw-memory` and `aw-memory help`.
+function usage() {
+  return [...USAGE_HEADER, ...usageBody()].join('\n');
+}
+
+// One entry per command form: a line starting `  aw-memory <cmd>` plus the
+// indented lines that follow it.
+function usageBlocks() {
+  const blocks = [];
+  for (const line of usageBody()) {
+    const match = /^ {2}aw-memory (\S+)/.exec(line);
+    if (match) blocks.push({ command: match[1], lines: [line] });
+    else blocks.at(-1).lines.push(line);
+  }
+  return blocks;
+}
+
+// The usage of one command (narrowed to one subcommand when given and known),
+// or null when the command is not one of ours.
+function commandUsage(command, subcommand) {
+  const blocks = usageBlocks().filter((block) => block.command === command);
+  if (blocks.length === 0) return null;
+  if (subcommand && !subcommand.startsWith('-')) {
+    const pattern = new RegExp(`^ {2}aw-memory ${command} (\\S*\\|)?${subcommand.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\||\\s|$)`);
+    const narrowed = blocks.filter((block) => pattern.test(block.lines[0]));
+    if (narrowed.length > 0) return ['Usage:', ...narrowed.flatMap((block) => block.lines)].join('\n');
+  }
+  return ['Usage:', ...blocks.flatMap((block) => block.lines)].join('\n');
+}
+
+// An error that reaches the top level prints one line naming the problem and
+// the failing command's usage, never the full help (about 18k characters).
+function usageErrorText(error, args) {
+  const first = String(error.message).split('\n')[0];
+  const usageText = commandUsage(args[0], args[1]);
+  return usageText ? `${first}\n${usageText}` : `${first}\nRun aw-memory help for the command list.`;
 }
 
 // Parses `kind:ref`, splitting at the first colon so URL refs keep theirs.
@@ -845,7 +893,7 @@ async function commandValidate(options) {
       // The input is a proposal: it is checked against the ledger it would
       // join, read-only. A missing or damaged ledger is reported by plain
       // `validate`, not here.
-      existingRecords = (await readJsonlFile(memoryPaths(options.root).events)).records;
+      existingRecords = foldSupersession((await readJsonlFile(memoryPaths(options.root).events)).records);
     } else {
       const ledger = await readMemoryLedger(options.root);
       records = ledger.records;
@@ -878,6 +926,29 @@ async function commandValidate(options) {
   }
 }
 
+async function readArchivedRecords(root) {
+  let text;
+  try {
+    text = await readFile(memoryPaths(root).archive, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  }
+  // A torn line (an interrupted append) is skipped with one warning, never a crash.
+  const records = [];
+  let torn = 0;
+  for (const line of text.split('\n')) {
+    if (line.trim() === '') continue;
+    try {
+      records.push(JSON.parse(line));
+    } catch {
+      torn += 1;
+    }
+  }
+  if (torn > 0) process.stderr.write(`warning: skipped ${torn} unreadable line(s) in events.archive.jsonl\n`);
+  return records;
+}
+
 async function commandList(options) {
   const ledger = await readMemoryLedger(options.root);
   if (ledger.diagnostics.length > 0) printDiagnosticsAndExit(ledger.diagnostics);
@@ -885,7 +956,9 @@ async function commandList(options) {
   const statuses = options.all
     ? null
     : new Set((options.status ?? 'accepted,candidate').split(',').map((status) => status.trim()).filter(Boolean));
-  const records = ledger.records
+  // --all also lists records retention moved to the cold archive, marked archived.
+  const archived = options.all ? (await readArchivedRecords(options.root)).map((record) => ({ ...record, archived: true })) : [];
+  const records = [...ledger.records, ...archived]
     .filter((record) => statuses === null || statuses.has(record.status))
     .sort((left, right) => `${left.created_at}:${left.id}`.localeCompare(`${right.created_at}:${right.id}`));
 
@@ -895,7 +968,8 @@ async function commandList(options) {
   }
 
   for (const record of records) {
-    process.stdout.write(`${record.id}\t${record.status}\t${record.type}\t${record.scope}\t${record.subject}\n`);
+    const status = record.archived ? `${record.status} (archived)` : record.status;
+    process.stdout.write(`${record.id}\t${status}\t${record.type}\t${record.scope}\t${record.subject}\n`);
   }
 }
 
@@ -907,7 +981,15 @@ async function commandShow(options) {
   if (ledger.diagnostics.length > 0) printDiagnosticsAndExit(ledger.diagnostics);
 
   // An archive chunk (derived from an archive-class doc) is not in the ledger.
-  const record = ledger.records.find((candidate) => candidate.id === id) ?? await findArchiveChunk(options.root, id);
+  let record = ledger.records.find((candidate) => candidate.id === id) ?? await findArchiveChunk(options.root, id);
+  // Retention moves long-inactive records out of events.jsonl into the cold archive.
+  if (!record) {
+    const archived = await findArchived(options.root, id);
+    if (archived) {
+      process.stderr.write(`${id} (archived)\n`);
+      record = archived;
+    }
+  }
   if (!record) {
     process.stderr.write(`Memory record not found: ${id}\n`);
     process.exit(1);
@@ -1018,7 +1100,7 @@ async function commandRecord(options) {
     statement: fields.statement,
     scope: fields.scope,
     confidence: fields.confidence,
-    tags: fields.tags === undefined ? undefined : splitList(fields.tags),
+    tags: fields.tags === undefined ? undefined : normalizeTags(splitList(fields.tags)),
     evidence: options.evidence ?? [],
   }, { createdBy: options.createdBy ?? 'agent' }));
 
@@ -1354,6 +1436,20 @@ async function commandStageOrHandoff(options, kind) {
   }
 }
 
+// Shortens an over-length attempt field at a word boundary (ending in an
+// ellipsis) with a stderr warning, so a long result is stored rather than
+// failing the write. The stored limits are unchanged.
+function shortenField(name, value, limit) {
+  if (typeof value !== 'string') return value;
+  const text = value.replace(/\s+/g, ' ').trim();
+  if (text.length <= limit) return value;
+  const head = text.slice(0, limit - 1);
+  const boundary = head.lastIndexOf(' ');
+  const shortened = `${(boundary > limit / 2 ? head.slice(0, boundary) : head).trimEnd()}…`;
+  process.stderr.write(`warning: attempt ${name} was ${text.length} characters; shortened to ${shortened.length} at a word boundary (limit ${limit})\n`);
+  return shortened;
+}
+
 // `attempt`: with an idea it records one tested idea and its verdict; bare,
 // it prints the attempts card (recent threads, or all with --all).
 async function commandAttempt(options) {
@@ -1368,11 +1464,11 @@ async function commandAttempt(options) {
   }
 
   const result = await withOneLineErrors(() => writeAttempt(options.root, {
-    idea: options.positional.join(' '),
+    idea: shortenField('idea', options.positional.join(' '), IDEA_MAX_CHARS),
     thread: options.thread,
     verdict: options.verdict,
-    result: options.result,
-    ref: options.ref,
+    result: shortenField('result', options.result, RESULT_MAX_CHARS),
+    ref: shortenField('ref', options.ref, REF_MAX_CHARS),
   }, { evidenceDir: options.evidenceDir }));
   if (!result.ok) printDiagnosticsAndExit(result.diagnostics);
   // Write-time warnings (similar attempts, new thread, existing results) go to stderr in text mode.
@@ -1384,6 +1480,18 @@ async function commandAttempt(options) {
   } else {
     process.stdout.write(`Unchanged: attempt ${result.attempt.id} already says this.\n`);
   }
+}
+
+// Tags are lowercase alphanumeric with hyphens; a near miss ("Memory Review",
+// "foo_bar") is rewritten to that form with a warning instead of failing.
+function normalizeTags(tags) {
+  const normalized = [];
+  for (const tag of tags) {
+    const fixed = tag.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+    if (fixed !== tag) process.stderr.write(`warning: tag "${tag}" ${fixed === '' ? 'has no letters or digits and was dropped' : `written as "${fixed}"`} (tags are lowercase letters, digits and hyphens)\n`);
+    if (fixed !== '' && !normalized.includes(fixed)) normalized.push(fixed);
+  }
+  return normalized;
 }
 
 function splitList(value) {
@@ -1602,6 +1710,16 @@ async function commandCompact(options) {
   const result = unwrap(await compactMemory(options.root, { dryRun: Boolean(options.dryRun), asOf: options.asOf }));
   if (options.json) writeStructured(result);
   else process.stdout.write(result.text);
+}
+
+async function commandRetention(options) {
+  const result = unwrap(await runRetention(options.root, { dryRun: Boolean(options.dryRun) }));
+  if (options.json) {
+    writeStructured(result);
+    return;
+  }
+  const verb = options.dryRun ? 'would archive' : 'archived';
+  process.stdout.write(`Retention: ${verb} ${result.archived} record(s); freshness rows dropped ${result.freshness_dropped}; ledger bytes saved ${result.ledger_bytes_saved}; cache files removed ${result.removed.length} (${result.removed_bytes} bytes).${options.dryRun ? ' Dry run, nothing written.' : ''}\n`);
 }
 
 async function commandExport(options) {
@@ -1830,6 +1948,7 @@ function headlessWriteTarget(command, options) {
   if (command === 'handoff' && (options.positional.length > 0 || options.file || options.stdin)) return command;
   if (command === 'attempt' && options.positional.length > 0) return command;
   if (command === 'migrate' && options.apply) return command;
+  if (command === 'retention' && !options.dryRun) return command;
   if (command === 'review' && !['list', 'digest'].includes(options.positional[0])) return `review ${options.positional[0] ?? ''}`.trim();
   return null;
 }
@@ -1839,7 +1958,16 @@ const STARTUP_RECOVERY_SKIPPED = new Set(['init', 'scaffold', 'schedule', 'hooks
 async function main() {
   const { command, options } = parseArgs(process.argv.slice(2));
 
-  if (options.help || !command) {
+  // Full help only for bare `aw-memory`, `help` and `--help`; `<cmd> --help` and
+  // `help <cmd>` print that command's usage alone.
+  const helpTopic = command === 'help' ? options.positional[0] : (options.help ? command : null);
+  if (helpTopic && !['--help', '-h'].includes(helpTopic)) {
+    const text = commandUsage(helpTopic, command === 'help' ? options.positional[1] : options.positional[0]);
+    if (!text) throw new Error(`Unknown command: ${helpTopic}. Run aw-memory help for the command list.`);
+    process.stdout.write(`${text}\n`);
+    return;
+  }
+  if (options.help || !command || command === 'help' || ['--help', '-h'].includes(command)) {
     process.stdout.write(`${usage()}\n`);
     return;
   }
@@ -1899,6 +2027,7 @@ async function main() {
   if (command === 'report') return commandReport(options);
   if (command === 'maintain') return commandMaintain(options);
   if (command === 'compact') return commandCompact(options);
+  if (command === 'retention') return commandRetention(options);
   if (command === 'migrate') return commandMigrate(options);
   if (command === 'upkeep') return commandUpkeep(options);
   if (command === 'embeddings') return commandEmbeddings(options);
@@ -1916,7 +2045,32 @@ async function main() {
 // `hook` is called by harnesses and git, so it bypasses normal argument
 // parsing and never exits non-zero on its own errors (fail-open).
 const argv = process.argv.slice(2);
-if (argv[0] === 'hook') {
+// Git runs the merge driver inside a merge: no memory root, lock, recovery or
+// hooks. The module is loaded on demand so every other command stays unaffected.
+async function runMergeDriverCli(args) {
+  const [base, ours, theirs, pathname] = args;
+  if (!base || !ours || !theirs) {
+    process.stderr.write('merge-driver requires <base> <ours> <theirs>\n');
+    return 1;
+  }
+  const { runMergeDriver } = await import('./lib/memory/ledger-merge.mjs');
+  return runMergeDriver(base, ours, theirs, pathname);
+}
+
+if (argv[0] === 'merge-driver') {
+  if (argv.slice(1).some((arg) => arg === '--help' || arg === '-h')) {
+    process.stdout.write(`${commandUsage('merge-driver')}\n`);
+  } else {
+    try {
+      process.exitCode = await runMergeDriverCli(argv.slice(1));
+    } catch (error) {
+      process.stderr.write(`aw-memory merge-driver: ${error.message}\n`);
+      process.exitCode = 1;
+    }
+  }
+} else if (argv[0] === 'hook' && argv.slice(1).some((arg) => arg === '--help' || arg === '-h')) {
+  process.stdout.write(`${commandUsage('hook')}\n`);
+} else if (argv[0] === 'hook') {
   try {
     await runHookCli(argv.slice(1));
   } catch (error) {
@@ -1927,7 +2081,7 @@ if (argv[0] === 'hook') {
   try {
     await main();
   } catch (error) {
-    process.stderr.write(`${error.message}\n\n${usage()}\n`);
+    process.stderr.write(`${usageErrorText(error, argv)}\n`);
     process.exit(1);
   }
 }

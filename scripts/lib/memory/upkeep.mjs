@@ -20,6 +20,9 @@
 //                 markers (a doc without markers is never written)
 //   docs-drift    checks the configured docs against memory
 //   compaction    writes the compaction summary
+//   retention     at most once a day: archives long-inactive rejected and
+//                 superseded records, compacts the freshness log, and prunes
+//                 old backups and unused embedding caches (retention.mjs)
 //   digest        writes projections/review-digest.md
 //   report        builds the health report and writes projections/report.html
 //
@@ -53,6 +56,7 @@ import { REPORT_HTML_FILENAME } from './report.mjs';
 import { createAiBudget, REVIEW_DIGEST_FILENAME } from './auto-review.mjs';
 import { normalizeAutoReviewConfig } from './auto-review-config.mjs';
 import { runDocImport } from './doc-import.mjs';
+import { retentionIsDue, runRetention } from './retention.mjs';
 import { describeProviderSwitch } from './ai-health.mjs';
 import {
   checkDocsDrift,
@@ -79,6 +83,11 @@ const CLI_PATH = fileURLToPath(new URL('../../aw-memory.mjs', import.meta.url));
 export const UPKEEP_RECORD_FILENAME = 'upkeep-last.json';
 export const UPKEEP_LOCK_FILENAME = 'upkeep.lock';
 export const UPKEEP_RECORD_SCHEMA = 'aw-memory.upkeep-run.v1';
+// Written when a real run starts and marked finished when it ends, so a run
+// that was killed (the background hard stop) or crashed is still seen.
+export const UPKEEP_ATTEMPT_FILENAME = 'upkeep-attempt.json';
+// How long catch-up waits after a run that did not finish.
+export const UPKEEP_FAILED_BACKOFF_HOURS = 24;
 export const DIGEST_PATH = `.aw/memory/projections/${REVIEW_DIGEST_FILENAME}`;
 
 // Steps bounded by the time budget: once it is spent they are skipped. They
@@ -156,6 +165,34 @@ export async function readUpkeepRecord(root) {
   } catch {
     return null;
   }
+}
+
+function attemptPath(root) {
+  return join(memoryPaths(root).cache, UPKEEP_ATTEMPT_FILENAME);
+}
+
+// The last run attempt ({ started_at, pid, finished? }), or null when there is
+// none or it cannot be read.
+export async function readUpkeepAttempt(root) {
+  let text;
+  try {
+    text = await readFile(attemptPath(root), 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
+    throw error;
+  }
+  try {
+    const parsed = JSON.parse(text);
+    return typeof parsed?.started_at === 'string' ? parsed : null;
+  } catch {
+    // A torn marker only means the back-off is not applied once.
+    return null;
+  }
+}
+
+async function writeUpkeepAttempt(root, attempt) {
+  await mkdir(memoryPaths(root).cache, { recursive: true });
+  await atomicWriteFile(attemptPath(root), `${JSON.stringify(attempt)}\n`);
 }
 
 async function writeUpkeepRecord(root, record) {
@@ -364,6 +401,23 @@ async function compactionUpkeep(ctx) {
   };
 }
 
+// Not a budgeted step: it is local, and skipping it whenever a slow step used
+// up the budget (most runs on a busy store) would mean it never runs.
+async function retentionUpkeep(ctx) {
+  if (!await retentionIsDue(ctx.root, ctx.now)) {
+    return { status: 'skipped', detail: 'ran within the last 24 hours', counts: {} };
+  }
+  const result = await runRetention(ctx.root, { now: ctx.now, dryRun: ctx.dryRun });
+  if (!result.ok) throw new Error(`retention failed: ${codes(result)}`);
+  const counts = { archived: result.archived, freshness_dropped: result.freshness_dropped, removed_bytes: result.removed_bytes };
+  return {
+    status: ctx.dryRun ? 'planned' : 'done',
+    detail: `${result.archived} record(s) archived, ${result.freshness_dropped} freshness row(s) dropped, ${Math.round(result.removed_bytes / 1_048_576)} MB of old caches removed`,
+    counts,
+    wrote: !ctx.dryRun && (result.archived > 0 || result.freshness_dropped > 0),
+  };
+}
+
 async function digestUpkeep(ctx) {
   const result = await reviewDigest(ctx.root, { now: ctx.now, write: !ctx.dryRun });
   if (!result.ok) throw new Error(`digest failed: ${codes(result)}`);
@@ -399,6 +453,7 @@ const STEP_RUNNERS = Object.freeze({
   'doc-blocks': docBlocksUpkeep,
   'docs-drift': docsDriftUpkeep,
   compaction: compactionUpkeep,
+  retention: retentionUpkeep,
   digest: digestUpkeep,
   report: reportUpkeep,
 });
@@ -450,7 +505,13 @@ export async function runUpkeep(root, { dryRun = false, timeBudget, now = new Da
   }
 
   try {
-    return await runSteps(root, { dryRun, config, policy, budget: budget.seconds, now, env, fetchImpl, base });
+    // Recorded before any step, so a run the hard stop kills is still seen
+    // (upkeepIsDue backs off instead of re-firing every session).
+    const attempt = { started_at: isoSeconds(now), pid: process.pid };
+    if (!dryRun) await writeUpkeepAttempt(root, attempt);
+    const result = await runSteps(root, { dryRun, config, policy, budget: budget.seconds, now, env, fetchImpl, base });
+    if (!dryRun) await writeUpkeepAttempt(root, { ...attempt, finished: true });
+    return result;
   } finally {
     if (lock) await lock.release();
   }
@@ -600,9 +661,26 @@ export async function runBackgroundUpkeep(root, { now = new Date(), env = proces
   };
 }
 
-// Whether the last run is older than upkeep.catch_up_hours (or missing).
+// A note when the last run started after the last recorded finish, never
+// finished, holds no live lock (it was killed or crashed), and started less
+// than UPKEEP_FAILED_BACKOFF_HOURS ago; otherwise null.
+async function unfinishedAttempt(root, record, now) {
+  const attempt = await readUpkeepAttempt(root);
+  if (!attempt || attempt.finished === true) return null;
+  const started = Date.parse(attempt.started_at);
+  if (!Number.isFinite(started)) return null;
+  if (record && Date.parse(record.finished_at) >= started) return null;
+  if (now.getTime() - started >= UPKEEP_FAILED_BACKOFF_HOURS * 3_600_000) return null;
+  if (await upkeepLockIsHeld(root)) return null;
+  return `the upkeep run started ${attempt.started_at} did not finish (stopped or crashed); catch-up waits ${UPKEEP_FAILED_BACKOFF_HOURS} hours after it`;
+}
+
+// Whether the last run is older than upkeep.catch_up_hours (or missing), and
+// no unfinished run started within the back-off.
 export async function upkeepIsDue(root, config, now = new Date()) {
   const record = await readUpkeepRecord(root);
+  const failed = await unfinishedAttempt(root, record, now);
+  if (failed) return { due: false, reason: failed };
   if (!record) return { due: true, reason: 'no upkeep run recorded' };
   const age = now.getTime() - Date.parse(record.finished_at);
   if (Number.isNaN(age) || age >= config.catch_up_hours * 3600000) {
