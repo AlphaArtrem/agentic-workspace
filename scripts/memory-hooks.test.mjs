@@ -58,9 +58,9 @@ function withoutSchedule(args) {
   return args[0] === 'scaffold' && !args.includes('--schedule') ? [...args, '--schedule', 'none'] : args;
 }
 
-async function runCli(args, { cwd = fromRepoRoot() } = {}) {
+async function runCli(args, { cwd = fromRepoRoot(), env = {} } = {}) {
   try {
-    const { stdout, stderr } = await execFile(process.execPath, [cliPath, ...withoutSchedule(args)], { cwd, env: cleanEnv() });
+    const { stdout, stderr } = await execFile(process.execPath, [cliPath, ...withoutSchedule(args)], { cwd, env: { ...cleanEnv(), ...env } });
     return { code: 0, stdout, stderr };
   } catch (error) {
     if (typeof error.code !== 'number') throw error;
@@ -780,9 +780,13 @@ test('hooks install merges into settings.json, keeps user hooks, and is byte-sta
   assert.equal(JSON.parse(again.stdout).changes[0].result, 'unchanged');
   assert.ok((await readFile(settingsPath)).equals(bytes), 'a re-run leaves settings.json byte-identical');
 
-  const status = await runCli(['hooks', 'status', '--root', root, '--json']);
+  // The project file names no CLI path, so status resolves the CLI by the
+  // lookup chain; pin it with AW_MEMORY_BIN so the result does not depend on
+  // what this machine has installed (CI has no ~/.agents/bin).
+  const status = await runCli(['hooks', 'status', '--root', root, '--json'], { env: { AW_MEMORY_BIN: cliPath } });
   const claude = JSON.parse(status.stdout).targets.find((entry) => entry.target === 'claude');
   assert.equal(claude.installed, true);
+  assert.equal(claude.bin, cliPath);
   assert.equal(claude.bin_exists, true);
 
   const uninstall = await runCli(['hooks', 'uninstall', '--hooks', 'claude', '--root', root]);
