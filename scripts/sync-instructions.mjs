@@ -7,6 +7,7 @@ import { compileCompactRules, compileRulesDigest, loadRuleManifest } from './lib
 
 const sourcePath = fromRepoRoot('.aw_registry', 'workspace', 'instructions', 'agent-workspace.md');
 const globalSourcePath = fromRepoRoot('.aw_registry', 'workspace', 'instructions', 'global.md');
+const CLAUDE_AUTO_MEMORY = "Claude's auto memory";
 const MAX_RULES_DIGEST_BYTES = 8 * 1024;
 // User-level files load into every project, so they carry a hard size cap.
 const MAX_GLOBAL_CLAUDE_BYTES = 4300;
@@ -75,10 +76,10 @@ export async function buildGeneratedInstructions() {
 
   const body = `${instructions}\n\n${digest.trim()}`;
   return {
-    'AGENTS.md': `${buildHeader('AGENTS.md')}${body}\n`,
+    'AGENTS.md': `${buildHeader('AGENTS.md')}${body.replace(CLAUDE_AUTO_MEMORY, 'Codex memory')}\n`,
     'CLAUDE.md': `${buildHeader('CLAUDE.md')}${body}\n`,
-    'AGENT.md': `${buildHeader('AGENT.md')}${body}\n`,
-    '.cursor/rules/agentic-workspace.mdc': buildCursorRule(body),
+    'AGENT.md': `${buildHeader('AGENT.md')}${body.replace(CLAUDE_AUTO_MEMORY, 'harness memory')}\n`,
+    '.cursor/rules/agentic-workspace.mdc': buildCursorRule(body.replace(CLAUDE_AUTO_MEMORY, 'harness memory')),
   };
 }
 
@@ -104,7 +105,7 @@ export async function buildGlobalInstructions() {
   ].join('\n');
   const scopedSections = [...scoped.values()].map((d) => `### ${d.title}\n\n${d.lines.join('\n')}`).join('\n\n');
   const agents = [
-    '# AGENTS.md', '', generatedFrom, '', global, '',
+    '# AGENTS.md', '', generatedFrom, '', global.replace(CLAUDE_AUTO_MEMORY, 'Codex memory'), '',
     rules(`${globalSections}\n\n${scopedSections}`), '',
   ].join('\n');
   assertWithinCap('.agents/global/CLAUDE.md', claude, MAX_GLOBAL_CLAUDE_BYTES);
