@@ -21,22 +21,40 @@
 // `core.hooksPath`. An existing hook that is not ours is renamed to
 // `<name>.aw-chained` and run first by ours; uninstall renames it back.
 //
-// Commands call node on `${AW_MEMORY_BIN:-<absolute path>}`: the absolute path
-// of this workspace's `scripts/aw-memory.mjs` at install time, overridable per
-// machine with the AW_MEMORY_BIN environment variable. When the file is
-// missing the hook exits 0, so a moved workspace never breaks the harness;
-// `aw-memory hooks status` reports it.
+// Harness hook commands find the CLI by a chain, so a committed
+// `.claude/settings.json` works on every teammate's machine:
+//   1. `node "$AW_MEMORY_BIN"` when that file exists (per-machine override);
+//   2. the per-clone pin `<git common dir>/aw-memory-bin` (node on the path
+//      it names; keeps a pinned project on its checkout, linked worktrees
+//      included). Nothing in the working tree is ever executed;
+//   3. `aw-memory` on PATH;
+//   4. `$HOME/.agents/bin/aw-memory` (the shim the installer writes);
+//   5. user-level only (`~/.claude/settings.json`, never committed): node on
+//      this workspace's `scripts/aw-memory.mjs`, baked in at install time.
+// No absolute path goes into a project file. With nothing found, SessionStart
+// in a memory project prints one visible line (MISSING_CLI_NOTICE) and every
+// other event exits 0 silently, so a missing CLI never breaks the harness.
+// Git hooks live in `.git/hooks` (never committed) and keep the baked
+// `${AW_MEMORY_BIN:-<absolute path>}` form.
 //
-// Install also writes `.aw/bin/aw-memory`, a small shim with the same
-// resolution, so agents can run memory commands in this project without an
-// `aw-memory` on PATH (pilot bug B10). The session-start hook names it by
-// absolute path (memoryCommand). It is machine-specific: the scaffold
-// excludes `.aw/bin/` in .git/info/exclude.
+// Install also writes `.aw/bin/aw-memory`, a small shim, so people can run
+// memory commands in this project without an `aw-memory` on PATH (pilot bug
+// B10). It is per clone and ignored by its own `.aw/bin/.gitignore`; hooks
+// and the merge driver never run it (a repository could force-commit one),
+// and agents are pointed at it only when it matches the pin byte for byte.
+//
+// Team files: every memory project gets a committed `.aw/memory/.gitignore`
+// for machine-local files, a `.aw/memory/*.jsonl merge=aw-ledger` line in the
+// project `.gitattributes`, and a repo-local `merge.aw-ledger` driver that runs
+// `aw-memory merge-driver` (ensureTeamFiles). init (through ensureShim, which
+// store.mjs calls on every write), `hooks install`, and SessionStart add them
+// idempotently, so existing projects pick them up with no manual step.
 import { execFile as execFileCallback } from 'node:child_process';
-import { chmod, copyFile, lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, lstat, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { atomicWriteFile } from './atomic-file.mjs';
 import { promisify } from 'node:util';
 
 const execFile = promisify(execFileCallback);
@@ -86,29 +104,93 @@ function diagnostic(code, path, message) {
 // quotes `\`, `"`, `$`, backquote, and `}` (which would end the expansion) are
 // escaped with a backslash.
 export function binShellWord(bin = DEFAULT_MEMORY_BIN) {
-  return `"\${AW_MEMORY_BIN:-${String(bin).replace(/[\\"$`}]/g, (char) => `\\${char}`)}}"`;
+  return `"\${AW_MEMORY_BIN:-${escapeInQuotes(bin)}}"`;
+}
+
+function escapeInQuotes(text) {
+  return String(text).replace(/[\\"$`}]/g, (char) => `\\${char}`);
 }
 
 const BIN_PATTERN = /\$\{AW_MEMORY_BIN:-((?:[^}"\\]|\\.)*)\}/;
+// The install-time path in a user-level hook command: `b="<path>"`.
+const BAKED_PATTERN = /\bb="((?:[^"\\]|\\.)*)"/;
 
-// The fallback path inside a command or script we wrote, unescaped.
+// The fallback path inside a command or script we wrote, unescaped; null
+// when it names none (a project-level command).
 function fallbackBin(text) {
-  const match = String(text).match(BIN_PATTERN);
-  return match ? match[1].replace(/\\(.)/g, '$1') : null;
+  for (const pattern of [BIN_PATTERN, BAKED_PATTERN]) {
+    const match = String(text).match(pattern);
+    if (match && match[1] !== '') return match[1].replace(/\\(.)/g, '$1');
+  }
+  return null;
 }
 
-// The command a harness runs for one hook event. `bin` is baked in as the
-// fallback; AW_MEMORY_BIN wins when set.
+// Where to read about installing the CLI; named in the missing-CLI notice.
+export const INSTALL_DOCS = 'getting-started/team-setup in the agentic workspace docs';
+export const MISSING_CLI_NOTICE = `AW memory is set up in this project but aw-memory is not installed on this machine: see ${INSTALL_DOCS}`;
+
+// One line of SessionStart JSON: `systemMessage` shows it to the user, the
+// additionalContext tells the agent. Single quotes never occur in it, so it
+// can sit inside a single-quoted shell word.
+function missingCliJson() {
+  return JSON.stringify({ systemMessage: MISSING_CLI_NOTICE, hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: MISSING_CLI_NOTICE } });
+}
+
+const PROJECT_DIR = '${CLAUDE_PROJECT_DIR:-$PWD}';
+
+// The per-clone pin: `<git common dir>/aw-memory-bin` holds the absolute
+// path of the CLI this clone runs (one line). It lives inside `.git`, so a
+// repository can never ship one, and a linked worktree shares its main
+// checkout's. Hooks and the merge driver read it; they never execute a file
+// from the working tree (a force-committed `.aw/bin/aw-memory` is ignored).
+export const PIN_FILENAME = 'aw-memory-bin';
+
+// Sets `g` to the git common dir of `dir` (empty outside git). A plain
+// checkout needs no process; a worktree or subdirectory asks git once.
+function gitDirLookup(dir) {
+  return `if [ -d "${dir}/.git" ]; then g="${dir}/.git"; else g=$(git -C "${dir}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); fi`;
+}
+
+// The resolution chain as `if ... fi`, leaving the CLI in "$@" (needs `g`
+// from gitDirLookup): AW_MEMORY_BIN (only when its file exists), then the
+// pin (node on the path it names, when that file exists), then `aw-memory`
+// on PATH, then ~/.agents/bin/aw-memory, then `fallback` (an `elif`, or
+// null). `missing` is the `else` body.
+function resolveChain({ fallback = null, missing = 'exit 0' } = {}) {
+  return [
+    `p=; if [ -n "\${AW_MEMORY_BIN:-}" ] && [ -f "$AW_MEMORY_BIN" ]; then set -- node "$AW_MEMORY_BIN"`,
+    `elif [ -n "$g" ] && [ -f "$g/${PIN_FILENAME}" ] && { read -r p < "$g/${PIN_FILENAME}" || [ -n "$p" ]; } && [ -f "$p" ]; then set -- node "$p"`,
+    'elif command -v aw-memory >/dev/null 2>&1; then set -- aw-memory',
+    'elif [ -x "$HOME/.agents/bin/aw-memory" ]; then set -- "$HOME/.agents/bin/aw-memory"',
+    ...(fallback ? [fallback] : []),
+    `else ${missing}`,
+    'fi',
+  ].join('; ');
+}
+
+// The command a harness runs for one hook event. Project-level commands
+// (`gate: false`) are committed, so they name no path on this machine;
+// user-level commands (`gate: true`) end the chain at `bin`, baked in at
+// install time.
 export function hookCommand(event, bin = DEFAULT_MEMORY_BIN, { gate = false } = {}) {
-  return `${gate ? `${USER_GATE}; ` : ''}f=${binShellWord(bin)}; [ -f "$f" ] || exit 0; exec node "$f" hook ${event}`;
+  const fallback = gate ? `elif b="${escapeInQuotes(bin)}"; [ -f "$b" ]; then set -- node "$b"` : null;
+  // The user gate already proved memory exists; a project command checks.
+  let missing = 'exit 0';
+  if (event === 'session-start') {
+    const hasMemory = gate ? '' : `[ -d "${PROJECT_DIR}/.aw/memory" ] && `;
+    missing = `${hasMemory}printf '%s\\n' '${missingCliJson()}'; exit 0`;
+  }
+  const dir = gate ? '$d' : PROJECT_DIR;
+  return `${gate ? `${USER_GATE}; ` : ''}${gitDirLookup(dir)}; ${resolveChain({ fallback, missing })}; exec "$@" hook ${event}`;
 }
 
 // User-level hooks run for every project, so a cheap shell gate comes first:
-// node starts only when the session's git root (else its start dir) has
-// `.aw/memory`, or, in a linked worktree, when the main checkout has it
-// (`.aw/` is untracked, so a worktree usually has none of its own; the hooks
-// then read the main checkout's memory and never write it from the worktree).
-export const USER_GATE = 'd="${CLAUDE_PROJECT_DIR:-$PWD}"; r=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null || printf \'%s\' "$d"); c=$(git -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); [ -d "$r/.aw/memory" ] || [ -d "${c%/.git}/.aw/memory" ] || exit 0';
+// node starts only when the session's directory has `.aw/memory` (checked
+// first, with no process started), else its git root, or, in a linked
+// worktree, the main checkout (a worktree usually has no `.aw/` of its own;
+// the hooks then read the main checkout's memory and never write it from the
+// worktree). git runs only when the direct check fails.
+export const USER_GATE = 'd="${CLAUDE_PROJECT_DIR:-$PWD}"; if [ ! -d "$d/.aw/memory" ]; then r=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null || printf \'%s\' "$d"); c=$(git -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); [ -d "$r/.aw/memory" ] || [ -d "${c%/.git}/.aw/memory" ] || exit 0; fi';
 
 // The user-level Claude settings file; AW_USER_SETTINGS overrides it (tests).
 export function userSettingsPath(env = process.env) {
@@ -487,17 +569,22 @@ async function gitHookStatus(root, dir, target, name) {
 // ---------------------------------------------------------------------------
 // Command shim
 
+// The per-clone shim. Its install-time path comes first, so a project pinned
+// to one checkout stays pinned; when that path is gone it falls back to the
+// hook chain. `-ef` skips an `aw-memory` on PATH that is this shim itself.
 export function renderShim(bin = DEFAULT_MEMORY_BIN) {
   return [
     '#!/bin/sh',
     `${SHIM_MARKER}. Installed by \`aw-memory hooks install\`; removed by \`aw-memory hooks uninstall\`.`,
-    '# It names this machine\'s agentic workspace, so keep it out of version control.',
-    `f=${binShellWord(bin)}`,
-    'if [ ! -f "$f" ]; then',
-    '  echo "aw-memory: $f not found; set AW_MEMORY_BIN or run aw-memory hooks install again" >&2',
-    '  exit 1',
-    'fi',
-    'exec node "$f" "$@"',
+    '# Per clone and ignored by .aw/bin/.gitignore: it names this machine\'s agentic workspace.',
+    'if [ -n "${AW_MEMORY_BIN:-}" ] && [ -f "$AW_MEMORY_BIN" ]; then exec node "$AW_MEMORY_BIN" "$@"; fi',
+    `b="${escapeInQuotes(bin)}"`,
+    'if [ -f "$b" ]; then exec node "$b" "$@"; fi',
+    'p=$(command -v aw-memory 2>/dev/null)',
+    'if [ -n "$p" ] && ! [ "$p" -ef "$0" ]; then exec "$p" "$@"; fi',
+    'if [ -x "$HOME/.agents/bin/aw-memory" ] && ! [ "$HOME/.agents/bin/aw-memory" -ef "$0" ]; then exec "$HOME/.agents/bin/aw-memory" "$@"; fi',
+    `echo "aw-memory is not installed on this machine ($b is gone and no aw-memory is on PATH or in ~/.agents/bin): see ${INSTALL_DOCS}" >&2`,
+    'exit 1',
     '',
   ].join('\n');
 }
@@ -521,12 +608,263 @@ async function applyShim(root, { action, bin, dryRun }) {
 }
 
 // Writes the project shim when missing or stale; leaves a foreign file alone.
+// store.mjs calls this from init on every write, which makes it the repair
+// point for existing projects, so it also adds the committed team files.
+// Store writes from Codex user hooks (recover: false) never reach it: they
+// may run in a project the user has not trusted (store.mjs initMemoryProject).
+// A file that cannot be written safely is skipped, never thrown, and
+// SessionStart (hooks.mjs ensureTeamFilesQuietly) logs why.
 export async function ensureShim(root, { bin = DEFAULT_MEMORY_BIN } = {}) {
-  return applyShim(resolve(root), { action: 'install', bin, dryRun: false });
+  await applyPin(resolve(root), { action: 'install', bin, dryRun: false, overwrite: false });
+  // The shim (for people) names the same CLI as the pin.
+  const shim = await applyShim(resolve(root), { action: 'install', bin: await readPin(root) ?? bin, dryRun: false });
+  await ensureTeamFiles(root);
+  return shim;
+}
+
+// ---------------------------------------------------------------------------
+// Committed team files
+
+export const MEMORY_GITIGNORE_PATH = '.aw/memory/.gitignore';
+export const GITATTRIBUTES_PATH = '.gitattributes';
+// Machine-local files under `.aw/memory/`. Today they all live in cache/; the
+// names are listed too so a file written beside the ledger by an older or
+// future version is still never committed. `schemas.lock.json` is shared and
+// does not match `*.lock`.
+export const MEMORY_GITIGNORE_LINES = Object.freeze([
+  'cache/', '*.lock', 'hook-state*', 'hook.log*', 'recovery.jsonl', 'schedule.log',
+  'upkeep-last.json', 'upkeep-attempt.json', 'retention-last.json', '.DS_Store',
+]);
+// JSONL ledgers merge by record id through `aw-memory merge-driver`
+// (ledger-merge.mjs), configured per clone in the repo-local git config.
+// Where the driver is not configured git falls back to its text merge, a
+// visible conflict; never a silent union (which duplicated edited records).
+export const LEDGER_MERGE_DRIVER = 'aw-ledger';
+export const GITATTRIBUTES_LINE = `.aw/memory/*.jsonl merge=${LEDGER_MERGE_DRIVER}`;
+// What earlier versions wrote; replaced in place, never left beside the new line.
+const OLD_UNION_LINE = '.aw/memory/*.jsonl merge=union';
+const OLD_UNION_HEADER = '# aw-memory: append-only ledgers merge by union';
+// The version in the name marks the driver command below; bump it when the
+// command changes so existing clones are rewritten.
+const DRIVER_NAME = 'aw-memory ledger merge v2';
+
+const TEAM_FILES = Object.freeze([
+  { path: MEMORY_GITIGNORE_PATH, wanted: MEMORY_GITIGNORE_LINES, header: '# aw-memory: machine-local files; the ledgers, policy, and projections are shared', replaces: {} },
+  {
+    path: GITATTRIBUTES_PATH,
+    wanted: [GITATTRIBUTES_LINE],
+    header: '# aw-memory: ledgers merge by record id (aw-memory merge-driver, set per clone)',
+    replaces: { [OLD_UNION_LINE]: GITATTRIBUTES_LINE, [OLD_UNION_HEADER]: '# aw-memory: ledgers merge by record id (aw-memory merge-driver, set per clone)' },
+  },
+]);
+
+// The git merge driver command, run by sh from the work tree with %O %A %B
+// %P already quoted by git. Same chain as the hooks (never a working-tree
+// file). When no CLI is found, or the driver fails (an older CLI without
+// `merge-driver`, or input it cannot parse, in which case it leaves %A
+// alone), `git merge-file` writes a normal conflict with markers; its exit
+// status (the conflict count) tells git whether the file still conflicts.
+export function mergeDriverCommand() {
+  const missing = `set --; echo "aw-memory merge driver: aw-memory is not installed on this machine, so this is a plain text merge (see ${INSTALL_DOCS})" >&2`;
+  return [
+    'g=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)',
+    resolveChain({ missing }),
+    'if [ $# -gt 0 ] && "$@" merge-driver %O %A %B %P; then exit 0; fi',
+    'git merge-file -L ours -L base -L theirs %A %O %B',
+  ].join('; ');
+}
+
+// Spacing-insensitive form of a line, for comparisons.
+function normalizedLine(line) {
+  return line.trim().split(/\s+/).join(' ');
+}
+
+// The new text of one team file, or null when nothing changes. Keeps the
+// file's line ending (CRLF stays CRLF), replaces lines earlier AW versions
+// wrote, and appends the missing wanted lines under the header.
+function updatedTeamText(current, { wanted, header, replaces }) {
+  const eol = current?.includes('\r\n') ? '\r\n' : '\n';
+  const lines = current === null || current === '' ? [] : current.split(/\r?\n/);
+  if (lines.length > 0 && lines.at(-1) === '') lines.pop();
+  const seen = new Set();
+  const next = [];
+  for (const line of lines) {
+    const replacement = replaces[normalizedLine(line)];
+    const kept = replacement ?? line;
+    // A replaced line that is already present elsewhere is dropped.
+    if (replacement !== undefined && seen.has(normalizedLine(replacement))) continue;
+    seen.add(normalizedLine(kept));
+    next.push(kept);
+  }
+  const missing = wanted.filter((line) => !seen.has(normalizedLine(line)));
+  if (missing.length > 0) next.push(...(seen.has(normalizedLine(header)) ? [] : [header]), ...missing);
+  const text = `${next.join(eol)}${eol}`;
+  return text === current ? null : { text, missing };
+}
+
+// Why a file AW would write must be left alone, or null when it is safe:
+// a symlink or a hard-linked file could make the write land outside the
+// project (a cloned repository controls both), so neither is ever written
+// through. A missing file is safe (it is created).
+async function unsafeWriteTarget(path) {
+  try {
+    const info = await lstat(path);
+    if (info.isSymbolicLink()) return 'is a symlink';
+    if (info.isFile() && info.nlink > 1) return 'is a hard-linked file';
+    return null;
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+// Writes `text` to `path` atomically with the existing file's mode. The
+// caller has checked unsafeWriteTarget; the rename replaces the file itself.
+async function writeTeamFile(path, text) {
+  let mode;
+  try {
+    mode = (await lstat(path)).mode & 0o777;
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  await atomicWriteFile(path, text, { mode, fsync: false });
+}
+
+async function ensureTeamFile(projectRoot, spec, dryRun) {
+  const { path } = spec;
+  const target = join(projectRoot, path);
+  const unsafe = await unsafeWriteTarget(target);
+  if (unsafe) return { path, result: 'skipped', reason: `${path} ${unsafe}, so aw-memory does not write through it; add ${spec.wanted.join(', ')} by hand` };
+  let current = null;
+  try {
+    if (!(await stat(target)).isFile()) return { path, result: 'skipped', reason: `${path} is not a file; add ${spec.wanted.join(', ')} by hand` };
+    current = await readFile(target, 'utf8');
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  const update = updatedTeamText(current, spec);
+  if (update === null) return { path, result: 'unchanged', reason: 'already present' };
+  if (!dryRun) await writeTeamFile(target, update.text);
+  const reason = update.missing.length > 0 ? `adds ${update.missing.join(', ')}` : 'replaces lines an earlier aw-memory wrote';
+  return { path, result: current === null ? 'created' : 'updated', reason };
+}
+
+// The git common dir for a project root, without starting git: `.git`, or
+// for a linked worktree (`.git` is a file) the main repository's through
+// `gitdir:` and `commondir`. Null outside git.
+async function gitCommonDir(projectRoot) {
+  const dotGit = join(projectRoot, '.git');
+  const kind = await fileKind(dotGit);
+  if (kind === null) return null;
+  if (kind !== 'file') return dotGit;
+  const pointer = (await readFile(dotGit, 'utf8')).match(/^gitdir:\s*(.+)$/m);
+  if (!pointer) return null;
+  const gitDir = resolve(projectRoot, pointer[1].trim());
+  try {
+    const common = (await readFile(join(gitDir, 'commondir'), 'utf8')).trim();
+    return resolve(gitDir, common);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    return gitDir;
+  }
+}
+
+// The repo-local git config file (shared by linked worktrees), or null.
+async function gitConfigPath(projectRoot) {
+  const common = await gitCommonDir(projectRoot);
+  return common === null ? null : join(common, 'config');
+}
+
+// The CLI path this clone is pinned to, or null (no pin, or not git).
+export async function readPin(root) {
+  const common = await gitCommonDir(resolve(root));
+  if (common === null) return null;
+  const text = await readIfFile(join(common, PIN_FILENAME));
+  const path = text?.split(/\r?\n/)[0].trim();
+  return path || null;
+}
+
+// Writes the pin. An explicit install (`overwrite`) pins this clone to the
+// installing checkout; an implicit write (init on every store write) only
+// fills a missing or dangling pin, so a pinned project stays on its pin even
+// when another checkout's CLI writes to it.
+async function applyPin(root, { action, bin, dryRun, overwrite }) {
+  const common = await gitCommonDir(root);
+  const path = `.git/${PIN_FILENAME}`;
+  if (common === null) return { path, result: 'skipped', reason: 'not a git work tree' };
+  const target = join(common, PIN_FILENAME);
+  const current = await readPin(root);
+  if (action === 'uninstall') {
+    if (current === null) return { path, result: 'unchanged', reason: 'no pin' };
+    if (!dryRun) await rm(target, { force: true });
+    return { path, result: 'removed', reason: 'pin removed' };
+  }
+  if (current === bin) return { path, result: 'unchanged', reason: 'pinned to this checkout' };
+  if (current !== null && !overwrite && await fileKind(current) === 'file') return { path, result: 'unchanged', reason: `kept the existing pin ${current}` };
+  const unsafe = await unsafeWriteTarget(target);
+  if (unsafe) return { path, result: 'skipped', reason: `${path} ${unsafe}, so aw-memory does not write through it` };
+  if (!dryRun) await atomicWriteFile(target, `${bin}\n`, { fsync: false });
+  return { path, result: current === null ? 'created' : 'updated', reason: `hooks and the merge driver in this clone run ${bin}` };
+}
+
+// True when the config text already holds this version of the driver.
+function driverConfigured(configText) {
+  const start = configText.indexOf(`[merge "${LEDGER_MERGE_DRIVER}"]`);
+  if (start === -1) return false;
+  const nextSection = configText.indexOf('\n[', start + 1);
+  const section = configText.slice(start, nextSection === -1 ? undefined : nextSection);
+  return section.includes(DRIVER_NAME) && section.includes('merge-driver %O %A %B %P');
+}
+
+async function ensureMergeDriver(projectRoot, dryRun) {
+  const path = '.git/config';
+  const config = await gitConfigPath(projectRoot);
+  if (config === null) return { path, result: 'skipped', reason: 'not a git work tree' };
+  let text = null;
+  try {
+    text = await readFile(config, 'utf8');
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  if (text !== null && driverConfigured(text)) return { path, result: 'unchanged', reason: 'aw-ledger merge driver configured' };
+  const unsafe = await unsafeWriteTarget(config);
+  if (unsafe) return { path, result: 'skipped', reason: `${path} ${unsafe}, so aw-memory does not write through it` };
+  const existed = text !== null && text.includes(`[merge "${LEDGER_MERGE_DRIVER}"]`);
+  if (!dryRun) {
+    try {
+      await execFile('git', ['config', '--file', config, `merge.${LEDGER_MERGE_DRIVER}.name`, DRIVER_NAME]);
+      await execFile('git', ['config', '--file', config, `merge.${LEDGER_MERGE_DRIVER}.driver`, mergeDriverCommand()]);
+    } catch (error) {
+      // Without git the attribute stays and merges fall back to a visible
+      // text conflict, so this is reported, not thrown.
+      return { path, result: 'skipped', reason: `could not set the merge driver (${error.code === 'ENOENT' ? 'git is not installed' : error.message.split('\n')[0]})` };
+    }
+  }
+  return { path, result: existed ? 'updated' : 'created', reason: `repo-local merge.${LEDGER_MERGE_DRIVER} driver (aw-memory merge-driver)` };
+}
+
+// Puts the team setup in place: the missing lines of `.aw/memory/.gitignore`
+// and `.gitattributes` (created when absent; the user's own lines kept; an
+// AW-written `merge=union` line replaced) and the repo-local aw-ledger merge
+// driver. Does nothing when the project has no `.aw/memory/`, so it never opts
+// a project into memory. When everything is in place it only reads three
+// small files and starts no process, so SessionStart can call it every time.
+// Returns [{ path, result, reason }].
+export async function ensureTeamFiles(root, { dryRun = false } = {}) {
+  const projectRoot = resolve(root);
+  if (await fileKind(join(projectRoot, '.aw', 'memory')) === null) return [];
+  const changes = [];
+  for (const spec of TEAM_FILES) changes.push(await ensureTeamFile(projectRoot, spec, dryRun));
+  changes.push(await ensureMergeDriver(projectRoot, dryRun));
+  return changes;
 }
 
 // How an agent runs aw-memory in this project: the absolute path of the
 // installed shim, else node on this workspace's CLI.
+// The shim is named only when it is byte-for-byte the one this clone's pin
+// (or `bin`) renders, so a committed look-alike is never recommended.
+// preferShim: false (Codex user hooks) names the installed runtime and `bin`
+// by absolute path, never the project's shim or pin.
 export async function memoryCommand(root, { bin = DEFAULT_MEMORY_BIN, preferShim = true } = {}) {
   if (!preferShim) {
     return process.platform === 'win32'
@@ -534,8 +872,10 @@ export async function memoryCommand(root, { bin = DEFAULT_MEMORY_BIN, preferShim
       : `${shQuote(process.execPath)} ${shQuote(bin)}`;
   }
   const shim = join(resolve(root), SHIM_PATH);
-  if (await fileKind(shim) === 'file' && (await readFile(shim, 'utf8')).includes(SHIM_MARKER)) return /\s/.test(shim) ? `"${shim}"` : shim;
-  return `node ${/\s/.test(bin) ? `"${bin}"` : bin}`;
+  const pinned = await readPin(root);
+  if (await readIfFile(shim) === renderShim(pinned ?? bin)) return /\s/.test(shim) ? `"${shim}"` : shim;
+  const cli = pinned ?? bin;
+  return `node ${/\s/.test(cli) ? `"${cli}"` : cli}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -576,13 +916,35 @@ export async function applyHooks(root, { action = 'install', targets = DEFAULT_H
   // The shim comes with any install, and goes when the harness hooks that
   // name it (claude, codex) are removed.
   let shim = null;
-  if (action === 'install' && targets.length > 0) shim = await applyShim(projectRoot, { action, bin, dryRun });
-  if (action === 'uninstall' && targets.some((target) => JSON_TARGETS[target])) shim = await applyShim(projectRoot, { action, bin, dryRun });
-  return { ok: true, action, dry_run: dryRun, bin, changes, ...(shim ? { shim } : {}) };
+  let pin = null;
+  if (action === 'install' && targets.length > 0) {
+    shim = await applyShim(projectRoot, { action, bin, dryRun });
+    pin = await applyPin(projectRoot, { action, bin, dryRun, overwrite: true });
+  }
+  if (action === 'uninstall' && targets.some((target) => JSON_TARGETS[target])) {
+    shim = await applyShim(projectRoot, { action, bin, dryRun });
+    pin = await applyPin(projectRoot, { action, bin, dryRun, overwrite: true });
+  }
+  // Committed team files are repaired on every install and kept on
+  // uninstall (teammates may still rely on them).
+  const team = action === 'install' ? await ensureTeamFiles(projectRoot, { dryRun }) : [];
+  return { ok: true, action, dry_run: dryRun, bin, changes, ...(shim ? { shim } : {}), ...(pin ? { pin } : {}), team };
 }
 
 async function binExists(path) {
   return path !== null && await fileKind(path) === 'file';
+}
+
+// What steps 2 to 4 of a hook command's chain find: the pin (when its file
+// exists), `aw-memory` on PATH, then ~/.agents/bin/aw-memory; null when none.
+async function chainedCli(pin, env) {
+  const dirs = String(env.PATH ?? '').split(delimiter).filter(Boolean);
+  const home = env.HOME || homedir();
+  const candidates = [...(pin ? [pin] : []), ...dirs.map((dir) => join(dir, 'aw-memory')), join(home, '.agents', 'bin', 'aw-memory')];
+  for (const candidate of candidates) {
+    if (await binExists(candidate)) return candidate;
+  }
+  return null;
 }
 
 // Reports every target (installed or not), the CLI path each one calls, and
@@ -602,12 +964,16 @@ export async function hookStatus(root, { env = process.env } = {}) {
       : await gitHookStatus(projectRoot, dir, target, GIT_HOOKS[target]));
   }
   const override = env.AW_MEMORY_BIN || null;
+  const pin = await readPin(projectRoot);
+  const chained = await chainedCli(pin, env);
   for (const entry of targets) {
-    const effective = override ?? entry.bins[0] ?? null;
+    // Harness hooks resolve by the chain; git hooks use the baked path.
+    let effective = override ?? entry.bins[0] ?? null;
+    if (JSON_TARGETS[entry.target]) effective = (override && await binExists(override) ? override : null) ?? chained ?? entry.bins[0] ?? null;
     entry.bin = effective;
     entry.bin_exists = effective === null ? null : await binExists(effective);
   }
-  return { ok: true, override, default_bin: DEFAULT_MEMORY_BIN, targets };
+  return { ok: true, override, pin, pin_exists: pin === null ? null : await binExists(pin), default_bin: DEFAULT_MEMORY_BIN, targets };
 }
 
 // ---------------------------------------------------------------------------
@@ -627,8 +993,13 @@ export function renderHookChanges(result, { heading = '## Harness Hooks', codexU
   if (result.changes.some((change) => change.result !== 'skipped' && change.result !== 'removed') && result.action === 'install') {
     const runtimeNote = codexUser
       ? `Codex user hooks use the installed Node runtime and \`${result.bin}\`.`
-      : `Hooks run \`node \${AW_MEMORY_BIN:-${result.bin}}\`; set AW_MEMORY_BIN where the workspace lives elsewhere.`;
+      : `Hooks run AW_MEMORY_BIN when set, else the pin in .git/${PIN_FILENAME}, else \`aw-memory\` on PATH, else ~/.agents/bin/aw-memory.`;
     lines.push('', runtimeNote);
+  }
+  for (const change of result.team ?? []) {
+    if (change.result === 'unchanged') continue;
+    const verb = result.dry_run && change.result !== 'skipped' ? `would be ${change.result}` : change.result;
+    lines.push(`- team: \`${change.path}\` ${verb}: ${change.reason}`);
   }
   lines.push('');
   return lines.join('\n');
@@ -645,6 +1016,9 @@ export function renderHookStatus(status) {
       : '';
     lines.push(`- ${entry.target}: \`${entry.path}\` ${state}${bin}${entry.detail ? `; ${entry.detail}` : ''}`);
   }
-  lines.push('', status.override ? `AW_MEMORY_BIN is set: ${status.override}.` : 'AW_MEMORY_BIN is not set; hooks use the path baked in at install time.', '');
+  if (status.pin !== undefined) {
+    lines.push('', status.pin ? `- pin: \`.git/${PIN_FILENAME}\` -> ${status.pin}${status.pin_exists ? '' : ' (MISSING: the chain skips it)'}` : `- pin: none (\`.git/${PIN_FILENAME}\` is written by init and hooks install)`);
+  }
+  lines.push('', status.override ? `AW_MEMORY_BIN is set: ${status.override}.` : 'AW_MEMORY_BIN is not set; harness hooks and the merge driver use the pin, then `aw-memory` on PATH, then ~/.agents/bin/aw-memory; git hooks use the path baked in at install time.', '');
   return lines.join('\n');
 }

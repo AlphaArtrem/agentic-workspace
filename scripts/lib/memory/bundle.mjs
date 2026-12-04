@@ -27,7 +27,7 @@ import { createHash } from 'node:crypto';
 import { lstat, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { MEMORY_SCHEMA_VERSION } from './schema.mjs';
-import { initMemoryProject, memoryPaths, parseJsonl } from './store.mjs';
+import { foldSupersession, initMemoryProject, memoryPaths, parseJsonl } from './store.mjs';
 import { validateFreshnessEvents, validateMemoryRecords } from './validate.mjs';
 import { parsePolicyText, renderDefaultPolicyFile } from './policy.mjs';
 import { commitJournaled } from './journal.mjs';
@@ -211,9 +211,12 @@ export async function readMemoryBundle(bundleDir) {
   return { ok: true, manifest, files };
 }
 
+// The ledger (events.jsonl) is folded: append-only re-records (stage, handoff,
+// attempt) carry no backlink on the older line until readers fold it in.
 function parseBundleJsonl(files, name) {
   const text = files[name] ?? '';
-  return { text, ...parseJsonl(text, { source: `bundle:${name}` }) };
+  const parsed = parseJsonl(text, { source: `bundle:${name}` });
+  return { text, ...parsed, records: name === 'events.jsonl' ? foldSupersession(parsed.records) : parsed.records };
 }
 
 function checkSchemasLock(text) {
@@ -239,6 +242,7 @@ async function readTargetMemory(root) {
   const lockExists = (await readIfExists(paths.schemasLock)) !== null;
   const source = (path) => relative(process.cwd(), path) || path;
   const ledger = parseJsonl(events ?? '', { source: source(paths.events) });
+  ledger.records = foldSupersession(ledger.records);
   const queue = parseJsonl(inbox ?? '', { source: source(paths.inbox) });
   const log = parseJsonl(freshness ?? '', { source: source(paths.freshness) });
   return { paths, events, inbox, freshness, policy, lockExists, ledger, queue, log };
@@ -305,7 +309,7 @@ async function planImport(root, bundle, parsed) {
     )]);
   }
 
-  const mergedLedger = [...target.ledger.records, ...events.records];
+  const mergedLedger = foldSupersession([...target.ledger.records, ...events.records]);
   const mergedIssues = [
     ...validateMemoryRecords(mergedLedger, { path: 'merged:events' }),
     ...validateMemoryRecords([...mergedLedger, ...target.queue.records, ...inbox.records], {

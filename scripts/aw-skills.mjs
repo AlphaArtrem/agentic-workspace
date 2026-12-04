@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 // Manage Claude Code `skillOverrides` for the workspace's skill listing.
 //   report  estimate the skill-listing size, baseline vs effective
-//   apply   merge/remove the generated aw-* overrides in the user settings
+//   apply   merge/remove the generated aw-* overrides, plus name-only entries for
+//           long bundled skills (only where the user set none), in the user settings
 //   find    search skills and references for a task
 //   use     turn whole stacks fully on for one project (settings.local.json)
 //   hooks   install/uninstall/status of the skill-nudge PostToolBatch hook
-import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { buildReferenceMirrorMap } from './lib/mirror.mjs';
@@ -15,7 +16,11 @@ import { buildSkillIndex, searchSkills } from './lib/skill-find.mjs';
 import { mergeNudgeHook, nudgeCommand, nudgeHookInstalled, removeNudgeHook } from './lib/skill-nudge-install.mjs';
 import {
   OVERRIDE_PREFIX,
+  addBundledNameOnly,
+  addedSettingsPath,
   buildSkillOverrides,
+  parseAddedSettings,
+  removeBundledNameOnly,
   skillOverridesPath,
 } from './lib/skill-overrides.mjs';
 
@@ -106,25 +111,87 @@ function mergeOverrides(settings, generated, remove) {
   return next;
 }
 
+// Reads the record of bundled-skill values AW added; missing means none. A
+// corrupt record must not abort the installer: it is moved aside with a warning
+// and reported as `corrupt`, so apply adds only names with no user entry and
+// remove deletes nothing (without the record, ownership is unknown).
+async function readAddedOverrides(path) {
+  let text;
+  try {
+    text = await readFile(path, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return { added: {}, exists: false, corrupt: false };
+    throw new Error(`cannot read ${path}: ${error.message}`);
+  }
+  try {
+    return { added: parseAddedSettings(text, path), exists: true, corrupt: false };
+  } catch (error) {
+    const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '');
+    const aside = `${path}.corrupt-${stamp}`;
+    await rename(path, aside);
+    console.error(`aw-skills: warning: ${error.message}; moved it to ${aside}`);
+    return { added: {}, exists: false, corrupt: true };
+  }
+}
+
+// Pure: sets (or drops, when empty) skillOverrides on a copy of settings.
+function withOverrides(settings, overrides) {
+  const next = { ...settings };
+  if (Object.keys(overrides).length === 0) delete next.skillOverrides;
+  else next.skillOverrides = overrides;
+  return next;
+}
+
+// Pure: the settings and the added-values record after apply or remove. Bundled
+// names are handled before the aw-* merge so key order is stable across re-runs.
+function planApply(settings, generated, added, remove) {
+  const current = settings.skillOverrides ?? {};
+  if (remove) {
+    const trimmed = withOverrides(settings, removeBundledNameOnly(current, added));
+    return { next: mergeOverrides(trimmed, {}, true), nextAdded: null };
+  }
+  const bundled = addBundledNameOnly(current, added);
+  const next = mergeOverrides(withOverrides(settings, bundled.overrides), generated, false);
+  return { next, nextAdded: bundled.added };
+}
+
 async function applyCommand(argv) {
   const { flags } = parseArgs(argv, ['--settings'], ['--user', '--dry-run', '--remove']);
   if (!flags['--user']) throw new UsageError('apply needs --user');
   const path = resolve(flags['--settings'] ?? join(homedir(), '.claude', 'settings.json'));
   const remove = Boolean(flags['--remove']);
   const settings = await readSettings(path);
+  const { skillOverrides } = settings;
+  if (skillOverrides !== undefined && (skillOverrides === null || typeof skillOverrides !== 'object' || Array.isArray(skillOverrides))) {
+    throw new Error(`${path} has a skillOverrides that is not an object; leaving it untouched`);
+  }
+  const trackPath = addedSettingsPath(path);
+  const { added, exists, corrupt } = await readAddedOverrides(trackPath);
   const generated = remove ? {} : await loadGeneratedOverrides();
-  const next = mergeOverrides(settings, generated, remove);
+  const { next, nextAdded } = corrupt && remove
+    ? { next: mergeOverrides(settings, {}, true), nextAdded: null }
+    : planApply(settings, generated, added, remove);
 
-  if (JSON.stringify(next) === JSON.stringify(settings)) {
+  const settingsChanged = JSON.stringify(next) !== JSON.stringify(settings);
+  const trackChanged = remove ? exists : JSON.stringify(nextAdded) !== JSON.stringify(added);
+  if (!settingsChanged && !trackChanged) {
     console.log(`No change: ${path}`);
     return;
   }
+  const what = remove ? 'remove aw-* and bundled skillOverrides' : 'apply aw-* and bundled skillOverrides';
   if (flags['--dry-run']) {
-    console.log(`Would update ${path} (${remove ? 'remove' : 'apply'} aw-* skillOverrides)`);
+    console.log(`Would update ${path} (${what})`);
     return;
   }
-  await writeSettings(path, next, { backup: true });
-  console.log(`Updated ${path} (${remove ? 'removed' : 'applied'} aw-* skillOverrides)`);
+  // Settings first: if the record write fails, the worst case is a value AW
+  // added that the uninstaller later leaves in place, never a user value lost.
+  if (settingsChanged) await writeSettings(path, next, { backup: true });
+  if (remove) await rm(trackPath, { force: true });
+  else if (trackChanged) {
+    await mkdir(dirname(trackPath), { recursive: true });
+    await writeFile(trackPath, `${JSON.stringify({ skillOverrides: nextAdded }, null, 2)}\n`, 'utf8');
+  }
+  console.log(`Updated ${path} (${remove ? 'removed' : 'applied'} aw-* and bundled skillOverrides)`);
 }
 
 // Installs, removes, or reports the skill-nudge hook in the user settings.

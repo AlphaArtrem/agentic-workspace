@@ -35,7 +35,7 @@ import { factSubject } from './importers/doc-rules.mjs';
 import { parseMarkdownDoc, sectionLabel } from './importers/doc-parse.mjs';
 import { commitJournaled } from './journal.mjs';
 import { parseJsonl, replaceJsonlLines, withoutPartialTail } from './jsonl.mjs';
-import { memoryPaths } from './store.mjs';
+import { foldSupersession, memoryPaths } from './store.mjs';
 import { validateMemoryRecord, validateMemoryRecords } from './validate.mjs';
 import { logRecovery, projectWriteTarget, withMemoryLock } from './write-layer.mjs';
 
@@ -113,7 +113,7 @@ async function loadStore(root) {
   const inbox = parseJsonl(withoutPartialTail(inboxText), { source: 'inbox.jsonl' });
   const diagnostics = [...ledger.diagnostics, ...inbox.diagnostics];
   if (diagnostics.length > 0) throw failure('the ledger or inbox does not parse; run aw-memory validate and fix it first', diagnostics);
-  return { paths, ledgerText: withoutPartialTail(ledgerText), inboxText: withoutPartialTail(inboxText), ledger: ledger.records, inbox: inbox.records };
+  return { paths, ledgerText: withoutPartialTail(ledgerText), inboxText: withoutPartialTail(inboxText), ledger: foldSupersession(ledger.records), inbox: inbox.records };
 }
 
 // Records are copied on first change, so the originals stay for comparison.

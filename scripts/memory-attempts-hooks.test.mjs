@@ -65,12 +65,12 @@ test('session-start on a fresh project is not reported as unreadable', async () 
 test('subagent-start adds the ruled-out ideas, and stays quiet when there are none', async () => {
   const root = await project();
   const quiet = await run(['hook', 'subagent-start', '--root', root], { input: '{}' });
-  assert.doesNotMatch(quiet.stdout, /Ruled out/);
+  assert.doesNotMatch(quiet.stdout, /ruled out/);
   await writeAttempt(root, { thread: 'speed', idea: 'Jito bundle path', verdict: 'disproved', result: 'no gain' });
   const result = await run(['hook', 'subagent-start', '--root', root], { input: '{}' });
   assert.equal(result.code, 0, result.stderr);
   const text = context(result.stdout);
-  assert.match(text, /Ruled out/);
+  assert.match(text, /\[ruled out\]/);
   assert.match(text, /Jito bundle path/);
   assert.match(text, /attempt/);
 });

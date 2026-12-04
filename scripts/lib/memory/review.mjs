@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { relative } from 'node:path';
-import { memoryPaths, scrubNewRecords, writeJsonlRecords } from './store.mjs';
+import { foldSupersession, memoryPaths, scrubNewRecords, writeJsonlRecords } from './store.mjs';
 import { appendText, parseJsonl, readJsonlFile, renderJsonl, replaceJsonlLines } from './jsonl.mjs';
 import { commitJournaled } from './journal.mjs';
 import { withQueueLock, writeTargetFor } from './write-layer.mjs';
@@ -136,7 +136,7 @@ async function loadReviewState(queue) {
   const ledger = parseJsonl(ledgerText ?? '', { source: relative(process.cwd(), queue.events) || queue.events });
   const inbox = parseJsonl(inboxText ?? '', { source: relative(process.cwd(), queue.inbox) || queue.inbox });
   const diagnostics = [...ledger.diagnostics, ...inbox.diagnostics];
-  return { ledger: ledger.records, inbox: inbox.records, ledgerText: ledgerText ?? '', inboxText: inboxText ?? '', diagnostics };
+  return { ledger: foldSupersession(ledger.records), inbox: inbox.records, ledgerText: ledgerText ?? '', inboxText: inboxText ?? '', diagnostics };
 }
 
 function findCandidate(inbox, id) {

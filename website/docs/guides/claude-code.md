@@ -16,7 +16,7 @@ sidebar_position: 2
 | --- | --- | --- |
 | `~/.claude/skills` | `.agents/skills` | Personal skills folder: every `aw-*` skill is available in all your projects. |
 | `~/.claude/references` | `.agents/references` | Not read by Claude Code itself. Skills link to `../../references/<name>.md`, which resolves here. |
-| `~/.claude/CLAUDE.md` | `CLAUDE.md` | User instructions, loaded at the start of every session in every project. They contain the workspace instructions and the compiled engineering rules. |
+| `~/.claude/CLAUDE.md` | `.agents/global/CLAUDE.md` | User instructions, loaded at the start of every session in every project. They contain the workspace instructions and the compiled engineering rules. |
 
 :::caution Your own `~/.claude/CLAUDE.md` and personal skills
 
@@ -64,7 +64,7 @@ To turn it off for a session, start Claude Code with `AW_MODEL_SPLIT=off`. To us
 
 ## Optional: project memory
 
-To give Claude Code a project's memory through MCP (`.mcp.json` or `claude mcp add`) and automatic hooks, see [Project Memory MCP Server](../project-memory/project-memory-mcp.md#claude-code) and [Hooks And The Guard](../project-memory/hooks-and-guard.md). The installer never registers it.
+To give Claude Code a project's memory through MCP (`.mcp.json` or `claude mcp add`) see [Project Memory MCP Server](../project-memory/project-memory-mcp.md#claude-code). The installer never registers the MCP server. It does install gated user-level memory hooks that run only in projects with `.aw/memory`; see [Hooks And The Guard](../project-memory/hooks-and-guard.md#user-level-hooks).
 
 ## See also
 

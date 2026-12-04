@@ -30,7 +30,7 @@ The links in your home directory point at those generated paths inside the clone
    powershell -ExecutionPolicy Bypass -File .\scripts\install-aw-windows.ps1  # Windows
    ```
 
-   Use the installer, not the sync scripts alone. Besides the three sync scripts, it updates the Claude Code skill listing (`aw-skills apply --user`) and the user-level hooks (`aw-memory hooks install --user`), and that is where every release puts the setup it needs, so an update never asks you for anything else.
+   Use the installer, not the sync scripts alone. Besides the three sync scripts, it updates the Claude Code skill listing (`aw-skills apply --user`) and the user-level hooks (`aw-memory hooks install --user`), and that is where every release puts the setup it needs, so an update never asks you for anything else. It also lists the seven bundled skills name-only when you have no entry for them, and adds a per-model `autoCompactWindow` for any model that has none, and never changes one you set.
 
    :::caution
    The installer keeps existing links to the clone at paths that still use links. It refreshes generated Codex role copies and replaces old workspace role links with regular files. If the installer needs to replace a custom file, it moves it to `<path>.aw-backup-<UTC timestamp>` and prints a `Backed up` line. See [Check what would be moved aside](./install.mdx#2-check-what-would-be-moved-aside).
@@ -55,6 +55,10 @@ When `website/package-lock.json` changed in the pull, reinstall the site's depen
 npm --prefix website ci
 npm --prefix website run build   # also regenerates the catalog pages first
 ```
+
+## Teammates
+
+Everyone updates the same way: pull, then run the installer. See [Set up a teammate](./team-setup.md).
 
 ## Next
 

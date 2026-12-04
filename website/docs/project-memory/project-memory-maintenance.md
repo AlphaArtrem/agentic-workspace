@@ -190,7 +190,7 @@ aw-memory handoff --json                        # { "ok": true, "handoff": { id,
 - **`stage`** is one line saying where the project is now (up to 500 characters).
 - **`handoff`** is what the next session needs: state, open threads, the first thing to do (up to 6,000 characters and 80 lines).
 - Both are accepted at once (`reviewed_by: auto`) and never enter the inbox, `close-session`, or auto-review.
-- Latest wins: each write marks the previous one `superseded` with the usual backlinks, and `validate` passes. Writing the same text again changes nothing.
+- Latest wins: each write appends a new record that supersedes the previous one; the old line is never rewritten, and readers derive the `superseded` status and backlinks when they load, so `validate` passes. Writing the same text again changes nothing. Because writes only append, two clones that each record a stage merge without conflicts.
 - Secrets in the text are redacted before it is stored. Seed phrases and key bytes are redacted in new text at every entry point (`record`, `append`, `import`, `close-session`, hook captures, `review accept`/`edit`/`merge`/`supersede`, `amend` and `share propose`), with `warning: possible seed phrase or key bytes redacted at <path>` on stderr. They are never rejected, and the same patterns mask text sent to AI providers and embedding services. A phrase is a plain space-separated lowercase run of 12 or more BIP39 words, or exactly 12, 15, 18, 21 or 24 words in a separated, numbered, comma, hyphen, dot, underscore, JSON-array or Title Case form. Key bytes are exactly 32 or 64 values 0-255, in brackets or after a key label (`secret`, `private`, `keypair`, `seed`, `sk`). Records already stored are never re-checked, so a stored phrase still validates. Each record cites the git commit it was written at, when there is one.
 
 ## Attempts
@@ -486,6 +486,7 @@ Steps, in order (each listed with its status, duration, and counts):
 | doc-blocks | Refreshes `aw-memory` marker blocks in the maintenance docs (`maintenance.docs`, else README, AGENTS, CLAUDE, `docs/`) that already contain markers. A doc without markers is never written; a doc with a malformed marker is left unchanged and reported. |
 | docs-drift | Checks the same docs for drift and paraphrase suggestions. |
 | compaction | Writes the compaction summary. |
+| retention | Archives long-inactive records, compacts the freshness log and prunes old caches, at most once a day (see [Retention](#retention)). |
 | digest | Writes `projections/review-digest.md` and counts what needs a human (escalated candidates plus possibly stale records a recheck escalated). |
 | report | Builds the health report and writes `projections/report.html`. |
 
@@ -578,12 +579,30 @@ aw-memory compact             # write the summaries
 
 Compaction targets old, low-value records: superseded records, rejected records, and accepted records whose validity ended, once they have been inactive for `compact_after_days`. It never touches current accepted records, candidates, or retired scripts and workflows (those still drive retired-script warnings).
 
-It writes two regenerable files and never changes `events.jsonl`:
+It writes two regenerable files and never changes `events.jsonl` itself:
 
 - `.aw/memory/projections/compacted-history.jsonl`: one summary per type, scope, and subject, with every original id, the current records that replaced them, and every evidence pointer they carried
 - `.aw/memory/projections/compacted-history.md`: the same summaries for reading
 
-The originals stay in the ledger, so `aw-memory show <id>`, `list --all`, and `search --historical` still reach them, and every supersession link keeps validating. This keeps the append-only contract: moving lines out of `events.jsonl` would be a second kind of in-place rewrite, would break validation of `supersedes` links into moved records unless every reader also loaded an archive file, and would give a transfer bundle two sources of truth. The cost is that the ledger file keeps growing; physical archiving is deferred until a project needs it.
+The originals stay in the ledger, so `aw-memory show <id>`, `list --all`, and `search --historical` still reach them, and every supersession link keeps validating. Compaction alone never shrinks the ledger; [Retention](#retention) is what moves old records out of `events.jsonl`.
+
+## Retention
+
+Without upkeep a ledger only grows: import noise, rejected rows and "cited lines moved" freshness events add up. On one real project, 52% of the ledger was rejected rows and 92% of the freshness log was line re-anchors. Retention keeps the store small without losing anything that is still linked.
+
+```bash
+aw-memory retention --dry-run   # what would be archived, compacted and pruned; writes nothing
+aw-memory retention             # do it now (upkeep already does this once a day)
+```
+
+- **Append-only writes.** Re-recording a stage, handoff or attempt appends a new record that supersedes the old one; the old line is not edited. A record only supersedes its own kind (an attempt, one in the same thread); the current stage or handoff is the latest by creation time, and the next write supersedes every current one, which settles the two that a merge can leave. Older ledgers with in-place backlinks keep working.
+- **Cold archive.** Rejected and superseded records inactive for more than 30 days move from `events.jsonl` to `events.archive.jsonl`. A record that a current record still links to (through `supersedes` or `superseded_by`) stays in `events.jsonl`, so no link ever dangles. Archived ids still count as existing, so the nightly doc import does not propose an archived rejection again. Retired scripts and workflows stay, because they drive retired-script warnings.
+- **Freshness compaction.** `freshness.jsonl` is rewritten to the events that decide each record's current state; a re-check that changes nothing no longer appends an event. Search and boot results are unchanged.
+- **Cache pruning.** `migrate-backup-*` folders in `.aw/memory/cache/` older than 14 days are removed, always keeping the newest, and so are embedding files for providers the policy no longer uses. Other old backup folders (`pre-switch-*`, `pre-upgrade-*`, `fastpath-sim-*`) are never deleted automatically; `aw-memory retention --dry-run` lists them as `manual_candidates` for you to remove.
+- **Still reachable.** `aw-memory show <id>` and `list --all` include archived records (marked `archived`); `search --historical` does not search the archive. A transfer bundle export does not include the archive.
+- **The `retention` upkeep step** runs after compaction, at most once every 24 hours, and is skipped when the time budget is spent. Upkeep also records when a run starts, so a run that was killed on its budget no longer makes every later session start another catch-up run for 24 hours.
+
+Measured on a copy of a 12-day-old store: events plus freshness went from 41 MB to 23.5 MB, with the same `search` ids for three topics and the same boot output. The run took 3.8 s.
 
 ## Moving Memory Between Projects
 

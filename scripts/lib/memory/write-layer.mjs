@@ -271,6 +271,24 @@ function admitSpooled(corpus, records) {
   return { admitted, refused };
 }
 
+// Ids in the cold archive beside the ledger (store.mjs ARCHIVE_FILENAME;
+// named here to avoid an import cycle). A torn line carries no usable id and
+// is skipped; the archive's own readers report it.
+async function archivedIdsNextTo(eventsPath) {
+  const ids = new Set();
+  const text = await readTextOrEmpty(join(dirname(eventsPath), 'events.archive.jsonl'));
+  for (const line of text.split('\n')) {
+    if (line.trim() === '') continue;
+    try {
+      const id = JSON.parse(line)?.id;
+      if (typeof id === 'string') ids.add(id);
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+    }
+  }
+  return ids;
+}
+
 // Appends spooled candidates to the inbox. The caller holds the lock.
 export async function drainSpool(target) {
   const files = await listSpoolFiles(target);
@@ -284,6 +302,9 @@ export async function drainSpool(target) {
   }
   const corpus = [...ledger.records, ...inbox.records];
   const known = new Set(corpus.map((record) => record?.id));
+  // Archived ids count as known so a spooled duplicate cannot bring an
+  // archived record back into the inbox (retention.mjs moves them there).
+  for (const id of await archivedIdsNextTo(target.events)) known.add(id);
   const results = [];
   for (const name of files) {
     const path = join(spoolDir(target), name);

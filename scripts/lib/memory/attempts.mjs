@@ -25,6 +25,7 @@ import { stableMemoryId } from './importers/common.mjs';
 import { memoryPaths } from './store.mjs';
 import { loadValidatedLedger } from './operations.mjs';
 import { gitShortSha, isCurrent, isoSecond, writeLatestWins } from './latest-wins.mjs';
+import { localDay, truncateText } from './boot-card.mjs';
 
 export const ATTEMPT_VERDICTS = Object.freeze(['running', 'disproved', 'confirmed', 'inconclusive']);
 // Verdicts that claim a finding; without a number behind them they are rumour.
@@ -308,7 +309,11 @@ function scanLedger(records, input, legacyKey) {
     const parsed = parseSubject(record);
     if (parsed) {
       threads.add(parsed.thread);
-      if (sameIdea(record, input.thread, input.identity, legacyKey)) current = record;
+      // After a merge two records of one idea can both be current; the newest
+      // by created_at (not line order) is the previous record.
+      if (sameIdea(record, input.thread, input.identity, legacyKey)) {
+        if (!current || String(record.created_at ?? '') >= String(current.created_at ?? '')) current = record;
+      }
       else if (ideaWords.size >= SIMILAR_MIN_WORDS) {
         const other = words(parsed.idea);
         if (other.size >= SIMILAR_MIN_WORDS && jaccard(ideaWords, other) >= SIMILARITY) similar.push(record);
@@ -563,29 +568,170 @@ async function readAttemptsOrThrow(root, options, records = null) {
   return listed.attempts;
 }
 
-// The text for the session-start hook: the card (threads idle past
-// ATTEMPT_CARD_DAYS days shrink to one line each), or the one-line hint when
-// there are no attempts. Throws when the ledger is invalid.
-export async function sessionAttemptsCard(root, { cli = 'aw-memory', now = new Date(), records = null, maxChars = ATTEMPT_CARD_CHARS } = {}) {
-  const attempts = await readAttemptsOrThrow(root, { now }, records);
-  return attempts.length > 0 ? buildAttemptsCard(attempts, { cli, now, idleDays: ATTEMPT_CARD_DAYS, maxChars }) : attemptsHint(cli);
+// ---------------------------------------------------------------------------
+// Compact cards (session start and subagents)
+//
+// A fixed budget instead of "everything that fits": threads that match the
+// caller's `focus` (the prompt, task or branch) list their items; every other
+// thread is one count line. Running items come first, each line keeps its
+// verdict and the result's leading numbers (the idea text is shortened before
+// the result), and every cut is at a word boundary.
+
+export const SESSION_ATTEMPT_BUDGET = 1500;
+export const SUBAGENT_ATTEMPT_BUDGET = 600;
+// Item lines are tried at these (idea, result) widths, widest first.
+const ITEM_WIDTHS = Object.freeze([[50, 140], [40, 100], [32, 70], [26, 50]]);
+// An expanded thread lists at most this many items; the rest are counted.
+const ITEMS_PER_THREAD = 2;
+const OTHER_THREADS_MAX = 6;
+const SUBAGENT_OTHER_THREADS_MAX = 3;
+const FOCUS_STOPWORDS = new Set(['the', 'and', 'for', 'with', 'this', 'that', 'from', 'into', 'work', 'working', 'task', 'branch', 'claude', 'main', 'fix', 'feat']);
+// Result text that says the idea was never actually run.
+const UNTESTED_RESULT = /\b(?:not (?:yet )?(?:run|started|tested|tried)|untested|never (?:run|tested|tried)|no data)\b/i;
+
+function focusWords(focus) {
+  return [...new Set(String(focus ?? '').toLowerCase().split(/[^a-z0-9]+/).filter((word) => word.length >= 4 && !FOCUS_STOPWORDS.has(word)))];
 }
 
-// A short card for subagents, which never see the session card: how many ideas
-// each recent thread ruled out, the newest few, and the command. '' when
-// nothing is ruled out; at most SUBAGENT_CARD_CHARS otherwise.
-export async function subagentAttemptsCard(root, { cli = 'aw-memory', now = new Date(), records = null } = {}) {
-  const attempts = await readAttemptsOrThrow(root, { sinceDays: ATTEMPT_CARD_DAYS, now }, records);
-  const ruledOut = attempts.filter((attempt) => attempt.verdict === 'disproved');
-  if (ruledOut.length === 0) return '';
-  const counts = new Map();
-  for (const attempt of ruledOut) counts.set(attempt.thread, (counts.get(attempt.thread) ?? 0) + 1);
-  const head = `Ruled out by earlier work (agent-recorded, unreviewed): ${[...counts].slice(0, THREAD_LIST_MAX).map(([thread, count]) => `${thread} ${count}`).join(', ')}.`;
-  const tail = `All attempts: \`${cli} attempt\`.`;
-  for (const [ideas, clip] of [[5, 80], [5, 50], [3, 40], [0, 0]]) {
-    const newest = ruledOut.slice(0, ideas).map((attempt) => clipLine(attempt.idea, clip)).join('; ');
-    const text = `${[head, newest ? `Newest: ${newest}.` : '', tail].filter(Boolean).join('\n')}\n`;
-    if (text.length <= SUBAGENT_CARD_CHARS) return text;
+// Does the focus string point at this thread: its name appears in the focus,
+// or a focus word is a word of the thread name or of one of its ideas.
+function threadMatchesFocus(thread, items, focus, words) {
+  const text = String(focus ?? '').toLowerCase();
+  if (text.includes(thread)) return true;
+  if (words.length === 0) return false;
+  const vocabulary = new Set(thread.split('-'));
+  for (const item of items) for (const word of item.idea.toLowerCase().split(/[^a-z0-9]+/)) vocabulary.add(word);
+  return words.some((word) => vocabulary.has(word));
+}
+
+// The label an item shows. Running and untested ideas never read "ruled out".
+function itemLabel(attempt, now) {
+  if (attempt.verdict === 'running') {
+    const staleBefore = isoSecond(new Date(now.getTime() - RUNNING_STALE_HOURS * 3600000));
+    return String(attempt.created_at) < staleBefore ? 'running? stale' : 'running';
   }
-  return clipLine(`${head}\n${tail}\n`, SUBAGENT_CARD_CHARS);
+  const result = parseStatement(attempt.text, attempt.idea).result;
+  if (attempt.verdict !== 'confirmed' && UNTESTED_RESULT.test(result)) return 'untested';
+  return attempt.verdict === 'disproved' ? 'ruled out' : attempt.verdict;
+}
+
+const ITEM_RANK = Object.freeze({ running: 0, 'running? stale': 2, 'ruled out': 1, untested: 4, confirmed: 3, inconclusive: 5 });
+
+function itemLine(attempt, label, [ideaChars, resultChars]) {
+  const idea = truncateText(attempt.idea.replace(/^\d{4}-\d{2}-\d{2}\s+/, ''), ideaChars);
+  const result = truncateText(parseStatement(attempt.text, attempt.idea).result, resultChars, { keepTail: false });
+  return `- [${label}] ${localDay(attempt.created_at)} ${idea}${result ? ` — ${result}` : ''}`;
+}
+
+function countLine(thread, items) {
+  const parts = [['confirmed', 'confirmed'], ['disproved', 'ruled out'], ['running', 'running'], ['inconclusive', 'inconclusive']]
+    .map(([verdict, name]) => [items.filter((item) => item.verdict === verdict).length, name])
+    .filter(([count]) => count > 0)
+    .map(([count, name]) => `${count} ${name}`);
+  return `${thread} (${items.length}: ${parts.join(', ')})`;
+}
+
+// Items worth a full line, best first: fresh running (any thread), then the
+// items of the focused threads by label rank, newest first inside a rank.
+function listedItems(attempts, focused, now, itemVerdicts) {
+  const labelled = attempts.filter((attempt) => itemVerdicts.has(attempt.verdict)).map((attempt) => ({ attempt, label: itemLabel(attempt, now) }));
+  const eligible = labelled.filter(({ attempt, label }) => label === 'running' || focused.has(attempt.thread));
+  const newestFirst = (a, b) => String(b.attempt.created_at).localeCompare(String(a.attempt.created_at));
+  eligible.sort((a, b) => ITEM_RANK[a.label] - ITEM_RANK[b.label] || newestFirst(a, b));
+  const perThread = new Map();
+  return eligible.filter(({ attempt }) => {
+    const taken = perThread.get(attempt.thread) ?? 0;
+    perThread.set(attempt.thread, taken + 1);
+    return taken < ITEMS_PER_THREAD;
+  });
+}
+
+function renderCompactCard({ byThread, order, shown, widths, header, footer, cli, otherMax }) {
+  const out = header ? [header] : [];
+  const summaries = [];
+  for (const thread of order) {
+    const items = byThread.get(thread);
+    const mine = shown.filter(({ attempt }) => attempt.thread === thread);
+    if (mine.length === 0) {
+      summaries.push(countLine(thread, items));
+      continue;
+    }
+    out.push(`${countLine(thread, items)}:`, ...mine.map(({ attempt, label }) => itemLine(attempt, label, widths)));
+    const hidden = items.length - mine.length;
+    if (hidden > 0) out.push(`+${hidden} more: \`${cli} attempt --thread ${thread}\``);
+  }
+  out.push(...summaries.slice(0, otherMax));
+  if (summaries.length > otherMax) out.push(`+${summaries.length - otherMax} more threads: \`${cli} attempt --all\``);
+  out.push(footer);
+  return `${out.join('\n')}\n`;
+}
+
+// The attempts card from parsed ledger records (or already selected attempts
+// with `selected`). Pure and deterministic, never over `budget`. Returns ''
+// when no attempt is listable. `focus` is free text (prompt, task, branch);
+// with no match the newest active thread is the focused one.
+export function compactAttemptsCard(attempts, { cli = 'aw-memory', focus = '', budget = SESSION_ATTEMPT_BUDGET, now = new Date(), idleDays = ATTEMPT_CARD_DAYS, header = true, footer = null, itemVerdicts = ATTEMPT_VERDICTS, otherMax = OTHER_THREADS_MAX } = {}) {
+  if (attempts.length === 0) return '';
+  const byThread = new Map();
+  for (const attempt of attempts) byThread.set(attempt.thread, [...(byThread.get(attempt.thread) ?? []), attempt]);
+  const stats = threadStats(attempts);
+  const cutoff = isoSecond(new Date(now.getTime() - idleDays * 86400000));
+  const order = [...byThread.keys()].sort((a, b) => stats.get(b).last.localeCompare(stats.get(a).last));
+  const words = focusWords(focus);
+  const focused = new Set(order.filter((thread) => threadMatchesFocus(thread, byThread.get(thread), focus, words)));
+  const newestActive = order.find((thread) => stats.get(thread).last >= cutoff);
+  if (focused.size === 0 && newestActive) focused.add(newestActive);
+  const listed = listedItems(attempts, focused, now, new Set(itemVerdicts));
+  if (listed.length === 0 && attempts.every((attempt) => !itemVerdicts.includes(attempt.verdict))) return '';
+  const shownHeader = header ? 'Attempts (agent-recorded, unreviewed; rebuilt from memory records, not from a summary):' : null;
+  const tail = footer ?? `Record each test the same turn: \`${cli} attempt "<idea>" --thread <name> --verdict ${ATTEMPT_VERDICTS.join('|')} --result "<numbers>"\`. ${BEFORE_MANUAL_COMPACT}`;
+  const build = (count, widths) => renderCompactCard({ byThread, order, shown: listed.slice(0, count), widths, header: shownHeader, footer: tail, cli, otherMax });
+  // Narrow the lines before dropping any; then drop from the bottom.
+  for (const widths of ITEM_WIDTHS) {
+    const card = build(listed.length, widths);
+    if (card.length <= budget) return card;
+  }
+  const narrowest = ITEM_WIDTHS.at(-1);
+  let low = 0;
+  let high = listed.length;
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (build(middle, narrowest).length <= budget) low = middle;
+    else high = middle - 1;
+  }
+  const card = build(low, narrowest);
+  // Counts alone can still overflow a tiny budget: keep whole lines from the top.
+  if (card.length <= budget) return card;
+  const lines = card.trimEnd().split('\n');
+  while (lines.length > 1 && `${lines.join('\n')}\n`.length > budget) lines.splice(lines.length - 2, 1);
+  return `${lines.join('\n')}\n`;
+}
+
+// `attemptsCard(records, { focus, budget })`: the compact card from the
+// parsed ledger records of a caller that already loaded them.
+export function attemptsCard(records, { focus = '', budget = SESSION_ATTEMPT_BUDGET, cli = 'aw-memory', now = new Date() } = {}) {
+  return compactAttemptsCard(selectAttempts(records, { now }), { focus, budget, cli, now });
+}
+
+// The text for the session-start hook: the compact card (see
+// compactAttemptsCard), or the one-line hint when there are no attempts.
+// `focus` is the prompt, task or branch text; `budget` caps the card, and
+// `maxChars` (the caller's remaining hook room) caps it further. Throws when
+// the ledger is invalid.
+export async function sessionAttemptsCard(root, { cli = 'aw-memory', now = new Date(), records = null, focus = '', budget = SESSION_ATTEMPT_BUDGET, maxChars = ATTEMPT_CARD_CHARS } = {}) {
+  const attempts = await readAttemptsOrThrow(root, { now }, records);
+  if (attempts.length === 0) return attemptsHint(cli);
+  return compactAttemptsCard(attempts, { cli, focus, now, budget: Math.min(budget, maxChars) });
+}
+
+// A short card for subagents, which never see the session card: running and
+// ruled-out items of the focused thread, a count line per other thread, and
+// the command. '' when nothing is running or ruled out; at most `budget`
+// characters otherwise.
+export async function subagentAttemptsCard(root, { cli = 'aw-memory', now = new Date(), records = null, focus = '', budget = SUBAGENT_ATTEMPT_BUDGET } = {}) {
+  const attempts = await readAttemptsOrThrow(root, { sinceDays: ATTEMPT_CARD_DAYS, now }, records);
+  return compactAttemptsCard(attempts, {
+    cli, focus, now, budget, header: false, itemVerdicts: ['running', 'disproved'], otherMax: SUBAGENT_OTHER_THREADS_MAX,
+    footer: `Agent-recorded, unreviewed. All attempts: \`${cli} attempt\`.`,
+  });
 }

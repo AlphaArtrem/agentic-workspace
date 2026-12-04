@@ -24,6 +24,16 @@
 // commands failed in which recent sessions (session-failures.mjs), so a
 // failure becomes a candidate only when it recurs. At most 200 commands, five
 // sessions each. Losing it only delays a candidate until the failure recurs.
+//
+// The Stop hook keeps a byte `offset` per session (where its last parse of
+// the transcript ended) and `failure_carry` (per failing command so far), so
+// each Stop parses only the lines added since (hooks.mjs).
+//
+// The file is written as compact JSON. Query vectors for the semantic guard
+// live in their own cache file (`query-vectors.json`, at most 256, least
+// recently stored dropped first), so the hook state every tool call reads
+// stays small. An older hook-state that still carries `query_vectors` loads
+// fine; the vectors are dropped on the next write (a cache miss, nothing more).
 import { createHash } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -35,12 +45,14 @@ import { normalizeFailureMap } from './session-failures.mjs';
 export const HOOK_STATE_FILENAME = 'hook-state.json';
 export const HOOK_STATE_SESSIONS = 100;
 const SESSION_START_PAIR_MS = 30_000;
-// Query vectors kept for the pre-tool-use semantic guard, least recently used
-// dropped first.
-export const HOOK_QUERY_VECTOR_LIMIT = 64;
+export const QUERY_VECTOR_FILENAME = 'query-vectors.json';
+// Query vectors kept for the pre-tool-use semantic guard, least recently
+// stored dropped first.
+export const QUERY_VECTOR_LIMIT = 256;
+export const HOOK_QUERY_VECTOR_LIMIT = QUERY_VECTOR_LIMIT;
 
 function emptyState() {
-  return { version: 1, sessions: {}, in_session_offers: {}, command_failures: {}, query_vectors: [] };
+  return { version: 1, sessions: {}, in_session_offers: {}, command_failures: {} };
 }
 
 function isObject(value) {
@@ -52,10 +64,10 @@ export async function readHookState(root) {
     const parsed = JSON.parse(await readFile(join(memoryPaths(root).cache, HOOK_STATE_FILENAME), 'utf8'));
     if (!isObject(parsed) || !isObject(parsed.sessions)) return emptyState();
     return {
-      ...parsed,
+      version: 1,
+      sessions: parsed.sessions,
       in_session_offers: isObject(parsed.in_session_offers) ? parsed.in_session_offers : {},
       command_failures: normalizeFailureMap(parsed.command_failures),
-      query_vectors: normalizeQueryVectors(parsed.query_vectors),
     };
   } catch (error) {
     // Missing or corrupt state only costs one extra (idempotent) capture.
@@ -70,40 +82,13 @@ function entryTime(entry) {
   return [entry?.updated_at, entry?.captured_at].filter((value) => typeof value === 'string').sort().at(-1) ?? '';
 }
 
-function normalizeQueryVectors(value) {
-  if (!Array.isArray(value)) return [];
-  return value
-    .filter((entry) => isObject(entry) && typeof entry.provider === 'string' && typeof entry.text === 'string'
-      && Array.isArray(entry.vector) && entry.vector.every((item) => typeof item === 'number'))
-    .slice(0, HOOK_QUERY_VECTOR_LIMIT);
-}
-
-async function saveSessions(root, sessions, offers, failures, queryVectors) {
+async function saveSessions(root, sessions, offers, failures) {
   const kept = Object.entries(sessions)
     .sort((left, right) => entryTime(right[1]).localeCompare(entryTime(left[1])))
     .slice(0, HOOK_STATE_SESSIONS);
-  const state = { version: 1, sessions: Object.fromEntries(kept), in_session_offers: offers, command_failures: failures, query_vectors: queryVectors };
-  await atomicWriteFile(join(memoryPaths(root).cache, HOOK_STATE_FILENAME), `${JSON.stringify(state, null, 2)}\n`, { fsync: false });
-}
-
-// Saves hook state under the hook-state cache lock, merged with what is on
-// disk so a concurrent hook's session entry is not lost (`entries` names the
-// sessions this caller changed; without it every entry in `state` wins).
-// Returns false when the lock is busy past the hook budget: the state is a
-// cache, and losing one update costs one extra, idempotent capture.
-export async function writeHookState(root, state, { entries = null, waitMs = WRITE_LIMITS.hookLockWaitMs } = {}) {
-  const { cache } = memoryPaths(root);
-  await mkdir(cache, { recursive: true });
-  return withCacheLock(root, 'hook-state', async () => {
-    const current = await readHookState(root);
-    const changed = entries ?? Object.keys(state.sessions);
-    const sessions = { ...current.sessions };
-    for (const key of changed) {
-      if (Object.hasOwn(state.sessions, key)) sessions[key] = state.sessions[key];
-    }
-    await saveSessions(root, sessions, current.in_session_offers, current.command_failures, current.query_vectors);
-    return true;
-  }, { waitMs, onBusy: () => false });
+  const state = { version: 1, sessions: Object.fromEntries(kept), in_session_offers: offers, command_failures: failures };
+  // Compact: every prompt and tool hook parses this file.
+  await atomicWriteFile(join(memoryPaths(root).cache, HOOK_STATE_FILENAME), `${JSON.stringify(state)}\n`, { fsync: false });
 }
 
 // Read-modify-write of one session entry under the hook-state lock, so
@@ -126,7 +111,7 @@ export async function updateHookSession(root, key, update, { now = new Date(), w
     if ((next === null || next === undefined) && !offers && !failures) return previous;
     const entry = next === null || next === undefined ? previous : { ...next, updated_at: now.toISOString() };
     const sessions = entry ? { ...current.sessions, [key]: entry } : current.sessions;
-    await saveSessions(root, sessions, offers ?? current.in_session_offers, failures ?? current.command_failures, current.query_vectors);
+    await saveSessions(root, sessions, offers ?? current.in_session_offers, failures ?? current.command_failures);
     return entry;
   }, { waitMs, onBusy: () => false });
 }
@@ -146,24 +131,47 @@ export async function duplicateSessionStartCard(root, key, { source, transcriptP
   return duplicate;
 }
 
+// ---------------------------------------------------------------------------
+// Query-vector cache (cache/query-vectors.json)
+
+function queryVectorPath(root) {
+  return join(memoryPaths(root).cache, QUERY_VECTOR_FILENAME);
+}
+
+function isQueryVector(entry) {
+  return isObject(entry) && typeof entry.provider === 'string' && typeof entry.text === 'string'
+    && Array.isArray(entry.vector) && entry.vector.every((item) => typeof item === 'number');
+}
+
+// The cached entries, most recently stored first. Missing or corrupt: none.
+async function readQueryVectors(root) {
+  try {
+    const parsed = JSON.parse(await readFile(queryVectorPath(root), 'utf8'));
+    return Array.isArray(parsed?.entries) ? parsed.entries.filter(isQueryVector).slice(0, QUERY_VECTOR_LIMIT) : [];
+  } catch (error) {
+    // A lost cache only costs a provider call.
+    if (error.code === 'ENOENT' || error instanceof SyntaxError) return [];
+    throw error;
+  }
+}
+
 // The cached vector of `text` for the embeddings provider `providerKey`, or
 // null. A pure read: the recency order is refreshed when a vector is stored.
 export async function readQueryVector(root, providerKey, text) {
-  const hit = (await readHookState(root)).query_vectors.find((entry) => entry.provider === providerKey && entry.text === text);
+  const hit = (await readQueryVectors(root)).find((entry) => entry.provider === providerKey && entry.text === text);
   return hit ? hit.vector : null;
 }
 
 // Stores a query vector as the most recent entry (an existing entry for the
-// same provider and text is replaced), keeping HOOK_QUERY_VECTOR_LIMIT. Returns
-// false when the hook-state lock stayed busy: the cache only costs a provider call.
+// same provider and text is replaced), keeping QUERY_VECTOR_LIMIT. Returns
+// false when the cache lock stayed busy: the cache only costs a provider call.
 export async function rememberQueryVector(root, providerKey, text, vector, { waitMs = WRITE_LIMITS.hookLockWaitMs } = {}) {
   const { cache } = memoryPaths(root);
   await mkdir(cache, { recursive: true });
-  return withCacheLock(root, 'hook-state', async () => {
-    const current = await readHookState(root);
-    const others = current.query_vectors.filter((entry) => !(entry.provider === providerKey && entry.text === text));
-    const queryVectors = [{ provider: providerKey, text, vector }, ...others].slice(0, HOOK_QUERY_VECTOR_LIMIT);
-    await saveSessions(root, current.sessions, current.in_session_offers, current.command_failures, queryVectors);
+  return withCacheLock(root, 'query-vectors', async () => {
+    const others = (await readQueryVectors(root)).filter((entry) => !(entry.provider === providerKey && entry.text === text));
+    const entries = [{ provider: providerKey, text, vector }, ...others].slice(0, QUERY_VECTOR_LIMIT);
+    await atomicWriteFile(queryVectorPath(root), `${JSON.stringify({ version: 1, entries })}\n`, { fsync: false });
     return true;
   }, { waitMs, onBusy: () => false });
 }

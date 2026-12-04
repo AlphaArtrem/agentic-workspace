@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fromRepoRoot } from './lib/paths.mjs';
+import { foldSupersession } from './lib/memory/latest-wins.mjs';
 import { BOOT_CARD_CHARS } from './lib/memory/boot-card.mjs';
 import {
   ATTEMPT_CARD_CHARS,
@@ -49,9 +50,11 @@ async function project() {
   return root;
 }
 
+// The ledger as readers see it: re-records are append-only, so the
+// supersession backlinks are folded in at read time.
 async function ledger(root) {
   const text = await readFile(join(root, '.aw', 'memory', 'events.jsonl'), 'utf8');
-  return text.split('\n').filter(Boolean).map((line) => JSON.parse(line));
+  return foldSupersession(text.split('\n').filter(Boolean).map((line) => JSON.parse(line)));
 }
 
 async function inboxCount(root) {
@@ -125,7 +128,7 @@ test('bad input is refused and writes nothing', async () => {
     ['attempt', 'x', '--thread', 'speed', '--verdict', 'maybe'],
     ['attempt', 'x', '--thread', 'speed'],
     ['attempt', 'x', '--thread', 'speed', '--verdict', 'disproved'],
-    ['attempt', 'x', '--thread', 'speed', '--verdict', 'running', '--result', 'r'.repeat(501)],
+    // An over-length --result is shortened with a warning, not refused (memory-cli-friction.test.mjs).
   ]) {
     const result = await run([...args, '--root', root]);
     assert.notEqual(result.code, 0, args.join(' '));
@@ -211,14 +214,14 @@ test('the card leaves out threads with no attempt in the last 30 days', () => {
 test('session-start shows the attempts card after compaction, in lite and full boot modes', async () => {
   const root = await project();
   const empty = sessionContext((await run(['hook', 'session-start', '--root', root], { input: JSON.stringify({ source: 'compact' }) })).stdout);
-  assert.doesNotMatch(empty, /Attempts recorded by agents/);
+  assert.doesNotMatch(empty, /Attempts \(agent-recorded/);
   assert.match(empty, /aw-memory attempt "<idea>"/, 'the protocol line teaches the command before any attempt exists');
 
   await attempt(root, 'Jito bundle', 'speed', 'disproved', ['--result', '412 vs 398 ms']);
   const lite = sessionContext((await run(['hook', 'session-start', '--root', root], { input: JSON.stringify({ source: 'compact' }) })).stdout);
   assert.match(lite, /re-injected after context compaction/);
-  assert.match(lite, /Attempts recorded by agents[\s\S]*Thread `speed`[\s\S]*Ruled out[^\n]*\n- \d{4}-\d\d-\d\d Jito bundle — 412 vs 398 ms/);
-  assert.ok(lite.indexOf('Stage:') < lite.indexOf('Attempts recorded'), 'the card follows the boot card');
+  assert.match(lite, /Attempts \(agent-recorded[\s\S]*speed \(1: 1 ruled out\):\n- \[ruled out\] \d{4}-\d\d-\d\d Jito bundle — 412 vs 398 ms/);
+  assert.ok(lite.indexOf('Stage:') < lite.indexOf('Attempts (agent-recorded'), 'the card follows the boot card');
 
   const policyPath = join(root, '.aw', 'memory', 'policy.yaml');
   const policyText = await readFile(policyPath, 'utf8');
@@ -227,7 +230,7 @@ test('session-start shows the attempts card after compaction, in lite and full b
   await writeFile(policyPath, `${[...comments, JSON.stringify({ ...policy, context: { ...(policy.context ?? {}), boot: 'full' } }, null, 2)].join('\n')}\n`);
   const full = sessionContext((await run(['hook', 'session-start', '--root', root], { input: JSON.stringify({ source: 'clear' }) })).stdout);
   assert.match(full, /re-injected after the conversation was cleared/);
-  assert.match(full, /Ruled out[^\n]*\n- \d{4}-\d\d-\d\d Jito bundle/);
+  assert.match(full, /- \[ruled out\] \d{4}-\d\d-\d\d Jito bundle/);
 });
 
 
@@ -411,7 +414,7 @@ test('an invalid ledger is refused, never rendered as an empty or partial card',
   await assert.rejects(subagentAttemptsCard(root), /unreadable/);
 });
 
-test('the subagent card names ruled-out ideas per thread in 700 characters or fewer', async () => {
+test('the subagent card is a count line per thread plus the focused thread\'s ruled-out items, in 600 characters or fewer', async () => {
   const root = await project();
   assert.equal(await subagentAttemptsCard(root, { now: new Date() }), '');
   await writeAttempt(root, { thread: 'speed', idea: 'Jito bundle', verdict: 'disproved', result: 'no gain' });
@@ -420,13 +423,13 @@ test('the subagent card names ruled-out ideas per thread in 700 characters or fe
     await writeAttempt(root, { thread: 'cost', idea: `option number ${index} ${'long '.repeat(30)}`.slice(0, 190), verdict: 'disproved', result: 'worse' });
   }
   const card = await subagentAttemptsCard(root, { cli: 'aw-memory', now: new Date() });
-  assert.ok(card.length > 0 && card.length <= 700, `card is ${card.length} chars`);
-  assert.match(card, /speed 1/);
-  assert.match(card, /cost 12/);
+  assert.ok(card.length > 0 && card.length <= 600, `card is ${card.length} chars`);
+  assert.match(card, /^speed \(2: 1 confirmed, 1 ruled out\)$/m);
+  assert.match(card, /^cost \(12: 12 ruled out\):$/m);
   assert.match(card, /option number 11/, 'the newest ruled-out ideas are listed');
-  assert.doesNotMatch(card, /Jito bundle/, 'the oldest fall outside the five');
+  assert.doesNotMatch(card, /Jito bundle/, 'a thread that is not focused is one count line');
   assert.match(card, /aw-memory attempt/);
-  assert.doesNotMatch(card, /Nozomi/, 'only ruled-out ideas are listed');
+  assert.doesNotMatch(card, /Nozomi/, 'only running and ruled-out ideas are listed');
 });
 
 test('a password-style secret leaves no hash of itself in the record; opaque tokens get a fingerprint', async () => {

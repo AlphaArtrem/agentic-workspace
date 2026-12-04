@@ -188,7 +188,8 @@ if (Test-Path -LiteralPath $codexAgentsSource) {
   }
 }
 
-# Tier the skill listing: core skills stay in full, the rest list name-only.
+# Tier the skill listing: core skills stay in full, the rest list name-only, and
+# long Anthropic bundled skills list name-only unless the user set a value.
 Push-Location $repoRoot
 try {
   & node 'scripts/aw-skills.mjs' 'apply' '--user' '--settings' (Join-Path $awHome '.claude/settings.json')
@@ -199,6 +200,67 @@ try {
   # Codex requires review of newly registered command hooks.
   & node 'scripts/aw-memory.mjs' 'hooks' 'install' '--user' '--targets' 'codex' '--settings' (Join-Path $awCodexHome 'hooks.json')
   if ($LASTEXITCODE -ne 0) { throw 'aw-memory Codex hooks install failed' }
+  # Per-model auto-compact windows, only for models with none set (never
+  # overwrites the user's value). The same script runs in the Unix installer;
+  # it goes through stdin so no argument quoting can change it.
+  $modelSettingsJs = @'
+// Adds modelSettings.<model>.autoCompactWindow for each model below that has
+// none. A value the user set is never changed, other keys stay, and nothing
+// is written when nothing is missing, so a re-run is byte-stable.
+const fs = require('node:fs');
+const path = require('node:path');
+const file = process.argv[process.argv.length - 1];
+const windows = { 'claude-opus-5-5': 400000, 'claude-sonnet-5-5': 400000, 'claude-fable-5-2': 400000, 'claude-haiku-5-5': 200000 };
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+let text = null;
+try {
+  text = fs.readFileSync(file, 'utf8');
+} catch (error) {
+  if (error.code !== 'ENOENT') throw error;
+}
+let settings = {};
+if (text !== null) {
+  try {
+    settings = JSON.parse(text);
+  } catch (error) {
+    console.log(`Skipped modelSettings autoCompactWindow: ${file} is not valid JSON (${error.message}); fix it and run the installer again.`);
+    process.exit(0);
+  }
+}
+if (!isObject(settings) || (settings.modelSettings !== undefined && !isObject(settings.modelSettings))) {
+  console.log(`Skipped modelSettings autoCompactWindow: ${file} has an unexpected shape; left as it is.`);
+  process.exit(0);
+}
+const models = settings.modelSettings ?? {};
+const added = [];
+for (const [model, window] of Object.entries(windows)) {
+  if (models[model] === undefined) models[model] = {};
+  if (!isObject(models[model]) || models[model].autoCompactWindow !== undefined) continue;
+  models[model].autoCompactWindow = window;
+  added.push(model);
+}
+if (added.length === 0) {
+  console.log('modelSettings autoCompactWindow: unchanged');
+  process.exit(0);
+}
+settings.modelSettings = models;
+// Write through a symlink (dotfiles repos link settings.json) to its target,
+// keeping the file's mode; the rename makes the write atomic.
+let target = file;
+let mode = 0o644;
+if (text !== null) {
+  target = fs.realpathSync(file);
+  mode = fs.statSync(target).mode & 0o777;
+}
+fs.mkdirSync(path.dirname(target), { recursive: true });
+const temp = `${target}.aw-tmp-${process.pid}`;
+fs.writeFileSync(temp, `${JSON.stringify(settings, null, 2)}\n`, { mode });
+fs.chmodSync(temp, mode);
+fs.renameSync(temp, target);
+console.log(`modelSettings autoCompactWindow added for ${added.join(', ')}`);
+'@
+  $modelSettingsJs | & node - (Join-Path $awHome '.claude/settings.json')
+  if ($LASTEXITCODE -ne 0) { throw 'modelSettings update failed' }
   # Skill nudge: a PostToolBatch hook that points big tasks at the orchestration skill.
   & node 'scripts/aw-skills.mjs' 'hooks' 'install' '--user' '--settings' (Join-Path $awHome '.claude/settings.json')
   if ($LASTEXITCODE -ne 0) { throw 'aw-skills hooks install failed' }

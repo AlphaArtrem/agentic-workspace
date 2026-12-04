@@ -13,6 +13,10 @@
 // - excludes the generated `.aw/memory/cache/` and the machine-specific
 //   `.aw/bin/` shim in `.git/info/exclude` (local to this clone; `.gitignore`
 //   is only proposed, never edited)
+// - adds the committed team files through init (hook-install.mjs
+//   ensureTeamFiles): `.aw/memory/.gitignore` for machine-local files and a
+//   `.aw/memory/*.jsonl merge=aw-ledger` line in `.gitattributes` (appended,
+//   never rewritten)
 // - records unresolved setup choices as candidate `open_question` records
 // - writes projections
 // - wires the agent protocol: in `create-new` it creates missing instruction
@@ -62,7 +66,7 @@ import {
   loadValidatedLedger,
   partitionValidCandidates,
 } from './operations.mjs';
-import { applyHooks, normalizeHookTargets, renderHookChanges } from './hook-install.mjs';
+import { applyHooks, GITATTRIBUTES_LINE, GITATTRIBUTES_PATH, MEMORY_GITIGNORE_LINES, MEMORY_GITIGNORE_PATH, normalizeHookTargets, renderHookChanges } from './hook-install.mjs';
 import { scaffoldUpkeepSection } from './upkeep-config.mjs';
 import { installSchedule, renderScheduleChanges, SCHEDULE_MODES } from './schedule.mjs';
 import { scaffoldContextSection } from './context-config.mjs';
@@ -281,6 +285,10 @@ export async function inspectProject(root) {
       ignores_cache: gitignore !== null && gitignore.split(/\r?\n/).some((line) => IGNORES_CACHE.test(line.trim())),
     },
     git_exclude: exclude,
+    team_files: {
+      memory_gitignore: await teamFileState(join(projectRoot, MEMORY_GITIGNORE_PATH), MEMORY_GITIGNORE_LINES),
+      gitattributes: await teamFileState(join(projectRoot, GITATTRIBUTES_PATH), [GITATTRIBUTES_LINE]),
+    },
     memory: {
       initialized: await pathKind(paths.events) === 'file',
       policy: await pathKind(paths.policy) === 'file',
@@ -296,6 +304,13 @@ export async function inspectProject(root) {
       },
     },
   };
+}
+
+// { exists, missing } for a committed team file (hook-install.mjs).
+async function teamFileState(path, wanted) {
+  const text = await readTextOrNull(path);
+  const present = new Set((text ?? '').split(/\r?\n/).map((line) => line.trim()));
+  return { exists: text !== null, missing: wanted.filter((line) => !present.has(line)) };
 }
 
 // `.git/info/exclude` of this checkout (git resolves it for linked worktrees
@@ -472,6 +487,18 @@ function gitignoreEntry(inventory, mode) {
   return null;
 }
 
+// The committed team files init adds (hook-install.mjs ensureTeamFiles).
+function teamFileEntries(inventory) {
+  const entry = (path, state, created) => {
+    if (state.missing.length === 0) return { path, action: 'keep', reason: 'already present' };
+    return { path, action: state.exists ? 'update' : 'create', reason: created };
+  };
+  return [
+    entry(MEMORY_GITIGNORE_PATH, inventory.team_files.memory_gitignore, 'commits the ledgers, ignores machine-local files (cache, locks, hook state and logs)'),
+    entry(GITATTRIBUTES_PATH, inventory.team_files.gitattributes, `appends \`${GITATTRIBUTES_LINE}\` so two clones' ledger appends merge cleanly`),
+  ];
+}
+
 // Local ignore lines for this clone only; the file lives inside .git.
 function gitExcludeEntry(inventory) {
   if (!inventory.git_exclude || inventory.git_exclude.missing.length === 0) return null;
@@ -595,6 +622,7 @@ export function planScaffold(inventory, options, policySummary) {
   if (ignore) files.push(ignore);
   const exclude = gitExcludeEntry(inventory);
   if (exclude) files.push(exclude);
+  files.push(...teamFileEntries(inventory));
 
   const instructions = instructionEntries(inventory, options.mode);
   files.push(...instructions);
@@ -979,6 +1007,11 @@ async function applyFilePlan(root, options, plan, inventory) {
 
   const applied = [];
   for (const entry of plan.files) {
+    if (entry.path === GITATTRIBUTES_PATH || entry.path === MEMORY_GITIGNORE_PATH) {
+      // initMemoryProject (through ensureShim) already wrote them.
+      applied.push({ ...entry, result: { create: 'created', update: 'updated' }[entry.action] ?? 'kept' });
+      continue;
+    }
     if (entry.path === '.git/info/exclude') {
       const added = await updateGitExclude(inventory.git_exclude);
       applied.push({ ...entry, result: added.length > 0 ? 'updated' : 'kept' });

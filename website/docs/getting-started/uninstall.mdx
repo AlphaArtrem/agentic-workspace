@@ -1,7 +1,7 @@
 ---
 title: Uninstall
 description: Remove the links and generated files the installer created, and what the uninstaller leaves behind.
-sidebar_position: 6
+sidebar_position: 7
 ---
 
 import Tabs from '@theme/Tabs';
@@ -40,7 +40,7 @@ It prints `Removed <path>` for each path it deletes, prints `Skipped <path>: not
 | --- | --- |
 | Your home directory (workspace links) | `~/.agents/skills`, `~/.agents/references`, `~/.cursor/skills`, `~/.cursor/references`, `~/.claude/skills`, `~/.claude/references`, `~/.claude/CLAUDE.md`, `~/.claude/rules`, and the workspace's agent files in `~/.claude/agents` |
 | Codex home (`CODEX_HOME`, default `~/.codex`) | The workspace's `AGENTS.md` link, role copies in `agents/` carrying the generated header, and workspace role links from older installs |
-| User-level hooks and shims | AW memory hooks in the Codex home `hooks.json`. The aw-memory, aw-skills routing nudge, and model-split hooks in `~/.claude/settings.json`, plus `"model": "sonnet"` if the installer set it and it is unchanged. The workspace command wrappers in `~/.agents/bin/` (`.cmd` on Windows). |
+| User-level hooks and shims | AW memory hooks in the Codex home `hooks.json`. The aw-memory, aw-skills routing nudge, and model-split hooks in `~/.claude/settings.json`, plus `"model": "sonnet"` if the installer set it and it is unchanged. The `skillOverrides` entries still holding the value AW wrote (tracked in `~/.claude/aw-added-settings.json`, which is deleted). The workspace command wrappers in `~/.agents/bin/` (`.cmd` on Windows). |
 | The clone | `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/agentic-workspace.mdc`, `.agents/skills/`, `.agents/references/`, `.agents/global/`, `.agents/rules/`, `.agents/agents/`, `.agents/codex-agents/` |
 
 :::note It removes only workspace files

@@ -62,6 +62,8 @@ Claude Code lists every skill's name and description in each session. To keep th
 | `stack` | name only | Skills tied to a technology area (stack): flutter, frontend, services, data, design, qa, product, review. |
 | `rare` | name only | Everything else, such as most workspace and platform-core skills. |
 
+Claude Code also ships bundled skills. `aw-skills apply` lists seven of them name-only (`claude-api`, `dataviz`, `loop`, `plugin-authoring`, `run`, `schedule`, `workflow-authoring`), because their long descriptions cost about 1.3k tokens per session (the listing went from 8,655 to 4,402 characters). They still run when you call them or when a request triggers them. It sets an entry only for a skill you have no `skillOverrides` entry for, so a value you chose is kept, and it records what it added in `~/.claude/aw-added-settings.json`. `aw-skills apply --user --remove`, which the uninstallers run, deletes only entries that still hold the value AW wrote. `skillListingBudgetFraction` is left alone: no single value protects the `aw-*` skills on both 200k and 1M context windows.
+
 An agent picks a skill on its own only when it can see what the skill is for, so a skill agents should choose without being asked belongs in `core`, with a description that says when to use it and when not to. Deprecated skills are hidden. A name-only skill can still be found and loaded by the agent, and you can still invoke it by name. The tier comes from the registry `tier` and `stacks` fields, or from the skill's domain when they are absent. `node scripts/sync-skills.mjs` writes the result to `.agents/skill-overrides.json`, and the installer merges it into your Claude Code user settings as `skillOverrides`.
 
 ### Subagent roles

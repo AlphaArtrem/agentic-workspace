@@ -197,6 +197,43 @@ export function foldFreshness(ledger, events = []) {
   return states;
 }
 
+// True when writing `event` with `entries` would not move the folded state:
+// the last event was the same kind, it found the same classes and refs, and
+// every fresh or moved entry has the same anchor fingerprint. The check uses
+// it to skip a re-anchor that repeats the previous one.
+export function repeatsFreshnessState(state, event, entries) {
+  if (!state || state.last_event !== event || state.check_key !== checkKey(entries)) return false;
+  return entries.every((entry) => (entry.class !== 'fresh' && entry.class !== 'moved')
+    || state.anchors.get(entry.index)?.fingerprint === entry.fingerprint);
+}
+
+// The events of `events` that decide the folded state, in log order: folding
+// the result gives the same state as folding all of them, for every record in
+// `ledgerIds` (events for other records are dropped). Per record that is the
+// last event (state, reason, escalation), the last non-escalate event
+// (verified_at, head), the last check event (check_key), and per evidence
+// index the last event naming it (ref), the last anchor event naming it
+// (class) and the last fresh or moved anchor event naming it (anchor). Every
+// other event was overwritten by a later one, so dropping it changes nothing.
+export function compactFreshnessEvents(events, ledgerIds) {
+  const last = new Map();
+  events.forEach((event, position) => {
+    if (!ledgerIds.has(event?.record_id)) return;
+    const mark = (key) => last.set(`${event.record_id}\0${key}`, position);
+    mark('last');
+    if (event.event !== 'escalate') mark('verified');
+    if (CHECK_EVENTS.has(event.event)) mark('check');
+    for (const entry of event.evidence ?? []) {
+      mark(`ref:${entry.index}`);
+      if (!ANCHOR_EVENTS.has(event.event)) continue;
+      mark(`class:${entry.index}`);
+      if (entry.class === 'fresh' || entry.class === 'moved') mark(`anchor:${entry.index}`);
+    }
+  });
+  const kept = new Set(last.values());
+  return events.filter((_event, position) => kept.has(position));
+}
+
 // True when the last check found this entry changed or gone.
 export function wasStale(state, index) {
   return STALE_CLASSES.has(state.classes.get(index));

@@ -1,5 +1,5 @@
 import { execFile as execFileCallback, spawnSync } from 'node:child_process';
-import { appendFile, mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { fromRepoRoot } from './lib/paths.mjs';
 import { defaultPolicy } from './lib/memory/policy.mjs';
 import { AUTO_CAPTURE_TAG, HOOK_LOG_FILENAME } from './lib/memory/hooks.mjs';
-import { buildBootCard } from './lib/memory/boot-card.mjs';
+import { BOOT_CARD_CHARS, buildBootCard } from './lib/memory/boot-card.mjs';
 import { parseTranscript } from './lib/memory/transcript.mjs';
 import { errorClass, isBenignRun, normalizeFailureCommand } from './lib/memory/session-failures.mjs';
 import { selectHookFindings } from './lib/memory/hook-guard.mjs';
@@ -58,9 +58,9 @@ function withoutSchedule(args) {
   return args[0] === 'scaffold' && !args.includes('--schedule') ? [...args, '--schedule', 'none'] : args;
 }
 
-async function runCli(args, { cwd = fromRepoRoot() } = {}) {
+async function runCli(args, { cwd = fromRepoRoot(), env = {} } = {}) {
   try {
-    const { stdout, stderr } = await execFile(process.execPath, [cliPath, ...withoutSchedule(args)], { cwd, env: cleanEnv() });
+    const { stdout, stderr } = await execFile(process.execPath, [cliPath, ...withoutSchedule(args)], { cwd, env: { ...cleanEnv(), ...env } });
     return { code: 0, stdout, stderr };
   } catch (error) {
     if (typeof error.code !== 'number') throw error;
@@ -205,13 +205,13 @@ test('the session card leads with stage, then handoff (3 steps and a pointer), t
   assert.ok(context.length <= 1800);
 });
 
-test('buildBootCard caps at 1,800 characters, trims decisions before traps, and never drops the stage', () => {
+test('buildBootCard caps at BOOT_CARD_CHARS (2,000), trims decisions before traps, and never drops the stage', () => {
   const traps = Array.from({ length: 8 }, (_, index) => ({ title: `trap ${index} ${'t'.repeat(300)}`, created_at: T0 }));
   const decisions = Array.from({ length: 8 }, (_, index) => ({ title: `decision ${index} ${'d'.repeat(300)}`, created_at: T0 }));
   const stage = { text: 'S'.repeat(500), created_at: T0 };
   const handoff = { text: Array.from({ length: 30 }, (_, index) => `line ${index} ${'h'.repeat(190)}`).join('\n'), created_at: T0 };
   const card = buildBootCard({ stage, handoff, traps, decisions, counts: { traps: 8, decisions: 8 }, cli: 'aw-memory' });
-  assert.ok(card.length <= 1800, `card is ${card.length}`);
+  assert.ok(card.length <= BOOT_CARD_CHARS, `card is ${card.length}`);
   assert.match(card, /^Stage: S+/);
   assert.match(card, /Traps \(\d of 8\)/);
   // The same inputs give the same text.
@@ -219,8 +219,8 @@ test('buildBootCard caps at 1,800 characters, trims decisions before traps, and 
   const lighter = buildBootCard({ stage, handoff: null, traps, decisions, counts: { traps: 8, decisions: 8 }, cli: 'aw-memory' });
   assert.match(lighter, /Recent decisions \(\d of 8\)/, 'decisions stay while there is room');
   const shortHandoff = { text: Array.from({ length: 12 }, (_, index) => `line ${index} ${'h'.repeat(60)}`).join('\\n'), created_at: T0 };
-  const tight = buildBootCard({ stage, handoff: shortHandoff, traps: traps.map((t) => ({ ...t, title: t.title.slice(0, 120) })), decisions, counts: { traps: 8, decisions: 8 }, cli: 'aw-memory', notes: ['n'.repeat(700)] });
-  assert.ok(tight.length <= 1800);
+  const tight = buildBootCard({ stage, handoff: shortHandoff, traps: traps.map((t) => ({ ...t, title: t.title.slice(0, 120) })), decisions, counts: { traps: 8, decisions: 8 }, cli: 'aw-memory', notes: [`Memory: ${'n'.repeat(700)}`] });
+  assert.ok(tight.length <= BOOT_CARD_CHARS);
   assert.doesNotMatch(tight, /Recent decisions/, 'decisions go first');
   assert.match(tight, /Traps \(/);
   assert.match(tight, /^Stage: S+/);
@@ -573,12 +573,13 @@ test('stop captures transcript failures and new scripts as candidates only, idem
   assert.equal(runHook('stop', input).code, 0);
   assert.equal(await readFile(join(root, '.aw', 'memory', 'inbox.jsonl'), 'utf8'), inboxBytes);
 
-  // A grown transcript is re-read; content-derived ids prevent duplicates.
+  // A grown transcript: only the new lines are parsed (review slice S4), so
+  // nothing already captured is offered again and the inbox is unchanged.
   await appendFile(transcriptPath, `${claudeLine('assistant', [{ type: 'text', text: 'Anything else?' }])}\n`, 'utf8');
   const end = runHook('session-end', { ...input, hook_event_name: 'SessionEnd', reason: 'prompt_input_exit' });
   assert.equal(end.code, 0);
   assert.equal(await readFile(join(root, '.aw', 'memory', 'inbox.jsonl'), 'utf8'), inboxBytes);
-  assert.match(await hookLog(root), /session-end info captured 0 candidate\(s\), 2 already recorded/);
+  assert.match(await hookLog(root), /session-end info captured 0 candidate\(s\), 0 already recorded \(claude transcript, new lines/);
 
   const missing = runHook('stop', { ...input, transcript_path: join(root, 'missing.jsonl') });
   assert.equal(missing.code, 0);
@@ -770,16 +771,22 @@ test('hooks install merges into settings.json, keeps user hooks, and is byte-sta
   assert.equal(merged.hooks.SubagentStart[0].matcher, undefined);
   assert.equal(merged.hooks.SubagentStart[0].hooks[0].command, hookCommand('subagent-start'));
   assert.equal(merged.hooks.Stop[1].hooks[0].command, hookCommand('stop'));
-  assert.equal(hookCommandBin(merged.hooks.Stop[1].hooks[0].command), DEFAULT_MEMORY_BIN);
+  // The project file is committed, so its commands name no path on this machine.
+  assert.equal(hookCommandBin(merged.hooks.Stop[1].hooks[0].command), null);
+  assert.ok(!JSON.stringify(merged).includes(DEFAULT_MEMORY_BIN));
 
   const bytes = await readFile(settingsPath);
   const again = await runCli(['hooks', 'install', '--hooks', 'claude', '--root', root, '--json']);
   assert.equal(JSON.parse(again.stdout).changes[0].result, 'unchanged');
   assert.ok((await readFile(settingsPath)).equals(bytes), 'a re-run leaves settings.json byte-identical');
 
-  const status = await runCli(['hooks', 'status', '--root', root, '--json']);
+  // The project file names no CLI path, so status resolves the CLI by the
+  // lookup chain; pin it with AW_MEMORY_BIN so the result does not depend on
+  // what this machine has installed (CI has no ~/.agents/bin).
+  const status = await runCli(['hooks', 'status', '--root', root, '--json'], { env: { AW_MEMORY_BIN: cliPath } });
   const claude = JSON.parse(status.stdout).targets.find((entry) => entry.target === 'claude');
   assert.equal(claude.installed, true);
+  assert.equal(claude.bin, cliPath);
   assert.equal(claude.bin_exists, true);
 
   const uninstall = await runCli(['hooks', 'uninstall', '--hooks', 'claude', '--root', root]);
@@ -808,8 +815,13 @@ test('the hook command runs from settings through a shell and honours AW_MEMORY_
   const command = hookCommand('session-start', join(root, 'moved', 'aw-memory.mjs'));
   const input = JSON.stringify({ source: 'startup', cwd: root });
 
-  const missing = spawnSync('/bin/sh', ['-c', command], { input, encoding: 'utf8', env: cleanEnv() });
-  assert.deepEqual([missing.status, missing.stdout], [0, ''], 'a missing CLI path is a silent no-op');
+  // No CLI anywhere (empty HOME, PATH without aw-memory, no shim): one visible notice.
+  await rm(join(root, '.aw', 'bin'), { recursive: true, force: true });
+  const emptyHome = await mkdtemp(join(tmpdir(), 'aw-memory-hooks-home-'));
+  const bare = cleanEnv({ HOME: emptyHome, PATH: `${join(process.execPath, '..')}:/usr/bin:/bin` });
+  const missing = spawnSync('/bin/sh', ['-c', command], { input, cwd: root, encoding: 'utf8', env: bare });
+  assert.equal(missing.status, 0);
+  assert.match(JSON.parse(missing.stdout).systemMessage, /aw-memory is not installed on this machine/);
 
   const overridden = spawnSync('/bin/sh', ['-c', command], { input, encoding: 'utf8', env: cleanEnv({ AW_MEMORY_BIN: cliPath }) });
   assert.equal(overridden.status, 0, overridden.stderr);

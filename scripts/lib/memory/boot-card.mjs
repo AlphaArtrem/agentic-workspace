@@ -1,35 +1,100 @@
 // The small session card: where the project is (stage), what is next
 // (handoff), the few traps and decisions that matter, and how to fetch more.
-// Pure and deterministic: the same inputs give the same text. The hard cap
-// trims the lowest sections first (decisions, then traps, then handoff
-// lines) and never drops the stage.
+// Pure and deterministic: the same inputs give the same text. Over the budget
+// the card sheds whole lines (decisions, then live-state notes, then extra
+// traps and handoff lines) and finally narrows the remaining lines at word
+// boundaries. It never slices the text, so the stage, the protocol lines and
+// the "memory may be incomplete" warning are never cut.
 
-export const BOOT_CARD_CHARS = 1800;
+export const BOOT_CARD_CHARS = 2000;
 export const HANDOFF_CARD_STEPS = 3;
 export const CARD_TRAPS = 3;
 export const CARD_DECISIONS = 3;
 export const SUBAGENT_CARD_CHARS = 800;
 export const SUBAGENT_TRAPS = 3;
+// Live-state notes (stale doc sections) get their own small budget; the rest
+// is counted ("+N more"). A trap outranks them.
+export const CARD_NOTE_LINES = 2;
+const NOTE_CHARS = 240;
 const TITLE_CHARS = 110;
-const STAGE_CHARS = 220;
-const STEP_CHARS = 160;
+const TRAP_CHARS = 130;
+const STAGE_CHARS = 360;
+const STEP_CHARS = 200;
+const SUBAGENT_STAGE_CHARS = [240, 140];
+const SUBAGENT_TRAP_CHARS = 120;
+// Narrowing steps for the line widths once no whole line is left to shed.
+const WIDTH_SCALES = [1, 0.75, 0.5];
 
-function oneLine(text, limit) {
-  const value = String(text ?? '').replace(/\s+/g, ' ').trim();
-  return value.length > limit ? `${value.slice(0, limit - 1).trimEnd()}…` : value;
+function flatten(text) {
+  return String(text ?? '').replace(/\s+/g, ' ').trim();
 }
 
-function day(item) {
-  return typeof item?.created_at === 'string' ? item.created_at.slice(0, 10) : '';
+// Cut `value` to at most `room` characters at a word boundary (a hard cut only
+// when the first word alone is longer), without trailing punctuation.
+function wordCut(value, room) {
+  let cut = value.slice(0, room);
+  if (cut.length < value.length && !/\s/.test(value[room])) {
+    const space = cut.search(/\s\S*$/);
+    if (space > 0) cut = cut.slice(0, space);
+  }
+  return cut.replace(/[\s,;:(\[—–-]+$/, '');
 }
+
+// One truncation rule for every card: whole words, ending with "…". With
+// `keepTail`, a trailing number or path stays whole after the ellipsis
+// ("head… docs/plans/data/file.json") when it fits.
+export function truncateText(text, limit, { keepTail = false } = {}) {
+  const value = flatten(text);
+  if (value.length <= limit) return value;
+  if (limit <= 1) return '…';
+  const tail = keepTail ? /(\S+)$/.exec(value)?.[1] : null;
+  if (tail && /[\d/]/.test(tail) && limit - tail.length - 2 >= 12) {
+    const head = wordCut(value.slice(0, value.length - tail.length), limit - tail.length - 2);
+    if (head !== '') return `${head}… ${tail}`;
+  }
+  return `${wordCut(value, limit - 1)}…`;
+}
+
+// The first whole sentences of `text` that fit `budget`; a first sentence
+// longer than the budget is cut at a word boundary instead.
+export function firstSentences(text, budget) {
+  const value = flatten(text);
+  if (value.length <= budget) return value;
+  let kept = '';
+  for (const sentence of value.split(/(?<=[.!?])\s+(?=\S)/)) {
+    const next = kept === '' ? sentence : `${kept} ${sentence}`;
+    if (next.length > budget - 1) break;
+    kept = next;
+  }
+  return kept === '' ? truncateText(value, budget) : `${kept}…`;
+}
+
+// The user's calendar day (process time zone) of an ISO time, not its UTC
+// slice: a 20:00Z stage is already tomorrow for a user at UTC+5:30.
+export function localDay(iso) {
+  const time = typeof iso === 'string' ? Date.parse(iso) : NaN;
+  if (Number.isNaN(time)) return '';
+  const date = new Date(time);
+  const pad = (value) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+const day = (item) => localDay(item?.created_at);
 
 // The command is named once (`aw-memory` = the shim path) when it is not just
 // `aw-memory` on PATH; every later mention is the bare name.
-function protocolLines() {
+// The write forms agents look up most (kept under 220 characters).
+export const WRITE_SYNTAX = 'Write: `record <trap|decision|result> --subject S --statement T --evidence file:path`, then `review accept <id> --reviewer agent`; `attempt "<idea>" --thread T --verdict V --result N`; `stage "..."`; `handoff --stdin`.';
+
+function protocolLines(squeeze = 0) {
+  // Squeezed (still over budget after everything else): the line that
+  // explains the model goes first, then the stage/handoff reminder that
+  // WRITE_SYNTAX repeats. The command lines stay.
   return [
-    'Memory is the project-context source; project docs are for humans: read them only when the user asks.',
+    ...(squeeze >= 2 ? [] : ['Memory is the project-context source; project docs are for humans: read them only when the user asks.']),
     'Commands: `aw-memory search "<topic>"`, `boot --task "<task>"`, `tool find "<intent>"`, `show <id>`.',
-    'Run `aw-memory stage "<where we are>"` when the stage changes and `aw-memory handoff --stdin` before ending unfinished work.',
+    ...(squeeze >= 3 ? [] : ['Run `aw-memory stage "<where we are>"` when the stage changes and `aw-memory handoff --stdin` before ending unfinished work.']),
+    WRITE_SYNTAX,
   ];
 }
 
@@ -37,10 +102,10 @@ function commandLine(cli) {
   return cli === 'aw-memory' ? null : `\`aw-memory\` = ${cli}`;
 }
 
-function stageLine(stage) {
+function stageLine(stage, scale = 1) {
   if (!stage) return 'Stage: none recorded — set one with `aw-memory stage "<where we are>"`';
   const date = day(stage);
-  return `Stage: ${oneLine(stage.text, STAGE_CHARS)}${date ? ` (${date})` : ''}`;
+  return `Stage: ${firstSentences(stage.text, Math.floor(STAGE_CHARS * scale))}${date ? ` (${date})` : ''}`;
 }
 
 // The handoff's "next steps" items (first `maxSteps`), no headers. A handoff
@@ -61,10 +126,17 @@ export function handoffSteps(text) {
   return items.length > 0 ? items : lines.filter((line) => !isHeading(line));
 }
 
-function handoffBlock(handoff, maxSteps) {
+
+// A handoff recorded before the current stage describes an earlier state.
+function handoffIsStale(handoff, stage) {
+  return Boolean(stage?.created_at) && String(handoff.created_at) < String(stage.created_at);
+}
+
+function handoffBlock(handoff, maxSteps, { stage, scale }) {
   if (!handoff) return [];
   const steps = handoffSteps(handoff.text).slice(0, maxSteps);
-  return [`Handoff (${day(handoff)}), next:`, ...steps.map((line) => oneLine(line, STEP_CHARS)), 'full: `aw-memory handoff`'];
+  const stale = handoffIsStale(handoff, stage) ? ' (older than stage — may be stale)' : '';
+  return [`Handoff (${day(handoff)})${stale}, next:`, ...steps.map((line) => truncateText(line, Math.floor(STEP_CHARS * scale), { keepTail: true })), 'full: `aw-memory handoff`'];
 }
 
 function listBlock(heading, items, total, render) {
@@ -72,57 +144,88 @@ function listBlock(heading, items, total, render) {
   return [`${heading} (${items.length} of ${total}):`, ...items.map(render)];
 }
 
+// The status line ("Memory: ...") is protected: it carries the incomplete
+// warning. Every other note is a live-state note with its own small budget.
+function splitNotes(notes) {
+  const status = notes.filter((note) => note.startsWith('Memory:'));
+  return { live: notes.filter((note) => !note.startsWith('Memory:')), status };
+}
+
+// A status line over budget keeps its closing warning ("Memory may be
+// incomplete: ...") and shortens the counts before it.
+const STATUS_WARNING = / Memory may be incomplete:.*$/;
+function squeezeStatus(line, squeeze) {
+  if (squeeze < 1) return line;
+  const warning = STATUS_WARNING.exec(line)?.[0] ?? '';
+  return `${truncateText(line.slice(0, line.length - warning.length), 200)}${warning}`;
+}
+
+function liveNoteLines(live, count, scale) {
+  if (live.length === 0) return [];
+  const shown = live.slice(0, count).map((note) => truncateText(note, Math.floor(NOTE_CHARS * scale)));
+  return live.length > count ? [...shown, `+${live.length - count} more live-state notes`] : shown;
+}
+
 // stage/handoff: { text, created_at } | null. traps/decisions: [{ title,
 // created_at }] already in priority order. counts: { traps, decisions } totals.
-// notes: extra lines appended unchanged. header: optional first line.
+// notes: extra lines (live-state notes, then the "Memory:" status line).
+// header: optional first line.
 export function buildBootCard({ stage = null, handoff = null, traps = [], decisions = [], counts = {}, cli = 'aw-memory', notes = [], header = null } = {}) {
-  let trapCount = Math.min(traps.length, CARD_TRAPS);
-  let decisionCount = Math.min(decisions.length, CARD_DECISIONS);
-  let handoffLines = HANDOFF_CARD_STEPS;
+  const { live, status } = splitNotes(notes);
+  const state = { traps: Math.min(traps.length, CARD_TRAPS), decisions: Math.min(decisions.length, CARD_DECISIONS), handoff: HANDOFF_CARD_STEPS, live: Math.min(live.length, CARD_NOTE_LINES), scale: 0, squeeze: 0 };
   const render = () => {
+    const scale = WIDTH_SCALES[state.scale];
     const out = [];
-    if (header) out.push(header, '');
+    if (header) out.push(state.squeeze >= 1 ? truncateText(header, 80) : header, '');
     const command = commandLine(cli);
     if (command) out.push(command);
-    out.push(stageLine(stage));
+    out.push(stageLine(stage, scale));
     const block = (lines) => { if (lines.length > 0) out.push('', ...lines); };
-    block(handoffBlock(handoff, handoffLines));
-    block(listBlock('Traps', traps.slice(0, trapCount), counts.traps ?? traps.length, (t) => `- ${oneLine(t.title, TITLE_CHARS)}`));
-    block(listBlock('Recent decisions', decisions.slice(0, decisionCount), counts.decisions ?? decisions.length,
-      (d) => `- ${day(d) ? `${day(d)} ` : ''}${oneLine(d.title, TITLE_CHARS)}`));
-    out.push('', ...protocolLines());
-    if (notes.length > 0) out.push('', ...notes);
+    block(handoffBlock(handoff, state.handoff, { stage, scale }));
+    block(listBlock('Traps', traps.slice(0, state.traps), counts.traps ?? traps.length, (t) => `- ${truncateText(t.title, Math.floor(TRAP_CHARS * scale))}`));
+    block(listBlock('Recent decisions', decisions.slice(0, state.decisions), counts.decisions ?? decisions.length,
+      (d) => `- ${day(d) ? `${day(d)} ` : ''}${truncateText(d.title, Math.floor(TITLE_CHARS * scale))}`));
+    out.push('', ...protocolLines(state.squeeze));
+    const noteLines = [...liveNoteLines(live, state.live, scale), ...status.map((line) => squeezeStatus(line, state.squeeze))];
+    if (noteLines.length > 0) out.push('', ...noteLines);
     return `${out.join('\n')}\n`;
   };
+  // One step of shedding, lowest value first; false when nothing is left.
+  const shed = () => {
+    if (state.decisions > 0) state.decisions -= 1;
+    else if (state.live > 0) state.live -= 1;
+    else if (state.traps > 1) state.traps -= 1;
+    else if (state.handoff > 1) state.handoff -= 1;
+    else if (state.scale < WIDTH_SCALES.length - 1) state.scale += 1;
+    else if (state.squeeze < 3) state.squeeze += 1;
+    else return false;
+    return true;
+  };
   let text = render();
-  while (text.length > BOOT_CARD_CHARS) {
-    if (decisionCount > 0) decisionCount -= 1;
-    else if (trapCount > 0) trapCount -= 1;
-    else if (handoffLines > 1) handoffLines -= 1;
-    else break;
-    text = render();
-  }
-  return text.length > BOOT_CARD_CHARS ? `${text.slice(0, BOOT_CARD_CHARS - 2).trimEnd()}…\n` : text;
+  while (text.length > BOOT_CARD_CHARS && shed()) text = render();
+  return text;
 }
 
 // The subagent card: stage, up to three trap titles, one search line.
-// Returns '' when there is no stage and no traps.
+// Returns '' when there is no stage and no traps. Sheds traps, then narrows
+// the stage; whole words and sentences only.
 export function buildSubagentCard({ stage = null, traps = [], cli = 'aw-memory' } = {}) {
   if (!stage && traps.length === 0) return '';
   const tail = `Project memory: \`${cli} search "<topic>"\``;
-  const lines = [];
-  if (stage) lines.push(`Stage: ${oneLine(stage.text, 200)}`);
-  const shown = traps.slice(0, SUBAGENT_TRAPS).map((t) => `- ${oneLine(t.title, 120)}`);
-  if (shown.length > 0) lines.push('Traps:', ...shown);
-  const build = () => [...lines, tail].join('\n');
-  while (build().length > SUBAGENT_CARD_CHARS && shown.length > 0) {
-    shown.pop();
-    lines.length = 0;
-    if (stage) lines.push(`Stage: ${oneLine(stage.text, 200)}`);
+  const render = (trapCount, stageChars) => {
+    const lines = [];
+    if (stage) lines.push(`Stage: ${firstSentences(stage.text, stageChars)}`);
+    const shown = traps.slice(0, trapCount).map((t) => `- ${truncateText(t.title, SUBAGENT_TRAP_CHARS)}`);
     if (shown.length > 0) lines.push('Traps:', ...shown);
+    return [...lines, tail].join('\n');
+  };
+  for (let count = Math.min(traps.length, SUBAGENT_TRAPS); count >= 0; count -= 1) {
+    for (const stageChars of SUBAGENT_STAGE_CHARS) {
+      const text = render(count, stageChars);
+      if (text.length <= SUBAGENT_CARD_CHARS) return text;
+    }
   }
-  const text = build();
-  return text.length > SUBAGENT_CARD_CHARS ? `${text.slice(0, SUBAGENT_CARD_CHARS - 1).trimEnd()}…` : text;
+  return render(0, SUBAGENT_STAGE_CHARS.at(-1));
 }
 
 // The whole memory status in one line. `coverage` is the coverageFragment text

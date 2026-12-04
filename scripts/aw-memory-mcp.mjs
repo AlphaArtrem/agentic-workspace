@@ -15,6 +15,27 @@ import { JSON_RPC_ERRORS, createMcpHandler, errorResponse } from './lib/memory/m
 
 // A single message larger than this is rejected rather than parsed.
 const MAX_MESSAGE_BYTES = 1024 * 1024;
+// How much of an oversized message is searched for its request id.
+const ID_PREFIX_CHARS = 4096;
+
+// The JSON-RPC id of an oversized message, read from a bounded prefix
+// without parsing the message, so the client can match the error to its
+// request. Clients write `id` before `params`; an `"id"` key found after
+// `"params"` could belong to a tool argument, so it is not trusted. Returns
+// null when no safe id is found.
+function requestIdFromPrefix(line) {
+  const prefix = line.slice(0, ID_PREFIX_CHARS);
+  const match = /"id"\s*:\s*("(?:[^"\\]|\\.){0,256}"|-?\d{1,16})\s*[,}]/.exec(prefix);
+  if (!match) return null;
+  const params = prefix.indexOf('"params"');
+  if (params !== -1 && params < match.index) return null;
+  try {
+    return JSON.parse(match[1]);
+  } catch (error) {
+    log(`aw-memory-mcp: unreadable id in an oversized message (${error.message})`);
+    return null;
+  }
+}
 
 function usage() {
   return [
@@ -61,7 +82,7 @@ async function warnIfUninitialized(root) {
 async function handleLine(handleMessage, line) {
   if (line.trim() === '') return;
   if (Buffer.byteLength(line, 'utf8') > MAX_MESSAGE_BYTES) {
-    send(errorResponse(null, JSON_RPC_ERRORS.invalidRequest, `Message exceeds ${MAX_MESSAGE_BYTES} bytes`));
+    send(errorResponse(requestIdFromPrefix(line), JSON_RPC_ERRORS.invalidRequest, `Message exceeds ${MAX_MESSAGE_BYTES} bytes`));
     return;
   }
 
