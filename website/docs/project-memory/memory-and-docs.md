@@ -7,7 +7,7 @@ sidebar_position: 3
 
 # How Agents Use Memory And Docs
 
-In a project with AW project memory, agents take project context from memory only. The docs stay, kept clear and current for the people who read them.
+In a project with AW project memory, agents take project context from memory first, then confirm it in the source file memory names: when code and memory (or docs) disagree, the code wins and the agent says the record looks stale; when memory is silent, the agent searches the code, not the docs. The docs stay, kept clear and current for the people who read them.
 
 | Source | What agents use it for |
 | --- | --- |

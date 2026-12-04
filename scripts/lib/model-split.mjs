@@ -1,0 +1,201 @@
+// Pure helpers for the Sonnet-main + Opus-advisor split (no I/O).
+//
+// Evidence: arm SA4 of the model-split A/B. A Sonnet main session, a start-of-session
+// guide, and a UserPromptSubmit hook that runs Opus itself on review/decision prompts.
+// Ownership of settings entries: a hook is ours when its command mentions
+// AW_MODEL_SPLIT_HOOK; every other hook and setting is kept.
+import { fileURLToPath } from 'node:url';
+
+export const MODEL_SPLIT_MARKER = 'AW_MODEL_SPLIT_HOOK';
+export const MODEL_SPLIT_HOOK_PATH = fileURLToPath(new URL('../model-split-hook.mjs', import.meta.url));
+export const MODEL_SPLIT_EVENTS = [
+  { event: 'SessionStart', timeout: 10 },
+  { event: 'UserPromptSubmit', timeout: 300 },
+];
+export const MODEL_SET_BY_AW = 'sonnet';
+
+// Same pattern as the hook measured in the model-split A/B test (word boundaries included).
+export const DECISION_RE = /\b(review|merge|patch|diff|pull request|design|architecture|trade-?offs?|should (we|i|it|the)|recommend\w*|which (option|approach)|brainstorm)\b/i;
+
+// Background-agent completion notices also arrive as prompts; they are not the user asking.
+export function isDecisionPrompt(prompt) {
+  const text = String(prompt ?? '');
+  return !text.trimStart().startsWith('<task-notification') && DECISION_RE.test(text);
+}
+
+export function modelFromArgs(argsString) {
+  const tokens = String(argsString ?? '').split(/\s+/).filter(Boolean);
+  let found = null;
+  for (let i = 0; i < tokens.length; i += 1) {
+    if (tokens[i].startsWith('--model=')) found = tokens[i].slice('--model='.length) || found;
+    else if (tokens[i] === '--model' && tokens[i + 1]) found = tokens[i + 1];
+  }
+  return found;
+}
+
+export function isHeadless(argsString) {
+  return String(argsString ?? '').split(/\s+/).some((token) => token === '-p' || token === '--print');
+}
+
+export function isSonnet(model) {
+  return typeof model === 'string' && /sonnet/i.test(model);
+}
+
+// Model of the last real assistant entry; a bad (partial) line is skipped.
+export function modelFromTranscript(jsonlText) {
+  let model = null;
+  for (const line of String(jsonlText ?? '').split('\n')) {
+    if (!line.trim()) continue;
+    let entry;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue; // the CLI may be mid-write on the last line
+    }
+    const value = entry?.type === 'assistant' ? entry.message?.model : null;
+    if (typeof value === 'string' && value && value !== '<synthetic>') model = value;
+  }
+  return model;
+}
+
+// Order of trust: what the session actually ran, then how it was launched, then config.
+export function resolveModel({ transcriptText, parentArgs, envModel, settingsModels = [] } = {}) {
+  const candidates = [
+    modelFromTranscript(transcriptText),
+    modelFromArgs(parentArgs),
+    envModel || null,
+    ...settingsModels,
+  ];
+  return candidates.find((value) => typeof value === 'string' && value) ?? null;
+}
+
+export const SONNET_GUIDE = [
+  'Model routing: you run the main session on Sonnet. An `advisor` subagent (Opus) is available through the Agent tool (subagent_type "advisor").',
+  'Call the advisor BEFORE you answer when: a design or approach choice has more than one workable option; two readings of a requirement lead to different work; debugging after two failed hypotheses; reviewing a diff or patch before merge, or any irreversible step; the user says "think hard" or "ask Opus".',
+  'Do not call it for questions, lookups, status, summaries, or routine edits.',
+  'Brief: User said (verbatim) / Goal / Facts (file:line) / Ruled out / Question / What I would do and why. Continue an earlier advisor with SendMessage when available. Then act on its decision packet and report in your own short words.',
+  'Check before you claim: read the file or diff before saying what code or a change does (a commit message is not evidence); run a quick test, grep or git show when it would confirm or refute you; never decline to look. Keep to any length the user asks for.',
+  'When context holds an "Advisor decision packet", Opus was already consulted for this turn: weigh it, check what you rely on, act on it, and do not call the advisor again for the same question.',
+  'Project facts: 1. check project memory first (boot card, `aw-memory search "<topic>"`). 2. If memory has an answer, open the source file it cites or names (code, not docs; docs can be stale) and confirm there. 3. If code disagrees with memory, the code wins; say the record looks stale. 4. If memory is silent, search the repository. 5. Name the file (path:line) your answer comes from.',
+].join('\n');
+
+export const ADVISOR_SYSTEM = [
+  'You are the advisor to a main session that runs on a smaller model. You get the user\'s words verbatim and the recent conversation.',
+  'Check the facts you depend on yourself (read the files, run read-only commands). Do not edit files.',
+  'Answer ONLY in this format, at most 250 words:',
+  'Verdict: one or two sentences.',
+  'Why: 2-3 bullets.',
+  'Next steps: numbered, concrete enough to carry out without re-deriving anything (file:line where it matters).',
+  'What would change this: one line.',
+  'Confidence: high, medium or low.',
+].join('\n');
+
+export const HISTORY_MESSAGES = 8;
+export const HISTORY_CHARS = 1500;
+
+// Last user/assistant text messages from a transcript, oldest first, formatted for buildBrief.
+export function recentMessagesFromTranscript(jsonlText) {
+  const messages = [];
+  for (const line of String(jsonlText ?? '').split('\n')) {
+    if (!line.trim()) continue;
+    let entry;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue; // partial last line while the CLI is writing
+    }
+    if (entry?.isSidechain || (entry?.type !== 'user' && entry?.type !== 'assistant')) continue;
+    const content = entry.message?.content;
+    const text = typeof content === 'string' ? content
+      : Array.isArray(content) ? content.filter((block) => block?.type === 'text').map((block) => block.text).join('\n') : '';
+    if (text.trim() && !text.trimStart().startsWith('<task-notification')) {
+      messages.push(`${entry.type === 'user' ? 'User' : 'Assistant'}: ${text}`);
+    }
+  }
+  return messages.slice(-HISTORY_MESSAGES);
+}
+
+export function buildBrief(prompt, recentMessages = []) {
+  const history = recentMessages.slice(-HISTORY_MESSAGES).map((message) => String(message).slice(0, HISTORY_CHARS));
+  return [
+    `User said (verbatim): ${prompt}`,
+    `Recent conversation (oldest first):\n${history.length ? history.join('\n\n') : '(none)'}`,
+    'Question: what should the main session tell the user? Give your decision packet.',
+  ].join('\n\n');
+}
+
+export function packetContext(packetText) {
+  return `Advisor decision packet (Opus, consulted automatically for this turn):\n${packetText}\nWeigh it, check anything you rely on, act on it, and do not call the advisor again for the same question.`;
+}
+
+// Same escaping as nudgeCommand: inside double quotes, `\`, `"`, `$`, backquote and `}` get a backslash.
+export function modelSplitCommand(path = MODEL_SPLIT_HOOK_PATH) {
+  const escaped = String(path).replace(/[\\"$`}]/g, (char) => `\\${char}`);
+  return `f="\${${MODEL_SPLIT_MARKER}:-${escaped}}"; [ -f "$f" ] || exit 0; exec node "$f"`;
+}
+
+const isOurs = (hook) => typeof hook?.command === 'string' && hook.command.includes(MODEL_SPLIT_MARKER);
+const ownsGroup = (group) => Array.isArray(group?.hooks) && group.hooks.some(isOurs);
+
+function groupsFor(settings, event) {
+  if (settings.hooks === undefined) return [];
+  if (settings.hooks === null || typeof settings.hooks !== 'object' || Array.isArray(settings.hooks)) {
+    throw new TypeError('"hooks" is not an object');
+  }
+  const groups = settings.hooks[event];
+  if (groups === undefined) return [];
+  if (!Array.isArray(groups)) throw new TypeError(`"hooks.${event}" is not an array`);
+  return groups;
+}
+
+// Pure: both hooks added or refreshed; `model` set to sonnet only when the user set none.
+export function mergeModelSplit(settings, command = modelSplitCommand()) {
+  const next = structuredClone(settings);
+  for (const { event, timeout } of MODEL_SPLIT_EVENTS) {
+    const groups = groupsFor(next, event);
+    const wanted = { type: 'command', command, timeout };
+    const owner = groups.find(ownsGroup);
+    if (owner) owner.hooks = owner.hooks.map((hook) => (isOurs(hook) ? { ...hook, ...wanted } : hook));
+    else groups.push({ hooks: [wanted] });
+    next.hooks ??= {};
+    next.hooks[event] = groups;
+  }
+  if (next.model === undefined) next.model = MODEL_SET_BY_AW;
+  return next;
+}
+
+// Pure: our hooks removed (emptied containers dropped); `model` removed only when AW set it and it is unchanged.
+export function removeModelSplit(settings, { modelSetByAw } = {}) {
+  const next = structuredClone(settings);
+  for (const { event } of MODEL_SPLIT_EVENTS) {
+    let groups;
+    try {
+      groups = groupsFor(next, event);
+    } catch {
+      continue; // nothing of ours can live in a malformed block; leave it for the user
+    }
+    const kept = groups.flatMap((group) => {
+      if (!Array.isArray(group?.hooks)) return [group];
+      const hooks = group.hooks.filter((hook) => !isOurs(hook));
+      if (hooks.length === group.hooks.length) return [group];
+      return hooks.length > 0 ? [{ ...group, hooks }] : [];
+    });
+    if (kept.length > 0) next.hooks[event] = kept;
+    else if (next.hooks) delete next.hooks[event];
+  }
+  if (next.hooks && typeof next.hooks === 'object' && Object.keys(next.hooks).length === 0) delete next.hooks;
+  if (modelSetByAw && next.model === modelSetByAw) delete next.model;
+  return next;
+}
+
+export function modelSplitStatus(settings) {
+  const hooks = {};
+  for (const { event } of MODEL_SPLIT_EVENTS) {
+    try {
+      hooks[event] = groupsFor(settings, event).some(ownsGroup);
+    } catch {
+      hooks[event] = false; // status must never throw on a file we would refuse to edit
+    }
+  }
+  return { hooks, model: settings.model ?? null };
+}

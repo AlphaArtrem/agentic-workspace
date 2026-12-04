@@ -8,6 +8,15 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-04: Sonnet runs the main session, Opus advises on decisions
+
+Easy turns (questions, status, summaries) no longer spend Opus tokens. Five rounds of blind A/B tests settled the setup: Sonnet runs the session, a hook asks Opus first on review and decision messages, and agents check memory facts in the code. Against an all-Opus session (35 sessions each over 7 scripted conversations, two blind judge passes) it scored −0.17 on easy turns and −0.15 on hard turns on a 5-point scale (both inside the −0.3 bar), fixed every planted bug, found every planted flaw, and cost 65% as much. The pre-registered target was 60%, so the saving is a third rather than two-fifths.
+
+- **Added:** the `advisor` subagent (Opus, reads files and runs commands, never edits) returns a short decision packet: verdict, why, next steps, what would change it, and confidence.
+- **Added:** `model-split-hook.mjs` and `aw-model-split.mjs`. In an interactive Sonnet session the hook adds a short routing guide at session start. On a message about a review, merge, patch, design, trade-offs, a recommendation or "should we", it runs Opus read-only and gives Sonnet its packet before Sonnet answers. Opus sessions, `claude -p` runs and the advisor's own run are skipped. See [Sonnet runs the session, Opus advises](./guides/claude-code.md#sonnet-runs-the-session-opus-advises).
+- **Improved:** the global memory rule. Memory is checked first, then the fact is confirmed in the file memory names; code wins over memory and docs. Without the code check, Sonnet trailed Opus by 0.45 on easy turns. With it the gap was 0.17, and on a new held-out conversation (one memory fact deliberately stale) Sonnet matched Opus exactly. The tested rule did not say "code, not docs"; that wording was added after 3 of 5 answers on one turn took a stale value from a docs page. It is untested.
+- **How to use:** after the update, `claude` starts on Sonnet unless you set a model yourself; in the desktop app pick Sonnet in the model menu. A review or decision message then takes about a minute longer and about $0.15 more while Opus is consulted; runs are logged in `~/.cache/aw-model-split/runs.jsonl`. `AW_MODEL_SPLIT=off` turns it off for a session, and choosing Opus as your model leaves everything as before.
+
 ## 2026-12-04: Codex can spawn the installed workspace roles
 
 Codex 0.173 could list symlinked roles and still report that the agent type was unavailable when spawning one. The installers now put regular role files where Codex loads them. [PR #16](https://github.com/AlphaArtrem/agentic-workspace/pull/16)

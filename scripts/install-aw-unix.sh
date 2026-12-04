@@ -157,6 +157,10 @@ node scripts/aw-memory.mjs hooks install --user --settings "${AW_HOME}/.claude/s
 # Skill nudge: a PostToolBatch hook that points big tasks at the orchestration skill.
 node scripts/aw-skills.mjs hooks install --user --settings "${AW_HOME}/.claude/settings.json"
 
+# Model split: Sonnet runs the main session (CLI default when no model is set), and in Sonnet
+# sessions a hook asks Opus first on review and decision prompts. Opus sessions are left alone.
+node scripts/aw-model-split.mjs install --user --settings "${AW_HOME}/.claude/settings.json"
+
 # Command shims so `aw-memory` and `aw-skills` run without editing shell rc files.
 BIN_DIR="${AW_HOME}/.agents/bin"
 mkdir -p "${BIN_DIR}"

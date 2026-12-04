@@ -105,6 +105,7 @@ if command -v node >/dev/null 2>&1; then
   node "${REPO_ROOT}/scripts/aw-skills.mjs" apply --user --remove --settings "${AW_HOME}/.claude/settings.json"
   node "${REPO_ROOT}/scripts/aw-memory.mjs" hooks uninstall --user --settings "${AW_HOME}/.claude/settings.json"
   node "${REPO_ROOT}/scripts/aw-skills.mjs" hooks uninstall --user --settings "${AW_HOME}/.claude/settings.json"
+  node "${REPO_ROOT}/scripts/aw-model-split.mjs" uninstall --user --settings "${AW_HOME}/.claude/settings.json"
 else
   echo "Skipped skill override cleanup: node not found"
 fi

@@ -1,12 +1,12 @@
 ## Project Context
 
-In any project with AW memory (`.aw/memory/`), project context comes from memory only.
+In any project with AW memory (`.aw/memory/`), project context comes from memory, checked in code.
 
-- **Memory for facts.** Facts, stage, handoff, traps, and decisions come from the boot card, `aw-memory search "<topic>"`, `aw-memory tool find "<intent>"`, and the guard. If memory is silent, say so; don't fill gaps from docs. Save project facts there, not in Claude's auto memory.
-- **Instruction files for how to work.** The project's `AGENTS.md`/`CLAUDE.md` govern working style, output, validation, and safety; take facts from memory even where they point at docs.
-- **Docs for humans.** Read project docs (`docs/`, handoff, tracker) for context only when the user explicitly asks for it in this session for a task they define, or to edit them.
-- **Change behaviour, update both.** Update the related human docs concisely and capture learnings with `aw-memory close-session`.
-- **Start memory.** In any git project, record `aw-memory stage` when the stage changes and `aw-memory handoff` before ending unfinished work; the first write starts project memory. If `aw-memory` is not on PATH, run `~/.agents/bin/aw-memory`.
+- **Memory first, code to confirm.** Facts, stage, handoff, traps and decisions come from the boot card, `aw-memory search "<topic>"`, `aw-memory tool find "<intent>"`, and the guard. Then check the file it names: code beats memory and docs (say which is stale). Memory silent: search code. Save project facts there, not in Claude's auto memory.
+- **Instruction files for how to work.** The project's `AGENTS.md`/`CLAUDE.md` govern working style, output, validation, and safety.
+- **Docs for humans.** Read project docs (`docs/`, handoff, tracker) only when the user explicitly asks for it in this session for a task they define, or to edit them.
+- **Change behaviour, update both.** Update related human docs concisely and capture learnings with `aw-memory close-session`.
+- **Start memory.** In any git project, record `aw-memory stage` when the stage changes and `aw-memory handoff` before ending unfinished work; the first write starts project memory. If it is not on PATH, run `~/.agents/bin/aw-memory`.
 
 ## Answer Shape
 
