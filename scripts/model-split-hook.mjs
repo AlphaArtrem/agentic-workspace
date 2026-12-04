@@ -12,7 +12,7 @@
 // kill that group before exiting; SIGKILL cannot be caught, so a detached watchdog kills the group at a
 // deadline and exits as soon as the group is gone.
 import { spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -28,7 +28,7 @@ const WATCHDOG_GRACE_MS = 5000; // watchdog deadline = advisor timeout + grace (
 // The running advisor, so a signal handler can kill it.
 let advisor = null;
 function killAdvisor(child = advisor) {
-  if (!child) return;
+  if (!child || !Number.isInteger(child.pid)) return; // never started (e.g. ENOENT): nothing to kill
   try {
     // Windows has no process groups: kill the advisor itself there.
     if (process.platform === 'win32') child.kill('SIGKILL');
@@ -48,6 +48,7 @@ for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
 // as soon as the group is gone, so it covers a SIGKILLed hook without lingering.
 const WATCHDOG_CODE = `// aw-model-split-watchdog
 const pgid = Number(process.argv[1]);
+if (!Number.isInteger(pgid) || pgid <= 0) process.exit(0); // nothing to watch
 const deadline = Date.now() + Number(process.argv[2]);
 const gone = () => { try { process.kill(-pgid, 0); return false; } catch (error) { return error.code === 'ESRCH'; } };
 setInterval(() => {
@@ -60,6 +61,7 @@ setInterval(() => {
 `;
 function startWatchdog(pgid) {
   if (process.platform === 'win32') return; // process groups only exist on POSIX
+  if (!Number.isInteger(pgid) || pgid <= 0) return; // spawn failed (e.g. ENOENT): no group to watch
   try {
     const grace = process.env.AW_MODEL_SPLIT_WATCHDOG_GRACE_MS === undefined ? WATCHDOG_GRACE_MS : Number(process.env.AW_MODEL_SPLIT_WATCHDOG_GRACE_MS);
     const dog = spawn(process.execPath, ['-e', WATCHDOG_CODE, String(pgid), String(advisorTimeoutMs() + grace)], { detached: true, stdio: 'ignore' });
@@ -129,9 +131,21 @@ function parentArgs() {
   return run.stdout.trim();
 }
 
+// The claude binary for the advisor: the test/override seam, else the executable that launched this
+// session (same version; works when only the desktop app's bundled binary exists), else `claude` on PATH.
+function advisorBin() {
+  if (process.env.AW_MODEL_SPLIT_CLAUDE_BIN) return process.env.AW_MODEL_SPLIT_CLAUDE_BIN;
+  if (process.platform !== 'win32' && process.env.AW_MODEL_SPLIT_PARENT_ARGS === undefined) {
+    const run = spawnSync('ps', ['-o', 'comm=', '-p', String(process.ppid)], { encoding: 'utf8', timeout: 2000 });
+    const path = run.status === 0 ? run.stdout.trim() : '';
+    if (/\/claude(\.exe)?$/.test(path) && existsSync(path)) return path;
+  }
+  return 'claude';
+}
+
 // Runs the advisor in its own process group so a timeout kills its children too. Resolves null on any failure.
 function runAdvisor(brief, cwd) {
-  const bin = process.env.AW_MODEL_SPLIT_CLAUDE_BIN || 'claude';
+  const bin = advisorBin();
   const args = [
     // No prompt argument: `claude -p` reads the brief from stdin, so a huge prompt never hits argv limits.
     '-p', '--model', 'opus', '--output-format', 'json', '--strict-mcp-config',

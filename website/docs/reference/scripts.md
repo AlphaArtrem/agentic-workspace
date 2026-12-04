@@ -102,7 +102,7 @@ Run by Claude Code, not by hand: the `PostToolBatch` hook that `aw-skills hooks 
 
 Run by Claude Code, not by hand: the hook `aw-model-split install --user` adds.
 
-- **Does**: works out the session's model (the transcript, then the launching `claude` command's `--model`, then `ANTHROPIC_MODEL`, then the settings files). Only in an interactive Sonnet session (the CLI, desktop app or an IDE extension; never `claude -p` or the Agent SDK), it adds the routing guide at session start, and on a review or decision message runs Opus (`claude -p --model opus` with only Read, Grep and Glob, the brief on stdin, $2 cap, 280-second limit) and adds its decision packet to the turn. Cancelling the message stops the Opus run.
+- **Does**: works out the session's model (the transcript, then the launching `claude` command's `--model`, then `ANTHROPIC_MODEL`, then the settings files). Only in an interactive Sonnet session (the CLI, desktop app or an IDE extension; never `claude -p` or the Agent SDK), it adds the routing guide at session start, and on a review or decision message runs Opus (the same `claude` binary that started the session, else `claude` on PATH; `-p --model opus` with only Read, Grep and Glob, the brief on stdin, $2 cap, 280-second limit) and adds its decision packet to the turn. Cancelling the message stops the Opus run.
 - **Reads**: the hook input on stdin and the session transcript. `AW_MODEL_SPLIT=off` silences it.
 - **Writes**: one line per advisor run to `~/.cache/aw-model-split/runs.jsonl` and errors to `hook.log` there (`AW_MODEL_SPLIT_STATE_DIR` overrides). Never exits non-zero; when the advisor fails, the message goes through without it.
 

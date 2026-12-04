@@ -233,6 +233,15 @@ if (process.env.STUB_MODE === 'hang') {
     assert.deepEqual([noArgs.stdout, noArgs.calls.length], ['', 0]);
   });
 
+  test('a missing claude binary fails open and leaves no watchdog behind', () => {
+    const result = runHook(submit('please review'), { env: { AW_MODEL_SPLIT_CLAUDE_BIN: join(dir, 'no-such-claude') } });
+    assert.deepEqual([result.status, result.stdout], [0, '']);
+    // Other tests' watchdogs may be alive at this moment; a failed spawn would show one with no group id.
+    const processes = spawnSync('ps', ['-axo', 'args='], { encoding: 'utf8' }).stdout;
+    assert.doesNotMatch(processes, / (undefined|NaN) \d+\s*$/m, 'no watchdog was started for a spawn that failed');
+    assert.doesNotMatch(readFileSync(join(result.state, 'hook.log'), 'utf8'), /kill failed/);
+  });
+
   test('a 3 MB prompt reaches the advisor capped, on stdin', () => {
     const result = runHook(submit(`please review ${'x'.repeat(3 * 1024 * 1024)}`));
     assert.equal(result.status, 0);
