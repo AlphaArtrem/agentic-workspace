@@ -38,7 +38,11 @@ export function memoryPaths(root = process.cwd()) {
   };
 }
 
-export async function initMemoryProject(root = process.cwd(), { now = new Date() } = {}) {
+// `setup: false` (store writes from Codex user hooks, which pass recover:
+// false and may run in an untrusted project) creates only the store files
+// safeCodexMemoryLayout checked, and skips the shim, the pin, the committed
+// team files and the merge driver config (ensureShim).
+export async function initMemoryProject(root = process.cwd(), { now = new Date(), setup = true } = {}) {
   const paths = memoryPaths(root);
 
   await mkdir(paths.dir, { recursive: true });
@@ -85,7 +89,7 @@ export async function initMemoryProject(root = process.cwd(), { now = new Date()
     const ignore = join(dir, '.gitignore');
     if (!await pathExists(ignore)) await writeFile(ignore, '*\n', 'utf8');
   }
-  await ensureShim(paths.root);
+  if (setup) await ensureShim(paths.root);
 
   return paths;
 }
@@ -383,7 +387,7 @@ export async function appendMemoryRecords(root, input) {
 //   writes the records to the spool, which the next lock holder drains.
 export async function appendInboxRecords(root, input, { skipExisting = false, onBusy = 'wait', waitMs, recover = true } = {}) {
   const { records, notes } = scrubNewRecords(input);
-  const paths = await initMemoryProject(root);
+  const paths = await initMemoryProject(root, { setup: recover });
   if (records.length === 0) return { appended: 0, skipped: 0, spooled: 0, diagnostics: [] };
 
   const spool = onBusy === 'spool';

@@ -199,6 +199,13 @@ Run by Claude Code, not by hand: the hook `aw-model-split install --user` adds.
 - **Does**: checks the three-way ledger merge in `scripts/lib/memory/ledger-merge.mjs` and the `aw-memory merge-driver` command, including a real two-clone git merge, the later-timestamp rule, and unparseable input falling back to a git conflict.
 - **When**: after changing `ledger-merge.mjs`, the merge driver wiring in `hook-install.mjs`, or ledger formats.
 
+### `memory-team-files-safety.test.mjs`
+
+`node --test scripts/memory-team-files-safety.test.mjs`
+
+- **Does**: checks that team-file setup never writes outside the project: a Codex user Stop hook writes no pin, team files or merge driver, a Claude session start skips a symlinked or hard-linked `.gitattributes` and logs why, and a normal project still gets its team files.
+- **When**: after changing the team files, the pin or the merge driver setup in `hook-install.mjs`, or `initMemoryProject` in `store.mjs`.
+
 ### `memory-spool-archive.test.mjs`
 
 `node --test scripts/memory-spool-archive.test.mjs`

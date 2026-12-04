@@ -50,7 +50,7 @@
 // store.mjs calls on every write), `hooks install`, and SessionStart add them
 // idempotently, so existing projects pick them up with no manual step.
 import { execFile as execFileCallback } from 'node:child_process';
-import { chmod, copyFile, lstat, mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, lstat, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -610,6 +610,10 @@ async function applyShim(root, { action, bin, dryRun }) {
 // Writes the project shim when missing or stale; leaves a foreign file alone.
 // store.mjs calls this from init on every write, which makes it the repair
 // point for existing projects, so it also adds the committed team files.
+// Store writes from Codex user hooks (recover: false) never reach it: they
+// may run in a project the user has not trusted (store.mjs initMemoryProject).
+// A file that cannot be written safely is skipped, never thrown, and
+// SessionStart (hooks.mjs ensureTeamFilesQuietly) logs why.
 export async function ensureShim(root, { bin = DEFAULT_MEMORY_BIN } = {}) {
   await applyPin(resolve(root), { action: 'install', bin, dryRun: false, overwrite: false });
   // The shim (for people) names the same CLI as the pin.
@@ -698,23 +702,39 @@ function updatedTeamText(current, { wanted, header, replaces }) {
   return text === current ? null : { text, missing };
 }
 
-// Writes `text` to `path` atomically, through a symlink to its target, with
-// the existing file's mode.
+// Why a file AW would write must be left alone, or null when it is safe:
+// a symlink or a hard-linked file could make the write land outside the
+// project (a cloned repository controls both), so neither is ever written
+// through. A missing file is safe (it is created).
+async function unsafeWriteTarget(path) {
+  try {
+    const info = await lstat(path);
+    if (info.isSymbolicLink()) return 'is a symlink';
+    if (info.isFile() && info.nlink > 1) return 'is a hard-linked file';
+    return null;
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+// Writes `text` to `path` atomically with the existing file's mode. The
+// caller has checked unsafeWriteTarget; the rename replaces the file itself.
 async function writeTeamFile(path, text) {
-  let target = path;
   let mode;
   try {
-    target = await realpath(path);
-    mode = (await stat(target)).mode & 0o777;
+    mode = (await lstat(path)).mode & 0o777;
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
   }
-  await atomicWriteFile(target, text, { mode, fsync: false });
+  await atomicWriteFile(path, text, { mode, fsync: false });
 }
 
 async function ensureTeamFile(projectRoot, spec, dryRun) {
   const { path } = spec;
   const target = join(projectRoot, path);
+  const unsafe = await unsafeWriteTarget(target);
+  if (unsafe) return { path, result: 'skipped', reason: `${path} ${unsafe}, so aw-memory does not write through it; add ${spec.wanted.join(', ')} by hand` };
   let current = null;
   try {
     if (!(await stat(target)).isFile()) return { path, result: 'skipped', reason: `${path} is not a file; add ${spec.wanted.join(', ')} by hand` };
@@ -781,6 +801,8 @@ async function applyPin(root, { action, bin, dryRun, overwrite }) {
   }
   if (current === bin) return { path, result: 'unchanged', reason: 'pinned to this checkout' };
   if (current !== null && !overwrite && await fileKind(current) === 'file') return { path, result: 'unchanged', reason: `kept the existing pin ${current}` };
+  const unsafe = await unsafeWriteTarget(target);
+  if (unsafe) return { path, result: 'skipped', reason: `${path} ${unsafe}, so aw-memory does not write through it` };
   if (!dryRun) await atomicWriteFile(target, `${bin}\n`, { fsync: false });
   return { path, result: current === null ? 'created' : 'updated', reason: `hooks and the merge driver in this clone run ${bin}` };
 }
@@ -805,6 +827,8 @@ async function ensureMergeDriver(projectRoot, dryRun) {
     if (error.code !== 'ENOENT') throw error;
   }
   if (text !== null && driverConfigured(text)) return { path, result: 'unchanged', reason: 'aw-ledger merge driver configured' };
+  const unsafe = await unsafeWriteTarget(config);
+  if (unsafe) return { path, result: 'skipped', reason: `${path} ${unsafe}, so aw-memory does not write through it` };
   const existed = text !== null && text.includes(`[merge "${LEDGER_MERGE_DRIVER}"]`);
   if (!dryRun) {
     try {
