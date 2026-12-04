@@ -23,7 +23,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install-aw-windows.ps1
 - **Does**: requires `node`, runs `sync-rules`, `sync-instructions`, and `sync-skills`, links the shared assets and Claude subagents, and copies Codex role files into `~/.codex/agents`. It prints the installed paths and instructions for registering the optional memory MCP server.
 - **When**: first setup, and after pulling changes to skills or instructions. See [Install](../getting-started/install.mdx).
 - **Reads**: the canonical sources; `AW_HOME` (default `$HOME`, or `%USERPROFILE%` on Windows).
-- **Also**: runs `aw-skills.mjs apply --user` to merge the skill listing overrides into `~/.claude/settings.json` (backed up first), runs `aw-memory.mjs hooks install --user` to add the gated project-memory hooks to the same file, runs `aw-skills.mjs hooks install --user` to add the routing nudge hook, and writes `aw-memory` and `aw-skills` wrappers to `~/.agents/bin` (it prints a PATH line if needed and never edits shell profiles). The uninstallers undo these.
+- **Also**: runs `aw-skills.mjs apply --user` to merge the skill listing overrides into `~/.claude/settings.json` (backed up first), runs `aw-memory.mjs hooks install --user` to add the gated project-memory hooks to the same file, runs `aw-skills.mjs hooks install --user` to add the routing nudge hook, runs `aw-model-split.mjs install --user` to add the Sonnet-main and Opus-advisor hooks (and `"model": "sonnet"` when no model is set), and writes `aw-memory` and `aw-skills` wrappers to `~/.agents/bin` (it prints a PATH line if needed and never edits shell profiles). The uninstallers undo these.
 - **Writes**: the generated instruction files and mirror, links to shared assets and Claude subagents, and regular Codex role files. A re-run leaves links to the clone unchanged at paths that still use links and updates copies with the generated role header. The installer moves custom files it needs to replace to `<path>.aw-backup-<UTC timestamp>` and reports the backup.
 
 ### `uninstall-aw-unix.sh` and `uninstall-aw-windows.ps1`
@@ -88,6 +88,23 @@ Run by Claude Code, not by hand: the `PostToolBatch` hook that `aw-skills hooks 
 - **Does**: counts, per prompt in the main session, the files read and searches run before the first edit, the files edited, and the lines changed; the first time a task crosses 12 reads and searches before its first edit, 6 edited files, or about 200 changed lines, it adds one line telling the agent to load `aw-workspace-subagent-orchestration` (at most once per prompt, never after the skill is loaded). Prints nothing otherwise. See [Routing nudge for big tasks](../concepts/skills-and-naming.md#routing-nudge-for-big-tasks).
 - **Reads**: the hook input on stdin. `AW_SKILLS_NUDGE=off` silences it.
 - **Writes**: per-session counts in `~/.cache/aw-skills/nudge/` (`AW_SKILLS_STATE_DIR` overrides), pruned after 7 days, and errors to `hook.log` there. Never exits non-zero.
+
+### `aw-model-split.mjs`
+
+`node scripts/aw-model-split.mjs install|uninstall|status --user [--settings <path>] [--dry-run] [--json]`
+
+- **Does**: `install` adds the `SessionStart` and `UserPromptSubmit` hooks that run `model-split-hook.mjs`, and sets `"model": "sonnet"` when the settings name no model, unless you removed that setting after an earlier install; `uninstall` removes the hooks, and the model only if it is still the `sonnet` the installer set; `status` reports both. See [Sonnet runs the session, Opus advises](../guides/claude-code.md#sonnet-runs-the-session-opus-advises).
+- **When**: run by the installers and uninstallers.
+- **Reads**: the settings file (default `~/.claude/settings.json`); refuses one that is not valid JSON.
+- **Writes**: that file, backed up first and only when it changes, and `aw-model-split.json` next to it, recording that the installer set the model.
+
+### `model-split-hook.mjs`
+
+Run by Claude Code, not by hand: the hook `aw-model-split install --user` adds.
+
+- **Does**: works out the session's model (the transcript, then the launching `claude` command's `--model`, then `ANTHROPIC_MODEL`, then the settings files). Only in an interactive Sonnet session (the CLI, desktop app or an IDE extension; never `claude -p` or the Agent SDK), it adds the routing guide at session start, and on a review or decision message runs Opus (the same `claude` binary that started the session, else `claude` on PATH; `-p --model opus` with only Read, Grep and Glob, the brief on stdin, $2 cap, 280-second limit) and adds its decision packet to the turn. Cancelling the message stops the Opus run.
+- **Reads**: the hook input on stdin and the session transcript. `AW_MODEL_SPLIT=off` silences it.
+- **Writes**: one line per advisor run to `~/.cache/aw-model-split/runs.jsonl` and errors to `hook.log` there (`AW_MODEL_SPLIT_STATE_DIR` overrides). Never exits non-zero; when the advisor fails, the message goes through without it.
 
 ### `sync-docs.mjs`
 
@@ -166,6 +183,13 @@ Run by Claude Code, not by hand: the `PostToolBatch` hook that `aw-skills hooks 
 
 - **Does**: checks the nudge thresholds, once-per-prompt firing, the skill-loaded and subagent exclusions, the off switch, the hook's output shape and silent failure; and that installing and removing the hook keeps every other hook, including the aw-memory ones, against temporary settings files.
 - **When**: after changing `skill-nudge-hook.mjs`, `scripts/lib/skill-nudge*.mjs`, or the `hooks` command in `aw-skills.mjs`. CI runs both.
+
+### `model-split.test.mjs`
+
+`node --test scripts/model-split.test.mjs`
+
+- **Does**: checks that the hook adds the guide and runs the advisor only in an interactive Sonnet session and only on decision messages; that it skips Opus, `claude -p`, the off switch and the advisor's own run; that it fails open when the advisor fails or hangs, leaving no process behind; and that install and uninstall keep every other hook and a model you set, against temporary settings files and a stub `claude`.
+- **When**: after changing `model-split-hook.mjs`, `scripts/lib/model-split.mjs`, or `aw-model-split.mjs`. CI runs it.
 
 ### `global-instructions.test.mjs`
 

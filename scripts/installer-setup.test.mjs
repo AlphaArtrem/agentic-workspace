@@ -158,6 +158,10 @@ async function createInstallSandbox(t) {
     "import { appendFileSync } from 'node:fs';\nappendFileSync(new URL('../aw-skills-calls.log', import.meta.url), process.argv.slice(2).join(' ') + '\\n');\n",
   );
   await writeFile(
+    join(repo, 'scripts', 'aw-model-split.mjs'),
+    "import { appendFileSync } from 'node:fs';\nappendFileSync(new URL('../aw-model-split-calls.log', import.meta.url), process.argv.slice(2).join(' ') + '\\n');\n",
+  );
+  await writeFile(
     join(repo, 'scripts', 'aw-memory.mjs'),
     "import { appendFileSync } from 'node:fs';\nappendFileSync(new URL('../aw-memory-calls.log', import.meta.url), process.argv.slice(2).join(' ') + '\\n');\n",
   );
@@ -443,6 +447,26 @@ test('windows installer copies Codex roles and uninstaller removes managed role 
   assert.match(uninstall, /'\.codex\/agents'[\s\S]*-Filter '\*\.toml'[\s\S]*Remove-CodexRole/);
   assert.match(install, /Copy-Item -LiteralPath \$SourcePath/);
   assert.match(uninstall, /Generated from \.aw_registry\/workspace\/agents\//);
+});
+
+test('unix installer and uninstaller install and remove the model-split hooks in the user settings', unixOnly, async (t) => {
+  const { repo, home, run } = await createInstallSandbox(t);
+  const settings = join(home, '.claude', 'settings.json');
+
+  run('install-aw-unix.sh');
+  run('uninstall-aw-unix.sh');
+
+  assert.equal(
+    await readFile(join(repo, 'aw-model-split-calls.log'), 'utf8'),
+    `install --user --settings ${settings}\nuninstall --user --settings ${settings}\n`,
+  );
+});
+
+test('windows installer and uninstaller call aw-model-split', async () => {
+  const install = await readFile(join(repoRoot, 'scripts', 'install-aw-windows.ps1'), 'utf8');
+  const uninstall = await readFile(join(repoRoot, 'scripts', 'uninstall-aw-windows.ps1'), 'utf8');
+  assert.match(install, /aw-model-split\.mjs'\s+'install'\s+'--user'/);
+  assert.match(uninstall, /aw-model-split\.mjs'\)\s+'uninstall'\s+'--user'/);
 });
 
 test('windows installer and uninstaller call aw-skills apply', async () => {

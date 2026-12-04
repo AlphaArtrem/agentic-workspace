@@ -30,12 +30,13 @@ test('global CLAUDE.md names the delegation agents under Skills And Agents', asy
 
 test('canonical agents are mirrored verbatim, with required frontmatter, and drift is detected', async () => {
   const mirrors = await buildAgentMirrors();
-  assert.deepEqual(Object.keys(mirrors).sort(), ['.agents/agents/implementer.md', '.agents/agents/runner.md', '.agents/agents/scout.md']);
+  assert.deepEqual(Object.keys(mirrors).sort(), ['.agents/agents/advisor.md', '.agents/agents/implementer.md', '.agents/agents/runner.md', '.agents/agents/scout.md']);
   for (const [path, text] of Object.entries(mirrors)) {
     const frontmatter = text.split('---')[1];
     assert.match(frontmatter, /^model: \w+$/m, path);
     assert.match(frontmatter, /^tools: .+$/m, path);
-    if (!path.endsWith('implementer.md')) assert.match(frontmatter, /^omitClaudeMd: true$/m, path);
+    // implementer and advisor keep CLAUDE.md: they need the project's rules and memory to work or judge.
+    if (!path.endsWith('implementer.md') && !path.endsWith('advisor.md')) assert.match(frontmatter, /^omitClaudeMd: true$/m, path);
   }
 
   await sync();
@@ -83,10 +84,12 @@ test('repo instruction files keep the workspace sections and the full digest', a
   }
 });
 
-test('global CLAUDE.md keeps project facts out of Claude auto memory', async () => {
+test('global CLAUDE.md keeps project facts out of Claude auto memory and checks memory against code', async () => {
   const claude = (await buildGlobalInstructions())['.agents/global/CLAUDE.md'];
   assert.match(claude, /not in Claude's auto memory/);
-  assert.match(claude, /don't fill gaps from docs/);
+  // Memory points at the file; the code is the proof, and docs never fill a gap.
+  assert.match(claude, /check the file it names: code beats memory and docs/);
+  assert.match(claude, /Memory silent: search code/);
 });
 
 test('repo instructions carry the release procedure and point at its docs page', async () => {
@@ -105,7 +108,7 @@ test('repo instructions carry the release procedure and point at its docs page',
 test('each canonical agent becomes a Codex role with the mapped model, its effort and its instructions', async () => {
   const mirrors = await buildAgentMirrors();
   const roles = await buildCodexAgents();
-  assert.deepEqual(Object.keys(roles).sort(), ['.agents/codex-agents/implementer.toml', '.agents/codex-agents/runner.toml', '.agents/codex-agents/scout.toml']);
+  assert.deepEqual(Object.keys(roles).sort(), ['.agents/codex-agents/advisor.toml', '.agents/codex-agents/implementer.toml', '.agents/codex-agents/runner.toml', '.agents/codex-agents/scout.toml']);
   for (const [path, toml] of Object.entries(roles)) {
     const name = path.split('/').pop().replace('.toml', '');
     const claude = mirrors[`.agents/agents/${name}.md`];

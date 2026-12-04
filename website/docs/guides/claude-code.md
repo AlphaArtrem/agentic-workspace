@@ -42,6 +42,22 @@ For a task that turns out to need research, many files, or a large change, a sma
 
 If skills are missing, check the link with `ls -l ~/.claude/skills`; if it points at a folder that no longer exists, run the installer again from the clone.
 
+## Sonnet runs the session, Opus advises
+
+The installer sets the workspace up so that Sonnet runs your main session and Opus is used only where its judgement pays off. In a blind test against an all-Opus session (35 sessions each, the same 28 scripted turns, two judge passes), this setup scored within 0.2 points of Opus on a 5-point scale for both quick questions and hard turns. It fixed every planted bug and found every planted flaw Opus found, at 65% of Opus's cost.
+
+What happens on its own:
+
+- **Default model.** If your `~/.claude/settings.json` sets no `model`, the installer sets `"sonnet"`, so the `claude` command starts on Sonnet. A model you chose stays. The desktop app picks the model per session in its model menu; pick Sonnet there once.
+- **Opus on decisions.** In a Sonnet session, when your message mentions a review, merge, patch, diff, design, trade-offs, a recommendation, "should we", "which option" or a brainstorm, a hook first asks Opus (it can only read and search files) and hands its short decision packet to Sonnet before Sonnet answers. Expect such a message to take about a minute longer and cost about $0.15 more. The hook gives up after 280 seconds and Sonnet answers alone.
+- **Routing rules.** At the start of a Sonnet session the hook adds a short guide: when to call the `advisor` subagent (Opus) itself, how to brief it, to check code before claiming, and to confirm a memory fact in the source file it names.
+- **Opus sessions and automation are left alone.** When the session runs on Opus (or any non-Sonnet model), in `claude -p` and Agent SDK runs, and inside the advisor's own run, the hook does nothing. It acts only in the terminal CLI, the desktop app and the IDE extensions. If you cancel the message, the Opus run is stopped too.
+- **Once you opt out, it stays out.** If you delete the `"model": "sonnet"` the installer set, later updates do not put it back.
+
+To notice it: in a Sonnet session, ask for a review of a change; the answer follows a decision from the advisor. Each advisor run is logged with its time and cost in `~/.cache/aw-model-split/runs.jsonl`.
+
+To turn it off for a session, start Claude Code with `AW_MODEL_SPLIT=off`. To use Opus by default instead, set `"model"` in `~/.claude/settings.json` (or pick Opus in the desktop app); the hooks then stay silent.
+
 ## How it interacts with project files
 
 `~/.claude/CLAUDE.md` loads alongside a project's own `CLAUDE.md`; it does not replace it. When you open this workspace repository itself in Claude Code, its generated `CLAUDE.md` at the repository root loads as the project file as well.

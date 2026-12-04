@@ -149,12 +149,13 @@ test('the global Project Context rule reaches every generated instruction file',
   assert.deepEqual(Object.keys(outputs).sort(), ['.cursor/rules/agentic-workspace.mdc', 'AGENT.md', 'AGENTS.md', 'CLAUDE.md']);
   for (const [path, contents] of Object.entries(outputs)) {
     assert.match(contents, /## Project Context\n\nIn any project with AW memory/, path);
-    // Precedence: memory for facts, instruction files for how to work, docs
-    // only on explicit request or to edit them, and both updated on change.
-    assert.match(contents, /\*\*Memory for facts\.\*\*/, path);
+    // Precedence: memory first and the code it names as proof, instruction files
+    // for how to work, docs only on explicit request or to edit them, and both updated on change.
+    assert.match(contents, /\*\*Memory first, code to confirm\.\*\*/, path);
+    assert.match(contents, /code beats memory and docs/, path);
     assert.match(contents, /\*\*Instruction files for how to work\.\*\* The project's `AGENTS\.md`\/`CLAUDE\.md` govern working style, output, validation, and safety/, path);
-    assert.match(contents, /Read project docs \([^)]*\) for context only when the user explicitly asks for it in this session for a task they define, or to edit them\./, path);
-    assert.match(contents, /Update the related human docs concisely and capture learnings with `aw-memory close-session`/, path);
+    assert.match(contents, /Read project docs \([^)]*\) only when the user explicitly asks for it in this session for a task they define, or to edit them\./, path);
+    assert.match(contents, /Update related human docs concisely and capture learnings with `aw-memory close-session`/, path);
     assert.match(contents, /record `aw-memory stage` when the stage changes and `aw-memory handoff` before ending unfinished work; the first write starts project memory/, path);
   }
 });
@@ -163,7 +164,7 @@ test('the user-level global files carry the Project Context rule', async () => {
   const outputs = await buildGlobalInstructions();
   for (const path of ['.agents/global/CLAUDE.md', '.agents/global/AGENTS.md']) {
     assert.match(outputs[path], /## Project Context\n\nIn any project with AW memory/, path);
-    assert.match(outputs[path], /\*\*Memory for facts\.\*\*/, path);
+    assert.match(outputs[path], /\*\*Memory first, code to confirm\.\*\*/, path);
   }
 });
 

@@ -7,7 +7,7 @@ sidebar_position: 3
 
 # How Agents Use Memory And Docs
 
-In a project with AW project memory, agents take project context from memory only. The docs stay, kept clear and current for the people who read them.
+In a project with AW project memory, agents take project context from memory first, then confirm it in the source file memory names: when code and memory (or docs) disagree, the code wins and the agent says the record looks stale; when memory is silent, the agent searches the code, not the docs. The docs stay, kept clear and current for the people who read them.
 
 | Source | What agents use it for |
 | --- | --- |
@@ -103,7 +103,7 @@ The values are `retrieval.currency` in the policy ([Memory Config](../reference/
 
 ## Update The Instruction Files
 
-Many `AGENTS.md` and `CLAUDE.md` files tell agents to read docs first ("at the start of a session, read `docs/handoff.md`, then `docs/traps.md`"). The instruction patch replaces only those passages with a pointer to memory and adds the Project Memory Protocol section. Every other line stays as it was.
+Many `AGENTS.md` and `CLAUDE.md` files tell agents to read docs first ("at the start of a session, read `docs/handoff.md`, then `docs/traps.md`"). The instruction patch replaces only those passages with a pointer to memory and adds the Project Memory Protocol section, which tells agents to take facts from memory first and confirm each in the source file memory names. Every other line stays as it was.
 
 ```bash
 aw-memory instructions status              # protocol state and passages that still load docs

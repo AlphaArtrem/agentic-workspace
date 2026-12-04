@@ -198,6 +198,10 @@ try {
   # Skill nudge: a PostToolBatch hook that points big tasks at the orchestration skill.
   & node 'scripts/aw-skills.mjs' 'hooks' 'install' '--user' '--settings' (Join-Path $awHome '.claude/settings.json')
   if ($LASTEXITCODE -ne 0) { throw 'aw-skills hooks install failed' }
+  # Model split: Sonnet main session (CLI default when no model is set); in Sonnet sessions a hook
+  # asks Opus first on review and decision prompts. Opus sessions are left alone.
+  & node 'scripts/aw-model-split.mjs' 'install' '--user' '--settings' (Join-Path $awHome '.claude/settings.json')
+  if ($LASTEXITCODE -ne 0) { throw 'aw-model-split install failed' }
 } finally {
   Pop-Location
 }
