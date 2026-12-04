@@ -103,7 +103,7 @@ The values are `retrieval.currency` in the policy ([Memory Config](../reference/
 
 ## Update The Instruction Files
 
-Many `AGENTS.md` and `CLAUDE.md` files tell agents to read docs first ("at the start of a session, read `docs/handoff.md`, then `docs/traps.md`"). The instruction patch replaces only those passages with a pointer to memory and adds the Project Memory Protocol section. Every other line stays as it was.
+Many `AGENTS.md` and `CLAUDE.md` files tell agents to read docs first ("at the start of a session, read `docs/handoff.md`, then `docs/traps.md`"). The instruction patch replaces only those passages with a pointer to memory and adds the Project Memory Protocol section, which tells agents to take facts from memory first and confirm each in the source file memory names. Every other line stays as it was.
 
 ```bash
 aw-memory instructions status              # protocol state and passages that still load docs
