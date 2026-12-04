@@ -20,11 +20,11 @@ bash scripts/install-aw-unix.sh
 powershell -ExecutionPolicy Bypass -File .\scripts\install-aw-windows.ps1
 ```
 
-- **Does**: requires `node`, runs `sync-rules`, `sync-instructions`, and `sync-skills`, then links nine user-level paths, plus each subagent file in `~/.claude/agents` and each Codex role file in `~/.codex/agents`, into the clone and prints them, plus how to register the optional memory MCP server (it does not register it).
+- **Does**: requires `node`, runs `sync-rules`, `sync-instructions`, and `sync-skills`, links the shared assets and Claude subagents, and copies Codex role files into `~/.codex/agents`. It prints the installed paths and instructions for registering the optional memory MCP server.
 - **When**: first setup, and after pulling changes to skills or instructions. See [Install](../getting-started/install.mdx).
 - **Reads**: the canonical sources; `AW_HOME` (default `$HOME`, or `%USERPROFILE%` on Windows).
 - **Also**: runs `aw-skills.mjs apply --user` to merge the skill listing overrides into `~/.claude/settings.json` (backed up first), runs `aw-memory.mjs hooks install --user` to add the gated project-memory hooks to the same file, runs `aw-skills.mjs hooks install --user` to add the routing nudge hook, and writes `aw-memory` and `aw-skills` wrappers to `~/.agents/bin` (it prints a PATH line if needed and never edits shell profiles). The uninstallers undo these.
-- **Writes**: the generated instruction files and mirror, and the links `~/.agents/skills`, `~/.agents/references`, `~/.cursor/skills`, `~/.cursor/references`, `~/.claude/skills`, `~/.claude/references`, `~/.codex/AGENTS.md`, and `~/.claude/CLAUDE.md`. A link that already points into the clone is left unchanged, so re-runs are idempotent. Anything else at one of those paths (a file, a directory, or a link elsewhere) is renamed to `<path>.aw-backup-<UTC timestamp>` and reported, never deleted.
+- **Writes**: the generated instruction files and mirror, links to shared assets and Claude subagents, and regular Codex role files. A re-run leaves links to the clone unchanged at paths that still use links and updates copies with the generated role header. The installer moves custom files it needs to replace to `<path>.aw-backup-<UTC timestamp>` and reports the backup.
 
 ### `uninstall-aw-unix.sh` and `uninstall-aw-windows.ps1`
 
@@ -36,7 +36,7 @@ bash scripts/uninstall-aw-unix.sh
 powershell -ExecutionPolicy Bypass -File .\scripts\uninstall-aw-windows.ps1
 ```
 
-- **Does**: removes each of the eight user-level paths only when it is still a symlink into the clone (the same check the installer uses; anything else is left in place and reported as `Skipped <path>: not a link to this workspace`), and removes the repo-local generated files `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/agentic-workspace.mdc`, `.agents/skills/`, and `.agents/references/`, then lists any installer backups (`<path>.aw-backup-*`) with the command to restore each. It never deletes backups.
+- **Does**: removes workspace symlinks, Codex role copies carrying the generated header, and files generated inside the clone. It lists the retained installer backups (`<path>.aw-backup-*`) with the command to restore each.
 - **When**: to remove the workspace from a machine. See [Uninstall](../getting-started/uninstall.mdx).
 - **Reads**: `AW_HOME`.
 - **Writes**: deletes only. It leaves `.aw_rules/AGENTS.md` (committed) and the now-empty `~/.agents`, `~/.claude`, `~/.codex`, and `~/.cursor` folders.

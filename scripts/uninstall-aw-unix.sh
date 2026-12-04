@@ -34,6 +34,22 @@ remove_workspace_link() {
   fi
 }
 
+remove_codex_role() {
+  local target_path="$1"
+  local role_name="$(basename "${target_path}" .toml)"
+  local expected_header="# Generated from .aw_registry/workspace/agents/${role_name}.md by scripts/sync-instructions.mjs; do not edit."
+  local header=""
+
+  if [ -L "${target_path}" ]; then
+    remove_workspace_link "${REPO_ROOT}/.agents/codex-agents/${role_name}.toml" "${target_path}"
+  elif [ -f "${target_path}" ] &&
+      { IFS= read -r header || [ -n "${header}" ]; } < "${target_path}" &&
+      [ "${header%$'\r'}" = "${expected_header}" ]; then
+    rm -f "${target_path}"
+    echo "Removed ${target_path}"
+  fi
+}
+
 # USER_SOURCES[i] is what the installer links USER_TARGETS[i] to.
 USER_TARGETS=(
   "${AW_HOME}/.agents/skills"
@@ -69,10 +85,19 @@ for agent_source in "${REPO_ROOT}/.agents/agents"/*.md; do
   remove_workspace_link "${agent_source}" "${AW_HOME}/.claude/agents/$(basename "${agent_source}")"
   USER_TARGETS+=("${AW_HOME}/.claude/agents/$(basename "${agent_source}")")
 done
-for role_source in "${REPO_ROOT}/.agents/codex-agents"/*.toml; do
-  [ -e "${role_source}" ] || continue
-  remove_workspace_link "${role_source}" "${AW_HOME}/.codex/agents/$(basename "${role_source}")"
-  USER_TARGETS+=("${AW_HOME}/.codex/agents/$(basename "${role_source}")")
+CODEX_AGENTS_SOURCE="${REPO_ROOT}/.agents/codex-agents"
+CODEX_AGENTS_TARGET="${AW_HOME}/.codex/agents"
+# Keep restore hints for generated role names even when the user deleted a copy.
+for role_source in "${CODEX_AGENTS_SOURCE}"/*.toml; do
+  [ -f "${role_source}" ] || continue
+  USER_TARGETS+=("${CODEX_AGENTS_TARGET}/$(basename "${role_source}")")
+done
+for role_target in "${CODEX_AGENTS_TARGET}"/*.toml; do
+  [ -f "${role_target}" ] || [ -L "${role_target}" ] || continue
+  remove_codex_role "${role_target}"
+  if [ ! -f "${CODEX_AGENTS_SOURCE}/$(basename "${role_target}")" ]; then
+    USER_TARGETS+=("${role_target}")
+  fi
 done
 
 # Drop the aw-* skill overrides the installer merged into the user's settings.

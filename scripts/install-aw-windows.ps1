@@ -86,6 +86,47 @@ function New-WorkspaceLink {
   }
 }
 
+# Codex refuses to spawn roles loaded from symlinked TOMLs.
+function Install-CodexRole {
+  param([string]$SourcePath, [string]$TargetPath)
+
+  $existing = Get-LinkAwareItem -Path $TargetPath
+  $replaceLink = $false
+  $replaceCopy = $false
+  if ($existing -and $existing.LinkType -eq 'SymbolicLink') {
+    $currentTarget = @($existing.Target)[0]
+    # Only a link to this absolute source path is owned by the old installer.
+    $replaceLink = $currentTarget -eq $SourcePath
+  } elseif ($existing -and -not $existing.PSIsContainer -and -not ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    $roleName = [IO.Path]::GetFileNameWithoutExtension($SourcePath)
+    $expectedHeader = "# Generated from .aw_registry/workspace/agents/$roleName.md by scripts/sync-instructions.mjs; do not edit."
+    $replaceCopy = (Get-Content -LiteralPath $TargetPath -TotalCount 1) -ceq $expectedHeader
+    if ($replaceCopy -and -not $existing.LinkType -and
+        (Get-FileHash -LiteralPath $TargetPath).Hash -eq (Get-FileHash -LiteralPath $SourcePath).Hash) {
+      return
+    }
+  }
+
+  New-Item -ItemType Directory -Force -Path (Split-Path -Parent $TargetPath) | Out-Null
+  $stagedPath = "$TargetPath.aw-install-$([guid]::NewGuid())"
+  try {
+    Copy-Item -LiteralPath $SourcePath -Destination $stagedPath
+    if ($replaceCopy) {
+      # Use the empty backup path accepted by File.Replace through PowerShell.
+      [IO.File]::Replace($stagedPath, $TargetPath, [NullString]::Value)
+      return
+    }
+    if ($replaceLink) {
+      [IO.File]::Delete($TargetPath)
+    } elseif ($existing) {
+      Backup-ExistingPath -TargetPath $TargetPath
+    }
+    [IO.File]::Move($stagedPath, $TargetPath)
+  } finally {
+    [IO.File]::Delete($stagedPath)
+  }
+}
+
 Require-Command -Name 'node'
 
 Push-Location $repoRoot
@@ -136,12 +177,13 @@ if (Test-Path -LiteralPath $agentDefsSource) {
   }
 }
 
-# The same roles for Codex, which discovers ~/.codex/agents/*.toml; also file by file.
+# Install each Codex role without replacing the user's agents directory.
 $codexAgentsSource = Join-Path $repoRoot '.agents/codex-agents'
 $codexAgentsTarget = Join-Path $awHome '.codex/agents'
+$codexAgentsTarget = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($codexAgentsTarget)
 if (Test-Path -LiteralPath $codexAgentsSource) {
   foreach ($roleFile in Get-ChildItem -LiteralPath $codexAgentsSource -Filter '*.toml' -File) {
-    New-WorkspaceLink -SourcePath $roleFile.FullName -TargetPath (Join-Path $codexAgentsTarget $roleFile.Name)
+    Install-CodexRole -SourcePath $roleFile.FullName -TargetPath (Join-Path $codexAgentsTarget $roleFile.Name)
   }
 }
 
@@ -182,11 +224,11 @@ Write-Host "  $codexInstructionsTarget -> $codexInstructionsSource"
 Write-Host "  $claudeInstructionsTarget -> $claudeInstructionsSource"
 Write-Host "  $claudeRulesTarget -> $claudeRulesSource"
 Write-Host "  $claudeAgentsTarget\<name>.md -> $agentDefsSource\<name>.md (scout, runner, implementer)"
-Write-Host "  $codexAgentsTarget\<name>.toml -> $codexAgentsSource\<name>.toml (same roles for Codex)"
+Write-Host "Installed Codex role copies in $codexAgentsTarget"
 
 if ($script:backupCount -gt 0) {
   Write-Host "Moved $($script:backupCount) existing path(s) aside instead of deleting them (see ""Backed up"" lines above)."
-  Write-Host '  To restore one, remove the link (cmd /c rmdir <path> for a folder link, Remove-Item <path> for a file link),'
+  Write-Host '  To restore one, remove the installed path (cmd /c rmdir <path> for a folder link, Remove-Item <path> for a file),'
   Write-Host '  then move the backup back: Move-Item <path>.aw-backup-<timestamp> <path>'
 }
 
