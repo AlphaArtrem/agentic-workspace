@@ -8,6 +8,13 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-04: Orchestration instructions work across agent harnesses
+
+The workspace orchestration skill now describes how to assign work, wait, and follow up in Claude Code and Codex. [PR #17](https://github.com/AlphaArtrem/agentic-workspace/pull/17)
+
+- **Improved** role selection and follow-up guidance for `scout`, `runner`, and `implementer`.
+- **How to use** when the orchestration skill loads, agents use the delegation controls their harness provides. Automatic Codex skill loading and role selection still need headless measurements.
+
 ## 2026-12-04: Sonnet runs the main session, Opus advises on decisions
 
 Easy turns (questions, status, summaries) no longer spend Opus tokens. Five rounds of blind A/B tests settled the setup: Sonnet runs the session, a hook asks Opus first on review and decision messages, and agents check memory facts in the code. Against an all-Opus session (35 sessions each over 7 scripted conversations, two blind judge passes) it scored −0.17 on easy turns and −0.15 on hard turns on a 5-point scale (both inside the −0.3 bar), fixed every planted bug, found every planted flaw, and cost 65% as much. The pre-registered target was 60%, so the saving is a third rather than two-fifths.

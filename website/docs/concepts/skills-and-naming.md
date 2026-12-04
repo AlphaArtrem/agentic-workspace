@@ -64,6 +64,10 @@ Claude Code lists every skill's name and description in each session. To keep th
 
 An agent picks a skill on its own only when it can see what the skill is for, so a skill agents should choose without being asked belongs in `core`, with a description that says when to use it and when not to. Deprecated skills are hidden. A name-only skill can still be found and loaded by the agent, and you can still invoke it by name. The tier comes from the registry `tier` and `stacks` fields, or from the skill's domain when they are absent. `node scripts/sync-skills.mjs` writes the result to `.agents/skill-overrides.json`, and the installer merges it into your Claude Code user settings as `skillOverrides`.
 
+### Subagent roles
+
+When a change needs research, spans more than five files, or changes roughly 200 lines, the orchestration skill assigns research to `scout`, test evidence to `runner`, and file-owned changes to `implementer`. Claude Code and Codex use the same division of work. Agents use their harness to start and resume the roles.
+
 ### Routing nudge for big tasks
 
 Instruction text alone does not reliably make an agent load `aw-workspace-subagent-orchestration`: agents start working and never stop to check the rule. So the installer also adds a small Claude Code hook (`PostToolBatch`) that watches what the agent actually does in the main session, per prompt, and adds one short line to its context the first time a task crosses one of these lines:
