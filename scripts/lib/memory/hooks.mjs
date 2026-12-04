@@ -103,15 +103,16 @@ import { readDocCoverage } from './doc-coverage.mjs';
 import { listHumanDocs } from './human-docs.mjs';
 import { classifyToolCall, decideDocsAccess, detectDocsRequest, docsAccessMessage, sessionDocs, withSessionDocs } from './docs-access.mjs';
 import { planDocUpdate } from './doc-update.mjs';
+import { codexRoutingNudge } from './codex-routing-nudge.mjs';
 import { recordSessionFailures, recurringFailureItem } from './session-failures.mjs';
 
 const execFile = promisify(execFileCallback);
 
-export const HOOK_EVENTS = Object.freeze(['session-start', 'user-prompt-submit', 'pre-tool-use', 'stop', 'session-end', 'pre-compact', 'pre-commit', 'post-commit', 'subagent-start']);
+export const HOOK_EVENTS = Object.freeze(['session-start', 'user-prompt-submit', 'pre-tool-use', 'post-tool-use', 'stop', 'session-end', 'pre-compact', 'pre-commit', 'post-commit', 'subagent-start']);
 const GIT_EVENTS = new Set(['pre-commit', 'post-commit']);
 // Events that only read memory (they may update the hook-state cache); the
 // rest add candidates.
-const READ_ONLY_EVENTS = new Set(['session-start', 'user-prompt-submit', 'pre-tool-use', 'pre-commit', 'subagent-start']);
+const READ_ONLY_EVENTS = new Set(['session-start', 'user-prompt-submit', 'pre-tool-use', 'post-tool-use', 'pre-commit', 'subagent-start']);
 
 // Exit code that blocks a tool call (Claude Code, Codex) or a commit (git).
 export const HOOK_BLOCK_EXIT_CODE = 2;
@@ -910,7 +911,10 @@ export async function runHook(event, rawInput, { root: rootOption, env = process
     } else if (event === 'subagent-start') response = await subagentStartHook(root, bootOptions);
     else if (event === 'user-prompt-submit') response = await userPromptSubmitHook(root, input, { pathRoot: target.pathRoot, now });
     else if (event === 'pre-tool-use') response = await preToolUseHook(root, input, { pathRoot: target.pathRoot, now, advisory: codexUser });
-    else if (event === 'stop' || event === 'session-end' || (codexUser && event === 'pre-compact')) {
+    else if (event === 'post-tool-use') {
+      const nudge = codexUser && await codexRoutingNudge(root, input, { pathRoot: target.pathRoot, now, env });
+      response = nudge ? respond({ stdout: hookJson('PostToolUse', nudge) }) : respond();
+    } else if (event === 'stop' || event === 'session-end' || (codexUser && event === 'pre-compact')) {
       response = await sessionCaptureHook(root, input, event, {
         now, requestFollowUp: !codexUser, collectGitState: !codexUser, recover: !codexUser,
       });

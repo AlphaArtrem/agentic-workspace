@@ -168,7 +168,7 @@ Run by Claude Code, not by hand: the hook `aw-model-split install --user` adds.
 
 `node --test scripts/codex-user-hooks.test.mjs`
 
-- **Does**: exercises gated Codex user hooks using recorded hook payloads and scratch projects. Covers settings ownership, repeat installation, advisory guard output, worktree handling, pre-compaction capture, and session card replay.
+- **Does**: exercises gated Codex user hooks using recorded hook payloads and scratch projects. Covers settings ownership, repeat installation, advisory guard output, worktree handling, pre-compaction capture, session card replay, and the Codex orchestration nudge.
 - **When**: after changing Codex user hook installation or dispatch.
 
 ### `memory-user-hooks.test.mjs`

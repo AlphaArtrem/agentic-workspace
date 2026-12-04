@@ -164,10 +164,11 @@ The project root is `--root`, else `CLAUDE_PROJECT_DIR`, else the nearest ancest
 
 ### Codex Hooks
 
-The workspace installer merges `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `Stop`, `PreCompact`, and `SubagentStart` into `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`). Codex requires review of each new or changed hook definition in `/hooks`. There is no further review per memory project. The uninstaller removes the AW entries and keeps any other hooks.
+The workspace installer merges `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`, `PreCompact`, and `SubagentStart` into `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`). Codex requires review of each new or changed hook definition in `/hooks`. There is no further review per memory project. The uninstaller removes the AW entries and keeps any other hooks.
 
 - Hooks use the Codex working directory to find AW memory. In projects without memory they exit silently. A linked worktree with verified Git metadata can read the main checkout’s store. The user hooks favor that store when both exist and skip capture into a borrowed store.
 - The user-level guard and docs check provide advisory context. Stop captures transcript evidence without requesting another model turn. User-level hooks can run in untrusted Codex projects, so they skip background jobs, project-configured model providers, and document coverage scans in startup cards.
+- A `PostToolUse` hook can suggest the orchestration skill when work crosses the [routing thresholds](../concepts/skills-and-naming.md#routing-nudge-for-big-tasks).
 - Existing project hook definitions remain in place. When Codex runs both registrations for the same start, the session gets one memory card. A later start can show a fresh card.
 - Codex caps `SessionEnd` at 3 seconds, so AW uses `Stop` for normal capture. The user-level `PreCompact` hook also captures before manual and automatic compaction. After compaction, `SessionStart` restores the memory card and the attempt ledger before the next model request. AW uses the existing Codex summary prompt and relies on AW records for decisions and test results. See [Codex lifecycle hooks](https://learn.chatgpt.com/docs/hooks#sessionstart).
 - `apply_patch` puts the patch in `tool_input.command`; the hook guards every path the patch adds, updates, deletes, or moves to.
