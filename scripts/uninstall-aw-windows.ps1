@@ -60,6 +60,25 @@ function Remove-WorkspaceLink {
   }
 }
 
+function Remove-CodexRole {
+  param([IO.FileInfo]$RoleFile, [string]$SourcePath)
+
+  if ($RoleFile.LinkType -eq 'SymbolicLink') {
+    # A relative user-managed link is not part of the legacy installation.
+    $currentTarget = @($RoleFile.Target)[0]
+    if ($currentTarget -eq $SourcePath) {
+      Remove-WorkspaceLink -SourcePath $SourcePath -TargetPath $RoleFile.FullName
+    }
+  } elseif (-not ($RoleFile.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    $roleName = $RoleFile.BaseName
+    $expectedHeader = "# Generated from .aw_registry/workspace/agents/$roleName.md by scripts/sync-instructions.mjs; do not edit."
+    if ((Get-Content -LiteralPath $RoleFile.FullName -TotalCount 1) -ceq $expectedHeader) {
+      Remove-Item -LiteralPath $RoleFile.FullName -Force
+      Write-Host "Removed $($RoleFile.FullName)"
+    }
+  }
+}
+
 $agentsSkillsSource = Join-Path $repoRoot '.agents/skills'
 $agentsReferencesSource = Join-Path $repoRoot '.agents/references'
 
@@ -90,10 +109,20 @@ if (Test-Path -LiteralPath $agentDefsSource) {
   }
 }
 $codexAgentsSource = Join-Path $repoRoot '.agents/codex-agents'
-if (Test-Path -LiteralPath $codexAgentsSource) {
+$codexAgentsTarget = Join-Path $awHome '.codex/agents'
+$codexAgentsTarget = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($codexAgentsTarget)
+# Keep restore hints for generated role names even when the user deleted a copy.
+if (Test-Path -LiteralPath $codexAgentsSource -PathType Container) {
   foreach ($roleFile in Get-ChildItem -LiteralPath $codexAgentsSource -Filter '*.toml' -File) {
-    Remove-WorkspaceLink -SourcePath $roleFile.FullName -TargetPath (Join-Path $awHome ".codex/agents/$($roleFile.Name)")
-    $userTargets += (Join-Path $awHome ".codex/agents/$($roleFile.Name)")
+    $userTargets += (Join-Path $codexAgentsTarget $roleFile.Name)
+  }
+}
+if (Test-Path -LiteralPath $codexAgentsTarget -PathType Container) {
+  foreach ($roleFile in Get-ChildItem -LiteralPath $codexAgentsTarget -Filter '*.toml' -File -Force) {
+    Remove-CodexRole -RoleFile $roleFile -SourcePath (Join-Path $codexAgentsSource $roleFile.Name)
+    if ($userTargets -notcontains $roleFile.FullName) {
+      $userTargets += $roleFile.FullName
+    }
   }
 }
 

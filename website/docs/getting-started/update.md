@@ -23,7 +23,7 @@ The links in your home directory point at those generated paths inside the clone
    git pull
    ```
 
-2. Regenerate. The simplest way is to run the installer again; it runs all three sync scripts and recreates the eight links, so it also repairs links that were removed or that point to an old location of the clone:
+2. Run the installer again to regenerate files, repair links, and update your installed Codex roles.
 
    ```bash
    bash scripts/install-aw-unix.sh                                          # macOS and Linux
@@ -33,7 +33,7 @@ The links in your home directory point at those generated paths inside the clone
    Use the installer, not the sync scripts alone. Besides the three sync scripts, it updates the Claude Code skill listing (`aw-skills apply --user`) and the user-level hooks (`aw-memory hooks install --user`), and that is where every release puts the setup it needs, so an update never asks you for anything else.
 
    :::caution
-   A re-run of the installer leaves links that already point into the clone unchanged. If you put your own files at any of the eight paths since the last install, the installer moves them to `<path>.aw-backup-<UTC timestamp>` and prints a `Backed up` line (see the check in [Install](./install.mdx#2-check-what-would-be-moved-aside)).
+   The installer keeps existing links to the clone at paths that still use links. It refreshes generated Codex role copies and replaces old workspace role links with regular files. If the installer needs to replace a custom file, it moves it to `<path>.aw-backup-<UTC timestamp>` and prints a `Backed up` line. See [Check what would be moved aside](./install.mdx#2-check-what-would-be-moved-aside).
    :::
 
 3. Start a new agent session. Agents read instructions and the skill list when a session starts, so an open session keeps what it loaded before.

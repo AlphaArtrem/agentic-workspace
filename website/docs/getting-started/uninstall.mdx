@@ -9,7 +9,7 @@ import TabItem from '@theme/TabItem';
 
 # Uninstall
 
-**What you'll do:** remove the eight links the installer created in your home directory and the generated files inside the clone.
+**What you'll do:** remove workspace links and Codex role copies from your home directory, plus generated files inside the clone.
 
 ## Run the uninstaller
 
@@ -38,19 +38,20 @@ It prints `Removed <path>` for each path it deletes, prints `Skipped <path>: not
 
 | Where | Paths |
 | --- | --- |
-| Your home directory (only while they are links to this clone) | `~/.agents/skills`, `~/.agents/references`, `~/.cursor/skills`, `~/.cursor/references`, `~/.claude/skills`, `~/.claude/references`, `~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md`, `~/.claude/rules`, and the `scout`, `runner`, `implementer` files in `~/.claude/agents` and `~/.codex/agents` (other agent files stay) |
+| Your home directory (workspace links) | `~/.agents/skills`, `~/.agents/references`, `~/.cursor/skills`, `~/.cursor/references`, `~/.claude/skills`, `~/.claude/references`, `~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md`, `~/.claude/rules`, and the workspace's agent files in `~/.claude/agents` |
+| Codex roles | Workspace role copies in `~/.codex/agents` that still carry the generated header, plus links from older installs |
 | User-level hooks and shims | The aw-memory hooks and the aw-skills routing nudge hook in `~/.claude/settings.json` (other settings and hooks stay), and `~/.agents/bin/aw-memory` and `aw-skills` (or `.cmd` on Windows) when they are the installer's wrappers |
 | The clone | `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/agentic-workspace.mdc`, `.agents/skills/`, `.agents/references/`, `.agents/global/`, `.agents/rules/`, `.agents/agents/`, `.agents/codex-agents/` |
 
-:::note It removes only its own links
+:::note It removes only workspace files
 
-A home-directory path is removed only when it is still a link to this workspace, checked the same way the installer checks it. Anything else at one of the nine paths, such as your own `~/.claude/CLAUDE.md` or a `~/.claude/skills` folder you put there after installing, or a link to some other folder, is left in place and reported as `Skipped <path>: not a link to this workspace`. Links are removed without following them, so the folders they point to are never touched. Installer backups (`<path>.aw-backup-*`) are separate paths and are never touched either.
+At a link path, only links to this workspace are removed. A custom file, folder, or link there is left in place. The generated header identifies Codex role copies the uninstaller can remove. Installer backups (`<path>.aw-backup-*`) stay where they are.
 
 :::
 
 ## Restore your previous files
 
-When the installer found your own file, folder, or a foreign link at one of the nine paths, it renamed it to `<path>.aw-backup-<UTC timestamp>` in the same folder instead of deleting it. The uninstaller does not restore backups automatically, because you may have several and only you know which one to keep. After uninstalling, move the one you want back; the uninstaller prints the exact command for each backup it finds:
+The installer moves a custom file, folder, or link it needs to replace to `<path>.aw-backup-<UTC timestamp>` in the same folder. After uninstalling, move the backup you want back. The uninstaller prints the exact command for each backup it finds:
 
 <Tabs groupId="os">
 <TabItem value="unix" label="macOS and Linux" default>
@@ -71,7 +72,7 @@ Move-Item "$env:USERPROFILE\.claude\CLAUDE.md.aw-backup-20260919T101500Z" "$env:
 </TabItem>
 </Tabs>
 
-To restore a backup while keeping the workspace installed for the other paths, remove just that one link first (`rm <path>` on macOS and Linux; `cmd /c rmdir <path>` for a folder link or `Remove-Item <path>` for a file link on Windows), then move the backup back. A later install run will move it aside again.
+To restore a backup while keeping the workspace installed for the other paths, remove the link or role copy at that path first, then move the backup back. On macOS and Linux use `rm <path>`. On Windows use `Remove-Item <path>` for a file and `cmd /c rmdir <path>` for a folder link. A later install run will move the restored item aside again.
 
 Installs made before backups were added deleted the previous files outright; those cannot be restored from the workspace.
 

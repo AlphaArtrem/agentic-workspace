@@ -77,7 +77,7 @@ The instructions, like everything in this template, must stay project-neutral: t
 
 The `scout`, `runner`, and `implementer` subagent definitions live in `.aw_registry/workspace/agents/`. Edit them there and run `node scripts/sync-instructions.mjs`, which mirrors them to `.agents/agents/` (gitignored). The installer links each file into `~/.claude/agents`; your own agents in that folder are never replaced.
 
-The same sync writes a Codex role for each agent into `.agents/codex-agents/<name>.toml`, which the installer links into `~/.codex/agents/` (Codex discovers roles there). The role keeps the agent's name, description, effort, and instructions; its model comes from the Claude tier in `CODEX_MODEL_BY_CLAUDE_MODEL` in `scripts/sync-instructions.mjs`:
+The same sync writes a Codex role for each agent into `.agents/codex-agents/<name>.toml`. The installer copies these files into `~/.codex/agents/`, where Codex loads them. An update refreshes the installed copies. Each role keeps the agent's name, description, effort, and instructions. Its model follows the Claude tier in `CODEX_MODEL_BY_CLAUDE_MODEL` in `scripts/sync-instructions.mjs`.
 
 | Claude `model` | Codex model |
 | --- | --- |

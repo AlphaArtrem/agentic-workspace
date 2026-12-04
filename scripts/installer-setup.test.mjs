@@ -129,6 +129,10 @@ const USER_LINK_TARGETS = [
   '.claude/skills', '.claude/references', '.codex/AGENTS.md', '.claude/CLAUDE.md', '.claude/rules',
 ];
 
+function generatedCodexRole(name, contents = `name = "${name}"\n`) {
+  return `# Generated from .aw_registry/workspace/agents/${name}.md by scripts/sync-instructions.mjs; do not edit.\n${contents}`;
+}
+
 // Builds a disposable clone holding the real Unix installer and uninstaller,
 // stub sync scripts, and minimal generated outputs, plus an empty home
 // directory. Running against this never touches the real clone or HOME.
@@ -168,7 +172,7 @@ async function createInstallSandbox(t) {
   }
   await mkdir(join(repo, '.agents', 'codex-agents'), { recursive: true });
   for (const name of ['scout', 'runner', 'implementer']) {
-    await writeFile(join(repo, '.agents', 'codex-agents', `${name}.toml`), `name = "${name}"\n`);
+    await writeFile(join(repo, '.agents', 'codex-agents', `${name}.toml`), generatedCodexRole(name));
   }
   await writeFile(join(repo, 'AGENTS.md'), '# generated agents\n');
   await writeFile(join(repo, 'CLAUDE.md'), '# generated claude\n');
@@ -314,13 +318,14 @@ test('unix uninstaller leaves user files and foreign links in place and reports 
   await assert.rejects(lstat(join(repo, '.agents', 'skills')), { code: 'ENOENT' });
 });
 
-test('both uninstallers remove only links to the workspace, never recursively', async () => {
+test('both uninstallers remove workspace links without recursively deleting their targets', async () => {
   for (const uninstaller of ['uninstall-aw-unix.sh', 'uninstall-aw-windows.ps1']) {
     const contents = await readFile(join(repoRoot, 'scripts', uninstaller), 'utf8');
     assert.match(contents, /not a link to this workspace/, `${uninstaller} reports skipped paths`);
   }
   const windows = await readFile(join(repoRoot, 'scripts', 'uninstall-aw-windows.ps1'), 'utf8');
-  const removeLink = windows.slice(windows.indexOf('function Remove-WorkspaceLink'), windows.indexOf('$agentsSkillsSource'));
+  const removeLink = windows.match(/^function Remove-WorkspaceLink \{[\s\S]*?^\}/m)?.[0];
+  assert.ok(removeLink, 'workspace link cleanup function exists');
   assert.match(removeLink, /\[System\.IO\.Directory\]::Delete\(\$TargetPath\)/, 'folder links are deleted non-recursively');
   assert.doesNotMatch(removeLink, /-Recurse|Remove-Item/, 'user-level links never go through Remove-Item -Recurse');
 });
@@ -353,26 +358,34 @@ test('unix installer and uninstaller call aw-skills against the user settings', 
   );
 });
 
-test('unix installer links each Codex role file, leaves the user\'s own roles, and uninstall removes only its links', unixOnly, async (t) => {
+test('unix installs regular Codex role copies, updates managed files, and preserves custom roles', unixOnly, async (t) => {
   const { repo, home, run } = await createInstallSandbox(t);
   const codexAgents = join(home, '.codex', 'agents');
+  const roleSources = join(repo, '.agents', 'codex-agents');
   await mkdir(codexAgents, { recursive: true });
   await writeFile(join(codexAgents, 'my-reviewer.toml'), 'name = "my-reviewer"\n');
   await writeFile(join(codexAgents, 'scout.toml'), 'name = "my scout"\n');
+  await writeFile(join(codexAgents, 'runner.toml'), generatedCodexRole('runner', 'name = "old runner"\n'));
+  await symlink(join(roleSources, 'implementer.toml'), join(codexAgents, 'implementer.toml'));
 
   run('install-aw-unix.sh');
 
   for (const name of ['scout', 'runner', 'implementer']) {
-    assert.equal(await readlink(join(codexAgents, `${name}.toml`)), join(repo, '.agents', 'codex-agents', `${name}.toml`));
+    const destination = join(codexAgents, `${name}.toml`);
+    assert.equal((await lstat(destination)).isFile(), true, `${name} is a regular file`);
+    assert.equal(await readFile(destination, 'utf8'), generatedCodexRole(name));
   }
   assert.equal((await lstat(codexAgents)).isSymbolicLink(), false, 'directory stays real');
   assert.equal(await readFile(join(codexAgents, 'my-reviewer.toml'), 'utf8'), 'name = "my-reviewer"\n');
-  const backups = (await readdir(codexAgents)).filter((n) => n.startsWith('scout.toml.aw-backup-'));
-  assert.equal(backups.length, 1, 'the user\'s own scout.toml is moved aside, not deleted');
+  const backups = (await readdir(codexAgents)).filter((name) => name.includes('.aw-backup-'));
+  assert.equal(backups.length, 1, 'only the custom role is backed up');
+  assert.match(backups[0], /^scout\.toml\.aw-backup-/);
+  assert.equal(await readFile(join(codexAgents, backups[0]), 'utf8'), 'name = "my scout"\n');
 
   const inode = (await lstat(join(codexAgents, 'runner.toml'))).ino;
   run('install-aw-unix.sh');
-  assert.equal((await lstat(join(codexAgents, 'runner.toml'))).ino, inode, 'a re-run leaves correct links unchanged');
+  assert.equal((await lstat(join(codexAgents, 'runner.toml'))).ino, inode, 'a re-run leaves correct copies unchanged');
+  assert.deepEqual((await readdir(codexAgents)).filter((name) => name.includes('.aw-backup-')), backups);
 
   const uninstallOutput = run('uninstall-aw-unix.sh');
   assert.match(uninstallOutput, /mv ".*scout\.toml\.aw-backup-[^"]*" ".*\.codex\/agents\/scout\.toml"/, 'the uninstaller tells the user how to restore their own role');
@@ -380,11 +393,56 @@ test('unix installer links each Codex role file, leaves the user\'s own roles, a
   assert.deepEqual(left.filter((n) => !n.includes('.aw-backup-')), ['my-reviewer.toml']);
 });
 
-test('windows installer links and uninstaller removes the Codex role files', async () => {
+test('unix role install preserves custom symlinks and uninstall removes legacy workspace links', unixOnly, async (t) => {
+  const { repo, home, run } = await createInstallSandbox(t);
+  const codexAgents = join(home, '.codex', 'agents');
+  const scoutPath = join(codexAgents, 'scout.toml');
+  const runnerPath = join(codexAgents, 'runner.toml');
+  const customPath = join(home, 'custom.toml');
+  await mkdir(codexAgents, { recursive: true });
+  await writeFile(customPath, 'name = "my custom role"\n');
+  await symlink(customPath, scoutPath);
+
+  run('install-aw-unix.sh');
+
+  const backup = (await readdir(codexAgents)).find((name) => name.startsWith('scout.toml.aw-backup-'));
+  assert.ok(backup, 'custom symlink is backed up');
+  assert.equal(await readlink(join(codexAgents, backup)), customPath);
+  assert.equal(await readFile(customPath, 'utf8'), 'name = "my custom role"\n');
+
+  await writeFile(scoutPath, 'name = "my updated scout"\n');
+  await rm(runnerPath);
+  await symlink(join(repo, '.agents', 'codex-agents', 'runner.toml'), runnerPath);
+  const retiredRole = join(codexAgents, 'retired.toml');
+  await writeFile(retiredRole, generatedCodexRole('retired'));
+  run('uninstall-aw-unix.sh');
+
+  assert.equal(await readFile(scoutPath, 'utf8'), 'name = "my updated scout"\n');
+  await assert.rejects(lstat(runnerPath), { code: 'ENOENT' });
+  await assert.rejects(lstat(retiredRole), { code: 'ENOENT' });
+});
+
+test('unix role uninstall reports backups for deleted active roles', unixOnly, async (t) => {
+  const { home, run } = await createInstallSandbox(t);
+  const codexAgents = join(home, '.codex', 'agents');
+  const scoutPath = join(codexAgents, 'scout.toml');
+  await mkdir(codexAgents, { recursive: true });
+  await writeFile(scoutPath, 'name = "my scout"\n');
+  run('install-aw-unix.sh');
+  await rm(scoutPath);
+
+  const output = run('uninstall-aw-unix.sh');
+
+  assert.match(output, /mv ".*scout\.toml\.aw-backup-[^"]*" ".*\.codex\/agents\/scout\.toml"/);
+});
+
+test('windows installer copies Codex roles and uninstaller removes managed role files', async () => {
   const install = await readFile(join(repoRoot, 'scripts', 'install-aw-windows.ps1'), 'utf8');
   const uninstall = await readFile(join(repoRoot, 'scripts', 'uninstall-aw-windows.ps1'), 'utf8');
-  assert.match(install, /'\.agents\/codex-agents'[\s\S]*-Filter '\*\.toml'[\s\S]*New-WorkspaceLink[^\n]*codexAgentsTarget/);
-  assert.match(uninstall, /'\.agents\/codex-agents'[\s\S]*-Filter '\*\.toml'[\s\S]*Remove-WorkspaceLink[^\n]*\.codex\/agents/);
+  assert.match(install, /'\.agents\/codex-agents'[\s\S]*-Filter '\*\.toml'[\s\S]*Install-CodexRole[^\n]*codexAgentsTarget/);
+  assert.match(uninstall, /'\.codex\/agents'[\s\S]*-Filter '\*\.toml'[\s\S]*Remove-CodexRole/);
+  assert.match(install, /Copy-Item -LiteralPath \$SourcePath/);
+  assert.match(uninstall, /Generated from \.aw_registry\/workspace\/agents\//);
 });
 
 test('windows installer and uninstaller call aw-skills apply', async () => {

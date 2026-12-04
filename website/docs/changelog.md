@@ -8,6 +8,13 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-04: Codex can spawn the installed workspace roles
+
+Codex 0.173 could list symlinked roles and still report that the agent type was unavailable when spawning one. The installers now put regular role files where Codex loads them. [PR #16](https://github.com/AlphaArtrem/agentic-workspace/pull/16)
+
+- **Fixed** — Updates replace the workspace's old role links with regular copies. The installer backs up custom files with matching names. Uninstall removes the workspace's generated copies and old links.
+- **How to use** — After the update, a new Codex session can spawn `scout`, `runner`, and `implementer`.
+
 ## 2026-12-04: Codex gets the same scout, runner and implementer as Claude Code
 
 The installer now gives Codex the three subagent roles Claude Code already had, on the Codex models that match their Claude tiers, so delegation works the same way in both without any setup.

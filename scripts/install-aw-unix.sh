@@ -18,19 +18,20 @@ require_command() {
 BACKUP_STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 BACKUP_COUNT=0
 
-# Moves an existing path aside instead of deleting it. The suffix counter only
-# matters when two runs land in the same second.
+# Moves an existing path aside instead of deleting it. A caller can supply a
+# staging nonce to give concurrent runs distinct backup names.
 backup_path() {
   local target_path="$1"
-  local backup_target="${target_path}.aw-backup-${BACKUP_STAMP}"
+  local backup_stamp="${BACKUP_STAMP}${2:+-$2}"
+  local backup_target="${target_path}.aw-backup-${backup_stamp}"
   local suffix=1
 
   while [ -e "${backup_target}" ] || [ -L "${backup_target}" ]; do
-    backup_target="${target_path}.aw-backup-${BACKUP_STAMP}-${suffix}"
+    backup_target="${target_path}.aw-backup-${backup_stamp}-${suffix}"
     suffix=$((suffix + 1))
   done
 
-  mv "${target_path}" "${backup_target}"
+  mv "${target_path}" "${backup_target}" || return
   BACKUP_COUNT=$((BACKUP_COUNT + 1))
   echo "Backed up ${target_path} -> ${backup_target}"
 }
@@ -51,6 +52,49 @@ link_path() {
     backup_path "${target_path}"
   fi
   ln -s "${source_path}" "${target_path}"
+}
+
+# Codex refuses to spawn roles loaded from symlinked TOMLs. Keep an independent
+# copy, and use the first-line generator marker to recognize earlier copies.
+install_codex_role() {
+  local source_path="$1"
+  local target_path="$2"
+  local role_name="$(basename "${source_path}" .toml)"
+  local expected_header="# Generated from .aw_registry/workspace/agents/${role_name}.md by scripts/sync-instructions.mjs; do not edit."
+  local header=""
+  local managed=0
+  local staged_path
+
+  if [ -L "${target_path}" ]; then
+    if [ "$(readlink "${target_path}")" = "${source_path}" ]; then
+      managed=1
+    fi
+  elif [ -f "${target_path}" ]; then
+    if { IFS= read -r header || [ -n "${header}" ]; } < "${target_path}" &&
+        [ "${header%$'\r'}" = "${expected_header}" ]; then
+      managed=1
+      if [ ! "${source_path}" -ef "${target_path}" ] && cmp -s "${source_path}" "${target_path}"; then
+        return
+      fi
+    fi
+  fi
+
+  mkdir -p "$(dirname "${target_path}")"
+  staged_path="$(mktemp "${target_path}.aw-install-XXXXXX")"
+  if ! cp "${source_path}" "${staged_path}"; then
+    rm -f "${staged_path}"
+    return 1
+  fi
+  if [ "${managed}" -eq 0 ] && { [ -e "${target_path}" ] || [ -L "${target_path}" ]; }; then
+    if ! backup_path "${target_path}" "${staged_path##*.aw-install-}"; then
+      rm -f "${staged_path}"
+      return 1
+    fi
+  fi
+  if ! mv -f "${staged_path}" "${target_path}"; then
+    rm -f "${staged_path}"
+    return 1
+  fi
 }
 
 require_command node
@@ -97,10 +141,10 @@ for agent_source in "${AGENT_DEFS_SOURCE}"/*.md; do
   link_path "${agent_source}" "${CLAUDE_AGENTS_TARGET}/$(basename "${agent_source}")"
 done
 
-# The same roles for Codex, which discovers ~/.codex/agents/*.toml; also file by file.
+# Install each Codex role without replacing the user's agents directory.
 for role_source in "${CODEX_AGENTS_SOURCE}"/*.toml; do
-  [ -e "${role_source}" ] || continue
-  link_path "${role_source}" "${CODEX_AGENTS_TARGET}/$(basename "${role_source}")"
+  [ -f "${role_source}" ] || continue
+  install_codex_role "${role_source}" "${CODEX_AGENTS_TARGET}/$(basename "${role_source}")"
 done
 
 # Tier the skill listing: core skills stay in full, the rest list name-only.
@@ -137,13 +181,13 @@ Installed Agentic Workspace links:
   ${CLAUDE_INSTRUCTIONS_TARGET} -> ${CLAUDE_INSTRUCTIONS_SOURCE}
   ${CLAUDE_RULES_TARGET} -> ${CLAUDE_RULES_SOURCE}
   ${CLAUDE_AGENTS_TARGET}/<name>.md -> ${AGENT_DEFS_SOURCE}/<name>.md (scout, runner, implementer)
-  ${CODEX_AGENTS_TARGET}/<name>.toml -> ${CODEX_AGENTS_SOURCE}/<name>.toml (same roles for Codex)
+Installed Codex role copies in ${CODEX_AGENTS_TARGET}/
 EOF
 
 if [ "${BACKUP_COUNT}" -gt 0 ]; then
   cat <<EOF
 Moved ${BACKUP_COUNT} existing path(s) aside instead of deleting them (see "Backed up" lines above).
-  To restore one, remove the link, then move the backup back:
+  To restore one, remove the installed path, then move the backup back:
     rm <path> && mv <path>.aw-backup-<timestamp> <path>
 EOF
 fi

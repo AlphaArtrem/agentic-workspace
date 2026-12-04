@@ -15,7 +15,7 @@ import TabItem from '@theme/TabItem';
 
 ## What the installer does
 
-The installer runs from the cloned repository and does two things.
+Run the installer from the cloned repository.
 
 1. **Regenerates the tool-facing files inside the clone** by running three scripts:
 
@@ -27,7 +27,7 @@ The installer runs from the cloned repository and does two things.
 
    These outputs are not committed to Git, which is why a fresh clone needs this step.
 
-2. **Creates eight symbolic links in your home directory** that point back into the clone:
+2. **Links files and folders in your home directory** back to the clone:
 
    | Link in your home directory | Points to (in the clone) | Used by |
    | --- | --- | --- |
@@ -40,10 +40,11 @@ The installer runs from the cloned repository and does two things.
    | `~/.claude/CLAUDE.md` | `.agents/global/CLAUDE.md` | Claude Code user instructions (small, under 4,300 bytes) |
    | `~/.claude/rules` | `.agents/rules` | Domain rules Claude Code loads only when matching files are touched |
    | `~/.claude/agents/<name>.md` | `.agents/agents/<name>.md` | Subagents `scout`, `runner`, `implementer`, linked file by file so your own agents stay |
-   | `~/.codex/agents/<name>.toml` | `.agents/codex-agents/<name>.toml` | The same three roles for Codex, each on the Codex model that matches its Claude tier, linked file by file so your own roles stay |
    | `~/.codex/AGENTS.md` | `.agents/global/AGENTS.md` | Codex global instructions (all rules, no path scoping) |
 
    Every `references` link sits next to a `skills` link because skills link to references with relative paths such as `../../references/<name>.md`.
+
+3. **Copies the Codex role files** from `.agents/codex-agents/` to `~/.codex/agents/`. Codex 0.173 can list symlinked roles and still fail to spawn them. The installer converts its old links to regular files, refreshes copies marked as generated, and backs up a custom file if it has the same name.
 
 The installer also runs `node scripts/aw-skills.mjs apply --user`, which adds `skillOverrides` for the `aw-*` skills to `~/.claude/settings.json` so Claude Code lists only the core skills in full. It writes a `settings.json.aw-backup-<timestamp>` first, leaves your other settings alone, and changes nothing on a re-run. See [Skill tiers](../concepts/skills-and-naming.md#skill-tiers).
 
@@ -51,9 +52,9 @@ The installer also runs `node scripts/aw-memory.mjs hooks install --user`, which
 
 The installer does not register the optional project memory MCP server. It only prints the server path and points to [its setup page](../project-memory/project-memory-mcp.md).
 
-:::note Existing files at those eight paths are moved aside, not deleted
+:::note The installer backs up custom files it needs to replace
 
-If a path already holds a link to this clone, the installer leaves it alone, so running it again changes nothing. Anything else there, such as your own `~/.claude/CLAUDE.md`, your own skills in `~/.claude/skills`, a `~/.codex/AGENTS.md`, or a link to some other folder, is renamed to `<path>.aw-backup-<UTC timestamp>` (for example `~/.claude/CLAUDE.md.aw-backup-20260919T101500Z`) before the link is created. Each move is printed as a `Backed up <path> -> <backup>` line. Backups are not merged into the workspace: your agent stops seeing that content until you copy what you need into the clone or [restore the backup](./uninstall.mdx#restore-your-previous-files).
+The installer keeps existing links to this clone at paths that still use links. When it needs to replace a custom file, folder, or link, it renames it to `<path>.aw-backup-<UTC timestamp>`, for example `~/.claude/CLAUDE.md.aw-backup-20260919T101500Z`. Each move prints a `Backed up <path> -> <backup>` line. See how to [restore a backup](./uninstall.mdx#restore-your-previous-files).
 
 :::
 
@@ -101,7 +102,7 @@ foreach ($p in $paths) {
 </TabItem>
 </Tabs>
 
-No output means nothing of yours is in the way. Existing symbolic links are not listed: a link that already points into this clone is kept as is, and a link that points anywhere else is backed up like a file.
+These checks list existing files and folders at the paths shown. During installation, the backup messages also identify any custom agent files and foreign links the installer moves aside.
 
 ### 3. Run the installer
 
@@ -126,7 +127,7 @@ Windows needs Developer Mode, or a PowerShell session allowed to create symbolic
 </TabItem>
 </Tabs>
 
-The output lists the three sync steps, any path it moved aside, and each link, and ends with the optional MCP server hint:
+The output lists the sync steps, installed paths, backups, and the optional MCP server hint. For example:
 
 ```text
 Synced rule-manifest.json into .aw_rules/AGENTS.md.
@@ -147,7 +148,7 @@ Optional project memory MCP server (not registered automatically):
 
 :::tip Install somewhere other than your home directory
 
-Both installers read an `AW_HOME` environment variable and create the links under it instead of your home directory (the Windows installer defaults to `USERPROFILE`). This is useful for a dry run, for example `AW_HOME="$(mktemp -d)" bash scripts/install-aw-unix.sh`. Agents only look in your real home directory, so a normal install leaves `AW_HOME` unset.
+Both installers read an `AW_HOME` environment variable and install under it (the Windows installer defaults to `USERPROFILE`). This is useful for a dry run, for example `AW_HOME="$(mktemp -d)" bash scripts/install-aw-unix.sh`. Leave `AW_HOME` unset for a normal install.
 
 :::
 
