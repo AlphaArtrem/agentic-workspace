@@ -84,6 +84,15 @@ test('repo instruction files keep the workspace sections and the full digest', a
   }
 });
 
+test('Codex instructions keep project facts out of Codex memory', async () => {
+  const project = await buildGeneratedInstructions();
+  const global = await buildGlobalInstructions();
+  for (const contents of [project['AGENTS.md'], global['.agents/global/AGENTS.md']]) {
+    assert.match(contents, /Save project facts there, not in Codex memory/);
+    assert.doesNotMatch(contents, /Claude's auto memory/);
+  }
+});
+
 test('global CLAUDE.md keeps project facts out of Claude auto memory and checks memory against code', async () => {
   const claude = (await buildGlobalInstructions())['.agents/global/CLAUDE.md'];
   assert.match(claude, /not in Claude's auto memory/);

@@ -15,6 +15,7 @@ In a project with AW project memory, agents take project context from memory fir
 | `AGENTS.md`, `CLAUDE.md` | How to work: style, output format, validation, and safety rules |
 | Project docs (`docs/`, handoff, tracker, traps files) | Read only when the user asks for them in the session, or to update them for humans |
 | Claude Code's auto memory (`~/.claude/projects/<folder>/memory/`) | Only how the user wants agents to work. Project facts go to AW memory, so the two stores never hold diverging copies of the same fact |
+| Codex memory, when enabled | User preferences and working habits. AW remains the source for facts and decisions about projects with AW memory. |
 
 When an agent changes behaviour, it updates the related docs concisely and captures what it learned in memory. It does both, not one instead of the other.
 

@@ -8,6 +8,13 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-04: Codex keeps AW project facts in AW memory
+
+Codex's installed instructions now name Codex memory explicitly, so project facts and decisions have one home when that feature is enabled. [PR #21](https://github.com/AlphaArtrem/agentic-workspace/pull/21)
+
+- **Improved** the project-memory guidance in Codex's global instructions and generated project instructions.
+- **How to use** AW instructs Codex to keep project facts in AW. The installer respects your existing Codex memory settings.
+
 ## 2026-12-04: Codex captures AW memory before compaction
 
 Codex now captures transcript evidence before it shrinks the conversation. Its compact lifecycle then reloads the memory card and recorded attempts. [PR #20](https://github.com/AlphaArtrem/agentic-workspace/pull/20)
