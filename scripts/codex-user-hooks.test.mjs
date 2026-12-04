@@ -64,9 +64,10 @@ test('Codex CLI-targeted user installation is byte-stable and touches only its o
   assert.equal(cliHooks('install', env).changes[0].result, 'updated');
   const installed = await readFile(settings, 'utf8');
   const hooks = JSON.parse(installed).hooks;
-  assert.deepEqual(Object.keys(hooks).sort(), ['PreCompact', 'PreToolUse', 'SessionStart', 'Stop', 'SubagentStart', 'UserPromptSubmit']);
+  assert.deepEqual(Object.keys(hooks).sort(), ['PostToolUse', 'PreCompact', 'PreToolUse', 'SessionStart', 'Stop', 'SubagentStart', 'UserPromptSubmit']);
   assert.match(hooks.SessionStart[0].matcher, /\bfork\b/);
   assert.equal(hooks.PreCompact[0].matcher, 'manual|auto');
+  assert.equal(hooks.PostToolUse[0].matcher, 'Bash|apply_patch');
   for (const group of Object.values(hooks)) {
     const aw = group.at(-1).hooks[0];
     assert.ok(aw.command.includes(process.execPath));
@@ -458,4 +459,71 @@ test('non-recovering corpus reads and writes refuse a journal at point of use', 
   await withMemoryLock(root, () => { acquired = true; });
   assert.equal(acquired, true);
   await assert.rejects(readFile(path, 'utf8'), { code: 'ENOENT' });
+});
+
+test('Codex PostToolUse emits one nudge per qualifying turn without persisting tool bodies', async (t) => {
+  const dir = await fixture(t);
+  const root = join(dir, 'memory');
+  await mkdir(root);
+  await initMemoryProject(root);
+  const options = { codexUser: true, env: {} };
+  const send = async (turn, id, fields, overrides = {}) => runHook('post-tool-use', JSON.stringify({
+    hook_event_name: 'PostToolUse', cwd: root, model: 'gpt-6-luna', permission_mode: 'default',
+    session_id: 'routing-fixture', turn_id: turn, tool_use_id: id, ...fields,
+  }), { ...options, ...overrides });
+  const read = {
+    tool_name: 'Bash',
+    tool_input: { command: ['bash', '-lc', 'rg routing-private-match src'] },
+    tool_response: 'routing-private-output',
+  };
+  const patch = (names, lines = 1) => ({
+    tool_name: 'apply_patch',
+    tool_input: { command: ['*** Begin Patch', ...names.flatMap((name) => [
+      `*** Add File: ${name}`, ...Array(lines).fill('+routing-private-patch'),
+    ]), '*** End Patch'].join('\n') },
+    tool_response: { output: 'Success. Updated the following files:' },
+  });
+  const quiet = (result) => assert.deepEqual([result.exitCode, result.stdout, result.stderr], [0, '', '']);
+  const paths = Array.from({ length: 6 }, (_, index) => `file-${index}.mjs`);
+  for (let i = 0; i < 12; i += 1) quiet(await send('research', `read-${i}`, read));
+  assert.match(hookContext(await send('research', 'edit', patch(['research.mjs'])), 'PostToolUse'), /12 reads and searches/);
+  quiet(await send('research', 'later', patch(paths)));
+  for (const file of paths.slice(0, -1)) quiet(await send('wide', file, patch([file])));
+  quiet(await send('wide', 'duplicate-path', patch(['./file-2.mjs'])));
+  assert.match(hookContext(await send('wide', 'last', { ...patch([paths.at(-1)]), tool_response: 'Success.' }), 'PostToolUse'), /6 files/);
+  const racing = await Promise.all(Array.from({ length: 2 }, () => send('deep', 'edit', patch(['deep.mjs'], 200))));
+  assert.equal(racing.filter((result) => result.stdout).length, 1);
+  assert.match(hookContext(racing.find((result) => result.stdout), 'PostToolUse'), /200 lines/);
+
+  const mixed = patch(['local.mjs']);
+  mixed.tool_input.command = mixed.tool_input.command.replace('*** End Patch', [
+    '*** Add File: ../external.mjs', ...Array(200).fill('+outside-project'), '*** End Patch',
+  ].join('\n'));
+  quiet(await send('mixed-paths', 'edit', mixed));
+  const nested = join(root, 'nested');
+  await mkdir(nested);
+  const fromNested = await send('nested-path', 'edit', { ...patch(['../at-root.mjs'], 200), cwd: nested });
+  assert.match(hookContext(fromNested, 'PostToolUse'), /200 lines/);
+
+  for (let i = 0; i < 12; i += 1) quiet(await send('repeat', 'same-read', read));
+  quiet(await send('repeat', 'small-edit', patch(['small.mjs'])));
+  quiet(await send('failed', 'edit', { ...patch(paths), tool_response: { output: 'Failure.' } }));
+  quiet(await send('subagent', 'edit', { ...patch(paths), agent_id: 'child' }));
+  quiet(await send('opt-out', 'edit', patch(paths), { env: { AW_SKILLS_NUDGE: 'off' } }));
+  quiet(await send('legacy', 'edit', patch(paths), { codexUser: false }));
+  quiet(await send('missing-store', 'edit', { ...patch(paths), cwd: dir }));
+  quiet(await send('invalid id', 'edit', patch(paths)));
+  quiet(await send('invalid', '', patch(paths)));
+
+  for (let i = 0; i < 12; i += 1) quiet(await send('question', `read-${i}`, read));
+  quiet(await send('already-loaded', 'read', {
+    ...read, tool_input: { command: "sed -n '1,80p' '/path with spaces/aw-workspace-subagent-orchestration/SKILL.md'" },
+  }));
+  quiet(await send('already-loaded', 'wide-edit', patch(paths)));
+
+  const state = await readFile(join(root, '.aw', 'memory', 'cache', 'hook-state.json'), 'utf8');
+  assert.doesNotMatch(state, /routing-private-(match|output|patch)/);
+  for (let turn = 0; turn < 10; turn += 1) quiet(await send(`bounded-${turn}`, 'one-read', read));
+  const bounded = await readJson(join(root, '.aw', 'memory', 'cache', 'hook-state.json'));
+  assert.equal(bounded.sessions['routing-fixture'].codex_routing.length, 8);
 });

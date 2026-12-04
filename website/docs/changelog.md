@@ -8,6 +8,13 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-04: Codex suggests subagent orchestration on larger changes
+
+A Codex memory session can now get a reminder when its tool activity reaches the workspace's research, file, or line threshold.
+
+- **Added** a Codex `PostToolUse` routing hook. It keeps bounded per-turn state and sends the reminder at most once per turn.
+- **How to use** after reviewing the hook in `/hooks`, eligible Codex sessions can get a suggestion to load the orchestration skill. Role selection rates still need measurement. See [Routing nudge for big tasks](./concepts/skills-and-naming.md#routing-nudge-for-big-tasks).
+
 ## 2026-12-04: Codex keeps AW project facts in AW memory
 
 Codex's installed instructions now name Codex memory explicitly, so project facts and decisions have one home when that feature is enabled. [PR #21](https://github.com/AlphaArtrem/agentic-workspace/pull/21)
