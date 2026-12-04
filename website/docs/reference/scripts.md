@@ -93,7 +93,7 @@ Run by Claude Code, not by hand: the `PostToolBatch` hook that `aw-skills hooks 
 
 `node scripts/aw-model-split.mjs install|uninstall|status --user [--settings <path>] [--dry-run] [--json]`
 
-- **Does**: `install` adds the `SessionStart` and `UserPromptSubmit` hooks that run `model-split-hook.mjs`, and sets `"model": "sonnet"` when the settings name no model; `uninstall` removes the hooks, and the model only if it is still the `sonnet` the installer set; `status` reports both. See [Sonnet runs the session, Opus advises](../guides/claude-code.md#sonnet-runs-the-session-opus-advises).
+- **Does**: `install` adds the `SessionStart` and `UserPromptSubmit` hooks that run `model-split-hook.mjs`, and sets `"model": "sonnet"` when the settings name no model, unless you removed that setting after an earlier install; `uninstall` removes the hooks, and the model only if it is still the `sonnet` the installer set; `status` reports both. See [Sonnet runs the session, Opus advises](../guides/claude-code.md#sonnet-runs-the-session-opus-advises).
 - **When**: run by the installers and uninstallers.
 - **Reads**: the settings file (default `~/.claude/settings.json`); refuses one that is not valid JSON.
 - **Writes**: that file, backed up first and only when it changes, and `aw-model-split.json` next to it, recording that the installer set the model.
@@ -102,7 +102,7 @@ Run by Claude Code, not by hand: the `PostToolBatch` hook that `aw-skills hooks 
 
 Run by Claude Code, not by hand: the hook `aw-model-split install --user` adds.
 
-- **Does**: works out the session's model (the transcript, then the launching `claude` command's `--model`, then `ANTHROPIC_MODEL`, then the settings files). Only in an interactive Sonnet session, it adds the routing guide at session start, and on a review or decision message runs Opus (`claude -p --model opus`, read-only tools, $2 cap, 280-second limit) and adds its decision packet to the turn.
+- **Does**: works out the session's model (the transcript, then the launching `claude` command's `--model`, then `ANTHROPIC_MODEL`, then the settings files). Only in an interactive Sonnet session (the CLI, desktop app or an IDE extension; never `claude -p` or the Agent SDK), it adds the routing guide at session start, and on a review or decision message runs Opus (`claude -p --model opus` with only Read, Grep and Glob, the brief on stdin, $2 cap, 280-second limit) and adds its decision packet to the turn. Cancelling the message stops the Opus run.
 - **Reads**: the hook input on stdin and the session transcript. `AW_MODEL_SPLIT=off` silences it.
 - **Writes**: one line per advisor run to `~/.cache/aw-model-split/runs.jsonl` and errors to `hook.log` there (`AW_MODEL_SPLIT_STATE_DIR` overrides). Never exits non-zero; when the advisor fails, the message goes through without it.
 

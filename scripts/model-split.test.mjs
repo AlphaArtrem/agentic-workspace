@@ -1,12 +1,12 @@
 // Tests for the Sonnet-main + Opus-advisor split: pure lib, settings CLI, and the hook (with a stub claude).
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import {
-  SONNET_GUIDE, buildBrief, isDecisionPrompt, isHeadless, isSonnet, mergeModelSplit, modelFromArgs, modelFromTranscript,
+  SONNET_GUIDE, buildBrief, isDecisionPrompt, isHeadless, isInteractive, isSonnet, mergeModelSplit, modelFromArgs, modelFromTranscript,
   modelSplitCommand, modelSplitStatus, packetContext, removeModelSplit, resolveModel,
 } from './lib/model-split.mjs';
 
@@ -35,6 +35,19 @@ describe('lib', () => {
     assert.ok(isHeadless('claude --print hi'));
     assert.ok(!isHeadless('claude --plugin-dir x'));
   });
+  test('interactive entrypoints only, and never headless', () => {
+    for (const entrypoint of [undefined, '', 'cli', 'claude-desktop', 'claude-vscode', 'claude-jetbrains']) {
+      assert.ok(isInteractive({ entrypoint, parentArgs: 'claude' }), String(entrypoint));
+    }
+    for (const entrypoint of ['sdk-cli', 'sdk-ts', 'mystery']) assert.ok(!isInteractive({ entrypoint, parentArgs: 'claude' }));
+    assert.ok(!isInteractive({ entrypoint: 'sdk-cli', parentArgs: '' })); // windows: no parent args, entrypoint decides
+    assert.ok(!isInteractive({ entrypoint: 'cli', parentArgs: 'claude -p x' }));
+  });
+  test('sidechain entries do not set the model', () => {
+    const main = JSON.stringify({ type: 'assistant', message: { model: 'main' } });
+    const side = JSON.stringify({ type: 'assistant', isSidechain: true, message: { model: 'agent' } });
+    assert.equal(modelFromTranscript([main, side].join('\n')), 'main');
+  });
   test('model from transcript uses the last real assistant entry', () => {
     const line = (model) => JSON.stringify({ type: 'assistant', message: { model } });
     assert.equal(modelFromTranscript([line('a'), line('b'), line('<synthetic>'), '{partial'].join('\n')), 'b');
@@ -53,6 +66,8 @@ describe('lib', () => {
     assert.ok(SONNET_GUIDE.length < 2200 && SONNET_GUIDE.includes('code, not docs'));
     const brief = buildBrief('review it', ['x'.repeat(3000)]);
     assert.ok(brief.includes('review it') && brief.length < 2200);
+    const capped = buildBrief('A'.repeat(100_000) + 'Z'.repeat(100_000), []);
+    assert.ok(capped.length < 61_000 && capped.includes('chars omitted') && capped.startsWith('User said (verbatim): A') && capped.includes('ZZZ'));
     assert.ok(packetContext('P').includes('\nP\n'));
   });
   test('settings merge and removal keep foreign entries', () => {
@@ -110,6 +125,22 @@ describe('cli', () => {
     assert.equal(JSON.parse(readFileSync(file, 'utf8')).model, 'opus');
   });
 
+  test('a model the user deleted is not re-added by a later install', () => {
+    const dir = temp();
+    const file = join(dir, 'settings.json');
+    run(['install', '--user', '--settings', file]);
+    const edited = JSON.parse(readFileSync(file, 'utf8'));
+    delete edited.model;
+    writeFileSync(file, JSON.stringify(edited));
+    run(['install', '--user', '--settings', file]);
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).model, undefined);
+    assert.deepEqual(JSON.parse(readFileSync(join(dir, 'aw-model-split.json'), 'utf8')), { declined: true });
+    run(['install', '--user', '--settings', file]);
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).model, undefined);
+    run(['uninstall', '--user', '--settings', file]);
+    assert.ok(!existsSync(join(dir, 'aw-model-split.json')));
+  });
+
   test('invalid JSON is refused and untouched; dry run writes nothing', () => {
     const dir = temp();
     const file = join(dir, 'settings.json');
@@ -130,11 +161,13 @@ describe('hook', () => {
   writeFileSync(stub, `#!${process.execPath}
 import { spawn } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
-appendFileSync(process.env.STUB_LOG, JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), inner: process.env.AW_MODEL_SPLIT_INNER }) + '\\n');
+import { readFileSync } from 'node:fs';
+const stdin = readFileSync(0, 'utf8');
+appendFileSync(process.env.STUB_LOG, JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), inner: process.env.AW_MODEL_SPLIT_INNER, stdin: stdin.slice(0, 300), stdinLength: stdin.length }) + '\\n');
 if (process.env.STUB_MODE === 'fail') { process.stderr.write('boom'); process.exit(3); }
 if (process.env.STUB_MODE === 'hang') {
   const child = spawn('sleep', ['300'], { stdio: 'ignore' });
-  appendFileSync(process.env.STUB_LOG + '.pid', child.pid + '\\n');
+  appendFileSync(process.env.STUB_LOG + '.pid', child.pid + '\\n' + process.pid + '\\n');
   setInterval(() => {}, 1000);
 } else {
   process.stdout.write(JSON.stringify({ result: 'Verdict: ship it', total_cost_usd: 0.25 }));
@@ -169,7 +202,7 @@ if (process.env.STUB_MODE === 'hang') {
       encoding: 'utf8',
       timeout: 20000,
       env: {
-        ...process.env, HOME: state, ANTHROPIC_MODEL: '', AW_MODEL_SPLIT: '', AW_MODEL_SPLIT_INNER: '',
+        ...process.env, HOME: state, CLAUDE_CODE_ENTRYPOINT: 'cli', ANTHROPIC_MODEL: '', AW_MODEL_SPLIT: '', AW_MODEL_SPLIT_INNER: '',
         AW_MODEL_SPLIT_PARENT_ARGS: parentArgs, AW_MODEL_SPLIT_STATE_DIR: join(state, 'st'),
         AW_MODEL_SPLIT_CLAUDE_BIN: stub, STUB_LOG: log, ...env,
       },
@@ -193,6 +226,80 @@ if (process.env.STUB_MODE === 'hang') {
     assert.deepEqual([unknown.status, unknown.stdout], [0, '']);
   });
 
+  test('skips non-interactive entrypoints', () => {
+    const result = runHook(start, { env: { CLAUDE_CODE_ENTRYPOINT: 'sdk-cli' } });
+    assert.deepEqual([result.status, result.stdout], [0, '']);
+    const noArgs = runHook(submit('please review'), { parentArgs: '', env: { CLAUDE_CODE_ENTRYPOINT: 'sdk-cli', ANTHROPIC_MODEL: 'sonnet' } });
+    assert.deepEqual([noArgs.stdout, noArgs.calls.length], ['', 0]);
+  });
+
+  test('a 3 MB prompt reaches the advisor capped, on stdin', () => {
+    const result = runHook(submit(`please review ${'x'.repeat(3 * 1024 * 1024)}`));
+    assert.equal(result.status, 0);
+    assert.equal(result.calls.length, 1);
+    assert.ok(result.calls[0].stdinLength < 70_000 && result.calls[0].stdinLength > 1000);
+    assert.match(additional(result), /ship it/);
+  });
+
+  const alive = (pid) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (error) {
+      if (error.code === 'ESRCH') return false;
+      throw error;
+    }
+  };
+  const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+  async function until(check, ms = 8000) {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      if (check()) return true;
+      await sleep(100);
+    }
+    return check();
+  }
+  // The watchdog's argv ends with `<advisor pgid> <deadline ms>`; the stub is the group leader (second recorded pid).
+  const watchdogRunning = (stubPids) => spawnSync('pgrep', ['-f', `aw-model-split-watchdog.* ${stubPids[1]} [0-9]+$`], { encoding: 'utf8' }).stdout.trim() !== '';
+
+  // Starts the hook with a hanging stub and resolves once the stub (and its child) are running.
+  async function startHanging(extraEnv = {}) {
+    const state = temp();
+    const log = join(state, 'stub.log');
+    const hook = spawn(process.execPath, [HOOK], {
+      stdio: ['pipe', 'pipe', 'ignore'],
+      env: {
+        ...process.env, HOME: state, CLAUDE_CODE_ENTRYPOINT: 'cli', ANTHROPIC_MODEL: '', AW_MODEL_SPLIT: '', AW_MODEL_SPLIT_INNER: '',
+        AW_MODEL_SPLIT_PARENT_ARGS: 'claude --model=claude-sonnet-5-5', AW_MODEL_SPLIT_STATE_DIR: join(state, 'st'),
+        AW_MODEL_SPLIT_CLAUDE_BIN: stub, STUB_LOG: log, STUB_MODE: 'hang', ...extraEnv,
+      },
+    });
+    const exited = new Promise((done) => hook.on('exit', (code, signal) => done({ code, signal })));
+    hook.stdin.end(JSON.stringify({ cwd: temp(), session_id: 's1', transcript_path: sonnetTranscript, hook_event_name: 'UserPromptSubmit', prompt: 'please review' }));
+    assert.ok(await until(() => existsSync(`${log}.pid`)), 'stub started');
+    const stubPids = readFileSync(`${log}.pid`, 'utf8').split('\n').filter(Boolean).map(Number);
+    pids.push(...stubPids, hook.pid);
+    return { hook, exited, stubPids };
+  }
+
+  test('SIGTERM to the hook kills the advisor group and exits 0', async () => {
+    const { hook, exited, stubPids } = await startHanging();
+    hook.kill('SIGTERM');
+    assert.deepEqual(await exited, { code: 0, signal: null });
+    assert.ok(await until(() => stubPids.every((pid) => !alive(pid))), 'advisor processes are gone');
+    assert.ok(await until(() => !watchdogRunning(stubPids), 5000), 'watchdog exited by itself');
+  });
+
+  test('after SIGKILL of the hook the watchdog kills the advisor and then exits by itself', async () => {
+    const { hook, exited, stubPids } = await startHanging({ AW_MODEL_SPLIT_TIMEOUT_MS: '1000', AW_MODEL_SPLIT_WATCHDOG_GRACE_MS: '300' });
+    assert.ok(watchdogRunning(stubPids), 'watchdog is running while the advisor runs');
+    hook.kill('SIGKILL');
+    await exited;
+    assert.ok(stubPids.every(alive), 'the SIGKILLed hook leaves the advisor running');
+    assert.ok(await until(() => stubPids.every((pid) => !alive(pid)), 10000), 'watchdog killed the advisor group');
+    assert.ok(await until(() => !watchdogRunning(stubPids), 5000), 'watchdog exited by itself');
+  });
+
   test('skips for headless, off switch, and inner runs', () => {
     for (const result of [
       runHook(start, { parentArgs: 'claude -p hi --model=sonnet' }),
@@ -211,7 +318,10 @@ if (process.env.STUB_MODE === 'hang') {
     assert.equal(call.cwd, realpathSync(result.cwd));
     assert.equal(call.inner, '1');
     assert.ok(call.args.includes('opus') && !call.args.includes('bypassPermissions'));
-    assert.ok(call.args[1].includes('please review this patch') && call.args[1].includes('earlier answer'));
+    assert.equal(call.args[call.args.indexOf('--permission-mode') + 1], 'default');
+    assert.ok(!call.args.some((arg) => /bash/i.test(arg)) && !call.args.includes('--allowedTools'));
+    assert.ok(call.args[0] === '-p' && call.args.every((arg) => !arg.includes('please review')), 'brief is on stdin, not argv');
+    assert.ok(call.stdin.includes('please review this patch') && call.stdin.includes('earlier answer'));
     const text = additional(result);
     assert.match(text, /Advisor decision packet/);
     assert.match(text, /Verdict: ship it/);

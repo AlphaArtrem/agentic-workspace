@@ -5,19 +5,70 @@
 // Invariant: ALWAYS exits 0 and fails open (the prompt goes through without a packet); errors go to hook.log.
 //
 // Test seams: AW_MODEL_SPLIT_CLAUDE_BIN (claude binary), AW_MODEL_SPLIT_STATE_DIR (log/run dir),
-// AW_MODEL_SPLIT_PARENT_ARGS (when set, replaces the `ps` lookup of the parent claude process args).
+// AW_MODEL_SPLIT_PARENT_ARGS (when set, replaces the `ps` lookup of the parent claude process args),
+// AW_MODEL_SPLIT_TIMEOUT_MS and AW_MODEL_SPLIT_WATCHDOG_GRACE_MS (shorten the advisor and watchdog deadlines).
+//
+// Orphan protection: the advisor runs in its own process group. Catchable kills (SIGTERM, SIGINT, SIGHUP)
+// kill that group before exiting; SIGKILL cannot be caught, so a detached watchdog kills the group at a
+// deadline and exits as soon as the group is gone.
 import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import {
-  ADVISOR_SYSTEM, SONNET_GUIDE, buildBrief, isDecisionPrompt, isHeadless, isSonnet,
+  ADVISOR_SYSTEM, SONNET_GUIDE, buildBrief, isDecisionPrompt, isInteractive, isSonnet,
   packetContext, recentMessagesFromTranscript, resolveModel,
 } from './lib/model-split.mjs';
 
 const MAX_FILE_BYTES = 256 * 1024;
 const ADVISOR_TIMEOUT_MS = 280_000; // below the hook's own 300 s timeout in settings
 const MAX_OUTPUT_BYTES = 32 * 1024 * 1024;
+const WATCHDOG_GRACE_MS = 5000; // watchdog deadline = advisor timeout + grace (285 s with the defaults)
+
+// The running advisor, so a signal handler can kill it.
+let advisor = null;
+function killAdvisor(child = advisor) {
+  if (!child) return;
+  try {
+    // Windows has no process groups: kill the advisor itself there.
+    if (process.platform === 'win32') child.kill('SIGKILL');
+    else process.kill(-child.pid, 'SIGKILL');
+  } catch (error) {
+    if (error.code !== 'ESRCH') logError(`kill failed: ${error.message}`);
+  }
+}
+for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
+  process.on(signal, () => {
+    killAdvisor();
+    process.exit(0); // fail open: never a non-zero exit
+  });
+}
+
+// Detached watchdog (aw-model-split-watchdog): kills the advisor group at the deadline and exits
+// as soon as the group is gone, so it covers a SIGKILLed hook without lingering.
+const WATCHDOG_CODE = `// aw-model-split-watchdog
+const pgid = Number(process.argv[1]);
+const deadline = Date.now() + Number(process.argv[2]);
+const gone = () => { try { process.kill(-pgid, 0); return false; } catch (error) { return error.code === 'ESRCH'; } };
+setInterval(() => {
+  if (gone()) process.exit(0);
+  if (Date.now() >= deadline) {
+    try { process.kill(-pgid, 'SIGKILL'); } catch (error) { if (error.code !== 'ESRCH') process.exit(1); }
+    process.exit(0);
+  }
+}, 1000);
+`;
+function startWatchdog(pgid) {
+  if (process.platform === 'win32') return; // process groups only exist on POSIX
+  try {
+    const grace = process.env.AW_MODEL_SPLIT_WATCHDOG_GRACE_MS === undefined ? WATCHDOG_GRACE_MS : Number(process.env.AW_MODEL_SPLIT_WATCHDOG_GRACE_MS);
+    const dog = spawn(process.execPath, ['-e', WATCHDOG_CODE, String(pgid), String(advisorTimeoutMs() + grace)], { detached: true, stdio: 'ignore' });
+    dog.on('error', (error) => logError(`watchdog error: ${error.message}`));
+    dog.unref();
+  } catch (error) {
+    logError(`watchdog spawn failed: ${error.message}`);
+  }
+}
 
 const stateDir = () => process.env.AW_MODEL_SPLIT_STATE_DIR || join(homedir(), '.cache', 'aw-model-split');
 // Tests shorten this; the real value is fixed by the settings timeout.
@@ -82,34 +133,32 @@ function parentArgs() {
 function runAdvisor(brief, cwd) {
   const bin = process.env.AW_MODEL_SPLIT_CLAUDE_BIN || 'claude';
   const args = [
-    '-p', brief, '--model', 'opus', '--output-format', 'json', '--strict-mcp-config',
+    // No prompt argument: `claude -p` reads the brief from stdin, so a huge prompt never hits argv limits.
+    '-p', '--model', 'opus', '--output-format', 'json', '--strict-mcp-config',
     '--max-budget-usd', '2', '--append-system-prompt', ADVISOR_SYSTEM,
-    '--tools', 'Read', 'Grep', 'Glob', 'Bash',
-    '--allowedTools', 'Read', 'Grep', 'Glob', 'Bash(git diff:*)', 'Bash(git show:*)', 'Bash(git log:*)', 'Bash(git status:*)',
+    // Read-only by construction: default permission mode and file-reading tools only (no Bash).
+    '--permission-mode', 'default', '--tools', 'Read', 'Grep', 'Glob',
   ];
   return new Promise((resolve) => {
     let child;
     try {
       child = spawn(bin, args, {
-        cwd, detached: process.platform !== 'win32', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, AW_MODEL_SPLIT_INNER: '1' },
+        cwd, detached: process.platform !== 'win32', windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, AW_MODEL_SPLIT_INNER: '1' },
       });
     } catch (error) {
       logError(`spawn failed: ${error.message}`);
       resolve(null);
       return;
     }
+    advisor = child;
+    startWatchdog(child.pid);
+    // The advisor may exit before reading the brief (EPIPE); that surfaces through its exit status.
+    child.stdin.on('error', (error) => logError(`advisor stdin: ${error.message}`));
+    child.stdin.end(brief);
     let stdout = '';
     let stderr = '';
     let settled = false;
-    const killGroup = () => {
-      try {
-        // Windows has no process groups: kill the advisor itself there.
-        if (process.platform === 'win32') child.kill('SIGKILL');
-        else process.kill(-child.pid, 'SIGKILL');
-      } catch (error) {
-        if (error.code !== 'ESRCH') logError(`kill failed: ${error.message}`);
-      }
-    };
+    const killGroup = () => killAdvisor(child);
     const finish = (value) => {
       if (settled) return;
       settled = true;
@@ -144,7 +193,7 @@ async function main() {
   if (!input || typeof input !== 'object') return;
 
   const args = parentArgs();
-  if (isHeadless(args)) return;
+  if (!isInteractive({ entrypoint: process.env.CLAUDE_CODE_ENTRYPOINT, parentArgs: args })) return;
   const cwd = typeof input.cwd === 'string' && input.cwd ? input.cwd : process.cwd();
   const transcriptText = readTextOrNull(input.transcript_path);
   const model = resolveModel({

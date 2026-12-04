@@ -37,6 +37,15 @@ export function isHeadless(argsString) {
   return String(argsString ?? '').split(/\s+/).some((token) => token === '-p' || token === '--print');
 }
 
+// Entrypoints of interactive sessions. `claude -p` and SDK runs report sdk-cli and must never be
+// steered; an unset value (older CLI versions) counts as the interactive CLI.
+export const INTERACTIVE_ENTRYPOINTS = ['cli', 'claude-desktop', 'claude-vscode', 'claude-jetbrains'];
+
+export function isInteractive({ entrypoint, parentArgs } = {}) {
+  const kind = entrypoint || 'cli';
+  return INTERACTIVE_ENTRYPOINTS.includes(kind) && !isHeadless(parentArgs);
+}
+
 export function isSonnet(model) {
   return typeof model === 'string' && /sonnet/i.test(model);
 }
@@ -52,6 +61,7 @@ export function modelFromTranscript(jsonlText) {
     } catch {
       continue; // the CLI may be mid-write on the last line
     }
+    if (entry?.isSidechain === true) continue; // a subagent's model is not the main session's
     const value = entry?.type === 'assistant' ? entry.message?.model : null;
     if (typeof value === 'string' && value && value !== '<synthetic>') model = value;
   }
@@ -81,7 +91,7 @@ export const SONNET_GUIDE = [
 
 export const ADVISOR_SYSTEM = [
   'You are the advisor to a main session that runs on a smaller model. You get the user\'s words verbatim and the recent conversation.',
-  'Check the facts you depend on yourself (read the files, run read-only commands). Do not edit files.',
+  'Check the facts you depend on yourself by reading the files (you have read-only file tools only). Do not edit files.',
   'Answer ONLY in this format, at most 250 words:',
   'Verdict: one or two sentences.',
   'Why: 2-3 bullets.',
@@ -115,10 +125,21 @@ export function recentMessagesFromTranscript(jsonlText) {
   return messages.slice(-HISTORY_MESSAGES);
 }
 
+export const PROMPT_MAX_CHARS = 60_000;
+
+// Keep the head and tail of an over-long prompt so the brief stays a sane size.
+export function capPrompt(prompt, max = PROMPT_MAX_CHARS) {
+  const text = String(prompt ?? '');
+  if (text.length <= max) return text;
+  const head = Math.ceil(max / 2);
+  const tail = max - head;
+  return `${text.slice(0, head)}\n[... ${text.length - max} chars omitted ...]\n${text.slice(text.length - tail)}`;
+}
+
 export function buildBrief(prompt, recentMessages = []) {
   const history = recentMessages.slice(-HISTORY_MESSAGES).map((message) => String(message).slice(0, HISTORY_CHARS));
   return [
-    `User said (verbatim): ${prompt}`,
+    `User said (verbatim): ${capPrompt(prompt)}`,
     `Recent conversation (oldest first):\n${history.length ? history.join('\n\n') : '(none)'}`,
     'Question: what should the main session tell the user? Give your decision packet.',
   ].join('\n\n');
@@ -149,7 +170,8 @@ function groupsFor(settings, event) {
 }
 
 // Pure: both hooks added or refreshed; `model` set to sonnet only when the user set none.
-export function mergeModelSplit(settings, command = modelSplitCommand()) {
+// `setModel: false` when the user already declined the model default.
+export function mergeModelSplit(settings, command = modelSplitCommand(), { setModel = true } = {}) {
   const next = structuredClone(settings);
   for (const { event, timeout } of MODEL_SPLIT_EVENTS) {
     const groups = groupsFor(next, event);
@@ -160,7 +182,7 @@ export function mergeModelSplit(settings, command = modelSplitCommand()) {
     next.hooks ??= {};
     next.hooks[event] = groups;
   }
-  if (next.model === undefined) next.model = MODEL_SET_BY_AW;
+  if (setModel && next.model === undefined) next.model = MODEL_SET_BY_AW;
   return next;
 }
 

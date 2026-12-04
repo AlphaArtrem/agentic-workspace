@@ -49,9 +49,10 @@ The installer sets the workspace up so that Sonnet runs your main session and Op
 What happens on its own:
 
 - **Default model.** If your `~/.claude/settings.json` sets no `model`, the installer sets `"sonnet"`, so the `claude` command starts on Sonnet. A model you chose stays. The desktop app picks the model per session in its model menu; pick Sonnet there once.
-- **Opus on decisions.** In a Sonnet session, when your message mentions a review, merge, patch, diff, design, trade-offs, a recommendation, "should we", "which option" or a brainstorm, a hook first asks Opus (read-only: it can read files and run `git diff`, `git show`, `git log`, `git status`) and hands its short decision packet to Sonnet before Sonnet answers. Expect such a message to take about a minute longer and cost about $0.15 more. The hook gives up after 280 seconds and Sonnet answers alone.
+- **Opus on decisions.** In a Sonnet session, when your message mentions a review, merge, patch, diff, design, trade-offs, a recommendation, "should we", "which option" or a brainstorm, a hook first asks Opus (it can only read and search files) and hands its short decision packet to Sonnet before Sonnet answers. Expect such a message to take about a minute longer and cost about $0.15 more. The hook gives up after 280 seconds and Sonnet answers alone.
 - **Routing rules.** At the start of a Sonnet session the hook adds a short guide: when to call the `advisor` subagent (Opus) itself, how to brief it, to check code before claiming, and to confirm a memory fact in the source file it names.
-- **Opus sessions are left alone.** When the session runs on Opus (or any non-Sonnet model), on `claude -p` runs, and inside the advisor's own run, the hook does nothing.
+- **Opus sessions and automation are left alone.** When the session runs on Opus (or any non-Sonnet model), in `claude -p` and Agent SDK runs, and inside the advisor's own run, the hook does nothing. It acts only in the terminal CLI, the desktop app and the IDE extensions. If you cancel the message, the Opus run is stopped too.
+- **Once you opt out, it stays out.** If you delete the `"model": "sonnet"` the installer set, later updates do not put it back.
 
 To notice it: in a Sonnet session, ask for a review of a change; the answer follows a decision from the advisor. Each advisor run is logged with its time and cost in `~/.cache/aw-model-split/runs.jsonl`.
 

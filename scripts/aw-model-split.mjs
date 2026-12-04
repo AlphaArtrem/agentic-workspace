@@ -3,7 +3,7 @@
 // Same safety as aw-skills hooks: refuse invalid JSON, no write when nothing changes, backup before a change.
 // Ownership of `model`: a state file next to the settings file records that AW set it, so uninstall
 // never removes a model the user chose.
-import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { MODEL_SET_BY_AW, mergeModelSplit, modelSplitCommand, modelSplitStatus, removeModelSplit } from './lib/model-split.mjs';
@@ -53,7 +53,10 @@ async function writeSettings(path, settings) {
   await copyFile(path, `${path}.aw-backup-${stamp}`).catch((error) => {
     if (error.code !== 'ENOENT') throw error;
   });
-  await writeFile(path, `${JSON.stringify(settings, null, 2)}\n`, 'utf8');
+  // Atomic: a crash mid-write must never leave a truncated settings file.
+  const tmp = `${path}.${process.pid}.tmp`;
+  await writeFile(tmp, `${JSON.stringify(settings, null, 2)}\n`, 'utf8');
+  await rename(tmp, path);
 }
 
 async function main(argv) {
@@ -75,11 +78,18 @@ async function main(argv) {
   }
 
   const install = action === 'install';
-  const next = install ? mergeModelSplit(settings, modelSplitCommand()) : removeModelSplit(settings, { modelSetByAw });
-  // Ownership after the change: install claims a model only if it just added it (or already owned it).
-  const nowOwned = install ? (settings.model === undefined ? MODEL_SET_BY_AW : modelSetByAw) : null;
+  // The user removed the model AW had set: that is a decline, remembered so install never re-adds it.
+  const declined = install && (state.declined === true || (modelSetByAw !== null && settings.model === undefined));
+  const next = install ? mergeModelSplit(settings, modelSplitCommand(), { setModel: !declined }) : removeModelSplit(settings, { modelSetByAw });
+  let wantedState = {};
+  if (install) {
+    if (declined) wantedState = { declined: true };
+    else if (settings.model === undefined) wantedState = { modelSetByAw: MODEL_SET_BY_AW };
+    else if (modelSetByAw !== null) wantedState = { modelSetByAw };
+  }
+  const currentState = state.declined === true ? { declined: true } : modelSetByAw !== null ? { modelSetByAw } : {};
   const settingsChanged = JSON.stringify(next) !== JSON.stringify(settings);
-  const stateChanged = nowOwned !== modelSetByAw;
+  const stateChanged = JSON.stringify(wantedState) !== JSON.stringify(currentState);
   if (!settingsChanged && !stateChanged) {
     console.log(`No change: ${path}`);
     return;
@@ -90,7 +100,7 @@ async function main(argv) {
     return;
   }
   if (settingsChanged) await writeSettings(path, next);
-  if (nowOwned) await writeFile(statePath, `${JSON.stringify({ modelSetByAw: nowOwned })}\n`, 'utf8');
+  if (Object.keys(wantedState).length > 0) await writeFile(statePath, `${JSON.stringify(wantedState)}\n`, 'utf8');
   else await rm(statePath, { force: true });
   console.log(`Updated ${path} (${install ? 'installed' : 'removed'} model split)`);
 }
