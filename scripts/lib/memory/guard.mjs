@@ -696,6 +696,9 @@ function withoutHarmlessRedirections(words) {
 //   remote command into the next;
 // - redirections to /dev/null or a descriptor are dropped.
 // `sanitize` is false on a line that pipes data into a shell.
+// A word that cannot split or expand when ssh joins its remote argv with spaces.
+const PLAIN_SSH_WORD = /^[^\s;|&<>()$`'"\\]+$/;
+
 function matchForms(words, depth, sanitize) {
   const lead = keywordCount(words);
   let prefix = words.slice(0, lead);
@@ -724,9 +727,25 @@ function matchForms(words, depth, sanitize) {
     }
     const host = sshHostIndex(body);
     if (host !== -1 && host + 1 < body.length) {
+      const rest = body.slice(host + 1);
+      if (rest.every((word) => PLAIN_SSH_WORD.test(word))) {
+        let cursor = rest;
+        let sshDepth = depth + 1;
+        const chain = [...prefix, ...body.slice(0, host + 1)];
+        while (sshDepth < MAX_UNWRAP_DEPTH) {
+          const nextHost = sshHostIndex(cursor);
+          if (nextHost === -1 || nextHost + 1 >= cursor.length) break;
+          chain.push(...cursor.slice(0, nextHost + 1));
+          cursor = cursor.slice(nextHost + 1);
+          sshDepth += 1;
+        }
+        return matchForms(cursor, sshDepth, sanitize).map((form) => [...chain, form.join(' ')]);
+      }
       const before = [...prefix, ...body.slice(0, host + 1)];
-      return scriptForms(body.slice(host + 1).join(' '), depth + 1).map((form) => [...before, form]);
+      return scriptForms(rest.join(' '), depth + 1).map((form) => [...before, form]);
     }
+  } else if (shellScriptIndex(body) !== -1 || (sshHostIndex(body) !== -1 && sshHostIndex(body) + 1 < body.length)) {
+    exceedParse('script nesting');
   }
   return [withoutHarmlessRedirections([...prefix, ...body])];
 }
@@ -1281,7 +1300,9 @@ function collectSegments(command, segments) {
       for (const form of matchForms(full, depth, level.sanitize)) add(form);
       let words = dropAssignments(full.slice(keywordCount(full)));
       for (let unwrap = 0; words.length > 0 && unwrap <= MAX_UNWRAP_DEPTH; unwrap += 1) {
-        for (const form of matchForms(words, depth, level.sanitize)) add(form);
+        if (unwrap > 0 || words.length !== full.length) {
+          for (const form of matchForms(words, depth, level.sanitize)) add(form);
+        }
         const script = shellScript(words) ?? sshRemoteCommand(words) ?? evalScript(words);
         if (script && depth >= MAX_UNWRAP_DEPTH) exceedParse('script nesting');
         if (depth < MAX_UNWRAP_DEPTH) {
