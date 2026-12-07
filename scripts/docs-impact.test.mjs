@@ -360,6 +360,27 @@ test('the Stop hook stays quiet when the docs are already updated', (t) => {
 // ---------------------------------------------------------------------------
 // This repository
 
+test('the Antigravity Stop hook emits continue once on NO_TOOL_CALL, skips continuationActive, and emits {} otherwise', (t) => {
+  const root = makeRepo(t);
+  write(root, 'scripts/tool.mjs', 'process.exit(4);\n');
+  const stop = (input) => run(root, ['--hook', 'stop', '--antigravity'], { input: JSON.stringify(input) });
+
+  assert.deepEqual(JSON.parse(stop({ conversationId: 'c1', continuationActive: true, terminationReason: 'NO_TOOL_CALL' }).stdout), {});
+  assert.deepEqual(JSON.parse(stop({ conversationId: 'c1', continuationActive: false, terminationReason: 'USER_CANCELED' }).stdout), {});
+
+  const first = stop({ conversationId: 'c1', continuationActive: false, terminationReason: 'NO_TOOL_CALL' });
+  assert.equal(first.status, 0, first.output);
+  const decision = JSON.parse(first.stdout);
+  assert.equal(decision.decision, 'continue');
+  assert.match(decision.reason, /docs\/tool\.md/);
+
+  assert.deepEqual(JSON.parse(stop({ conversationId: 'c1', continuationActive: false, terminationReason: 'NO_TOOL_CALL' }).stdout), {});
+
+  const broken = run(root, ['--hook', 'stop', '--antigravity'], { input: 'not json' });
+  assert.equal(broken.status, 0);
+  assert.deepEqual(JSON.parse(broken.stdout), {});
+});
+
 test('the harness Stop hooks run the docs impact check and fail open', async () => {
   const { readFile } = await import('node:fs/promises');
   for (const file of ['.claude/settings.json', '.codex/hooks.json']) {
@@ -367,4 +388,7 @@ test('the harness Stop hooks run the docs impact check and fail open', async () 
     const commands = settings.hooks.Stop.flatMap((group) => group.hooks.map((hook) => hook.command));
     assert.ok(commands.some((command) => command.includes('/scripts/docs-impact.mjs') && command.includes('--hook stop') && command.endsWith('|| exit 0')), file);
   }
+  const agy = JSON.parse(await readFile(fromRepoRoot('.agents', 'hooks.json'), 'utf8'));
+  const agyCommands = agy['docs-impact'].Stop.map((hook) => hook.command);
+  assert.ok(agyCommands.some((command) => command.includes('/scripts/docs-impact.mjs') && command.includes('--hook stop --antigravity')), '.agents/hooks.json');
 });

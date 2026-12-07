@@ -9,7 +9,8 @@
 //   node scripts/docs-impact.mjs --range <from>..<to>       commits in a push (from may be the zero SHA)
 //   node scripts/docs-impact.mjs --range <base>...<head>    a pull request (from the merge base)
 //   node scripts/docs-impact.mjs --references               stale-reference and scripts-page checks only
-//   node scripts/docs-impact.mjs --hook stop                Claude Code or Codex Stop hook: JSON on stdin, fails open
+//   node scripts/docs-impact.mjs --hook stop [--antigravity]
+//                                                           Claude Code, Codex, or Antigravity Stop hook: JSON on stdin, fails open
 //
 // Options: --root <dir> (default: this checkout), --map <file> (default:
 // .aw_registry/quality/docs-impact-map.json under the root).
@@ -47,7 +48,7 @@ class UsageError extends Error {}
 // Arguments
 
 function parseArgs(argv) {
-  const options = { mode: 'worktree', root: repoRoot, map: null, messageFile: null, range: null, hook: null };
+  const options = { mode: 'worktree', root: repoRoot, map: null, messageFile: null, range: null, hook: null, antigravity: false };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     const value = () => {
@@ -60,6 +61,7 @@ function parseArgs(argv) {
     else if (arg === '--references') options.mode = 'references';
     else if (arg === '--range') { options.mode = 'range'; options.range = value(); }
     else if (arg === '--hook') { options.mode = 'hook'; options.hook = value(); }
+    else if (arg === '--antigravity') options.antigravity = true;
     else if (arg === '--message-file') options.messageFile = value();
     else if (arg === '--root') options.root = resolve(value());
     else if (arg === '--map') options.map = value();
@@ -345,24 +347,43 @@ async function readStdin() {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-async function stopHook(root, map) {
-  const input = JSON.parse((await readStdin()) || '{}');
-  if (input.stop_hook_active) return;
+async function stopHook(root, map, { antigravity = false } = {}) {
+  const raw = await readStdin();
+  const input = JSON.parse(raw || '{}');
+  const isAntigravity = antigravity || (input && typeof input === 'object' && !Array.isArray(input) && !Object.hasOwn(input, 'session_id') && (Object.hasOwn(input, 'conversationId') || Object.hasOwn(input, 'continuationActive') || Object.hasOwn(input, 'terminationReason')));
+  const quiet = () => {
+    if (isAntigravity) process.stdout.write('{}\n');
+  };
+
+  if (input.stop_hook_active || input.continuationActive) {
+    quiet();
+    return;
+  }
+  if (isAntigravity && input.terminationReason && input.terminationReason !== 'NO_TOOL_CALL') {
+    quiet();
+    return;
+  }
 
   const change = collectWorktree(root);
   const result = evaluateDocsImpact({ ...change, map });
-  if (result.ok) return;
+  if (result.ok) {
+    quiet();
+    return;
+  }
 
   // Ask once per session; the state lives in the git directory, untracked.
   const statePath = resolve(root, git(root, ['rev-parse', '--git-path', STOP_STATE_FILE]).trim());
-  const session = String(input.session_id || input.transcript_path || 'unknown');
+  const session = String(input.session_id || input.conversationId || input.transcript_path || input.transcriptPath || 'unknown');
   let state = { sessions: {} };
   try {
     state = JSON.parse(await readFile(statePath, 'utf8'));
   } catch (error) {
     if (error.code !== 'ENOENT') process.stderr.write(`docs-impact: resetting unreadable ${statePath}: ${error.message}\n`);
   }
-  if (state.sessions?.[session]) return;
+  if (state.sessions?.[session]) {
+    quiet();
+    return;
+  }
   const sessions = Object.entries({ ...(state.sessions ?? {}), [session]: new Date().toISOString() }).slice(-STOP_STATE_LIMIT);
   await mkdir(dirname(statePath), { recursive: true });
   await writeFile(statePath, `${JSON.stringify({ sessions: Object.fromEntries(sessions) }, null, 2)}\n`, 'utf8');
@@ -373,7 +394,7 @@ async function stopHook(root, map) {
     '',
     formatImpact(root, result, []),
   ].join('\n');
-  process.stdout.write(`${JSON.stringify({ decision: 'block', reason })}\n`);
+  process.stdout.write(`${JSON.stringify({ decision: isAntigravity ? 'continue' : 'block', reason })}\n`);
 }
 
 // ---------------------------------------------------------------------------
@@ -399,7 +420,7 @@ async function main() {
   const map = await loadDocsImpactMap(isAbsolute(mapPath) ? mapPath : resolve(mapPath));
 
   if (options.mode === 'hook') {
-    await stopHook(options.root, map);
+    await stopHook(options.root, map, { antigravity: options.antigravity });
     return 0;
   }
 
@@ -432,11 +453,13 @@ async function main() {
 }
 
 const hookMode = process.argv.includes('--hook');
+const antigravityHook = process.argv.includes('--antigravity');
 try {
   process.exitCode = await main();
 } catch (error) {
   if (hookMode) {
     // A harness hook must never break the session: fail open.
+    if (antigravityHook) process.stdout.write('{}\n');
     process.stderr.write(`docs-impact: hook skipped: ${error.message}\n`);
     process.exitCode = 0;
   } else {

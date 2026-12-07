@@ -59,15 +59,18 @@ import { promisify } from 'node:util';
 
 const execFile = promisify(execFileCallback);
 
-export const HOOK_TARGETS = Object.freeze(['claude', 'codex', 'git', 'pre-commit']);
+export const HOOK_TARGETS = Object.freeze(['claude', 'codex', 'antigravity', 'git', 'pre-commit']);
 export const DEFAULT_HOOK_TARGETS = Object.freeze(['claude', 'git']);
 export const CLAUDE_SETTINGS_PATH = '.claude/settings.json';
 export const CODEX_HOOKS_PATH = '.codex/hooks.json';
+export const ANTIGRAVITY_HOOKS_PATH = '.agents/hooks.json';
+export const ANTIGRAVITY_HOOK_BUNDLE = 'aw-memory';
 export const CHAINED_SUFFIX = '.aw-chained';
 export const GIT_HOOK_MARKER = '# aw-memory managed hook';
 export const SHIM_PATH = '.aw/bin/aw-memory';
 const SHIM_MARKER = '# aw-memory command shim';
 const CODEX_USER_HOOK_MARKER = '# AW_CODEX_USER_MEMORY_HOOK';
+const ANTIGRAVITY_USER_HOOK_MARKER = 'AW_ANTIGRAVITY_USER_MEMORY_HOOK';
 
 // Default CLI path: this workspace's scripts/aw-memory.mjs.
 export const DEFAULT_MEMORY_BIN = fileURLToPath(new URL('../../aw-memory.mjs', import.meta.url));
@@ -93,6 +96,13 @@ const CODEX_USER_ENTRIES = Object.freeze([
   ...CODEX_ENTRIES.slice(1),
   ['PreCompact', 'manual|auto', 'pre-compact', 30],
   ['SubagentStart', null, 'subagent-start', 10],
+]);
+const ANTIGRAVITY_ENTRIES = Object.freeze([
+  ['SessionStart', null, 'session-start', 10],
+  ['PreInvocation', null, 'user-prompt-submit', 10],
+  ['PreToolUse', 'run_command|edit_file|write_file|read_file', 'pre-tool-use', 10],
+  ['PostInvocation', null, 'post-invocation', 10],
+  ['Stop', null, 'stop', 30],
 ]);
 const GIT_HOOKS = Object.freeze({ git: 'post-commit', 'pre-commit': 'pre-commit' });
 
@@ -199,6 +209,14 @@ export function userSettingsPath(env = process.env) {
 
 function codexUserSettingsPath() {
   return join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'hooks.json');
+}
+
+export function antigravityUserSettingsPath(env = process.env) {
+  const custom = typeof env.GEMINI_CONFIG_DIR === 'string' && env.GEMINI_CONFIG_DIR.trim() !== ''
+    ? resolve(process.cwd(), env.GEMINI_CONFIG_DIR)
+    : null;
+  const base = custom ?? join(env.AW_HOME || env.HOME || homedir(), '.gemini', 'config');
+  return join(base, 'hooks.json');
 }
 
 export function isAwHookCommand(command) {
@@ -371,26 +389,187 @@ function isCodexUserHookCommand(command) {
   return typeof command === 'string' && command.endsWith(CODEX_USER_HOOK_MARKER);
 }
 
+function antigravityFallbackJson(event) {
+  return event === 'pre-tool-use' ? '{"decision":"allow"}' : '{}';
+}
+
+function antigravityShellFallback(event) {
+  return event === 'pre-tool-use'
+    ? '(printf "%s\\n" "{\\"decision\\":\\"allow\\"}") || echo {"decision":"allow"}'
+    : 'echo {}';
+}
+
+function antigravityProjectCommand(event) {
+  // Antigravity runs `.agents/hooks.json` via `sh -c` on Unix and `cmd /c` on
+  // Windows with working directory `<repo>/.agents`. Keep the `-e` script free
+  // of `"`, `\`, `$`, backticks, `%`, and `!` so both shells pass it to Node
+  // verbatim without escaping differences or environment expansion.
+  const script = [
+    "const fs=require('node:fs'),cp=require('node:child_process'),p=require('node:path'),os=require('node:os')",
+    `const ev='${event}',nl=String.fromCharCode(10)`,
+    "const fb=ev==='pre-tool-use'?JSON.stringify({decision:'allow'}):'{}'",
+    "const isWin=process.platform==='win32'",
+    "const isFile=(f)=>{try{return Boolean(f)&&fs.statSync(f).isFile()}catch{return false}}",
+    "const isExec=(f)=>{try{if(isFile(f)===false)return false;if(isWin===false)fs.accessSync(f,fs.constants.X_OK);return true}catch{return false}}",
+    "let cmd=null,args=[]",
+    "const envBin=process.env.AW_MEMORY_BIN",
+    "if(isFile(envBin)){cmd=process.execPath;args=[envBin]}",
+    "if(cmd===null){let g=isFile('../.git')?null:(fs.existsSync('../.git')?'../.git':null);if(g===null){const r=cp.spawnSync('git',['-C','..','rev-parse','--path-format=absolute','--git-common-dir'],{encoding:'utf8'});if(r.status===0)g=r.stdout.trim()}if(g&&isFile(p.join(g,'aw-memory-bin'))){const pin=fs.readFileSync(p.join(g,'aw-memory-bin'),'utf8').split(nl)[0].trim();if(isFile(pin)){cmd=process.execPath;args=[pin]}}}",
+    "const names=isWin?['aw-memory.cmd','aw-memory']:['aw-memory']",
+    "if(cmd===null){for(const d of String(process.env.PATH||'').split(p.delimiter)){if(d){for(const n of names){const c=p.join(d,n);if(isExec(c)){cmd=c;break}}}if(cmd)break}}",
+    "if(cmd===null){const h=process.env.HOME||process.env.USERPROFILE||os.homedir();for(const n of names){const c=p.join(h,'.agents','bin',n);if(isExec(c)){cmd=c;break}}}",
+    `if(cmd===null){if(ev==='session-start'&&fs.existsSync('../.aw/memory')){process.stdout.write(JSON.stringify({injectSteps:[{systemMessage:{systemMessage:'${MISSING_CLI_NOTICE}'}}]})+nl)}else{process.stdout.write(fb+nl)}process.exit(0)}`,
+    `const run=cp.spawnSync(cmd,args.concat('hook ${event} --antigravity'.split(' ')),{stdio:['inherit','pipe','inherit'],encoding:'utf8',shell:isWin&&cmd.toLowerCase().endsWith('.cmd')})`,
+    "process.stdout.write((run.status===0&&run.stdout&&run.stdout.trim())?run.stdout:(fb+nl))",
+  ].join(';');
+  if (/["\\$`%!\r\n]/.test(script)) {
+    throw new Error('antigravityProjectCommand script contains shell-unsafe characters');
+  }
+  return `node -e "${script}" || ${antigravityShellFallback(event)}`;
+}
+
+function antigravityUserHookEntry(event, timeout, bin, { platform = process.platform, runtime = process.execPath } = {}) {
+  const fallback = antigravityFallbackJson(event);
+  const resolvedBin = /^[A-Za-z]:[\\/]/.test(String(bin)) ? String(bin) : resolve(String(bin));
+  if (platform === 'win32') {
+    const winRuntime = String(runtime).replace(/["%]/g, '');
+    const winBin = resolvedBin.replace(/["%]/g, '');
+    return {
+      type: 'command',
+      command: `if exist "${winRuntime}" (if exist "${winBin}" ("${winRuntime}" "${winBin}" hook ${event} --antigravity-user || echo ${fallback}) else echo ${fallback}) else (echo ${fallback}) & rem ${ANTIGRAVITY_USER_HOOK_MARKER}`,
+      timeout,
+    };
+  }
+  const unixBin = shQuote(resolvedBin);
+  const unixRuntime = shQuote(runtime);
+  return {
+    type: 'command',
+    command: `[ -f ${unixBin} ] && [ -x ${unixRuntime} ] || { printf '%s\\n' '${fallback}'; exit 0; }; ${unixRuntime} ${unixBin} hook ${event} --antigravity-user || { printf '%s\\n' '${fallback}'; exit 0; } # ${ANTIGRAVITY_USER_HOOK_MARKER}`,
+    timeout,
+  };
+}
+
+function mergeAntigravitySettings(settings, buildEntry) {
+  const next = structuredClone(settings);
+  const existing = next[ANTIGRAVITY_HOOK_BUNDLE];
+  if (existing !== undefined && (existing === null || typeof existing !== 'object' || Array.isArray(existing))) {
+    throw new TypeError(`"${ANTIGRAVITY_HOOK_BUNDLE}" is not an object`);
+  }
+  const eventNames = new Set(ANTIGRAVITY_ENTRIES.map(([name]) => name));
+  const bundle = {};
+  if (existing) {
+    for (const [key, value] of Object.entries(existing)) {
+      if (!eventNames.has(key)) bundle[key] = value;
+    }
+  }
+  for (const [eventName, matcher, event, timeout] of ANTIGRAVITY_ENTRIES) {
+    const handler = buildEntry(event, timeout);
+    bundle[eventName] = matcher === null ? [handler] : [{ matcher, hooks: [handler] }];
+  }
+  next[ANTIGRAVITY_HOOK_BUNDLE] = bundle;
+  return next;
+}
+
+function removeAntigravitySettings(settings) {
+  const next = structuredClone(settings);
+  if (next[ANTIGRAVITY_HOOK_BUNDLE] && typeof next[ANTIGRAVITY_HOOK_BUNDLE] === 'object' && !Array.isArray(next[ANTIGRAVITY_HOOK_BUNDLE])) {
+    delete next[ANTIGRAVITY_HOOK_BUNDLE];
+  }
+  return next;
+}
+
+async function applyAntigravityProjectTarget(root, { action, dryRun }) {
+  const path = join(root, ANTIGRAVITY_HOOKS_PATH);
+  const current = await readJsonObject(path);
+  if (current.invalid) {
+    return { target: 'antigravity', path: ANTIGRAVITY_HOOKS_PATH, result: 'skipped', reason: `${current.invalid}; fix it or add the hooks by hand` };
+  }
+  if (action === 'uninstall' && !current.exists) {
+    return { target: 'antigravity', path: ANTIGRAVITY_HOOKS_PATH, result: 'unchanged', reason: 'not installed' };
+  }
+  let next;
+  try {
+    next = action === 'install'
+      ? mergeAntigravitySettings(current.value, (event, timeout) => ({ type: 'command', command: antigravityProjectCommand(event), timeout }))
+      : removeAntigravitySettings(current.value);
+  } catch (error) {
+    return { target: 'antigravity', path: ANTIGRAVITY_HOOKS_PATH, result: 'skipped', reason: `${error.message}; fix it or add the hooks by hand` };
+  }
+  if (JSON.stringify(next) === JSON.stringify(current.value)) {
+    return { target: 'antigravity', path: ANTIGRAVITY_HOOKS_PATH, result: 'unchanged', reason: action === 'install' ? 'hooks already installed' : 'no aw-memory hooks' };
+  }
+  const result = action === 'install' ? (current.exists ? 'updated' : 'created') : 'removed';
+  if (!dryRun) {
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, renderJson(next), 'utf8');
+  }
+  const events = ANTIGRAVITY_ENTRIES.map(([eventName]) => eventName).join(', ');
+  return {
+    target: 'antigravity',
+    path: ANTIGRAVITY_HOOKS_PATH,
+    result,
+    reason: action === 'install' ? `aw-memory hooks for ${events}; other settings and hooks kept` : 'aw-memory hooks removed; other settings and hooks kept',
+  };
+}
+
+async function antigravityTargetStatus(root) {
+  const current = await readJsonObject(join(root, ANTIGRAVITY_HOOKS_PATH));
+  if (current.invalid) return { target: 'antigravity', path: ANTIGRAVITY_HOOKS_PATH, installed: false, detail: current.invalid, bins: [] };
+  const bundle = current.value[ANTIGRAVITY_HOOK_BUNDLE];
+  const validBundle = bundle && typeof bundle === 'object' && !Array.isArray(bundle) ? bundle : {};
+  const events = [];
+  const bins = new Set();
+  for (const [eventName, matcher, event] of ANTIGRAVITY_ENTRIES) {
+    const list = Array.isArray(validBundle[eventName]) ? validBundle[eventName] : [];
+    const handlers = matcher === null
+      ? list
+      : list.flatMap((group) => (Array.isArray(group?.hooks) ? group.hooks : []));
+    const ours = handlers.find((hook) => isAwHookCommand(hook?.command) && hook.command.includes(`hook ${event}`));
+    if (ours) {
+      events.push(eventName);
+      bins.add(hookCommandBin(ours.command));
+    }
+  }
+  return {
+    target: 'antigravity',
+    path: ANTIGRAVITY_HOOKS_PATH,
+    installed: events.length === ANTIGRAVITY_ENTRIES.length,
+    events,
+    missing: ANTIGRAVITY_ENTRIES.map(([eventName]) => eventName).filter((name) => !events.includes(name)),
+    bins: [...bins].filter(Boolean),
+  };
+}
+
 // Installs or removes the gated hooks in a user-level harness settings file.
 // A timestamped backup is taken before any change; an unchanged file is not
 // touched. Returns { ok, action, dry_run, bin, changes }.
-export async function applyUserHooks({ action = 'install', target = 'claude', settingsPath, bin = DEFAULT_MEMORY_BIN, dryRun = false } = {}) {
+export async function applyUserHooks({ action = 'install', target = 'claude', settingsPath, bin = DEFAULT_MEMORY_BIN, dryRun = false, platform = process.platform } = {}) {
   const codex = target === 'codex';
-  const path = resolve(settingsPath ?? (codex ? codexUserSettingsPath() : userSettingsPath()));
+  const antigravity = target === 'antigravity';
+  let defaultPath = userSettingsPath();
+  if (codex) defaultPath = codexUserSettingsPath();
+  else if (antigravity) defaultPath = antigravityUserSettingsPath();
+  const path = resolve(settingsPath ?? defaultPath);
   const base = { target, path };
   const done = (change) => ({ ok: true, action, dry_run: dryRun, bin, changes: [{ ...base, ...change }] });
   const current = await readJsonObject(path);
-  const repair = codex ? 'correct the configuration before reinstalling' : 'fix it or add the hooks by hand';
+  const repair = codex || antigravity ? 'correct the configuration before reinstalling' : 'fix it or add the hooks by hand';
   if (current.invalid) return done({ result: 'skipped', reason: `${current.invalid}; ${repair}` });
   if (action === 'uninstall' && !current.exists) return done({ result: 'unchanged', reason: 'not installed' });
   let next;
   try {
-    const entries = codex ? CODEX_USER_ENTRIES : CLAUDE_ENTRIES;
-    const ownsCommand = codex ? isCodexUserHookCommand : isAwHookCommand;
-    const buildEntry = codex ? codexUserHookEntry : hookEntry;
-    next = action === 'install'
-      ? mergeHookSettings(current.value, entries, codex ? resolve(bin) : bin, { gate: true, ownsCommand, buildEntry })
-      : removeHookSettings(current.value, ownsCommand);
+    if (antigravity) {
+      next = action === 'install'
+        ? mergeAntigravitySettings(current.value, (event, timeout) => antigravityUserHookEntry(event, timeout, bin, { platform }))
+        : removeAntigravitySettings(current.value);
+    } else {
+      const entries = codex ? CODEX_USER_ENTRIES : CLAUDE_ENTRIES;
+      const ownsCommand = codex ? isCodexUserHookCommand : isAwHookCommand;
+      const buildEntry = codex ? codexUserHookEntry : hookEntry;
+      next = action === 'install'
+        ? mergeHookSettings(current.value, entries, codex ? resolve(bin) : bin, { gate: true, ownsCommand, buildEntry })
+        : removeHookSettings(current.value, ownsCommand);
+    }
   } catch (error) {
     return done({ result: 'skipped', reason: `${error.message}; ${repair}` });
   }
@@ -894,6 +1073,10 @@ export async function applyHooks(root, { action = 'install', targets = DEFAULT_H
   const changes = [];
   let hooksDir;
   for (const target of targets) {
+    if (target === 'antigravity') {
+      changes.push(await applyAntigravityProjectTarget(projectRoot, { action, dryRun }));
+      continue;
+    }
     if (JSON_TARGETS[target]) {
       const [path, entries] = JSON_TARGETS[target];
       if (action === 'install' && target === 'claude' && await userHooksInstalled(userSettings)) {
@@ -921,7 +1104,7 @@ export async function applyHooks(root, { action = 'install', targets = DEFAULT_H
     shim = await applyShim(projectRoot, { action, bin, dryRun });
     pin = await applyPin(projectRoot, { action, bin, dryRun, overwrite: true });
   }
-  if (action === 'uninstall' && targets.some((target) => JSON_TARGETS[target])) {
+  if (action === 'uninstall' && targets.some((target) => JSON_TARGETS[target] || target === 'antigravity')) {
     shim = await applyShim(projectRoot, { action, bin, dryRun });
     pin = await applyPin(projectRoot, { action, bin, dryRun, overwrite: true });
   }
@@ -953,6 +1136,10 @@ export async function hookStatus(root, { env = process.env } = {}) {
   const projectRoot = resolve(root);
   const targets = [];
   for (const target of HOOK_TARGETS) {
+    if (target === 'antigravity') {
+      targets.push(await antigravityTargetStatus(projectRoot));
+      continue;
+    }
     if (JSON_TARGETS[target]) {
       const [path, entries] = JSON_TARGETS[target];
       targets.push(await jsonTargetStatus(projectRoot, target, path, entries));
@@ -969,7 +1156,7 @@ export async function hookStatus(root, { env = process.env } = {}) {
   for (const entry of targets) {
     // Harness hooks resolve by the chain; git hooks use the baked path.
     let effective = override ?? entry.bins[0] ?? null;
-    if (JSON_TARGETS[entry.target]) effective = (override && await binExists(override) ? override : null) ?? chained ?? entry.bins[0] ?? null;
+    if (JSON_TARGETS[entry.target] || entry.target === 'antigravity') effective = (override && await binExists(override) ? override : null) ?? chained ?? entry.bins[0] ?? null;
     entry.bin = effective;
     entry.bin_exists = effective === null ? null : await binExists(effective);
   }
@@ -979,7 +1166,7 @@ export async function hookStatus(root, { env = process.env } = {}) {
 // ---------------------------------------------------------------------------
 // Rendering
 
-export function renderHookChanges(result, { heading = '## Harness Hooks', codexUser = false } = {}) {
+export function renderHookChanges(result, { heading = '## Harness Hooks', codexUser = false, antigravityUser = false } = {}) {
   const lines = [heading, ''];
   if (result.changes.length === 0) lines.push('- none requested (--hooks none)');
   for (const change of result.changes) {
@@ -991,9 +1178,9 @@ export function renderHookChanges(result, { heading = '## Harness Hooks', codexU
     lines.push(`- shim: \`${result.shim.path}\` ${verb}: ${result.shim.reason}`);
   }
   if (result.changes.some((change) => change.result !== 'skipped' && change.result !== 'removed') && result.action === 'install') {
-    const runtimeNote = codexUser
-      ? `Codex user hooks use the installed Node runtime and \`${result.bin}\`.`
-      : `Hooks run AW_MEMORY_BIN when set, else the pin in .git/${PIN_FILENAME}, else \`aw-memory\` on PATH, else ~/.agents/bin/aw-memory.`;
+    let runtimeNote = `Hooks run AW_MEMORY_BIN when set, else the pin in .git/${PIN_FILENAME}, else \`aw-memory\` on PATH, else ~/.agents/bin/aw-memory.`;
+    if (codexUser) runtimeNote = `Codex user hooks use the installed Node runtime and \`${result.bin}\`.`;
+    else if (antigravityUser) runtimeNote = `Antigravity user hooks use the installed Node runtime and \`${result.bin}\`.`;
     lines.push('', runtimeNote);
   }
   for (const change of result.team ?? []) {

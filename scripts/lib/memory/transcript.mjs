@@ -46,8 +46,8 @@ export const TRANSCRIPT_LIMITS = Object.freeze({
   error: 200,
 });
 
-const SHELL_TOOLS = new Set(['Bash', 'exec_command', 'shell', 'local_shell', 'container.exec']);
-const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+const SHELL_TOOLS = new Set(['Bash', 'exec_command', 'shell', 'local_shell', 'container.exec', 'run_command']);
+const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'write_file', 'edit_file']);
 const SCRIPT_DIRS = /^(?:scripts|bin|tools)\//;
 
 function oneLine(text, limit) {
@@ -133,7 +133,7 @@ function codexOutputText(output) {
 }
 
 function createState(root) {
-  return { root, calls: new Map(), commands: [], files: [], scripts: [], runs: [], lines: 0, skipped: 0 };
+  return { root, calls: new Map(), antigravityPending: [], commands: [], files: [], scripts: [], runs: [], lines: 0, skipped: 0 };
 }
 
 function recordShellCall(state, id, command) {
@@ -208,6 +208,78 @@ function handleCodexLine(state, payload) {
   }
 }
 
+function unwrapAntigravityArg(value) {
+  if (typeof value !== 'string') return value;
+  if (value.startsWith('"') && value.endsWith('"')) {
+    try {
+      return JSON.parse(value);
+    } catch {
+      return value;
+    }
+  }
+  return value;
+}
+
+function isTruthyAppend(value) {
+  const unwrapped = unwrapAntigravityArg(value);
+  return unwrapped === true || unwrapped === 'true';
+}
+
+function handleAntigravityLine(state, line) {
+  if (line.type === 'PLANNER_RESPONSE' && Array.isArray(line.tool_calls)) {
+    state.antigravityPending = [];
+    line.tool_calls.forEach((toolCall, idx) => {
+      const name = toolCall?.name;
+      const args = toolCall?.args && typeof toolCall.args === 'object' ? toolCall.args : {};
+      const callId = `agy_${line.step_index}_${idx}`;
+      if (name === 'run_command') {
+        const command = unwrapAntigravityArg(args.CommandLine);
+        recordShellCall(state, callId, command);
+        state.antigravityPending.push({ kind: 'shell', id: callId });
+      } else if (name === 'write_file' || name === 'edit_file') {
+        const path = unwrapAntigravityArg(args.Path);
+        state.antigravityPending.push({
+          kind: 'edit',
+          name,
+          path,
+          append: name === 'write_file' && isTruthyAppend(args.Append),
+        });
+      } else {
+        state.antigravityPending.push({ kind: 'other' });
+      }
+    });
+    return;
+  }
+
+  if (line.type === 'GENERIC' && state.antigravityPending.length > 0) {
+    const pending = state.antigravityPending.shift();
+    const content = String(line.content ?? '');
+    if (pending.kind === 'shell') {
+      const exitMatch = content.match(/Command exited with code (\d+)\./);
+      if (!exitMatch) return;
+      const exitCode = Number(exitMatch[1]);
+      const marker = 'Command output:\n';
+      const markerIdx = content.indexOf(marker);
+      const output = markerIdx >= 0 ? content.slice(markerIdx + marker.length) : content;
+      const call = state.calls.get(pending.id);
+      if (!call || call.kind !== 'shell') return;
+      const failed = exitCode !== 0;
+      state.runs.push({
+        command: call.command,
+        failed,
+        exitCode,
+        error: failed ? errorLine(output) : '',
+        output: failed ? output : '',
+      });
+    } else if (pending.kind === 'edit') {
+      const body = content.replace(/^(?:Created At|Completed At):[^\n]*\n/gm, '').trim();
+      if (!/^(?:Error|Failed)\b/i.test(body)) {
+        recordEdit(state, pending.path, { added: pending.name === 'write_file' && !pending.append });
+      }
+    }
+  }
+}
+
 // Failures that may be worth a candidate, grouped by normalized command
 // (session-failures.mjs): not benign (no-match probes, harness refusals, cut
 // off waits), with some output beyond the exit code, and never followed by a
@@ -243,6 +315,7 @@ export function parseTranscript(text, { root = null } = {}) {
   const state = createState(root);
   let claude = 0;
   let codex = 0;
+  let antigravity = 0;
 
   for (const raw of String(text ?? '').split(/\r?\n/)) {
     if (raw.trim() === '') continue;
@@ -259,6 +332,9 @@ export function parseTranscript(text, { root = null } = {}) {
     } else if (line.type === 'response_item' && line.payload && typeof line.payload === 'object') {
       codex += 1;
       handleCodexLine(state, line.payload);
+    } else if (typeof line.step_index === 'number' && typeof line.type === 'string') {
+      antigravity += 1;
+      handleAntigravityLine(state, line);
     } else if (line.type === 'assistant' || line.type === 'user') {
       claude += 1;
       handleClaudeLine(state, line);
@@ -266,7 +342,11 @@ export function parseTranscript(text, { root = null } = {}) {
   }
 
   let format = 'unknown';
-  if (claude > 0 || codex > 0) format = claude >= codex ? 'claude' : 'codex';
+  const top = Math.max(claude, codex, antigravity);
+  if (top > 0) {
+    if (antigravity === top && antigravity > claude && antigravity > codex) format = 'antigravity';
+    else format = claude >= codex ? 'claude' : 'codex';
+  }
   return {
     format,
     lines: state.lines,

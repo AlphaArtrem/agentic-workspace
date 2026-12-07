@@ -57,17 +57,17 @@ powershell -ExecutionPolicy Bypass -File .\scripts\uninstall-aw-windows.ps1
 
 The installers:
 
-- regenerate `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, and `.cursor/rules/agentic-workspace.mdc` from the canonical instruction source
+- regenerate `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/agentic-workspace.mdc`, `.agents/global/`, `.agents/rules/`, `.agents/antigravity-rules/`, `.agents/agents/`, `.agents/claude-agents/`, and `.agents/codex-agents/` from the canonical instruction source
 - regenerate `.agents/skills/` and `.agents/references/`
-- create user-level links at `~/.agents/skills`, `~/.agents/references`, `~/.cursor/skills`, `~/.cursor/references`, `~/.claude/skills`, `~/.claude/references`, `~/.codex/AGENTS.md` and `~/.claude/CLAUDE.md` (small global files from `.agents/global/`), and `~/.claude/rules` (domain rules that load by file path)
+- create user-level links at `~/.agents/skills`, `~/.agents/references`, `~/.cursor/skills`, `~/.cursor/references`, `~/.claude/skills`, `~/.claude/references`, `~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md`, `~/.claude/rules`, `~/.claude/agents/<name>.md`, `~/.gemini/config/AGENTS.md`, `~/.gemini/config/references`, `~/.gemini/config/rules/aw-<domain>.md`, and `~/.gemini/config/agents/<name>.md`, plus register `.agents/skills` in `~/.gemini/config/skills.json` and install user-level hooks for Claude Code, Codex, and Antigravity
 - leave links that already point into the clone unchanged, and move anything else at those paths to `<path>.aw-backup-<UTC timestamp>` instead of deleting it
-- let Claude use the same generated mirror without any extra manual setup
+- let Claude Code, Codex, Antigravity, and Cursor use the same generated mirror without any extra manual setup
 
 The uninstallers:
 
-- remove the same user-level links under `~/.agents`, `~/.cursor`, `~/.claude`, and `~/.codex`, but only while they still point into the clone; anything else at those paths is left in place and reported
+- remove the same user-level links and AW config entries under `~/.agents`, `~/.cursor`, `~/.claude`, `~/.codex`, and `~/.gemini/config`, but only while they still point into the clone; anything else at those paths is left in place and reported
 - list any installer backups with the command to restore each (backups are never deleted)
-- delete repo-local generated outputs: `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/agentic-workspace.mdc`, `.agents/skills/`, `.agents/references/`, `.agents/global/`, and `.agents/rules/`
+- delete repo-local generated outputs: `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/agentic-workspace.mdc`, `.agents/skills/`, `.agents/references/`, `.agents/global/`, `.agents/rules/`, `.agents/antigravity-rules/`, `.agents/agents/`, `.agents/claude-agents/`, and `.agents/codex-agents/`
 
 Generated tool-facing outputs are intentionally not committed to git. Run the installer, or run the sync scripts locally, whenever you need them in your working copy.
 
@@ -102,7 +102,7 @@ The documentation site is a Docusaurus 3 site in `website/`. Its pages are Markd
 Where to start reading:
 
 - `website/docs/getting-started/`: prerequisites, install, a first session, update, and uninstall
-- `website/docs/guides/`: setup for Claude Code, Codex, Cursor, and other agents, and customizing the template
+- `website/docs/guides/`: setup for Claude Code, Codex, Antigravity, Cursor, and other agents, and customizing the template
 - `website/docs/project-memory/index.md`: the project memory system, with a quickstart
 - `website/docs/reference/`: engineering rules, the memory CLI and configuration, every script, and every generated output
 - `website/docs/contributing/`: adding skills, references, and rules, editing instructions, validation and CI, and the docs site itself

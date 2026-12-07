@@ -50,6 +50,8 @@ test('installer scripts exist for Unix and Windows users', async () => {
     assert.match(contents, /\.claude[\\/]+references/);
     assert.match(contents, /(?:AW_CODEX_HOME|awCodexHome)[^\n]*AGENTS\.md/);
     assert.match(contents, /\.claude[\\/]+CLAUDE\.md/);
+    assert.match(contents, /(?:AW_GEMINI_CONFIG_DIR|awGeminiConfigDir)[^\n]*AGENTS\.md/);
+    assert.match(contents, /(?:AW_GEMINI_CONFIG_DIR|awGeminiConfigDir)[^\n]*references/);
   }
 
   for (const contents of [unixUninstallContents, windowsUninstallContents]) {
@@ -61,6 +63,8 @@ test('installer scripts exist for Unix and Windows users', async () => {
     assert.match(contents, /\.claude[\\/]+references/);
     assert.match(contents, /(?:AW_CODEX_HOME|awCodexHome)[^\n]*AGENTS\.md/);
     assert.match(contents, /\.claude[\\/]+CLAUDE\.md/);
+    assert.match(contents, /(?:AW_GEMINI_CONFIG_DIR|awGeminiConfigDir)[^\n]*AGENTS\.md/);
+    assert.match(contents, /(?:AW_GEMINI_CONFIG_DIR|awGeminiConfigDir)[^\n]*references/);
     assert.match(contents, /AGENTS\.md/);
     assert.match(contents, /CLAUDE\.md/);
     assert.match(contents, /AGENT\.md/);
@@ -77,7 +81,7 @@ test('installers point to the optional memory MCP server without registering it'
     const contents = await readFile(join(repoRoot, 'scripts', installer), 'utf8');
     assert.match(contents, /scripts\/aw-memory-mcp\.mjs/, `${installer} prints the server path`);
     assert.match(contents, /project-memory-mcp\.md/, `${installer} points to the setup docs`);
-    assert.doesNotMatch(contents, /config\.toml|\.mcp\.json|claude mcp add/, `${installer} must not write MCP config`);
+    assert.doesNotMatch(contents, /config\.toml|\.mcp\.json|mcp_config\.json|config\.json|claude mcp add/, `${installer} must not write MCP config or Antigravity config.json`);
   }
 
   const docs = await readFile(docsPath, 'utf8');
@@ -127,6 +131,7 @@ test('README documents clone-and-run installer usage for both platforms', async 
 const USER_LINK_TARGETS = [
   '.agents/skills', '.agents/references', '.cursor/skills', '.cursor/references',
   '.claude/skills', '.claude/references', '.codex/AGENTS.md', '.claude/CLAUDE.md', '.claude/rules',
+  '.gemini/config/AGENTS.md', '.gemini/config/references',
 ];
 
 function generatedCodexRole(name, contents = `name = "${name}"\n`) {
@@ -167,12 +172,17 @@ async function createInstallSandbox(t) {
   );
   await mkdir(join(repo, '.agents', 'global'), { recursive: true });
   await mkdir(join(repo, '.agents', 'rules'), { recursive: true });
+  await mkdir(join(repo, '.agents', 'antigravity-rules'), { recursive: true });
   await writeFile(join(repo, '.agents', 'global', 'AGENTS.md'), '# global agents\n');
   await writeFile(join(repo, '.agents', 'global', 'CLAUDE.md'), '# global claude\n');
+  await writeFile(join(repo, '.agents', 'global', 'GEMINI.md'), '# global gemini\n');
   await writeFile(join(repo, '.agents', 'rules', 'aw-qa.md'), '# qa rules\n');
+  await writeFile(join(repo, '.agents', 'antigravity-rules', 'aw-qa.md'), '---\ntrigger: glob\nglobs: "**/*.test.*"\n---\n# qa rules\n');
+  await mkdir(join(repo, '.agents', 'claude-agents'), { recursive: true });
   await mkdir(join(repo, '.agents', 'agents'), { recursive: true });
-  for (const name of ['scout', 'runner', 'implementer']) {
-    await writeFile(join(repo, '.agents', 'agents', `${name}.md`), `# ${name}\n`);
+  for (const name of ['scout', 'runner', 'implementer', 'advisor']) {
+    await writeFile(join(repo, '.agents', 'claude-agents', `${name}.md`), `# claude ${name}\n`);
+    await writeFile(join(repo, '.agents', 'agents', `${name}.md`), `# antigravity ${name}\n`);
   }
   await mkdir(join(repo, '.agents', 'codex-agents'), { recursive: true });
   for (const name of ['scout', 'runner', 'implementer']) {
@@ -182,10 +192,10 @@ async function createInstallSandbox(t) {
   await writeFile(join(repo, 'CLAUDE.md'), '# generated claude\n');
   await writeFile(join(repo, '.agents', 'skills', 'aw-example', 'SKILL.md'), '# example\n');
 
-  const run = (script, codexHome = '') => execFileSync('bash', [join(repo, 'scripts', script)], {
+  const run = (script, codexHome = '', geminiConfigDir = '') => execFileSync('bash', [join(repo, 'scripts', script)], {
     cwd: home,
     encoding: 'utf8',
-    env: { ...process.env, HOME: home, AW_HOME: home, CODEX_HOME: codexHome },
+    env: { ...process.env, HOME: home, AW_HOME: home, CODEX_HOME: codexHome, GEMINI_CONFIG_DIR: geminiConfigDir },
   });
 
   return { repo, home, run };
@@ -244,6 +254,8 @@ test('unix installer backs up existing user paths instead of deleting them', uni
     '.codex/AGENTS.md': '.agents/global/AGENTS.md',
     '.claude/CLAUDE.md': '.agents/global/CLAUDE.md',
     '.claude/rules': '.agents/rules',
+    '.gemini/config/AGENTS.md': '.agents/global/GEMINI.md',
+    '.gemini/config/references': '.agents/references',
   };
   for (const [target, source] of Object.entries(expectedSources)) {
     assert.equal(await readlink(join(home, target)), join(repo, source), `${target} links into the clone`);
@@ -348,18 +360,26 @@ test('both installers back up instead of deleting, and both uninstallers mention
   }
 });
 
-test('unix installer and uninstaller call aw-skills against the user settings', unixOnly, async (t) => {
+test('unix installer and uninstaller call aw-skills against Claude and Antigravity user settings', unixOnly, async (t) => {
   const { repo, home, run } = await createInstallSandbox(t);
   const log = join(repo, 'aw-skills-calls.log');
   const settings = join(home, '.claude', 'settings.json');
+  const geminiSkills = join(home, '.gemini', 'config', 'skills.json');
+  const geminiHooks = join(home, '.gemini', 'config', 'hooks.json');
 
   run('install-aw-unix.sh');
   run('uninstall-aw-unix.sh');
 
   assert.equal(
     await readFile(log, 'utf8'),
-    `apply --user --settings ${settings}\nhooks install --user --settings ${settings}\n`
-    + `apply --user --remove --settings ${settings}\nhooks uninstall --user --settings ${settings}\n`,
+    `apply --user --settings ${settings}\n`
+    + `apply --user --target antigravity --settings ${geminiSkills}\n`
+    + `hooks install --user --settings ${settings}\n`
+    + `hooks install --user --target antigravity --settings ${geminiHooks}\n`
+    + `apply --user --remove --settings ${settings}\n`
+    + `apply --user --remove --target antigravity --settings ${geminiSkills}\n`
+    + `hooks uninstall --user --settings ${settings}\n`
+    + `hooks uninstall --user --target antigravity --settings ${geminiHooks}\n`,
   );
 });
 
@@ -480,6 +500,10 @@ test('windows installer and uninstaller call aw-skills apply', async () => {
   assert.match(uninstall, /aw-skills\.mjs'\)\s+'apply'\s+'--user'\s+'--remove'/);
   assert.match(install, /aw-skills\.mjs'\s+'hooks'\s+'install'\s+'--user'/);
   assert.match(uninstall, /aw-skills\.mjs'\)\s+'hooks'\s+'uninstall'\s+'--user'/);
+  assert.match(install, /aw-skills\.mjs'\s+'apply'\s+'--user'\s+'--target'\s+'antigravity'/);
+  assert.match(uninstall, /aw-skills\.mjs'\)\s+'apply'\s+'--user'\s+'--remove'\s+'--target'\s+'antigravity'/);
+  assert.match(install, /aw-skills\.mjs'\s+'hooks'\s+'install'\s+'--user'\s+'--target'\s+'antigravity'/);
+  assert.match(uninstall, /aw-skills\.mjs'\)\s+'hooks'\s+'uninstall'\s+'--user'\s+'--target'\s+'antigravity'/);
 });
 
 test('unix installer runs the user-level hook install and writes ~/.agents/bin shims; uninstaller removes both', unixOnly, async (t) => {
@@ -487,6 +511,7 @@ test('unix installer runs the user-level hook install and writes ~/.agents/bin s
   const log = join(repo, 'aw-memory-calls.log');
   const settings = join(home, '.claude', 'settings.json');
   const codexHooks = join(home, '.codex', 'hooks.json');
+  const geminiHooks = join(home, '.gemini', 'config', 'hooks.json');
 
   run('install-aw-unix.sh');
   for (const tool of ['aw-memory', 'aw-skills']) {
@@ -503,8 +528,10 @@ test('unix installer runs the user-level hook install and writes ~/.agents/bin s
     await readFile(log, 'utf8'),
     `hooks install --user --settings ${settings}\n`
     + `hooks install --user --targets codex --settings ${codexHooks}\n`
+    + `hooks install --user --targets antigravity --settings ${geminiHooks}\n`
     + `hooks uninstall --user --settings ${settings}\n`
-    + `hooks uninstall --user --targets codex --settings ${codexHooks}\n`,
+    + `hooks uninstall --user --targets codex --settings ${codexHooks}\n`
+    + `hooks uninstall --user --targets antigravity --settings ${geminiHooks}\n`,
   );
   for (const tool of ['aw-memory', 'aw-skills']) {
     await assert.rejects(stat(join(home, '.agents', 'bin', tool)));
@@ -539,9 +566,11 @@ test('windows installers wire the user-level hooks and .cmd shims', async () => 
   const uninstall = await readFile(join(repoRoot, 'scripts', 'uninstall-aw-windows.ps1'), 'utf8');
   assert.match(install, /aw-memory\.mjs'\s+'hooks'\s+'install'\s+'--user'/);
   assert.match(install, /'install' '--user' '--targets' 'codex' '--settings' \(Join-Path \$awCodexHome 'hooks\.json'\)/);
+  assert.match(install, /'install' '--user' '--targets' 'antigravity' '--settings' \(Join-Path \$awGeminiConfigDir 'hooks\.json'\)/);
   assert.match(install, /\.cmd/);
   assert.match(uninstall, /aw-memory\.mjs'\)\s+'hooks'\s+'uninstall'\s+'--user'/);
   assert.match(uninstall, /'uninstall' '--user' '--targets' 'codex' '--settings' \(Join-Path \$awCodexHome 'hooks\.json'\)/);
+  assert.match(uninstall, /'uninstall' '--user' '--targets' 'antigravity' '--settings' \(Join-Path \$awGeminiConfigDir 'hooks\.json'\)/);
   assert.match(uninstall, /\.cmd/);
 });
 
@@ -550,21 +579,52 @@ test('unix installer links each agent file and leaves the user\'s other agents a
   await mkdir(join(home, '.claude', 'agents'), { recursive: true });
   await writeFile(join(home, '.claude', 'agents', 'other-project-agent.md'), 'project agent\n');
   await writeFile(join(home, '.claude', 'agents', 'scout.md'), 'my own scout\n');
+  // Legacy symlink from earlier releases pointing to .agents/agents/<name>.md upgrades cleanly without a backup.
+  await symlink(join(repo, '.agents', 'agents', 'advisor.md'), join(home, '.claude', 'agents', 'advisor.md'));
+  await mkdir(join(home, '.gemini', 'config', 'agents'), { recursive: true });
+  await mkdir(join(home, '.gemini', 'config', 'rules'), { recursive: true });
+  await writeFile(join(home, '.gemini', 'config', 'agents', 'user-agent.md'), 'user antigravity agent\n');
+  await writeFile(join(home, '.gemini', 'config', 'rules', 'user-rule.md'), 'user antigravity rule\n');
 
   run('install-aw-unix.sh');
 
-  for (const name of ['scout', 'runner', 'implementer']) {
-    assert.equal(await readlink(join(home, '.claude', 'agents', `${name}.md`)), join(repo, '.agents', 'agents', `${name}.md`));
+  for (const name of ['scout', 'runner', 'implementer', 'advisor']) {
+    assert.equal(await readlink(join(home, '.claude', 'agents', `${name}.md`)), join(repo, '.agents', 'claude-agents', `${name}.md`));
+    assert.equal(await readlink(join(home, '.gemini', 'config', 'agents', `${name}.md`)), join(repo, '.agents', 'agents', `${name}.md`));
   }
+  assert.equal(await readlink(join(home, '.gemini', 'config', 'rules', 'aw-qa.md')), join(repo, '.agents', 'antigravity-rules', 'aw-qa.md'));
   assert.equal((await lstat(join(home, '.claude', 'agents'))).isSymbolicLink(), false, 'directory stays real');
+  assert.equal((await lstat(join(home, '.gemini', 'config', 'agents'))).isSymbolicLink(), false, 'gemini agents directory stays real');
+  assert.equal((await lstat(join(home, '.gemini', 'config', 'rules'))).isSymbolicLink(), false, 'gemini rules directory stays real');
   assert.equal(await readFile(join(home, '.claude', 'agents', 'other-project-agent.md'), 'utf8'), 'project agent\n');
-  const backups = (await readdir(join(home, '.claude', 'agents'))).filter((n) => n.startsWith('scout.md.aw-backup-'));
-  assert.equal(backups.length, 1);
-  assert.equal(await readFile(join(home, '.claude', 'agents', backups[0]), 'utf8'), 'my own scout\n');
+  assert.equal(await readFile(join(home, '.gemini', 'config', 'agents', 'user-agent.md'), 'utf8'), 'user antigravity agent\n');
+  assert.equal(await readFile(join(home, '.gemini', 'config', 'rules', 'user-rule.md'), 'utf8'), 'user antigravity rule\n');
+  const allBackups = (await readdir(join(home, '.claude', 'agents'))).filter((n) => n.includes('.aw-backup-'));
+  assert.equal(allBackups.length, 1, 'legacy advisor symlink upgraded without creating a backup');
+  assert.match(allBackups[0], /^scout\.md\.aw-backup-/);
+  assert.equal(await readFile(join(home, '.claude', 'agents', allBackups[0]), 'utf8'), 'my own scout\n');
 
   const inode = (await lstat(join(home, '.claude', 'agents', 'runner.md'))).ino;
   run('install-aw-unix.sh');
   assert.equal((await lstat(join(home, '.claude', 'agents', 'runner.md'))).ino, inode, 'correct link is unchanged');
+});
+
+test('unix installers resolve relative GEMINI_CONFIG_DIR from the calling directory', unixOnly, async (t) => {
+  const { repo, home, run } = await createInstallSandbox(t);
+  const relDir = 'Gemini config';
+  const geminiConfig = join(home, relDir);
+
+  run('install-aw-unix.sh', '', relDir);
+  assert.equal(await readlink(join(geminiConfig, 'AGENTS.md')), join(repo, '.agents/global/GEMINI.md'));
+  assert.equal(await readlink(join(geminiConfig, 'references')), join(repo, '.agents/references'));
+  assert.equal(await readlink(join(geminiConfig, 'agents', 'scout.md')), join(repo, '.agents/agents/scout.md'));
+  assert.equal(await readlink(join(geminiConfig, 'rules', 'aw-qa.md')), join(repo, '.agents/antigravity-rules/aw-qa.md'));
+
+  run('uninstall-aw-unix.sh', '', relDir);
+  await assert.rejects(lstat(join(geminiConfig, 'AGENTS.md')), { code: 'ENOENT' });
+  await assert.rejects(lstat(join(geminiConfig, 'references')), { code: 'ENOENT' });
+  await assert.rejects(lstat(join(geminiConfig, 'agents', 'scout.md')), { code: 'ENOENT' });
+  await assert.rejects(lstat(join(geminiConfig, 'rules', 'aw-qa.md')), { code: 'ENOENT' });
 });
 
 test('unix uninstaller removes only agent links into this clone', unixOnly, async (t) => {

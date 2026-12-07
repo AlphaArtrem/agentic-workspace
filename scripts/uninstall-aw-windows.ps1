@@ -5,6 +5,8 @@ $repoRoot = (Resolve-Path (Join-Path $scriptDir '..')).Path
 $awHome = if ($env:AW_HOME) { $env:AW_HOME } elseif ($env:USERPROFILE) { $env:USERPROFILE } else { [Environment]::GetFolderPath('UserProfile') }
 $awCodexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $awHome '.codex' }
 $awCodexHome = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($awCodexHome)
+$awGeminiConfigDir = if ($env:GEMINI_CONFIG_DIR) { $env:GEMINI_CONFIG_DIR } else { Join-Path $awHome '.gemini/config' }
+$awGeminiConfigDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($awGeminiConfigDir)
 
 function Remove-PathIfPresent {
   param(
@@ -34,7 +36,8 @@ function Remove-WorkspaceLink {
     [Parameter(Mandatory = $true)]
     [string]$SourcePath,
     [Parameter(Mandatory = $true)]
-    [string]$TargetPath
+    [string]$TargetPath,
+    [string]$LegacySourcePath = ''
   )
 
   # Get-Item -Force also finds dangling links, which Test-Path reports as missing.
@@ -49,7 +52,9 @@ function Remove-WorkspaceLink {
     $currentTarget = @($existing.Target)[0]
   }
 
-  if ($currentTarget -and [System.IO.Path]::GetFullPath($currentTarget) -eq [System.IO.Path]::GetFullPath($SourcePath)) {
+  $matchesSource = $currentTarget -and [System.IO.Path]::GetFullPath($currentTarget) -eq [System.IO.Path]::GetFullPath($SourcePath)
+  $matchesLegacy = $LegacySourcePath -and $currentTarget -and [System.IO.Path]::GetFullPath($currentTarget) -eq [System.IO.Path]::GetFullPath($LegacySourcePath)
+  if ($matchesSource -or $matchesLegacy) {
     if ($existing.PSIsContainer) {
       # Non-recursive delete removes the link itself, never the folder it points to.
       [System.IO.Directory]::Delete($TargetPath)
@@ -94,7 +99,9 @@ $userLinks = @(
   @{ Target = (Join-Path $awHome '.claude/references'); Source = $agentsReferencesSource },
   @{ Target = (Join-Path $awCodexHome 'AGENTS.md'); Source = (Join-Path $repoRoot '.agents/global/AGENTS.md') },
   @{ Target = (Join-Path $awHome '.claude/CLAUDE.md'); Source = (Join-Path $repoRoot '.agents/global/CLAUDE.md') },
-  @{ Target = (Join-Path $awHome '.claude/rules'); Source = (Join-Path $repoRoot '.agents/rules') }
+  @{ Target = (Join-Path $awHome '.claude/rules'); Source = (Join-Path $repoRoot '.agents/rules') },
+  @{ Target = (Join-Path $awGeminiConfigDir 'AGENTS.md'); Source = (Join-Path $repoRoot '.agents/global/GEMINI.md') },
+  @{ Target = (Join-Path $awGeminiConfigDir 'references'); Source = $agentsReferencesSource }
 )
 $userTargets = $userLinks | ForEach-Object { $_.Target }
 
@@ -102,12 +109,32 @@ foreach ($link in $userLinks) {
   Remove-WorkspaceLink -SourcePath $link.Source -TargetPath $link.Target
 }
 
-# Agents are linked file by file; remove only the links that point into this clone.
+# Rules and agents are linked file by file; remove only the links that point into this clone.
+$antigravityRulesSource = Join-Path $repoRoot '.agents/antigravity-rules'
+if (Test-Path -LiteralPath $antigravityRulesSource) {
+  foreach ($ruleFile in Get-ChildItem -LiteralPath $antigravityRulesSource -Filter '*.md' -File) {
+    $ruleTarget = Join-Path $awGeminiConfigDir "rules/$($ruleFile.Name)"
+    Remove-WorkspaceLink -SourcePath $ruleFile.FullName -TargetPath $ruleTarget
+    $userTargets += $ruleTarget
+  }
+}
+$claudeAgentDefsSource = Join-Path $repoRoot '.agents/claude-agents'
 $agentDefsSource = Join-Path $repoRoot '.agents/agents'
+if (Test-Path -LiteralPath $claudeAgentDefsSource) {
+  foreach ($agentFile in Get-ChildItem -LiteralPath $claudeAgentDefsSource -Filter '*.md' -File) {
+    Remove-WorkspaceLink -SourcePath $agentFile.FullName -TargetPath (Join-Path $awHome ".claude/agents/$($agentFile.Name)") -LegacySourcePath (Join-Path $agentDefsSource $agentFile.Name)
+    $userTargets += (Join-Path $awHome ".claude/agents/$($agentFile.Name)")
+  }
+}
 if (Test-Path -LiteralPath $agentDefsSource) {
   foreach ($agentFile in Get-ChildItem -LiteralPath $agentDefsSource -Filter '*.md' -File) {
-    Remove-WorkspaceLink -SourcePath $agentFile.FullName -TargetPath (Join-Path $awHome ".claude/agents/$($agentFile.Name)")
-    $userTargets += (Join-Path $awHome ".claude/agents/$($agentFile.Name)")
+    if (-not (Test-Path -LiteralPath (Join-Path $claudeAgentDefsSource $agentFile.Name))) {
+      Remove-WorkspaceLink -SourcePath $agentFile.FullName -TargetPath (Join-Path $awHome ".claude/agents/$($agentFile.Name)")
+      $userTargets += (Join-Path $awHome ".claude/agents/$($agentFile.Name)")
+    }
+    $geminiAgentTarget = Join-Path $awGeminiConfigDir "agents/$($agentFile.Name)"
+    Remove-WorkspaceLink -SourcePath $agentFile.FullName -TargetPath $geminiAgentTarget
+    $userTargets += $geminiAgentTarget
   }
 }
 $codexAgentsSource = Join-Path $repoRoot '.agents/codex-agents'
@@ -130,11 +157,21 @@ if (Test-Path -LiteralPath $codexAgentsTarget -PathType Container) {
 # Drop the aw-* skill overrides the installer merged into the user's settings.
 if (Get-Command node -ErrorAction SilentlyContinue) {
   & node (Join-Path $repoRoot 'scripts/aw-skills.mjs') 'apply' '--user' '--remove' '--settings' (Join-Path $awHome '.claude/settings.json')
+  if ($LASTEXITCODE -ne 0) { throw 'aw-skills apply --remove failed' }
+  & node (Join-Path $repoRoot 'scripts/aw-skills.mjs') 'apply' '--user' '--remove' '--target' 'antigravity' '--settings' (Join-Path $awGeminiConfigDir 'skills.json')
+  if ($LASTEXITCODE -ne 0) { throw 'aw-skills Antigravity apply --remove failed' }
   & node (Join-Path $repoRoot 'scripts/aw-memory.mjs') 'hooks' 'uninstall' '--user' '--settings' (Join-Path $awHome '.claude/settings.json')
+  if ($LASTEXITCODE -ne 0) { throw 'aw-memory hooks uninstall failed' }
   & node (Join-Path $repoRoot 'scripts/aw-memory.mjs') 'hooks' 'uninstall' '--user' '--targets' 'codex' '--settings' (Join-Path $awCodexHome 'hooks.json')
   if ($LASTEXITCODE -ne 0) { throw 'aw-memory Codex hooks uninstall failed' }
+  & node (Join-Path $repoRoot 'scripts/aw-memory.mjs') 'hooks' 'uninstall' '--user' '--targets' 'antigravity' '--settings' (Join-Path $awGeminiConfigDir 'hooks.json')
+  if ($LASTEXITCODE -ne 0) { throw 'aw-memory Antigravity hooks uninstall failed' }
   & node (Join-Path $repoRoot 'scripts/aw-skills.mjs') 'hooks' 'uninstall' '--user' '--settings' (Join-Path $awHome '.claude/settings.json')
+  if ($LASTEXITCODE -ne 0) { throw 'aw-skills hooks uninstall failed' }
+  & node (Join-Path $repoRoot 'scripts/aw-skills.mjs') 'hooks' 'uninstall' '--user' '--target' 'antigravity' '--settings' (Join-Path $awGeminiConfigDir 'hooks.json')
+  if ($LASTEXITCODE -ne 0) { throw 'aw-skills Antigravity hooks uninstall failed' }
   & node (Join-Path $repoRoot 'scripts/aw-model-split.mjs') 'uninstall' '--user' '--settings' (Join-Path $awHome '.claude/settings.json')
+  if ($LASTEXITCODE -ne 0) { throw 'aw-model-split uninstall failed' }
 } else {
   Write-Host 'Skipped skill override cleanup: node not found'
 }
@@ -156,6 +193,8 @@ Remove-PathIfPresent (Join-Path $repoRoot '.agents/skills')
 Remove-PathIfPresent (Join-Path $repoRoot '.agents/references')
 Remove-PathIfPresent (Join-Path $repoRoot '.agents/global')
 Remove-PathIfPresent (Join-Path $repoRoot '.agents/rules')
+Remove-PathIfPresent (Join-Path $repoRoot '.agents/antigravity-rules')
+Remove-PathIfPresent (Join-Path $repoRoot '.agents/claude-agents')
 Remove-PathIfPresent (Join-Path $repoRoot '.agents/agents')
 Remove-PathIfPresent (Join-Path $repoRoot '.agents/codex-agents')
 

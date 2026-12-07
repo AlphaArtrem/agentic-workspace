@@ -32,9 +32,9 @@ import { isHumanDoc, isHumanDocDir, projectRelative } from './human-docs.mjs';
 
 export const DOCS_STATE_LIMITS = Object.freeze({ paths: 200, promptChars: 20000 });
 
-const READ_TOOLS = new Set(['Read', 'Grep', 'Glob']);
-const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
-const SHELL_TOOLS = new Set(['Bash', 'exec_command', 'shell', 'local_shell']);
+const READ_TOOLS = new Set(['Read', 'Grep', 'Glob', 'read_file']);
+const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'write_file', 'edit_file']);
+const SHELL_TOOLS = new Set(['Bash', 'exec_command', 'shell', 'local_shell', 'run_command']);
 const READ_COMMANDS = new Set(['cat', 'head', 'tail', 'less', 'more', 'bat', 'nl', 'grep', 'egrep', 'fgrep', 'rg', 'sed']);
 // Commands whose first positional argument is a pattern or script, unless
 // one is given with an option.
@@ -157,13 +157,13 @@ function shellTargets(command) {
 function rawTargets(input) {
   const tool = input?.tool_name;
   const toolInput = input?.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
-  if (tool === 'Read') return { reads: [{ path: toolInput.file_path, dir: false }], edits: [] };
+  if (tool === 'Read' || tool === 'read_file') return { reads: [{ path: toolInput.file_path ?? toolInput.Path, dir: false }], edits: [] };
   if (tool === 'Grep') return { reads: toolInput.path ? [{ path: toolInput.path, dir: true }] : [], edits: [] };
   if (tool === 'Glob') {
     const base = toolInput.path ?? String(toolInput.pattern ?? '').split('/').filter((part) => !/[*?[{]/.test(part)).join('/');
     return { reads: base ? [{ path: base, dir: true }] : [], edits: [] };
   }
-  if (EDIT_TOOLS.has(tool)) return { reads: [], edits: [toolInput.file_path ?? toolInput.notebook_path] };
+  if (EDIT_TOOLS.has(tool)) return { reads: [], edits: [toolInput.file_path ?? toolInput.notebook_path ?? toolInput.Path] };
   if (tool === 'apply_patch') return { reads: [], edits: patchPaths(toolInput.command ?? toolInput.input ?? toolInput.patch).map((entry) => entry.path) };
   if (SHELL_TOOLS.has(tool)) {
     const { reads, edits, intent } = shellTargets(shellCommandText(toolInput));

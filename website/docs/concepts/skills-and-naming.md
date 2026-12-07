@@ -8,7 +8,7 @@ sidebar_position: 5
 
 ## What a skill is
 
-A skill is a folder with a `SKILL.md` file: YAML front matter with a `name` and a `description`, then a Markdown workflow (typically Goal, Workflow, Output, Guardrails). This is the Agent Skills format that Claude Code, Codex, and Cursor all read. An agent sees each skill's name and description up front and loads the full file only when it uses the skill, so a large catalog costs little context.
+A skill is a folder with a `SKILL.md` file: YAML front matter with a `name` and a `description`, then a Markdown workflow (typically Goal, Workflow, Output, Guardrails). This is the Agent Skills format that Claude Code, Codex, Antigravity, and Cursor all read. An agent sees each skill's name and description up front and loads the full file only when it uses the skill, so a large catalog costs little context.
 
 A **reference** is supporting material a skill links to, such as a checklist or a pattern library. References are plain Markdown files; agents read them when a skill points at them.
 
@@ -68,11 +68,11 @@ An agent picks a skill on its own only when it can see what the skill is for, so
 
 ### Subagent roles
 
-When a change needs research, spans more than five files, or changes roughly 200 lines, the orchestration skill assigns research to `scout`, test evidence to `runner`, and file-owned changes to `implementer`. Claude Code and Codex use the same division of work. Agents use their harness to start and resume the roles.
+When a change needs research, spans more than five files, or changes roughly 200 lines, the orchestration skill assigns research to `scout`, test evidence to `runner`, and file-owned changes to `implementer` (with `advisor` available for hard judgement calls). Claude Code, Codex, and Antigravity use the same division of work. Agents use their harness to start and resume the roles.
 
 ### Routing nudge for big tasks
 
-Instruction text alone does not reliably make an agent load `aw-workspace-subagent-orchestration`: agents start working and never stop to check the rule. So the installer also adds a small Claude Code hook (`PostToolBatch`) that watches what the agent actually does in the main session, per prompt, and adds one short line to its context the first time a task crosses one of these lines:
+Instruction text alone does not reliably make an agent load `aw-workspace-subagent-orchestration`: agents start working and never stop to check the rule. So the installer also adds a small hook (`PostToolBatch` in Claude Code, `PostToolUse` + `PostInvocation` under `"aw-skill-nudge"` in Antigravity) that watches what the agent actually does in the main session, per prompt, and adds one short line to its context the first time a task crosses one of these lines:
 
 | Signal | Fires when |
 | --- | --- |
@@ -80,13 +80,13 @@ Instruction text alone does not reliably make an agent load `aw-workspace-subage
 | Wide | it has edited 6 or more files |
 | Deep | it has changed about 200 lines or more, even in one file |
 
-The line tells the agent to load the skill and follow its fit check, or to say why the task does not need it. The research signal fires at the first edit, before the work is built. The wide and deep signals can only fire once the work is under way, often near its end, so they mostly bring the skill's review and test steps. It fires at most once per prompt, never after the skill is loaded, never for subagents' own tool calls, and never for questions that only read. It prints nothing on every other batch, so it adds no tokens to simple tasks. Counts are kept in `~/.cache/aw-skills/nudge/` (file paths and numbers only, never file contents) and pruned after 7 days. Set `AW_SKILLS_NUDGE=off` to silence it, or remove it with `node scripts/aw-skills.mjs hooks uninstall --user`. Claude Code only: Codex and Cursor have no equivalent event.
+The line tells the agent to load the skill and follow its fit check, or to say why the task does not need it. The research signal fires at the first edit, before the work is built. The wide and deep signals can only fire once the work is under way, often near its end, so they mostly bring the skill's review and test steps. It fires at most once per prompt, never after the skill is loaded, never after a subagent is invoked in Antigravity, never for subagents' own tool calls, and never for questions that only read. It prints nothing on every other batch, so it adds no tokens to simple tasks. Counts are kept in `~/.cache/aw-skills/nudge/` (file paths and numbers only, never file contents) and pruned after 7 days. Set `AW_SKILLS_NUDGE=off` to silence it, or remove it with `node scripts/aw-skills.mjs hooks uninstall --user` (add `--target antigravity` for Antigravity). Codex and Cursor have no equivalent post-tool hook event.
 
 Four commands manage skills (`node scripts/aw-skills.mjs ...`):
 
 - `report [--project <dir>] [--settings <file>] [--json]` estimates the listing size (characters and about chars/4 tokens) with everything on, and with your user, project, and project-local `skillOverrides` applied (local wins).
-- `apply --user [--settings <file>] [--dry-run] [--remove]` merges the generated overrides into the user settings file. It writes `<file>.aw-backup-<timestamp>` before any change, changes nothing when already current, leaves other keys and non-`aw-` overrides alone, and refuses to touch a file that is not valid JSON. `--remove` deletes the `aw-*` overrides.
-- `hooks install|uninstall|status --user [--settings <file>] [--dry-run] [--json]` adds, removes, or reports the routing nudge hook in the user settings file, with the same backup and safety rules as `apply`; other hooks, including the aw-memory ones, stay.
+- `apply --user [--target claude|antigravity] [--settings <file>] [--dry-run] [--remove]` merges the generated overrides into `~/.claude/settings.json` (default `--target claude`) or registers `<clone>/.agents/skills` in `~/.gemini/config/skills.json` (`--target antigravity`, preserving `inherits` and your own `entries`). It writes `<file>.aw-backup-<timestamp>` before any change, changes nothing when already current, and refuses to touch a file that is not valid JSON. `--remove` deletes only what AW added.
+- `hooks install|uninstall|status --user [--target claude|antigravity] [--settings <file>] [--dry-run] [--json]` adds, removes, or reports the routing nudge hook in `~/.claude/settings.json` or `~/.gemini/config/hooks.json`, with the same backup and safety rules as `apply`; other hooks and bundles, including `aw-memory`, stay.
 - `use <stack...> [--project <dir>]` turns every skill in the stacks fully on in the project's `.claude/settings.local.json`. `use --list` shows stacks with skill counts and `use --clear` removes the `aw-*` entries from that file.
 
 ## Phases

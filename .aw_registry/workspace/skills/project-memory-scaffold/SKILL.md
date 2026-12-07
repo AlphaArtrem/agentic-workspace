@@ -27,8 +27,8 @@ protocol, without overwriting local work or accepting anything automatically.
    when they want the full document set, so this step adds memory to it instead of placeholders.
 3. Preserve local ownership.
    The command writes only missing files and never edits an existing doc, instruction file, or
-   policy. The one merge is hooks: it adds aw-memory entries to `.claude/settings.json` and
-   chains existing git hooks, keeping user hooks. Agent instructions for an existing file go to
+   policy. The one merge is hooks: it adds aw-memory entries to `.claude/settings.json` (plus
+   `.codex/hooks.json` or `.agents/hooks.json` when requested) and chains existing git hooks, keeping user hooks. Agent instructions for an existing file go to
    `.aw/memory/proposals/agent-instructions.patch.md`: the protocol section, plus a diff replacing
    only the passages that tell agents to read docs for context ("read docs/handoff.md first");
    style, output, validation, and safety lines stay. Show that proposal instead of applying it
@@ -67,8 +67,8 @@ protocol, without overwriting local work or accepting anything automatically.
    rewrites a stale proposal, `status` shows what is left). The protocol: memory for project
    context, docs for humans, boot, guard, tool lookup, and session close. Hooks automate boot,
    guard, the docs-access check, and capture:
-   `--hooks claude,git` is the default, `codex` and `pre-commit` are opt-in, and `--hooks none`
-   skips them. For an existing project, use `aw-memory hooks install|status`.
+   `--hooks claude,git` is the default, `codex`, `antigravity`, and `pre-commit` are opt-in, and `--hooks none`
+   skips them (user-level Claude Code, Codex, and Antigravity hooks installed by the workspace installer already cover memory projects automatically). For an existing project, use `aw-memory hooks install|status`.
    The command also installs the nightly upkeep job in the user's own scheduler (launchd on
    macOS, a systemd user timer or crontab line on Linux) and prints each file and how to remove
    it; relay that to the user. `--schedule none` skips it, and `aw-memory schedule

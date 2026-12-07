@@ -22,7 +22,7 @@ Run the installer from the cloned repository.
    | Script | Writes (inside the clone) |
    | --- | --- |
    | `scripts/sync-rules.mjs` | `.aw_rules/AGENTS.md`, a readable digest of the engineering rules |
-   | `scripts/sync-instructions.mjs` | `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/agentic-workspace.mdc`, `.agents/global/`, `.agents/rules/`, `.agents/agents/`, and `.agents/codex-agents/` |
+   | `scripts/sync-instructions.mjs` | `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/agentic-workspace.mdc`, `.agents/global/`, `.agents/rules/`, `.agents/antigravity-rules/`, `.agents/agents/`, `.agents/claude-agents/`, and `.agents/codex-agents/` |
    | `scripts/sync-skills.mjs` | `.agents/skills/` (one folder per skill plus a `README.md` catalog) and `.agents/references/` |
 
    These outputs are not committed to Git, which is why a fresh clone needs this step.
@@ -39,8 +39,12 @@ Run the installer from the cloned repository.
    | `~/.cursor/references` | `.agents/references` | References the skills link to |
    | `~/.claude/CLAUDE.md` | `.agents/global/CLAUDE.md` | Claude Code user instructions (small, under 4,300 bytes) |
    | `~/.claude/rules` | `.agents/rules` | Domain rules Claude Code loads only when matching files are touched |
-   | `~/.claude/agents/<name>.md` | `.agents/agents/<name>.md` | Subagents `scout`, `runner`, `implementer`, linked file by file so your own agents stay |
+   | `~/.claude/agents/<name>.md` | `.agents/claude-agents/<name>.md` | Subagents `scout`, `runner`, `implementer`, `advisor`, linked file by file so your own agents stay |
    | `~/.codex/AGENTS.md` | `.agents/global/AGENTS.md` | Codex global instructions (all rules, no path scoping) |
+   | `~/.gemini/config/AGENTS.md` | `.agents/global/GEMINI.md` | Antigravity global instructions (small, under 4,300 bytes) |
+   | `~/.gemini/config/references` | `.agents/references` | References linked from Antigravity skills |
+   | `~/.gemini/config/rules/aw-<domain>.md` | `.agents/antigravity-rules/aw-<domain>.md` | Domain rules Antigravity loads by file glob (`trigger: glob`), linked file by file |
+   | `~/.gemini/config/agents/<name>.md` | `.agents/agents/<name>.md` | Antigravity custom subagents `scout`, `runner`, `implementer`, `advisor`, linked file by file |
 
    Every `references` link sits next to a `skills` link because skills link to references with relative paths such as `../../references/<name>.md`.
 
@@ -51,6 +55,8 @@ The installer also runs `node scripts/aw-skills.mjs apply --user`, which adds `s
 The installer also runs `node scripts/aw-memory.mjs hooks install --user`, which adds gated project-memory hooks to the same `settings.json` (see [user-level hooks](../project-memory/hooks-and-guard.md#user-level-hooks)), and writes `aw-memory` and `aw-skills` command wrappers to `~/.agents/bin`. It does not edit your shell profile; if `~/.agents/bin` is not on your `PATH` it prints the line to add: `export PATH="$HOME/.agents/bin:$PATH"`. On Windows the wrappers are `.cmd` files.
 
 Both installers also add AW memory hooks to `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`). Codex asks for a review in `/hooks` for new or changed hook definitions. Once reviewed, the same hooks cover every AW memory project. If you set `CODEX_HOME`, the installer places the Codex instruction link and role copies there too.
+
+For Google Antigravity (`$GEMINI_CONFIG_DIR`, default `~/.gemini/config`), both installers register `.agents/skills` in `skills.json` (`aw-skills apply --user --target antigravity`) and merge the `aw-memory` and `aw-skill-nudge` hook bundles into `hooks.json` without touching your own skills, rules, agents, or `mcp_config.json`.
 
 The installer also adds `modelSettings.<model>.autoCompactWindow` to `~/.claude/settings.json` for each model that has none: 400,000 for the Opus, Sonnet, and Fable models, 200,000 for Haiku. A value you set is never changed, and a `settings.json` that is not valid JSON is skipped with a message.
 
@@ -180,7 +186,7 @@ Get-Item "$env:USERPROFILE\.claude\skills", "$env:USERPROFILE\.claude\CLAUDE.md"
 </TabItem>
 </Tabs>
 
-The skill count matches the "Type `aw-` to see all ... workspace skills" line in `.agents/skills/README.md`. Then confirm your agent picked everything up; each agent guide has a "Confirm it loaded" section: [Claude Code](../guides/claude-code.md), [Codex](../guides/codex.md), [Cursor](../guides/cursor.md), [other agents](../guides/other-agents.md).
+The skill count matches the "Type `aw-` to see all ... workspace skills" line in `.agents/skills/README.md`. Then confirm your agent picked everything up; each agent guide has a "Confirm it loaded" section: [Claude Code](../guides/claude-code.md), [Codex](../guides/codex.md), [Antigravity](../guides/antigravity.md), [Cursor](../guides/cursor.md), [other agents](../guides/other-agents.md).
 
 ## Troubleshooting
 

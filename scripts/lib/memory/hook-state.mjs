@@ -118,15 +118,17 @@ export async function updateHookSession(root, key, update, { now = new Date(), w
 
 // Older project hooks have no harness marker. Pair only opposite origins so
 // repeated SessionStart events from a single registration still show a card.
-export async function duplicateSessionStartCard(root, key, { source, transcriptPath, codexUser, now }) {
+export async function duplicateSessionStartCard(root, key, { source, transcriptPath, codexUser, userHook = codexUser, now }) {
   const signature = createHash('sha256').update(JSON.stringify([source, transcriptPath])).digest('hex');
   const at = now.getTime();
+  const isUser = Boolean(userHook);
   let duplicate = false;
   await updateHookSession(root, key, (entry) => {
     const { session_start: previous, ...rest } = entry ?? {};
-    duplicate = previous?.signature === signature && previous.codex_user === !codexUser
+    const prevUser = Boolean(previous?.user_hook ?? previous?.codex_user);
+    duplicate = previous?.signature === signature && prevUser === !isUser
       && Math.abs(at - previous.at) <= SESSION_START_PAIR_MS;
-    return duplicate ? rest : { ...rest, session_start: { signature, codex_user: codexUser, at } };
+    return duplicate ? rest : { ...rest, session_start: { signature, codex_user: isUser, user_hook: isUser, at } };
   }, { now });
   return duplicate;
 }

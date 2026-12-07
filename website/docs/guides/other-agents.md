@@ -6,9 +6,9 @@ sidebar_position: 5
 
 # Other agents
 
-**What you'll do:** point an agent that is not Claude Code, Codex, or Cursor at the workspace skills and instructions.
+**What you'll do:** point an agent that is not Claude Code, Codex, Antigravity, or Cursor at the workspace skills and instructions.
 
-The workspace produces plain files, so any agent that can read a folder of `SKILL.md` files or an instruction file can use them. The installer covers three locations such agents commonly read; for anything else you link or copy the files yourself.
+The workspace produces plain files, so any agent that can read a folder of `SKILL.md` files or an instruction file can use them. The installer covers the locations those supported agents read; for anything else you link or copy the files yourself.
 
 ## What is available
 

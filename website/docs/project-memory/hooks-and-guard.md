@@ -6,7 +6,7 @@ sidebar_position: 4
 
 # Hooks And The Guard
 
-Project memory is meant to work without anyone remembering to call it. Hooks in Claude Code, Codex, and git call boot, the guard, and capture at the right moments, and background jobs keep the queue reviewed and the evidence checked. This page covers what runs, when, how the guard decides, and how to install, inspect, and remove the hooks.
+Project memory is meant to work without anyone remembering to call it. Hooks in Claude Code, Codex, Antigravity, and git call boot, the guard, and capture at the right moments, and background jobs keep the queue reviewed and the evidence checked. This page covers what runs, when, how the guard decides, and how to install, inspect, and remove the hooks.
 
 Examples use the `aw-memory` alias from the [Quickstart](./quickstart.mdx) and `<aw>` for the absolute path of your workspace clone.
 
@@ -14,16 +14,16 @@ Examples use the `aw-memory` alias from the [Quickstart](./quickstart.mdx) and `
 
 | When | Trigger | What runs | Default |
 | --- | --- | --- | --- |
-| Session start, and again after `/compact` and `/clear` | Claude Code or Codex `SessionStart` | Boot context injected into the session, the review queue size, a "may be stale" count, and the "items need your review" note. Starts a catch-up upkeep when the last run is overdue. | On (Claude Code) |
-| When the user sends a prompt | `UserPromptSubmit` | Notes whether the user asked for the project docs, so reading them is allowed for the session. | On (Claude Code) |
-| Before each Bash command, file read, or file edit | `PreToolUse` | The docs-access check on reads of human docs (see [Memory And Docs](./memory-and-docs.md)), then the guard on the command or the edited path. | On (Claude Code) |
-| When the agent stops | `Stop`, and `SessionEnd` in Claude Code | Transcript capture into candidates, then background auto-review. Once per session, a request to update docs that describe changed files. | On (Claude Code) |
+| Session start, and again after `/compact` and `/clear` | Claude Code, Codex, or Antigravity `SessionStart` | Boot context injected into the session, the review queue size, a "may be stale" count, and the "items need your review" note. Starts a catch-up upkeep when the last run is overdue. | On |
+| When the user sends a prompt | `UserPromptSubmit` (`PreInvocation` in Antigravity) | Notes whether the user asked for the project docs, so reading them is allowed for the session. | On |
+| Before each shell command, file read, or file edit | `PreToolUse` (plus `PostInvocation` in Antigravity for non-blocking warnings) | The docs-access check on reads of human docs (see [Memory And Docs](./memory-and-docs.md)), then the guard on the command or the edited path. | On |
+| When the agent stops | `Stop`, and `SessionEnd` in Claude Code | Transcript capture into candidates, then background auto-review. Once per session, a request to update docs that describe changed files. | On |
 | Before Claude Code compacts the conversation | `PreCompact` (`manual` and `auto`) | Transcript capture into candidates, then background auto-review, and instructions for the summariser: keep every test result, decision and running job, and end with a "Not yet in memory" section. | On (Claude Code) |
 | After each commit | git `post-commit` | The commit imported as a candidate, then background auto-review and a freshness check of the records whose evidence the commit touched. | On |
 | Before each commit | git `pre-commit` | The guard on the staged paths. | Opt-in |
 | Nightly | launchd, systemd timer, or cron | `aw-memory upkeep`: freshness, doc import (continues imported docs), auto-review, embeddings, index, projections, drift, compaction, digest, report. See [Scheduled Upkeep](./project-memory-maintenance.md#scheduled-upkeep). | On (macOS and Linux) |
 
-The scaffold installs the Claude Code and git hooks and the nightly schedule. The workspace installer adds the user-level Codex hooks. Project-level Codex hooks and the git `pre-commit` guard are optional.
+The scaffold installs the Claude Code and git hooks and the nightly schedule. The workspace installer adds the user-level Claude Code, Codex, and Antigravity hooks. Project-level Codex and Antigravity hooks and the git `pre-commit` guard are optional.
 
 :::note[Project-scoped files from the scaffold]
 The scaffold writes project hooks under the repository. User-level hook setup belongs to the workspace installer. See [Local Schedule](./project-memory-maintenance.md#local-schedule) for the separately managed nightly job.
@@ -64,9 +64,9 @@ Commit `.aw/memory/*.jsonl` and `policy.yaml`. The generated `.aw/memory/cache/`
 
 ```bash
 aw-memory hooks install            # default: claude,git
-aw-memory hooks install --hooks claude,codex,git,pre-commit
+aw-memory hooks install --targets claude,codex,antigravity,git,pre-commit
 aw-memory hooks status
-aw-memory hooks uninstall --hooks claude,git
+aw-memory hooks uninstall --targets claude,git
 ```
 
 `hooks status` in a scaffolded project:
@@ -90,6 +90,7 @@ Each target, and what it runs through the single entrypoint `aw-memory hook <eve
 | `git` (default) | `post-commit` in `git rev-parse --git-path hooks` | imports each commit as a candidate |
 | `pre-commit` (opt-in) | `pre-commit` in the same directory | guards the staged paths |
 | `codex` (opt-in) | merges into `<project>/.codex/hooks.json` | `SessionStart`, `UserPromptSubmit`, `PreToolUse` (`Bash\|apply_patch\|Edit\|Write`; doc reads are seen through shell commands), `Stop` |
+| `antigravity` (opt-in) | merges `"aw-memory"` into `<project>/.agents/hooks.json` | `SessionStart`, `PreInvocation`, `PreToolUse` (`run_command\|edit_file\|write_file\|read_file`), `PostInvocation`, `Stop` |
 
 What each event does:
 
@@ -178,6 +179,14 @@ The workspace installer merges `SessionStart`, `UserPromptSubmit`, `PreToolUse`,
 - Codex describes the transcript format as unstable. The parser reads today's rollout lines (`exec_command`/`shell` calls, their outputs, and `apply_patch`) and skips anything else, so a format change reduces capture instead of breaking the hook.
 
 Where hooks are not trusted or not wanted, the `AGENTS.md` protocol from the scaffold plus the [MCP server registration for Codex](./project-memory-mcp.md#codex) remain the fallback: the agent calls boot, guard, and session close itself.
+
+### Antigravity Hooks
+
+The workspace installer merges an `"aw-memory"` bundle (`SessionStart`, `PreInvocation`, `PreToolUse`, `PostInvocation`, and `Stop`) into `$GEMINI_CONFIG_DIR/hooks.json` (default `~/.gemini/config/hooks.json`), preserving other bundles such as `"aw-skill-nudge"` and any `"enabled": false` setting. Project-level hooks (`aw-memory hooks install --targets antigravity`) write the same bundle into `<project>/.agents/hooks.json`; when both user and project hooks run at startup, session deduplication emits only one memory card.
+
+- Antigravity runs hook commands with the `hooks.json` folder as working directory and passes the active workspace path in stdin JSON (`cwd` and `workspacePaths[0]`). The hook checks that workspace path first and exits immediately with `{"decision":"allow"}` (for `PreToolUse`) or `{}` (for other events) when the workspace has no `.aw/memory` store.
+- Every Antigravity hook exits `0` and prints valid JSON: `SessionStart` and `PostInvocation` inject context via `{"injectSteps":[{"systemMessage":...}]}`, `PreToolUse` blocks with `{"decision":"deny","reason":...}` (for project hooks when policy blocks) or queues non-blocking warnings to drain on `PostInvocation`, and `Stop` parses `transcript.jsonl` (`PLANNER_RESPONSE` tool calls and `GENERIC` command outputs) and uses `{"decision":"continue","reason":...}` only when requesting a one-time doc update or in-session review.
+- Like Codex user hooks, Antigravity user-level hooks treat unpinned repositories as untrusted: they provide advisory guard and docs-access context without writing team files, spawning background jobs, or invoking project-configured model providers.
 
 ## Pre-Action Guard
 

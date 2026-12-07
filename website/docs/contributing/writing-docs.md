@@ -60,7 +60,7 @@ See website/docs/contributing/writing-docs.md.
 
 | Area | Changed files | Pages |
 | --- | --- | --- |
-| Docs impact check | `scripts/docs-impact.mjs`, its library and map, `.claude/settings.json`, `.codex/hooks.json` | This page, Validation and CI, Scripts |
+| Docs impact check | `scripts/docs-impact.mjs`, its library and map, `.claude/settings.json`, `.codex/hooks.json`, `.agents/hooks.json` | This page, Validation and CI, Scripts |
 | Project memory | `scripts/aw-memory*.mjs`, `scripts/lib/memory/`, the doc-extract eval | Any Project Memory page, Memory configuration, Onboard a project |
 | Installers | `scripts/install-aw-*`, `scripts/uninstall-aw-*` | Install, Update, Uninstall, Scripts, `README.md` |
 | Docs generator | `scripts/sync-docs.mjs`, `scripts/lib/docs-catalog.mjs` | Docs site, Generated outputs, Scripts |
@@ -107,6 +107,6 @@ The pre-commit hook and CI run this check. Paths that only appear as examples ar
 
 ## Agent hooks
 
-This repository commits two Stop hooks, one for Claude Code (`.claude/settings.json`) and one for Codex (`.codex/hooks.json`). When an agent is about to finish with uncommitted changes that need docs, the hook asks it, once per session, to update the pages the check names and the changelog. It is only an early reminder: the Git hooks and CI enforce the rule for every agent and every person. The hook stays silent when the harness is already continuing after a Stop hook (`stop_hook_active`), and on any error it lets the session finish.
+This repository commits three Stop hooks: Claude Code (`.claude/settings.json`), Codex (`.codex/hooks.json`), and Antigravity (`.agents/hooks.json`). When an agent is about to finish with uncommitted changes that need docs, the hook asks it, once per session, to update the pages the check names and the changelog. It is only an early reminder: the Git hooks and CI enforce the rule for every agent and every person. The hook stays silent when the harness is already continuing after a Stop hook (`stop_hook_active` or `continuationActive`), and on any error it lets the session finish.
 
 Codex asks you to trust a project's hooks before it runs them. Personal Claude Code settings go in `.claude/settings.local.json`, which is gitignored.

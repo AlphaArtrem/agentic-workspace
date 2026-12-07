@@ -73,7 +73,7 @@ import { exportSharedLessons, proposeSharedLesson, reviewSharedLesson } from './
 import { planAdoption, scaffoldProject } from './lib/memory/scaffold.mjs';
 import { docImportPlanPayload, planDocImport, renderDocImportPlan } from './lib/memory/doc-import-plan.mjs';
 import { applyInstructions, instructionsStatus, proposeInstructions } from './lib/memory/instructions.mjs';
-import { runHookCli, writeHookLog } from './lib/memory/hooks.mjs';
+import { antigravityEmptyStdout, runHookCli, writeHookLog } from './lib/memory/hooks.mjs';
 import { armBackgroundHardStop, backgroundHardStopSeconds, hardStopProcess } from './lib/memory/background-hard-stop.mjs';
 import { isRedirected, resolveCliRoot, rootRefusal } from './lib/memory/memory-root.mjs';
 import { headlessWriteRefusal } from './lib/memory/headless-guard.mjs';
@@ -283,17 +283,17 @@ function usageBody() {
     '                 the same cost report for adopting this project; writes nothing (not even .aw/)',
     '  aw-memory scaffold adopt-existing|create-new [--dry-run] [--import <docs,scripts,git|none>]',
     '                 [--guard-mode warn-only|block-capable] [--human-only <command>]... [--root <dir>] [--json]',
-    '                 [--hooks <claude,codex,git,pre-commit|none>] [--schedule <local|none>]',
+    '                 [--hooks <claude,codex,antigravity,git,pre-commit|none>] [--schedule <local|none>]',
     '                 inspects the repo, initializes memory, imports candidates only, writes projections,',
     '                 proposes agent instructions, installs hooks (default claude,git) and the nightly upkeep',
     '                 schedule (default local; user-level, printed with how to remove it); never overwrites',
-    '                 an existing file except to merge aw-memory hooks into .claude/settings.json',
-    '  aw-memory hooks install|uninstall [--targets <claude,codex,git,pre-commit>] [--dry-run] [--root <dir>] [--json]',
-    '  aw-memory hooks install|uninstall --user [--targets <claude|codex>] [--settings <path>]   (gated hooks; default target claude)',
+    '                 an existing file except to merge aw-memory hooks into harness hook config',
+    '  aw-memory hooks install|uninstall [--targets <claude,codex,antigravity,git,pre-commit>] [--dry-run] [--root <dir>] [--json]',
+    '  aw-memory hooks install|uninstall --user [--targets <claude|codex|antigravity>] [--settings <path>]   (gated hooks; default target claude)',
     '  aw-memory hooks status [--root <dir>] [--json]',
-    '                 merges hooks into .claude/settings.json or .codex/hooks.json, keeping user hooks;',
+    '                 merges hooks into .claude/settings.json, .codex/hooks.json, or .agents/hooks.json, keeping user hooks;',
     '                 git hooks honour core.hooksPath and chain an existing hook',
-    '  aw-memory hook session-start|user-prompt-submit|pre-tool-use|stop|session-end|pre-compact|subagent-start|pre-commit|post-commit [--root <dir>]',
+    '  aw-memory hook session-start|user-prompt-submit|pre-tool-use|post-invocation|stop|session-end|pre-compact|subagent-start|pre-commit|post-commit [--root <dir>]',
     '                 harness hook entrypoint: reads hook JSON on stdin; fails open (exit 0) on errors;',
     '                 exit 2 only when the guard blocks',
     '  aw-memory merge-driver <base> <ours> <theirs> [<pathname>]',
@@ -1800,12 +1800,12 @@ async function commandHooks(options) {
   }
   if (options.user) {
     const targets = unwrap(normalizeHookTargets(options.hooks ?? 'claude')).targets;
-    if (targets.length !== 1 || !['claude', 'codex'].includes(targets[0])) {
-      throw new Error('user-level hooks require one target: claude or codex');
+    if (targets.length !== 1 || !['claude', 'codex', 'antigravity'].includes(targets[0])) {
+      throw new Error('user-level hooks require one target: claude, codex, or antigravity');
     }
     const result = await applyUserHooks({ action, target: targets[0], settingsPath: options.settings, dryRun: Boolean(options.dryRun) });
     if (options.json) writeStructured(result);
-    else process.stdout.write(renderHookChanges(result, { heading: `# User-level Memory Hooks (${action}${result.dry_run ? ', dry run' : ''})`, codexUser: targets[0] === 'codex' }));
+    else process.stdout.write(renderHookChanges(result, { heading: `# User-level Memory Hooks (${action}${result.dry_run ? ', dry run' : ''})`, codexUser: targets[0] === 'codex', antigravityUser: targets[0] === 'antigravity' }));
     return;
   }
   const targets = unwrap(normalizeHookTargets(options.hooks)).targets;
@@ -2074,6 +2074,9 @@ if (argv[0] === 'merge-driver') {
   try {
     await runHookCli(argv.slice(1));
   } catch (error) {
+    if (argv.includes('--antigravity') || argv.includes('--antigravity-user')) {
+      process.stdout.write(antigravityEmptyStdout(argv[1]));
+    }
     process.stderr.write(`aw-memory hook: ${error.message} (continuing)\n`);
     process.exitCode = 0;
   }

@@ -431,11 +431,12 @@ async function installSandbox(t) {
   for (const script of ['sync-rules.mjs', 'sync-instructions.mjs', 'sync-skills.mjs', 'aw-skills.mjs', 'aw-memory.mjs', 'aw-model-split.mjs']) {
     await writeFile(join(repo, 'scripts', script), '// stub\n');
   }
-  for (const dir of ['.agents/skills', '.agents/references', '.agents/global', '.agents/rules', '.agents/agents', '.agents/codex-agents']) {
+  for (const dir of ['.agents/skills', '.agents/references', '.agents/global', '.agents/rules', '.agents/antigravity-rules', '.agents/claude-agents', '.agents/agents', '.agents/codex-agents']) {
     await mkdir(join(repo, dir), { recursive: true });
   }
   await writeFile(join(repo, '.agents', 'global', 'AGENTS.md'), '# a\n');
   await writeFile(join(repo, '.agents', 'global', 'CLAUDE.md'), '# c\n');
+  await writeFile(join(repo, '.agents', 'global', 'GEMINI.md'), '# g\n');
   const run = () => execFileSync('bash', [join(repo, 'scripts', 'install-aw-unix.sh')], { encoding: 'utf8', env: { ...process.env, HOME: home, AW_HOME: home } });
   return { home, run, settings: join(home, '.claude', 'settings.json') };
 }

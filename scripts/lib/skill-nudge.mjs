@@ -1,5 +1,6 @@
 // Pure detection logic for the skill-nudge hook. No I/O: the hook script owns state and stdin/stdout.
 // Invariant: tasks are plain JSON (sets are arrays) and updateTask never mutates its input.
+import { createHash } from 'node:crypto';
 
 export const NUDGE_SKILL = 'aw-workspace-subagent-orchestration';
 export const THRESHOLDS = { researchReads: 12, wideFiles: 6, deepLines: 200 };
@@ -16,6 +17,67 @@ export function emptyTask() {
 // A task is one user prompt in one session.
 export function taskKey({ session_id: sessionId, prompt_id: promptId }) {
   return `${sessionId}::${promptId || 'no-prompt'}`;
+}
+
+export function isSystemMessageWakeup(rawPrompt) {
+  const raw = String(rawPrompt ?? '');
+  if (raw.trimStart().toUpperCase().startsWith('<SYSTEM_MESSAGE>')) return true;
+  return /<system_message\b/i.test(raw) && !/<user_request\b/i.test(raw);
+}
+
+function promptHash(rawPrompt) {
+  const raw = String(rawPrompt ?? '');
+  const match = raw.match(/<user_request\b[^>]*>([\s\S]*?)<\/user_request>/i);
+  const unwrapped = match
+    ? match[1]
+    : raw
+        .replace(/<additional_metadata\b[^>]*>[\s\S]*?<\/additional_metadata>/gi, '')
+        .replace(/<user_settings_change\b[^>]*>[\s\S]*?<\/user_settings_change>/gi, '');
+  const trimmed = unwrapped.trim();
+  if (!trimmed) return 'no-prompt';
+  return createHash('sha1').update(trimmed).digest('hex').slice(0, 12);
+}
+
+// Antigravity tasks span async wakeups (<SYSTEM_MESSAGE>) within one user prompt.
+export function antigravityTaskKey(input, state = {}) {
+  const rawPrompt = input?.lastUserInput;
+  if (isSystemMessageWakeup(rawPrompt) && state && typeof state === 'object') {
+    const keys = Object.keys(state);
+    if (keys.length > 0) return keys[keys.length - 1];
+  }
+  return `${input?.conversationId}::${promptHash(rawPrompt)}`;
+}
+
+// Maps one Antigravity toolCall ({ name, args }) onto updateTask's canonical shape.
+export function normalizeAntigravityToolCall(toolCall) {
+  if (!toolCall || typeof toolCall !== 'object') return null;
+  const name = toolCall.name;
+  const args = toolCall.args && typeof toolCall.args === 'object' ? toolCall.args : {};
+  if (name === 'invoke_subagent') {
+    return { tool_name: 'Skill', tool_input: { skill: NUDGE_SKILL } };
+  }
+  if (name === 'read_file') {
+    const path = args.Path;
+    if (typeof path === 'string' && path.includes('subagent-orchestration')) {
+      return { tool_name: 'Skill', tool_input: { skill: NUDGE_SKILL } };
+    }
+    return { tool_name: 'Read', tool_input: { file_path: path } };
+  }
+  if (name === 'run_command') {
+    return { tool_name: 'Bash', tool_input: { command: args.CommandLine } };
+  }
+  if (name === 'write_file') {
+    return { tool_name: 'Write', tool_input: { file_path: args.Path, content: args.Content } };
+  }
+  if (name === 'edit_file') {
+    if (Array.isArray(args.Edits)) {
+      const edits = args.Edits.map((edit) => ({ new_string: edit?.Replacement }));
+      if (typeof args.Replacement === 'string') edits.push({ new_string: args.Replacement });
+      return { tool_name: 'MultiEdit', tool_input: { file_path: args.Path, edits } };
+    }
+    return { tool_name: 'Edit', tool_input: { file_path: args.Path, new_string: args.Replacement } };
+  }
+  return null;
 }
 
 // Newline count + 1 for non-empty text; anything else counts as zero.

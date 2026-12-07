@@ -22,12 +22,14 @@ All four are gitignored. Each starts with a header saying it is generated and mu
 
 | Where | What | Size |
 | --- | --- | --- |
-| Every project, every session | `~/.claude/CLAUDE.md` (from `.agents/global/CLAUDE.md`): `global.md` plus Always, Never, and Security rules | under 4,300 bytes (about 1k tokens), enforced |
-| Only when matching files are touched (Claude Code) | `~/.claude/rules/aw-<domain>.md`: backend, API design, frontend, mobile, data, infrastructure, QA rules | per domain |
+| Every project, every session (Claude Code) | `~/.claude/CLAUDE.md` (from `.agents/global/CLAUDE.md`): `global.md` plus Always, Never, and Security rules | under 4,300 bytes (about 1k tokens), enforced |
+| Every project, every session (Antigravity) | `~/.gemini/config/AGENTS.md` (from `.agents/global/GEMINI.md`): plain Markdown (`global.md` plus Always, Never, and Security rules) | under 4,300 bytes, enforced |
+| Only when matching files are touched (Claude Code) | `~/.claude/rules/aw-<domain>.md`: backend, API design, frontend, mobile, data, infrastructure, QA rules (`paths:` frontmatter) | per domain |
+| Only when matching files are touched (Antigravity) | `~/.gemini/config/rules/aw-<domain>.md` (from `.agents/antigravity-rules/`): same domains with `trigger: glob` and brace-expanded `globs` | per domain |
 | Codex and other agents | `~/.codex/AGENTS.md` (from `.agents/global/AGENTS.md`): `global.md` plus every rule, since Codex has no path-scoped rules | under 7,000 bytes, enforced |
 | This repository only | `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, the Cursor rule: both sources plus the full digest | full |
 
-Which files a domain loads for is the manifest's `domainPaths` map (glob lists per domain, for example `frontend` for `**/*.{tsx,jsx,vue,svelte,css,scss,html}`). A domain with no entry loads globally. Always, Never, and Security have none. The `.agents/global/` and `.agents/rules/` outputs are gitignored.
+Which files a domain loads for is the manifest's `domainPaths` map (glob lists per domain, for example `frontend` for `**/*.{tsx,jsx,vue,svelte,css,scss,html}`). A domain with no entry loads globally. Always, Never, and Security have none. The `.agents/global/`, `.agents/rules/`, and `.agents/antigravity-rules/` outputs are gitignored.
 
 `global.md` names commands by their short name (`aw-memory`) and gives the installed fallback `~/.agents/bin/aw-memory`, because a Claude Code session does not always inherit the PATH line from your shell profile.
 
@@ -73,20 +75,23 @@ Because the installer links the user-level files to the generated ones, the chan
 
 The instructions, like everything in this template, must stay project-neutral: the neutrality scan covers the canonical file.
 
-## Codex user directory
+## Codex and Antigravity user directories
 
-When `CODEX_HOME` is set, the installers and uninstallers use it for Codex hooks, the instruction link, and role copies. Keep the same setting across install and uninstall.
+When `CODEX_HOME` is set, the installers and uninstallers use it for Codex hooks, the instruction link, and role copies. When `GEMINI_CONFIG_DIR` is set, they use it for Antigravity links, `skills.json`, and `hooks.json` (default `~/.gemini/config`). Keep the same settings across install and uninstall.
 
 ## Subagents
 
-The `scout`, `runner`, `implementer`, and `advisor` (Opus, for hard judgement from a Sonnet main session) subagent definitions live in `.aw_registry/workspace/agents/`. Edit them there and run `node scripts/sync-instructions.mjs`, which mirrors them to `.agents/agents/` (gitignored). The installer links each file into `~/.claude/agents`; your own agents in that folder are never replaced.
+The `scout`, `runner`, `implementer`, and `advisor` (Opus, for hard judgement from a Sonnet main session) subagent definitions live in `.aw_registry/workspace/agents/`. Edit them there and run `node scripts/sync-instructions.mjs`.
 
-The same sync writes a Codex role for each agent into `.agents/codex-agents/<name>.toml`. The installer copies these files into `~/.codex/agents/`, where Codex loads them. An update refreshes the installed copies. Each role keeps the agent's name, description, effort, and instructions. Its model follows the Claude tier in `CODEX_MODEL_BY_CLAUDE_MODEL` in `scripts/sync-instructions.mjs`.
+- **Claude Code:** mirrored verbatim to `.agents/claude-agents/<name>.md` (gitignored) and linked file by file into `~/.claude/agents/`; your own agents in that folder are never replaced.
+- **Antigravity:** converted into `.agents/agents/<name>.md` (gitignored) with Antigravity native tool names (`read_file`, `edit_file`, `write_file`, `run_command`, `manage_task`, `search_web`, `send_message`), `subagent: true`, `mainAgent: false`, `commandExecutionPolicy: sandbox`, and `model` from `ANTIGRAVITY_MODEL_BY_CLAUDE_MODEL`. Because Antigravity discovers workspace subagents in `<repo>/.agents/agents/*.md` at higher priority than `~/.gemini/config/agents/*.md`, keeping Antigravity-native files in `.agents/agents/` avoids shadowing inside this repository while linking the same files into `~/.gemini/config/agents/`.
+- **Codex:** converted into `.agents/codex-agents/<name>.toml` and copied into `~/.codex/agents/`.
 
-| Claude `model` | Codex model |
-| --- | --- |
-| `fable` | `gpt-6.2-astra` |
-| `opus`, `sonnet` | `gpt-6.2-sol` |
-| `haiku` | `gpt-6-luna` |
+| Claude `model` | Codex model | Antigravity model |
+| --- | --- | --- |
+| `fable` | `gpt-6.2-astra` | `pro` |
+| `opus` | `gpt-6.2-sol` | `pro` |
+| `sonnet` | `gpt-6.2-sol` | `inherit` |
+| `haiku` | `gpt-6-luna` | `flash` |
 
 An agent's `codexSandbox` frontmatter key (`read-only` or `workspace-write`) sets its Codex sandbox; `scout` uses `read-only`. Without it, an agent that can run shell commands or edit files gets `workspace-write`, the same reach it has in Claude Code, and any other gets `read-only`. Claude Code ignores the key. A new Claude tier fails the sync until it is added to the map.

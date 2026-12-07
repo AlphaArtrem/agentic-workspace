@@ -22,14 +22,17 @@ Check: `node scripts/sync-rules.mjs --check`. It is the only output of the works
 
 ### `node scripts/sync-instructions.mjs`
 
-The instruction source is `.aw_registry/workspace/instructions/agent-workspace.md`.
+The instruction sources are `.aw_registry/workspace/instructions/agent-workspace.md` and `global.md`.
 
 | Output | Source | Committed |
 | --- | --- | --- |
-| `AGENTS.md`, `CLAUDE.md`, `AGENT.md` | The instruction source and the rule manifest | No |
+| `AGENTS.md`, `CLAUDE.md`, `AGENT.md` | Both instruction sources and the rule manifest | No |
 | `.cursor/rules/agentic-workspace.mdc` | Same | No |
+| `.agents/global/CLAUDE.md`, `.agents/global/GEMINI.md`, `.agents/global/AGENTS.md` | `global.md` and the rule manifest | No |
+| `.agents/rules/aw-<domain>.md`, `.agents/antigravity-rules/aw-<domain>.md` | `domainPaths` and domain rules in `.aw_rules/rule-manifest.json` | No |
+| `.agents/claude-agents/<name>.md`, `.agents/agents/<name>.md`, `.agents/codex-agents/<name>.toml` | `.aw_registry/workspace/agents/*.md` | No |
 
-Check: no `--check` mode; the workspace tests verify that the rules digest reaches every instruction file.
+Check: `node scripts/sync-instructions.mjs --check`; the workspace tests also verify that the rules digest reaches every repo instruction file.
 
 ### `node scripts/sync-skills.mjs`
 
@@ -77,7 +80,7 @@ Check: the build fails on broken links, anchors, and images; `npm ci` fails when
 
 ### The installers
 
-The installers write the eight user-level links (`~/.agents/skills`, `~/.agents/references`, `~/.cursor/skills`, `~/.cursor/references`, `~/.claude/skills`, `~/.claude/references`, `~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md`), which point at the generated files above. They live outside the repository. List them with `ls -l ~/.agents/skills ~/.claude/CLAUDE.md`.
+The installers write user-level links and config entries under `~/.agents`, `~/.claude`, `~/.codex`, `~/.cursor`, and `~/.gemini/config`, pointing at the generated files above. They live outside the repository. List them with `ls -l ~/.agents/skills ~/.claude/CLAUDE.md ~/.gemini/config/AGENTS.md`.
 
 ## When to regenerate
 

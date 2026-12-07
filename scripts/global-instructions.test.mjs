@@ -1,10 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile as execFileCallback } from 'node:child_process';
-import { readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { fromRepoRoot } from './lib/paths.mjs';
-import { CODEX_MODEL_BY_CLAUDE_MODEL, buildAgentMirrors, buildCodexAgents, parseAgentDefinition, buildGeneratedInstructions, buildGlobalInstructions } from './sync-instructions.mjs';
+import {
+  ANTIGRAVITY_MODEL_BY_CLAUDE_MODEL,
+  CLAUDE_TO_ANTIGRAVITY_TOOLS,
+  CODEX_MODEL_BY_CLAUDE_MODEL,
+  MAX_GLOBAL_GEMINI_BYTES,
+  buildAgentMirrors,
+  buildAntigravityAgents,
+  buildClaudeAgents,
+  buildCodexAgents,
+  buildGeneratedInstructions,
+  buildGlobalInstructions,
+  expandAntigravityGlobs,
+  parseAgentDefinition,
+} from './sync-instructions.mjs';
 
 const execFile = promisify(execFileCallback);
 const sync = (...args) => execFile('node', [fromRepoRoot('scripts', 'sync-instructions.mjs'), ...args]);
@@ -28,23 +43,53 @@ test('global CLAUDE.md names the delegation agents under Skills And Agents', asy
   for (const agent of ['scout', 'runner', 'implementer']) assert.ok(claude.includes(`\`${agent}\``), agent);
 });
 
-test('canonical agents are mirrored verbatim, with required frontmatter, and drift is detected', async () => {
-  const mirrors = await buildAgentMirrors();
-  assert.deepEqual(Object.keys(mirrors).sort(), ['.agents/agents/advisor.md', '.agents/agents/implementer.md', '.agents/agents/runner.md', '.agents/agents/scout.md']);
+test('global GEMINI.md is small, plain Markdown without frontmatter, and uses harness memory', async () => {
+  const outputs = await buildGlobalInstructions();
+  const claude = outputs['.agents/global/CLAUDE.md'];
+  const gemini = outputs['.agents/global/GEMINI.md'];
+
+  assert.equal(MAX_GLOBAL_GEMINI_BYTES, 4300);
+  assert.ok(Buffer.byteLength(gemini, 'utf8') <= MAX_GLOBAL_GEMINI_BYTES, 'global GEMINI.md must stay within 4,300 bytes');
+  assert.doesNotMatch(gemini, /^---\n/, 'Antigravity treats GEMINI.md as plain Markdown without YAML frontmatter');
+  assert.match(gemini, /^<!-- Generated from `global\.md` and `rule-manifest\.json`; do not edit\. -->\n/);
+  assert.match(gemini, /not in harness memory/);
+  assert.doesNotMatch(gemini, /Claude's auto memory|Codex memory/);
+  for (const heading of ['## Project Context', '## Answer Shape', '## Skills And Agents', '### Always', '### Never', '### Security']) {
+    assert.ok(gemini.includes(heading), `${heading} belongs in GEMINI.md`);
+  }
+  assert.ok(gemini.includes('Domain rules (backend, frontend, data, ...) load by file path.'));
+  assert.doesNotMatch(gemini, /## Validation|## Releasing A Change|Workspace Contract|### Frontend|### Data/);
+  assert.doesNotMatch(gemini, /details:/);
+  assert.equal(gemini, claude.replace("Claude's auto memory", 'harness memory'));
+});
+
+test('canonical agents are mirrored verbatim into .agents/claude-agents, with required frontmatter, and drift is detected', async () => {
+  assert.equal(buildAgentMirrors, buildClaudeAgents);
+  const mirrors = await buildClaudeAgents();
+  assert.deepEqual(Object.keys(mirrors).sort(), [
+    '.agents/claude-agents/advisor.md',
+    '.agents/claude-agents/implementer.md',
+    '.agents/claude-agents/runner.md',
+    '.agents/claude-agents/scout.md',
+  ]);
   for (const [path, text] of Object.entries(mirrors)) {
     const frontmatter = text.split('---')[1];
     assert.match(frontmatter, /^model: \w+$/m, path);
     assert.match(frontmatter, /^tools: .+$/m, path);
     // implementer and advisor keep CLAUDE.md: they need the project's rules and memory to work or judge.
-    if (!path.endsWith('implementer.md') && !path.endsWith('advisor.md')) assert.match(frontmatter, /^omitClaudeMd: true$/m, path);
+    if (!path.endsWith('implementer.md') && !path.endsWith('advisor.md')) {
+      assert.match(frontmatter, /^omitClaudeMd: true$/m, path);
+    } else {
+      assert.doesNotMatch(frontmatter, /^omitClaudeMd:/m, path);
+    }
   }
 
   await sync();
-  const scout = fromRepoRoot('.agents', 'agents', 'scout.md');
+  const scout = fromRepoRoot('.agents', 'claude-agents', 'scout.md');
   const original = await readFile(scout, 'utf8');
   await writeFile(scout, `${original}drift\n`);
   try {
-    await assert.rejects(sync('--check'), /scout\.md/);
+    await assert.rejects(sync('--check'), /claude-agents\/scout\.md/);
   } finally {
     await writeFile(scout, original);
   }
@@ -73,6 +118,45 @@ test('each rules file has paths frontmatter and only its own domain rules', asyn
   assert.match(outputs['.agents/rules/aw-mobile.md'], /secure storage/);
   assert.doesNotMatch(outputs['.agents/rules/aw-mobile.md'], /Handle errors explicitly|sanitize/i);
   assert.match(outputs['.agents/rules/aw-frontend.md'], /\*\*\/\*\.\{tsx,jsx/);
+});
+
+test('expandAntigravityGlobs expands nested and multiple braces, prefixes relative globs with **/, and deduplicates', () => {
+  assert.equal(
+    expandAntigravityGlobs(['**/{k8s,helm,deploy}/**/*.{yaml,yml}']),
+    '**/k8s/**/*.yaml, **/k8s/**/*.yml, **/helm/**/*.yaml, **/helm/**/*.yml, **/deploy/**/*.yaml, **/deploy/**/*.yml',
+  );
+  assert.equal(
+    expandAntigravityGlobs(['src/{a,{b,c},a}/index.{ts,tsx}']),
+    '**/src/a/index.ts, **/src/a/index.tsx, **/src/b/index.ts, **/src/b/index.tsx, **/src/c/index.ts, **/src/c/index.tsx',
+  );
+  assert.equal(
+    expandAntigravityGlobs(['ios/**', '.github/workflows/**', '**/*.dart', '/etc/hosts', 'ios/**']),
+    '**/ios/**, **/.github/workflows/**, **/*.dart, /etc/hosts',
+  );
+});
+
+test('each Antigravity rule file has trigger: glob frontmatter, expanded globs, and only its own domain rules', async () => {
+  const outputs = await buildGlobalInstructions();
+  const claudeRuleFiles = Object.keys(outputs).filter((path) => path.startsWith('.agents/rules/')).sort();
+  const agRuleFiles = Object.entries(outputs).filter(([path]) => path.startsWith('.agents/antigravity-rules/')).sort(([a], [b]) => a.localeCompare(b));
+  assert.equal(agRuleFiles.length, claudeRuleFiles.length);
+  assert.ok(agRuleFiles.length >= 6);
+
+  for (const [path, contents] of agRuleFiles) {
+    const match = /^---\ntrigger: glob\ndescription: ("Apply .+ engineering rules when working on matching files\.")\nglobs: ("[^"]+")\n---\n\n# .+ rules\n\nGenerated from `global\.md` and `rule-manifest\.json`; do not edit\.\n\n/.exec(contents);
+    assert.ok(match, `${path} Antigravity glob frontmatter and header`);
+    const globsValue = JSON.parse(match[2]);
+    assert.doesNotMatch(globsValue, /[{}]/, `${path} globs must have all braces expanded`);
+    for (const pattern of globsValue.split(', ')) {
+      assert.ok(pattern.startsWith('**/') || pattern.startsWith('/'), `${path} glob "${pattern}" must start with **/ or /`);
+    }
+    assert.match(contents, /- (MUST|SHOULD): /, path);
+  }
+  assert.match(outputs['.agents/antigravity-rules/aw-mobile.md'], /\*\*\/ios\/\*\*/);
+  assert.match(outputs['.agents/antigravity-rules/aw-mobile.md'], /secure storage/);
+  assert.doesNotMatch(outputs['.agents/antigravity-rules/aw-mobile.md'], /Handle errors explicitly|sanitize/i);
+  assert.match(outputs['.agents/antigravity-rules/aw-infra.md'], /\*\*\/k8s\/\*\*\/\*\.yaml, \*\*\/k8s\/\*\*\/\*\.yml/);
+  assert.match(outputs['.agents/antigravity-rules/aw-infra.md'], /\*\*\/\.github\/workflows\/\*\*/);
 });
 
 test('repo instruction files keep the workspace sections and the full digest', async () => {
@@ -120,7 +204,7 @@ test('each canonical agent becomes a Codex role with the mapped model, its effor
   assert.deepEqual(Object.keys(roles).sort(), ['.agents/codex-agents/advisor.toml', '.agents/codex-agents/implementer.toml', '.agents/codex-agents/runner.toml', '.agents/codex-agents/scout.toml']);
   for (const [path, toml] of Object.entries(roles)) {
     const name = path.split('/').pop().replace('.toml', '');
-    const claude = mirrors[`.agents/agents/${name}.md`];
+    const claude = mirrors[`.agents/claude-agents/${name}.md`];
     const claudeModel = /^model: (\w+)$/m.exec(claude)[1];
     const effort = /^effort: (\w+)$/m.exec(claude)?.[1];
     assert.match(toml, new RegExp(`^name = "${name}"$`, 'm'));
@@ -175,6 +259,123 @@ test('regenerating removes stale rule files and --check flags drift', async () =
     await rm(stale, { force: true });
   }
   assert.ok((await readFile(fromRepoRoot('.agents', 'global', 'CLAUDE.md'), 'utf8')).length > 0);
+});
+
+test('each canonical agent becomes an Antigravity custom subagent with mapped model, tools, and sandbox policy', async () => {
+  assert.deepEqual(ANTIGRAVITY_MODEL_BY_CLAUDE_MODEL, {
+    fable: 'pro',
+    opus: 'pro',
+    sonnet: 'inherit',
+    haiku: 'flash',
+  });
+  assert.deepEqual(CLAUDE_TO_ANTIGRAVITY_TOOLS.Bash, ['run_command', 'manage_task']);
+
+  const mirrors = await buildClaudeAgents();
+  const agents = await buildAntigravityAgents();
+  assert.deepEqual(Object.keys(agents).sort(), [
+    '.agents/agents/advisor.md',
+    '.agents/agents/implementer.md',
+    '.agents/agents/runner.md',
+    '.agents/agents/scout.md',
+  ]);
+
+  const expectedByRole = {
+    advisor: { model: 'pro', tools: ['read_file', 'run_command', 'manage_task', 'send_message'] },
+    implementer: { model: 'inherit', tools: ['read_file', 'edit_file', 'write_file', 'run_command', 'manage_task', 'send_message'] },
+    runner: { model: 'flash', tools: ['run_command', 'manage_task', 'read_file', 'send_message'] },
+    scout: { model: 'flash', tools: ['read_file', 'run_command', 'manage_task', 'send_message'] },
+  };
+
+  for (const [role, expected] of Object.entries(expectedByRole)) {
+    const path = `.agents/agents/${role}.md`;
+    const contents = agents[path];
+    const canonical = parseAgentDefinition(`${role}.md`, mirrors[`.agents/claude-agents/${role}.md`]);
+    const expectedFrontmatter = [
+      '---',
+      `name: ${role}`,
+      `description: ${JSON.stringify(canonical.fields.description)}`,
+      'tools:',
+      ...expected.tools.map((tool) => `  - ${tool}`),
+      'subagent: true',
+      'mainAgent: false',
+      `model: ${expected.model}`,
+      'commandExecutionPolicy: sandbox',
+      '---',
+      '',
+      `<!-- Generated from .aw_registry/workspace/agents/${role}.md by scripts/sync-instructions.mjs; do not edit. -->`,
+      '',
+      canonical.body,
+      '',
+    ].join('\n');
+    assert.equal(contents, expectedFrontmatter, path);
+  }
+});
+
+test('buildAntigravityAgents maps web/multi-edit tools and throws on unknown Claude model or unmapped tool', async (t) => {
+  const scratch = await realpath(await mkdtemp(join(tmpdir(), 'aw-ag-agents-')));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+
+  await writeFile(
+    join(scratch, 'researcher.md'),
+    '---\nname: researcher\ndescription: Web + multi-edit agent.\nmodel: fable\ntools: MultiEdit, WebSearch, WebFetch\n---\n\nResearch body.\n',
+  );
+  const valid = await buildAntigravityAgents(scratch);
+  assert.match(valid['.agents/agents/researcher.md'], /tools:\n  - edit_file\n  - search_web\n  - send_message\n/);
+  assert.match(valid['.agents/agents/researcher.md'], /^model: pro$/m);
+
+  await writeFile(
+    join(scratch, 'bad-model.md'),
+    '---\nname: bad-model\ndescription: Unknown model.\nmodel: unknown-tier\ntools: Read\n---\n\nBody.\n',
+  );
+  await assert.rejects(buildAntigravityAgents(scratch), /bad-model\.md:.*ANTIGRAVITY_MODEL_BY_CLAUDE_MODEL/);
+  await rm(join(scratch, 'bad-model.md'));
+
+  await writeFile(
+    join(scratch, 'bad-tool.md'),
+    '---\nname: bad-tool\ndescription: Unmapped tool.\nmodel: haiku\ntools: Read, NotebookEdit\n---\n\nBody.\n',
+  );
+  await assert.rejects(buildAntigravityAgents(scratch), /bad-tool\.md:.*NotebookEdit/);
+});
+
+test('stale file pruning and --check drift detection cover all 5 generated .agents directories', async () => {
+  await sync();
+  const staleTargets = [
+    { file: fromRepoRoot('.agents', 'rules', 'aw-stale-all5.md'), pattern: /rules\/aw-stale-all5\.md \(stale\)/ },
+    { file: fromRepoRoot('.agents', 'antigravity-rules', 'aw-stale-all5.md'), pattern: /antigravity-rules\/aw-stale-all5\.md \(stale\)/ },
+    { file: fromRepoRoot('.agents', 'claude-agents', 'aw-stale-all5.md'), pattern: /claude-agents\/aw-stale-all5\.md \(stale\)/ },
+    { file: fromRepoRoot('.agents', 'agents', 'aw-stale-all5.md'), pattern: /agents\/aw-stale-all5\.md \(stale\)/ },
+    { file: fromRepoRoot('.agents', 'codex-agents', 'aw-stale-all5.toml'), pattern: /codex-agents\/aw-stale-all5\.toml \(stale\)/ },
+  ];
+  try {
+    for (const { file } of staleTargets) await writeFile(file, 'stale\n');
+    await assert.rejects(sync('--check'), (error) => {
+      for (const { pattern } of staleTargets) assert.match(error.stderr, pattern);
+      return true;
+    });
+    await sync();
+    for (const { file } of staleTargets) {
+      await assert.rejects(readFile(file, 'utf8'), { code: 'ENOENT' });
+    }
+    await sync('--check');
+  } finally {
+    for (const { file } of staleTargets) await rm(file, { force: true });
+  }
+
+  for (const rel of [
+    ['.agents', 'global', 'GEMINI.md'],
+    ['.agents', 'antigravity-rules', 'aw-mobile.md'],
+    ['.agents', 'agents', 'scout.md'],
+  ]) {
+    const target = fromRepoRoot(...rel);
+    const original = await readFile(target, 'utf8');
+    await writeFile(target, `${original}drift\n`);
+    try {
+      await assert.rejects(sync('--check'), new RegExp(rel.at(-1).replace('.', '\\.')));
+    } finally {
+      await writeFile(target, original);
+    }
+  }
+  await sync('--check');
 });
 
 test('windows installer and uninstaller handle the global files and rules link', async () => {

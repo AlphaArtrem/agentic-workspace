@@ -81,6 +81,7 @@
 // hooks read, so a large Write is still guarded.
 import { execFile as execFileCallback } from 'node:child_process';
 import { appendFile, lstat, mkdir, open, readdir, readFile, rename, stat } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { memoryPaths, readMemoryCorpus } from './store.mjs';
@@ -115,11 +116,11 @@ import { redactSecrets } from './redaction.mjs';
 
 const execFile = promisify(execFileCallback);
 
-export const HOOK_EVENTS = Object.freeze(['session-start', 'user-prompt-submit', 'pre-tool-use', 'stop', 'session-end', 'pre-compact', 'pre-commit', 'post-commit', 'subagent-start']);
+export const HOOK_EVENTS = Object.freeze(['session-start', 'user-prompt-submit', 'pre-tool-use', 'post-invocation', 'stop', 'session-end', 'pre-compact', 'pre-commit', 'post-commit', 'subagent-start']);
 const GIT_EVENTS = new Set(['pre-commit', 'post-commit']);
 // Events that only read memory (they may update the hook-state cache); the
 // rest add candidates.
-const READ_ONLY_EVENTS = new Set(['session-start', 'user-prompt-submit', 'pre-tool-use', 'pre-commit', 'subagent-start']);
+const READ_ONLY_EVENTS = new Set(['session-start', 'user-prompt-submit', 'pre-tool-use', 'post-invocation', 'pre-commit', 'subagent-start']);
 
 // Exit code that blocks a tool call (Claude Code, Codex) or a commit (git).
 export const HOOK_BLOCK_EXIT_CODE = 2;
@@ -151,8 +152,8 @@ export { HOOK_STATE_FILENAME };
 // Tag on candidates the hooks capture, so review can tell them apart.
 export const AUTO_CAPTURE_TAG = 'auto-capture';
 
-const SHELL_TOOLS = new Set(['Bash', 'exec_command', 'shell', 'local_shell']);
-const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+const SHELL_TOOLS = new Set(['Bash', 'exec_command', 'shell', 'local_shell', 'run_command']);
+const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'write_file', 'edit_file']);
 
 function clip(text, limit) {
   const value = String(text ?? '');
@@ -501,13 +502,13 @@ function sessionKeyOf(input) {
   return typeof input?.transcript_path === 'string' && isAbsolute(input.transcript_path) ? `path:${input.transcript_path}` : null;
 }
 
-async function withSessionStartPair(root, input, response, { codexUser, now }) {
+async function withSessionStartPair(root, input, response, { codexUser, userHook = codexUser, now }) {
   const key = sessionKeyOf(input);
   if (!key || !response.stdout) return response;
   const source = typeof input?.source === 'string' ? input.source : 'startup';
   const transcriptPath = typeof input?.transcript_path === 'string' && isAbsolute(input.transcript_path) ? input.transcript_path : null;
   try {
-    const duplicate = await duplicateSessionStartCard(root, key, { source, transcriptPath, codexUser, now });
+    const duplicate = await duplicateSessionStartCard(root, key, { source, transcriptPath, codexUser, userHook, now });
     return duplicate ? { ...response, stdout: '' } : response;
   } catch (error) {
     // A missing or unwritable optional cache must not drop the startup card.
@@ -527,16 +528,23 @@ async function loadDocsContext(root) {
 }
 
 // Harness wrappers that arrive as a "user prompt" but were not typed by the
-// user: a background agent's completion report, a system reminder.
-const WRAPPER_TAGS = ['task-notification', 'system-reminder'];
+// user: a background agent's completion report, a system reminder, or an
+// Antigravity system/metadata block.
+const WRAPPER_TAGS = ['task-notification', 'system-reminder', 'system_message', 'system-message', 'additional_metadata', 'user_settings_change'];
 const WRAPPER_BLOCK = new RegExp(`<(${WRAPPER_TAGS.join('|')})\\b[^>]*>[\\s\\S]*?</\\1\\s*>`, 'gi');
 const WRAPPER_OPEN = new RegExp(`^<(?:${WRAPPER_TAGS.join('|')})\\b`, 'i');
+const SYSTEM_MESSAGE_PREAMBLE = /^\s*The following is a <SYSTEM_MESSAGE> not actually sent by the user\.[^\n]*\n*/i;
+const USER_REQUEST_WRAPPER = /<user_request\b[^>]*>([\s\S]*?)<\/user_request\s*>/gi;
 
 // The prompt text the user wrote: wrapper blocks removed; '' when what is
 // left still opens with a wrapper (an unclosed one) or is empty.
 export function userWrittenPrompt(prompt) {
-  const text = String(prompt ?? '').replace(WRAPPER_BLOCK, '').trim();
-  return WRAPPER_OPEN.test(text) ? '' : text;
+  const cleaned = String(prompt ?? '')
+    .replace(SYSTEM_MESSAGE_PREAMBLE, '')
+    .replace(WRAPPER_BLOCK, '')
+    .replace(USER_REQUEST_WRAPPER, '$1')
+    .trim();
+  return WRAPPER_OPEN.test(cleaned) ? '' : cleaned;
 }
 
 export async function userPromptSubmitHook(root, input, { pathRoot = root, now = new Date() } = {}) {
@@ -1136,9 +1144,37 @@ export function hooksDisabled(env = process.env) {
   return ['1', 'true', 'yes'].includes(String(env[HOOKS_DISABLED_ENV] ?? '').trim().toLowerCase());
 }
 
+const ANTIGRAVITY_PENDING_NOTES_LIMIT = 5;
+
+async function queueAntigravityNote(root, input, note, { now }) {
+  const key = sessionKeyOf(input);
+  if (!key || !note) return;
+  const clipped = clip(note, HOOK_LIMITS.reasonChars);
+  await updateHookSession(root, key, (entry) => {
+    const existing = Array.isArray(entry?.antigravity_notes) ? entry.antigravity_notes.filter((item) => typeof item === 'string') : [];
+    const nextNotes = [...existing, clipped].slice(-ANTIGRAVITY_PENDING_NOTES_LIMIT);
+    return { ...(entry ?? {}), antigravity_notes: nextNotes };
+  }, { now });
+}
+
+export async function postInvocationHook(root, input, { now = new Date() } = {}) {
+  const key = sessionKeyOf(input);
+  if (!key) return respond();
+  let drained = [];
+  await updateHookSession(root, key, (entry) => {
+    const notes = Array.isArray(entry?.antigravity_notes) ? entry.antigravity_notes.filter((item) => typeof item === 'string') : [];
+    if (notes.length === 0) return null;
+    drained = notes;
+    const { antigravity_notes: _, ...rest } = entry;
+    return rest;
+  }, { now });
+  if (drained.length === 0) return respond();
+  return respond({ stdout: hookJson('PostInvocation', clip(drained.join('\n\n'), HOOK_LIMITS.totalContextChars - HOOK_LIMITS.contextMargin)) });
+}
+
 // Top-level input fields any hook reads; everything else is dropped from an
 // oversized input.
-const SLIM_FIELDS = Object.freeze(['session_id', 'transcript_path', 'cwd', 'hook_event_name', 'source', 'permission_mode', 'stop_hook_active', 'agent_id', 'agent_type', 'tool_name', 'tool_use_id', 'prompt', 'description']);
+const SLIM_FIELDS = Object.freeze(['session_id', 'transcript_path', 'cwd', 'hook_event_name', 'source', 'permission_mode', 'stop_hook_active', 'termination_reason', 'agent_id', 'agent_type', 'tool_name', 'tool_use_id', 'prompt', 'description']);
 // tool_input fields the guard and the docs check read, kept whole (bounded).
 const SLIM_TOOL_FIELDS = Object.freeze(['file_path', 'notebook_path', 'path', 'paths', 'pattern', 'glob', 'command', 'cmd']);
 // Large text fields kept only as a prefix.
@@ -1162,11 +1198,76 @@ function patchHeaders(value) {
   return value.split('\n').filter((line) => line.startsWith('*** ')).join('\n').slice(0, SLIM_STRING_CHARS);
 }
 
+function expandHomePath(path) {
+  if (typeof path !== 'string') return path;
+  if (path === '~') return homedir();
+  if (path.startsWith('~/') || path.startsWith('~\\')) return join(homedir(), path.slice(2));
+  return path;
+}
+
+function isAntigravityPayload(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  if (Object.hasOwn(value, 'session_id') || Object.hasOwn(value, 'tool_name')) return false;
+  return Object.hasOwn(value, 'conversationId')
+    || Object.hasOwn(value, 'hookEventName')
+    || Object.hasOwn(value, 'toolCall')
+    || Object.hasOwn(value, 'workspacePaths');
+}
+
+function markAntigravity(target) {
+  Object.defineProperty(target, '_antigravity', { value: true, enumerable: false, configurable: true });
+  return target;
+}
+
+function normalizeAntigravityInput(value) {
+  if (!isAntigravityPayload(value)) return value;
+  const out = {};
+  if (typeof value.conversationId === 'string') out.session_id = value.conversationId;
+  if (typeof value.transcriptPath === 'string') out.transcript_path = expandHomePath(value.transcriptPath);
+  const expandedCwd = typeof value.cwd === 'string' && value.cwd !== '' ? expandHomePath(value.cwd) : null;
+  const explicitCwd = typeof expandedCwd === 'string' && isAbsolute(expandedCwd) ? expandedCwd : null;
+  const workspaceCwd = Array.isArray(value.workspacePaths)
+    ? value.workspacePaths.map((p) => expandHomePath(p)).find((p) => typeof p === 'string' && isAbsolute(p))
+    : null;
+  if (explicitCwd || workspaceCwd) out.cwd = explicitCwd ?? workspaceCwd;
+  if (typeof value.hookEventName === 'string') out.hook_event_name = value.hookEventName;
+  if (typeof value.lastUserInput === 'string') out.prompt = value.lastUserInput;
+  if (typeof value.continuationActive === 'boolean') out.stop_hook_active = value.continuationActive;
+  if (typeof value.terminationReason === 'string') out.termination_reason = value.terminationReason;
+  const call = value.toolCall;
+  if (call && typeof call === 'object' && !Array.isArray(call)) {
+    if (typeof call.id === 'string') out.tool_use_id = call.id;
+    if (typeof call.name === 'string') out.tool_name = call.name;
+    const args = call.args && typeof call.args === 'object' && !Array.isArray(call.args) ? call.args : {};
+    if (call.name === 'run_command') {
+      out.tool_input = { ...(args.CommandLine !== undefined ? { command: args.CommandLine } : {}) };
+    } else if (call.name === 'read_file') {
+      out.tool_input = { ...(args.Path !== undefined ? { file_path: expandHomePath(args.Path) } : {}) };
+    } else if (call.name === 'write_file') {
+      out.tool_input = {
+        ...(args.Path !== undefined ? { file_path: expandHomePath(args.Path) } : {}),
+        ...(args.Content !== undefined ? { content: args.Content } : {}),
+      };
+    } else if (call.name === 'edit_file') {
+      out.tool_input = {
+        ...(args.Path !== undefined ? { file_path: expandHomePath(args.Path) } : {}),
+        ...(args.Replacement !== undefined ? { new_string: args.Replacement } : {}),
+        ...(Array.isArray(args.Edits) ? { edits: args.Edits } : {}),
+      };
+    } else {
+      out.tool_input = { ...args };
+    }
+  }
+  return markAntigravity(out);
+}
+
 // The fields of a parsed oversized input that hooks read: identity and event
 // fields, tool_name, and from tool_input: paths (each up to 64 KiB), the
 // command (always whole), patch header lines,
 // and large text cut to a prefix.
-export function slimHookInput(value) {
+export function slimHookInput(rawValue) {
+  const wasAntigravity = Boolean(rawValue?._antigravity) || isAntigravityPayload(rawValue);
+  const value = normalizeAntigravityInput(rawValue);
   const slim = {};
   for (const field of SLIM_FIELDS) if (Object.hasOwn(value, field)) slim[field] = slimString(value[field], SLIM_STRING_CHARS);
   const tool = value.tool_input;
@@ -1174,9 +1275,9 @@ export function slimHookInput(value) {
     const kept = {};
     for (const field of SLIM_TOOL_FIELDS) {
       if (!Object.hasOwn(tool, field)) continue;
-      const value = tool[field];
-      if (field === 'command' || field === 'cmd') kept[field] = wholeCommand(value);
-      else kept[field] = Array.isArray(value) ? value.slice(0, 200).map((item) => slimString(item, SLIM_STRING_CHARS)) : slimString(value, SLIM_STRING_CHARS);
+      const itemValue = tool[field];
+      if (field === 'command' || field === 'cmd') kept[field] = wholeCommand(itemValue);
+      else kept[field] = Array.isArray(itemValue) ? itemValue.slice(0, 200).map((item) => slimString(item, SLIM_STRING_CHARS)) : slimString(itemValue, SLIM_STRING_CHARS);
     }
     for (const field of SLIM_TEXT_FIELDS) if (Object.hasOwn(tool, field)) kept[field] = slimString(tool[field], HOOK_LIMITS.slimTextChars);
     for (const field of PATCH_FIELDS) if (Object.hasOwn(tool, field)) kept[field] = patchHeaders(tool[field]);
@@ -1184,7 +1285,7 @@ export function slimHookInput(value) {
     if (value.tool_name === 'apply_patch' && typeof tool.command === 'string') kept.command = patchHeaders(tool.command);
     slim.tool_input = kept;
   }
-  return slim;
+  return wasAntigravity ? markAntigravity(slim) : slim;
 }
 
 // One JSON string field from the head of an input too large to parse, or
@@ -1201,11 +1302,51 @@ function salvageField(text, field) {
   }
 }
 
+function salvageFirstArrayString(text, field) {
+  const match = new RegExp(`"${field}"\\s*:\\s*\\[\\s*"((?:[^"\\\\]|\\\\.){0,${SLIM_STRING_CHARS}})`).exec(text);
+  if (!match) return undefined;
+  try {
+    return JSON.parse(`"${match[1].replace(/\\$/, '')}"`);
+  } catch (error) {
+    if (error instanceof SyntaxError) return match[1];
+    throw error;
+  }
+}
+
 // An input past HOOK_LIMITS.stdinMaxBytes: the fields the guard needs, taken
 // from its first 1 MiB, as a JSON object string (never malformed). Only the
 // first 64 KiB of the command is seen here; the tail of a 64 MiB input is not
 // read.
 export function salvageHookInput(head) {
+  const isAntigravity = /"(?:conversationId|hookEventName|toolCall)"\s*:/.test(head) && !/"session_id"\s*:/.test(head);
+  if (isAntigravity) {
+    const agy = {};
+    for (const field of ['conversationId', 'transcriptPath', 'cwd', 'hookEventName', 'terminationReason']) {
+      const found = salvageField(head, field);
+      if (found !== undefined) agy[field] = found;
+    }
+    const firstWorkspace = salvageFirstArrayString(head, 'workspacePaths');
+    if (firstWorkspace !== undefined) agy.workspacePaths = [firstWorkspace];
+    const callIdx = head.indexOf('"toolCall"');
+    if (callIdx !== -1) {
+      const callSlice = head.slice(callIdx);
+      const toolName = salvageField(callSlice, 'name');
+      const toolId = salvageField(callSlice, 'id');
+      const args = {};
+      for (const field of ['Path', 'CommandLine']) {
+        const found = salvageField(callSlice, field);
+        if (found !== undefined) args[field] = found;
+      }
+      if (toolName !== undefined || Object.keys(args).length > 0) {
+        agy.toolCall = {
+          ...(toolId !== undefined ? { id: toolId } : {}),
+          ...(toolName !== undefined ? { name: toolName } : {}),
+          args,
+        };
+      }
+    }
+    return JSON.stringify(agy);
+  }
   const value = {};
   for (const field of ['session_id', 'transcript_path', 'cwd', 'hook_event_name', 'tool_name', 'agent_id']) {
     const found = salvageField(head, field);
@@ -1227,7 +1368,7 @@ export function parseHookInput(raw) {
   if (text === '') return {};
   const value = JSON.parse(text);
   if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('hook input must be a JSON object');
-  return text.length > HOOK_LIMITS.stdinBytes ? slimHookInput(value) : value;
+  return text.length > HOOK_LIMITS.stdinBytes ? slimHookInput(value) : normalizeAntigravityInput(value);
 }
 
 // An internal error must not cost the summariser its instructions.
@@ -1245,31 +1386,106 @@ async function failedPreCompactStdout(root, event) {
   }
 }
 
+function extractHookAdditionalContext(stdout) {
+  if (!stdout) return '';
+  try {
+    const parsed = JSON.parse(stdout);
+    return typeof parsed?.hookSpecificOutput?.additionalContext === 'string'
+      ? parsed.hookSpecificOutput.additionalContext
+      : '';
+  } catch {
+    return '';
+  }
+}
+
+export function antigravityEmptyStdout(event) {
+  return event === 'pre-tool-use' ? '{"decision":"allow"}\n' : '{}\n';
+}
+
+async function formatAntigravityResponse(event, response, input, root, { now }) {
+  if (event === 'pre-tool-use') {
+    if (response.exitCode === HOOK_BLOCK_EXIT_CODE) {
+      return {
+        ...response,
+        exitCode: 0,
+        stderr: '',
+        stdout: `${JSON.stringify({ decision: 'deny', reason: response.stderr.trim() })}\n`,
+      };
+    }
+    const note = extractHookAdditionalContext(response.stdout);
+    if (note) {
+      if (root) await queueAntigravityNote(root, input, note, { now });
+      return {
+        ...response,
+        exitCode: 0,
+        stderr: '',
+        stdout: `${JSON.stringify({ decision: 'allow', reason: note })}\n`,
+      };
+    }
+    return { ...response, exitCode: 0, stderr: '', stdout: '{"decision":"allow"}\n' };
+  }
+
+  if (event === 'stop' || event === 'session-end') {
+    if (response.stdout) {
+      try {
+        const parsed = JSON.parse(response.stdout);
+        if (parsed?.decision === 'block') {
+          return {
+            ...response,
+            exitCode: 0,
+            stderr: '',
+            stdout: `${JSON.stringify({ decision: 'continue', reason: parsed.reason ?? '' })}\n`,
+          };
+        }
+      } catch {
+        // Ignore non-JSON stdout and allow normal stop.
+      }
+    }
+    return { ...response, exitCode: 0, stderr: '', stdout: '{}\n' };
+  }
+
+  const context = extractHookAdditionalContext(response.stdout);
+  if (context) {
+    return {
+      ...response,
+      exitCode: 0,
+      stderr: '',
+      stdout: `${JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: context } }] })}\n`,
+    };
+  }
+  return { ...response, exitCode: 0, stderr: '', stdout: '{}\n' };
+}
+
 // Runs one hook event. Never throws: any error is logged and becomes exit 0.
 // Returns { exitCode, stdout, stderr }.
-export async function runHook(event, rawInput, { root: rootOption, env = process.env, cwd = process.cwd(), now = new Date(), spawnImpl, codexUser = false } = {}) {
+export async function runHook(event, rawInput, { root: rootOption, env = process.env, cwd = process.cwd(), now = new Date(), spawnImpl, codexUser = false, antigravity = false, antigravityUser = false } = {}) {
   let root = null;
-  if (hooksDisabled(env)) return { exitCode: 0, stdout: '', stderr: '' };
+  const untrustedUser = Boolean(codexUser || antigravityUser);
+  let isAntigravity = Boolean(antigravity || antigravityUser);
+  if (hooksDisabled(env)) return { exitCode: 0, stdout: isAntigravity ? antigravityEmptyStdout(event) : '', stderr: '' };
   try {
     let input = {};
     let parseError = null;
     try {
       input = GIT_EVENTS.has(event) ? {} : parseHookInput(rawInput);
+      if (input?._antigravity) isAntigravity = true;
     } catch (error) {
       parseError = error;
     }
     // Resolve the root first so even a bad event or input can be logged.
-    const target = await resolveHookTarget({ root: rootOption, input, env, cwd, event, codexUser });
+    const target = await resolveHookTarget({ root: rootOption, input, env, cwd, event, codexUser: untrustedUser });
     const memoryRoot = target.root ?? target.note?.root;
-    if (codexUser && memoryRoot && !await safeCodexMemoryLayout(memoryRoot)) return respond();
+    if (untrustedUser && memoryRoot && !await safeCodexMemoryLayout(memoryRoot)) {
+      return { exitCode: 0, stdout: isAntigravity ? antigravityEmptyStdout(event) : '', stderr: '' };
+    }
     if (!target.root) {
       if (target.note) await writeHookLog(target.note.root, event, 'info', target.note.message, { now });
       if (target.note?.warning) await writeHookLog(target.note.root, event, 'warn', target.note.warning, { now });
       // A linked worktree that borrows another checkout's memory skips the
       // capture (it would file this checkout's evidence there). Claude still
       // gets its summariser instructions. Codex ignores plain stdout.
-      if (!codexUser && event === 'pre-compact' && target.note?.root) return respond({ stdout: compactInstructions(await memoryCommand(target.note.root)) });
-      return respond();
+      if (!untrustedUser && !isAntigravity && event === 'pre-compact' && target.note?.root) return respond({ stdout: compactInstructions(await memoryCommand(target.note.root)) });
+      return { exitCode: 0, stdout: isAntigravity ? antigravityEmptyStdout(event) : '', stderr: '' };
     }
     root = target.root;
     if (target.warning) await writeHookLog(root, event, 'warn', target.warning, { now });
@@ -1281,26 +1497,29 @@ export async function runHook(event, rawInput, { root: rootOption, env = process
     let response;
     // User hooks can run in untrusted projects. Coverage follows configured
     // document paths, so only trusted callers include it in the boot cards.
-    const bootOptions = { preferShim: !codexUser, memoryNotice: codexUser, includeCoverage: !codexUser };
+    const bootOptions = { preferShim: !untrustedUser, memoryNotice: untrustedUser, includeCoverage: !untrustedUser };
     if (event === 'session-start') {
       response = await sessionStartHook(root, input, { ...bootOptions, pathRoot: target.pathRoot, via: target.shared ? target.via : null });
-      response = await withSessionStartPair(root, input, response, { codexUser, now });
+      response = await withSessionStartPair(root, input, response, { codexUser: untrustedUser, userHook: untrustedUser, now });
     } else if (event === 'subagent-start') response = await subagentStartHook(root, input, { ...bootOptions, pathRoot: target.pathRoot });
     else if (event === 'user-prompt-submit') response = await userPromptSubmitHook(root, input, { pathRoot: target.pathRoot, now });
-    else if (event === 'pre-tool-use') response = await preToolUseHook(root, input, { pathRoot: target.pathRoot, now, advisory: codexUser });
-    else if (event === 'stop' || event === 'session-end' || (codexUser && event === 'pre-compact')) {
+    else if (event === 'pre-tool-use') response = await preToolUseHook(root, input, { pathRoot: target.pathRoot, now, advisory: untrustedUser });
+    else if (event === 'post-invocation') response = await postInvocationHook(root, input, { now });
+    else if (event === 'stop' || event === 'session-end' || (untrustedUser && event === 'pre-compact')) {
+      const canFollowUp = !untrustedUser && (!isAntigravity || !input.termination_reason || input.termination_reason === 'NO_TOOL_CALL');
       response = await sessionCaptureHook(root, input, event, {
-        now, requestFollowUp: !codexUser, collectGitState: !codexUser, recover: !codexUser,
+        now, requestFollowUp: canFollowUp, collectGitState: !untrustedUser, recover: !untrustedUser,
       });
     } else if (event === 'pre-compact') response = await preCompactHook(root, input, { now });
     else if (event === 'pre-commit') response = await preCommitHook(root, { gitRoot: target.pathRoot });
     else response = await postCommitHook(root, { now });
 
     if (response.log) await writeHookLog(root, event, response.level, response.log, { now });
-    // A global Codex hook can see untrusted policy. Background operations
-    // may execute a configured reviewer or contact an external endpoint, and
-    // team-file setup would write into a project the user may not trust.
-    if (!codexUser) {
+    // A global Codex or Antigravity hook can see untrusted policy. Background
+    // operations may execute a configured reviewer or contact an external
+    // endpoint, and team-file setup would write into a project the user may
+    // not trust.
+    if (!untrustedUser) {
       if (response.trigger) await startAutoReview(root, event, { env, now, spawnImpl });
       if (response.trigger && event === 'post-commit') await startFreshness(root, event, { env, now, spawnImpl });
       // A linked worktree borrowing the main checkout's memory never starts
@@ -1308,6 +1527,7 @@ export async function runHook(event, rawInput, { root: rootOption, env = process
       if (event === 'session-start' && !target.shared) await startUpkeepCatchUp(root, event, { env, now, spawnImpl });
       if (event === 'session-start' && !target.shared) await ensureTeamFilesQuietly(root, event, { now });
     }
+    if (isAntigravity) response = await formatAntigravityResponse(event, response, input, root, { now });
     return { exitCode: response.exitCode, stdout: response.stdout, stderr: response.stderr };
   } catch (error) {
     const message = `${error.message}${error.stack ? ` | ${error.stack.split('\n').slice(1, 3).map((line) => line.trim()).join(' | ')}` : ''}`;
@@ -1316,25 +1536,33 @@ export async function runHook(event, rawInput, { root: rootOption, env = process
     } catch {
       // Logging is best effort; the hook still fails open below.
     }
+    if (isAntigravity) {
+      return { exitCode: 0, stdout: antigravityEmptyStdout(event), stderr: '' };
+    }
     return {
       exitCode: 0,
-      stdout: codexUser ? '' : await failedPreCompactStdout(root, event),
+      stdout: untrustedUser ? '' : await failedPreCompactStdout(root, event),
       stderr: `aw-memory hook ${event}: ${error.message} (continuing; see .aw/memory/cache/${HOOK_LOG_FILENAME})\n`,
     };
   }
 }
 
+const STDIN_TAIL_BYTES = 128 * 1024;
+
 // Reads stdin with a timeout, and never from a terminal, so a hook run by hand
 // or by git cannot hang. Up to HOOK_LIMITS.stdinMaxBytes is returned whole
 // (parseHookInput slims a large one); past that, the guard's fields are
-// salvaged from the first stdinBytes (salvageHookInput), so a huge Write is
-// still guarded instead of failing open on malformed JSON.
+// salvaged from the first stdinBytes plus a rolling 128 KiB tail (protojson
+// serializes `Content` before `Path`), so a huge Write is still guarded
+// instead of failing open on malformed JSON.
 export async function readHookStdin(stream = process.stdin) {
   if (stream.isTTY) return '';
   return new Promise((resolvePromise) => {
     const chunks = [];
-    let size = 0;
+    let headBytes = 0;
+    let totalBytes = 0;
     let overflow = false;
+    let tailBuffer = Buffer.alloc(0);
     const finish = () => {
       clearTimeout(timer);
       stream.removeAllListeners('data');
@@ -1342,16 +1570,43 @@ export async function readHookStdin(stream = process.stdin) {
       stream.removeAllListeners('error');
       stream.pause();
       if (typeof stream.unref === 'function') stream.unref();
-      const text = Buffer.concat(chunks).toString('utf8');
-      resolvePromise(overflow ? salvageHookInput(text.slice(0, HOOK_LIMITS.stdinBytes)) : text);
+      if (!overflow) {
+        resolvePromise(Buffer.concat(chunks).toString('utf8'));
+        return;
+      }
+      let remaining = HOOK_LIMITS.stdinBytes;
+      const headParts = [];
+      for (const part of chunks) {
+        if (remaining <= 0) break;
+        const slice = part.length > remaining ? part.subarray(0, remaining) : part;
+        headParts.push(slice);
+        remaining -= slice.length;
+      }
+      const headText = Buffer.concat(headParts).toString('utf8');
+      const tailText = tailBuffer.toString('utf8');
+      resolvePromise(salvageHookInput(`${headText}\n${tailText}`));
     };
     const timer = setTimeout(finish, HOOK_LIMITS.stdinTimeoutMs);
     stream.on('data', (chunk) => {
-      size += chunk.length;
-      // Over the hard cap: keep what was read (its head names the tool and
-      // path) and drain the rest unread.
-      if (size > HOOK_LIMITS.stdinMaxBytes) overflow = true;
-      if (!overflow) chunks.push(chunk);
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      totalBytes += buf.length;
+      if (totalBytes > HOOK_LIMITS.stdinMaxBytes) overflow = true;
+      if (!overflow) {
+        chunks.push(buf);
+        headBytes += buf.length;
+      } else {
+        if (headBytes < HOOK_LIMITS.stdinBytes) {
+          const needed = HOOK_LIMITS.stdinBytes - headBytes;
+          chunks.push(buf.length > needed ? buf.subarray(0, needed) : buf);
+          headBytes += Math.min(buf.length, needed);
+        }
+        if (buf.length >= STDIN_TAIL_BYTES) {
+          tailBuffer = buf.subarray(buf.length - STDIN_TAIL_BYTES);
+        } else {
+          const combined = Buffer.concat([tailBuffer, buf]);
+          tailBuffer = combined.length > STDIN_TAIL_BYTES ? combined.subarray(combined.length - STDIN_TAIL_BYTES) : combined;
+        }
+      }
     });
     stream.on('end', finish);
     stream.on('error', finish);
@@ -1361,17 +1616,27 @@ export async function readHookStdin(stream = process.stdin) {
 // CLI: `aw-memory hook <event> [--root <dir>]`. Argument problems fail open
 // like everything else.
 export async function runHookCli(argv) {
-  // The recursion guard applies before stdin is even read.
-  if (hooksDisabled()) return;
   const [event, ...rest] = argv;
   let root;
   let codexUser = false;
+  let antigravity = false;
+  let antigravityUser = false;
   for (let index = 0; index < rest.length; index += 1) {
     if (rest[index] === '--root' && rest[index + 1]) root = rest[++index];
     else if (rest[index] === '--codex-user') codexUser = true;
+    else if (rest[index] === '--antigravity') antigravity = true;
+    else if (rest[index] === '--antigravity-user') {
+      antigravity = true;
+      antigravityUser = true;
+    }
+  }
+  // The recursion guard applies before stdin is even read.
+  if (hooksDisabled()) {
+    if (antigravity || antigravityUser) process.stdout.write(antigravityEmptyStdout(event));
+    return;
   }
   const raw = GIT_EVENTS.has(event) ? '' : await readHookStdin();
-  const result = await runHook(event, raw, { root, codexUser });
+  const result = await runHook(event, raw, { root, codexUser, antigravity, antigravityUser });
   if (result.stdout) process.stdout.write(result.stdout);
   if (result.stderr) process.stderr.write(result.stderr);
   process.exitCode = result.exitCode;

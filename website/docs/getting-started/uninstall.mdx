@@ -40,8 +40,9 @@ It prints `Removed <path>` for each path it deletes, prints `Skipped <path>: not
 | --- | --- |
 | Your home directory (workspace links) | `~/.agents/skills`, `~/.agents/references`, `~/.cursor/skills`, `~/.cursor/references`, `~/.claude/skills`, `~/.claude/references`, `~/.claude/CLAUDE.md`, `~/.claude/rules`, and the workspace's agent files in `~/.claude/agents` |
 | Codex home (`CODEX_HOME`, default `~/.codex`) | The workspace's `AGENTS.md` link, role copies in `agents/` carrying the generated header, and workspace role links from older installs |
-| User-level hooks and shims | AW memory hooks in the Codex home `hooks.json`. The aw-memory, aw-skills routing nudge, and model-split hooks in `~/.claude/settings.json`, plus `"model": "sonnet"` if the installer set it and it is unchanged. The `skillOverrides` entries still holding the value AW wrote (tracked in `~/.claude/aw-added-settings.json`, which is deleted). The workspace command wrappers in `~/.agents/bin/` (`.cmd` on Windows). |
-| The clone | `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/agentic-workspace.mdc`, `.agents/skills/`, `.agents/references/`, `.agents/global/`, `.agents/rules/`, `.agents/agents/`, `.agents/codex-agents/` |
+| Antigravity config (`GEMINI_CONFIG_DIR`, default `~/.gemini/config`) | The workspace's `AGENTS.md` and `references` links, `rules/aw-<domain>.md` links, `agents/<name>.md` links, the `.agents/skills` entry in `skills.json`, and the `aw-memory` and `aw-skill-nudge` bundles in `hooks.json` |
+| User-level hooks and shims | AW memory hooks in the Codex home `hooks.json` and Antigravity `hooks.json`. The aw-memory, aw-skills routing nudge, and model-split hooks in `~/.claude/settings.json`, plus `"model": "sonnet"` if the installer set it and it is unchanged. The `skillOverrides` entries still holding the value AW wrote (tracked in `~/.claude/aw-added-settings.json`, which is deleted). The workspace command wrappers in `~/.agents/bin/` (`.cmd` on Windows). |
+| The clone | `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/agentic-workspace.mdc`, `.agents/skills/`, `.agents/references/`, `.agents/global/`, `.agents/rules/`, `.agents/antigravity-rules/`, `.agents/agents/`, `.agents/claude-agents/`, `.agents/codex-agents/` |
 
 :::note It removes only workspace files
 
@@ -82,7 +83,7 @@ Remove these by hand if you want a completely clean machine:
 
 | Left behind | Why | How to remove |
 | --- | --- | --- |
-| Empty `~/.agents`, `~/.claude`, `~/.codex`, `~/.cursor` folders | The installer created them as parents of the links; the uninstaller removes only the links. Claude Code, Codex, and Cursor also keep their own settings in the last three, so delete a folder only if it is empty. | `rmdir ~/.agents` (fails safely if not empty) |
+| Empty `~/.agents`, `~/.claude`, `~/.codex`, `~/.cursor`, `~/.gemini/config` folders | The installer created them as parents of the links; the uninstaller removes only the workspace's links and config entries. Claude Code, Codex, Antigravity, and Cursor also keep their own settings in the last four, so delete a folder only if it is empty. | `rmdir ~/.agents` (fails safely if not empty) |
 | `.aw_rules/AGENTS.md` in the clone | It is committed to Git, so it is source, not an install artifact. | Nothing to do. |
 | Docs site build output in the clone | `website/node_modules/`, `website/build/`, `website/.docusaurus/`, `website/generated/`, and the generated catalog pages come from building the docs site, not from the installer. | Delete the clone, or those folders. |
 | Project memory MCP registrations | You added them yourself (for example with `claude mcp add` or in `~/.codex/config.toml`); the installer never writes them. | Undo them as described in [Project Memory MCP Server](../project-memory/project-memory-mcp.md). |

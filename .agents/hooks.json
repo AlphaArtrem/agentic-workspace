@@ -1,0 +1,11 @@
+{
+  "docs-impact": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node \"../scripts/docs-impact.mjs\" --hook stop --antigravity || echo {}",
+        "timeout": 30
+      }
+    ]
+  }
+}

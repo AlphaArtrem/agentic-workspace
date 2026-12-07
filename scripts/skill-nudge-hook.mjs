@@ -4,7 +4,15 @@
 import { appendFileSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { emptyTask, nudgeFor, taskKey, updateTask } from './lib/skill-nudge.mjs';
+import {
+  antigravityTaskKey,
+  emptyTask,
+  isSystemMessageWakeup,
+  normalizeAntigravityToolCall,
+  nudgeFor,
+  taskKey,
+  updateTask,
+} from './lib/skill-nudge.mjs';
 
 const MAX_TASKS = 20;
 const MAX_LOG_BYTES = 256 * 1024;
@@ -59,11 +67,88 @@ function loadState(file) {
   }
 }
 
+function saveState(file, state, key, task) {
+  // Re-insert so the newest task is last, then keep only the most recent tasks.
+  delete state[key];
+  state[key] = task;
+  const kept = Object.entries(state).slice(-MAX_TASKS);
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(Object.fromEntries(kept)));
+  renameSync(tmp, file);
+}
+
 function main() {
-  if (process.env.AW_SKILLS_NUDGE === 'off') return;
+  let raw = '';
+  try {
+    raw = readFileSync(0, 'utf8');
+  } catch {
+    raw = '';
+  }
+  const antigravityHint = process.argv.includes('--antigravity') || /"(?:conversationId|hookEventName|toolCall)"/.test(raw);
+  let wrote = false;
+  const writeOut = (text) => {
+    wrote = true;
+    process.stdout.write(text);
+  };
+
+  if (process.env.AW_SKILLS_NUDGE === 'off') {
+    if (antigravityHint) writeOut('{}');
+    return;
+  }
+
   const dir = stateDir();
   try {
-    const input = JSON.parse(readFileSync(0, 'utf8'));
+    const input = JSON.parse(raw);
+    const isAntigravity = antigravityHint || (input && typeof input === 'object' && !Array.isArray(input) && typeof input.conversationId === 'string');
+
+    if (isAntigravity) {
+      if (!input || typeof input !== 'object' || Array.isArray(input) || input.agent_id) {
+        writeOut('{}');
+        return;
+      }
+      if (typeof input.conversationId !== 'string' || input.conversationId.length === 0) {
+        writeOut('{}');
+        return;
+      }
+      const event = input.hookEventName;
+      if (event !== 'PostToolUse' && event !== 'PostInvocation') {
+        writeOut('{}');
+        return;
+      }
+
+      mkdirSync(dir, { recursive: true });
+      const file = join(dir, `${safeName(input.conversationId)}.json`);
+      const state = loadState(file);
+      // Subagent conversations start with a <SYSTEM_MESSAGE> prompt and have no
+      // prior user task in state. Skip them so subagents are never nudged.
+      if (isSystemMessageWakeup(input.lastUserInput) && Object.keys(state).length === 0) {
+        writeOut('{}');
+        return;
+      }
+      const key = antigravityTaskKey(input, state);
+
+      if (event === 'PostToolUse') {
+        const normalized = normalizeAntigravityToolCall(input.toolCall);
+        const task = updateTask({ ...emptyTask(), ...state[key] }, normalized ? [normalized] : []);
+        saveState(file, state, key, task);
+        writeOut('{}');
+        pruneOld(dir);
+        return;
+      }
+
+      const task = { ...emptyTask(), ...state[key] };
+      const nudge = nudgeFor(task);
+      if (nudge) {
+        task.nudged = true;
+        saveState(file, state, key, task);
+        writeOut(JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: nudge.text } }] }));
+      } else {
+        writeOut('{}');
+      }
+      pruneOld(dir);
+      return;
+    }
+
     if (!input || typeof input !== 'object' || input.agent_id) return;
     if (!input.session_id || !Array.isArray(input.tool_calls)) return;
 
@@ -75,21 +160,16 @@ function main() {
     const nudge = nudgeFor(task);
     if (nudge) task.nudged = true;
 
-    // Re-insert so the newest task is last, then keep only the most recent tasks.
-    delete state[key];
-    state[key] = task;
-    const kept = Object.entries(state).slice(-MAX_TASKS);
-    const tmp = `${file}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(Object.fromEntries(kept)));
-    renameSync(tmp, file);
+    saveState(file, state, key, task);
 
     // Print before housekeeping, so a pruning error (for example a file removed by a parallel session) cannot
     // swallow the nudge.
     if (nudge) {
-      process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolBatch', additionalContext: nudge.text } }));
+      writeOut(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolBatch', additionalContext: nudge.text } }));
     }
     pruneOld(dir);
   } catch (error) {
+    if (antigravityHint && !wrote) writeOut('{}');
     logError(dir, error);
   }
 }

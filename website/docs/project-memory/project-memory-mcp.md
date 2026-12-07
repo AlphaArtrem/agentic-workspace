@@ -1,13 +1,13 @@
 ---
 title: "Project Memory MCP Server"
 sidebar_label: MCP Server
-description: Register the project memory MCP server with Claude Code, Codex, Cursor, or another MCP client.
+description: Register the project memory MCP server with Claude Code, Codex, Antigravity, Cursor, or another MCP client.
 sidebar_position: 5
 ---
 
 # Project Memory MCP Server
 
-`scripts/aw-memory-mcp.mjs` is a local stdio MCP server that exposes a consuming project's memory (`.aw/memory/`) to Claude Code, Codex, Cursor, and other MCP-capable agents. It runs the same functions as the `aw-memory` CLI. The CLI does everything without it, and the [hooks](./hooks-and-guard.md) already call boot, the guard, and capture automatically, so registering the server is optional. It is useful when you want the agent to search memory, look up tools, or record and review candidates on its own.
+`scripts/aw-memory-mcp.mjs` is a local stdio MCP server that exposes a consuming project's memory (`.aw/memory/`) to Claude Code, Codex, Antigravity, Cursor, and other MCP-capable agents. It runs the same functions as the `aw-memory` CLI. The CLI does everything without it, and the [hooks](./hooks-and-guard.md) already call boot, the guard, and capture automatically, so registering the server is optional. It is useful when you want the agent to search memory, look up tools, or record and review candidates on its own.
 
 The installers do not register the server. Registration writes per-harness configuration and depends on which project the server should serve, so it is an opt-in step. The installers print the server's absolute path so you can paste it into the snippets below.
 
@@ -78,6 +78,23 @@ args = ["<aw>/scripts/aw-memory-mcp.mjs", "--root", "<project>"]
 ```
 
 The workspace installer also adds user-level Codex hooks for boot, guard, and capture. See [Codex Hooks](./hooks-and-guard.md#codex-hooks).
+
+## Antigravity
+
+Antigravity reads user-level MCP servers from `~/.gemini/config/mcp_config.json` (or `$GEMINI_CONFIG_DIR/mcp_config.json`):
+
+```json
+{
+  "mcpServers": {
+    "aw-memory": {
+      "command": "node",
+      "args": ["<aw>/scripts/aw-memory-mcp.mjs", "--root", "<project>"]
+    }
+  }
+}
+```
+
+Pass `--root <project>` (or `env.AW_MEMORY_ROOT`) because `mcp_config.json` is user-level and serves one fixed project root per server entry. The workspace installer already adds user-level [Antigravity hooks](./hooks-and-guard.md#antigravity-hooks) that cover every memory project without MCP registration.
 
 ## Cursor And Other Clients
 
