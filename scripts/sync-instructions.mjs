@@ -11,9 +11,12 @@ const CLAUDE_AUTO_MEMORY = "Claude's auto memory";
 const MAX_RULES_DIGEST_BYTES = 8 * 1024;
 // User-level files load into every project, so they carry a hard size cap.
 const MAX_GLOBAL_CLAUDE_BYTES = 4300;
+export const MAX_GLOBAL_GEMINI_BYTES = 4300;
 const MAX_GLOBAL_AGENTS_BYTES = 7000;
 const rulesDir = fromRepoRoot('.agents', 'rules');
+const antigravityRulesDir = fromRepoRoot('.agents', 'antigravity-rules');
 const agentsSourceDir = fromRepoRoot('.aw_registry', 'workspace', 'agents');
+const claudeAgentsDir = fromRepoRoot('.agents', 'claude-agents');
 const agentsDir = fromRepoRoot('.agents', 'agents');
 const codexAgentsDir = fromRepoRoot('.agents', 'codex-agents');
 // Claude model tier -> the Codex model with the same workflow role, checked
@@ -24,6 +27,23 @@ export const CODEX_MODEL_BY_CLAUDE_MODEL = Object.freeze({
   opus: 'gpt-6.2-sol',
   sonnet: 'gpt-6.2-sol',
   haiku: 'gpt-6-luna',
+});
+export const ANTIGRAVITY_MODEL_BY_CLAUDE_MODEL = Object.freeze({
+  fable: 'pro',
+  opus: 'pro',
+  sonnet: 'inherit',
+  haiku: 'flash',
+});
+export const CLAUDE_TO_ANTIGRAVITY_TOOLS = Object.freeze({
+  Read: Object.freeze(['read_file']),
+  Grep: Object.freeze(['read_file']),
+  Glob: Object.freeze(['read_file']),
+  Edit: Object.freeze(['edit_file']),
+  MultiEdit: Object.freeze(['edit_file']),
+  Write: Object.freeze(['write_file']),
+  Bash: Object.freeze(['run_command', 'manage_task']),
+  WebSearch: Object.freeze(['search_web']),
+  WebFetch: Object.freeze(['search_web']),
 });
 const CODEX_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 const RULE_FILE_PATTERN = /^aw-.+\.md$/;
@@ -90,8 +110,51 @@ function assertWithinCap(path, contents, cap) {
   }
 }
 
-// The user-level files linked into ~/.claude and ~/.codex: global.md plus a
-// compact rules digest, and one path-scoped rules file per domain with globs.
+function expandBraces(pattern) {
+  const open = pattern.indexOf('{');
+  if (open === -1) return [pattern];
+
+  let depth = 0;
+  let close = -1;
+  const parts = [];
+  let segmentStart = open + 1;
+
+  for (let index = open; index < pattern.length; index += 1) {
+    const ch = pattern[index];
+    if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        parts.push(pattern.slice(segmentStart, index));
+        close = index;
+        break;
+      }
+    } else if (ch === ',' && depth === 1) {
+      parts.push(pattern.slice(segmentStart, index));
+      segmentStart = index + 1;
+    }
+  }
+
+  if (close === -1) return [pattern];
+  const prefix = pattern.slice(0, open);
+  const suffix = pattern.slice(close + 1);
+  return parts.flatMap((part) => expandBraces(`${prefix}${part}${suffix}`));
+}
+
+// Antigravity matches rule globs without brace expansion and against absolute
+// paths and filenames, so braces are expanded recursively and relative patterns
+// are anchored with `**/`.
+export function expandAntigravityGlobs(globs) {
+  const expanded = (Array.isArray(globs) ? globs : [globs])
+    .flatMap((glob) => expandBraces(String(glob).trim()))
+    .filter(Boolean)
+    .map((pattern) => (pattern.startsWith('**/') || pattern.startsWith('/') ? pattern : `**/${pattern}`));
+  return [...new Set(expanded)].join(', ');
+}
+
+// The user-level files linked into ~/.claude, ~/.codex, and ~/.gemini: global.md
+// plus a compact rules digest, and one path-scoped rules file per domain with globs.
 export async function buildGlobalInstructions() {
   const global = (await readFile(globalSourcePath, 'utf8')).trim();
   const { globalSections, scoped } = compileCompactRules(await loadRuleManifest());
@@ -103,19 +166,40 @@ export async function buildGlobalInstructions() {
     rules(globalSections), '',
     'Domain rules (backend, frontend, data, ...) load by file path.', '',
   ].join('\n');
+  const gemini = [
+    `<!-- ${generatedFrom} -->`, '', global.replace(CLAUDE_AUTO_MEMORY, 'harness memory'), '',
+    rules(globalSections), '',
+    'Domain rules (backend, frontend, data, ...) load by file path.', '',
+  ].join('\n');
   const scopedSections = [...scoped.values()].map((d) => `### ${d.title}\n\n${d.lines.join('\n')}`).join('\n\n');
   const agents = [
     '# AGENTS.md', '', generatedFrom, '', global.replace(CLAUDE_AUTO_MEMORY, 'Codex memory'), '',
     rules(`${globalSections}\n\n${scopedSections}`), '',
   ].join('\n');
   assertWithinCap('.agents/global/CLAUDE.md', claude, MAX_GLOBAL_CLAUDE_BYTES);
+  assertWithinCap('.agents/global/GEMINI.md', gemini, MAX_GLOBAL_GEMINI_BYTES);
   assertWithinCap('.agents/global/AGENTS.md', agents, MAX_GLOBAL_AGENTS_BYTES);
 
-  const outputs = { '.agents/global/CLAUDE.md': claude, '.agents/global/AGENTS.md': agents };
+  const outputs = {
+    '.agents/global/CLAUDE.md': claude,
+    '.agents/global/GEMINI.md': gemini,
+    '.agents/global/AGENTS.md': agents,
+  };
   for (const [domain, { title, globs, lines }] of scoped) {
     const frontmatter = ['---', 'paths:', ...globs.map((glob) => `  - ${JSON.stringify(glob)}`), '---'];
     outputs[`.agents/rules/aw-${domain}.md`] = [
       ...frontmatter, '', `# ${title} rules`, '', generatedFrom, '', ...lines, '',
+    ].join('\n');
+
+    const antigravityFrontmatter = [
+      '---',
+      'trigger: glob',
+      `description: ${JSON.stringify(`Apply ${title} engineering rules when working on matching files.`)}`,
+      `globs: ${JSON.stringify(expandAntigravityGlobs(globs))}`,
+      '---',
+    ];
+    outputs[`.agents/antigravity-rules/aw-${domain}.md`] = [
+      ...antigravityFrontmatter, '', `# ${title} rules`, '', generatedFrom, '', ...lines, '',
     ].join('\n');
   }
   return outputs;
@@ -123,14 +207,16 @@ export async function buildGlobalInstructions() {
 
 // Canonical subagent definitions, mirrored verbatim so the installer can link
 // each file into ~/.claude/agents without touching the user's other agents.
-export async function buildAgentMirrors() {
-  const names = (await readdir(agentsSourceDir)).filter((name) => name.endsWith('.md')).sort();
+export async function buildClaudeAgents(sourceDir = agentsSourceDir) {
+  const names = (await readdir(sourceDir)).filter((name) => name.endsWith('.md')).sort();
   const outputs = {};
   for (const name of names) {
-    outputs[`.agents/agents/${name}`] = await readFile(resolve(agentsSourceDir, name), 'utf8');
+    outputs[`.agents/claude-agents/${name}`] = await readFile(resolve(sourceDir, name), 'utf8');
   }
   return outputs;
 }
+
+export const buildAgentMirrors = buildClaudeAgents;
 
 // Reads the flat `key: value` frontmatter of a canonical agent. Windows checkouts
 // may have CRLF line endings, so they are normalised first; one pair of
@@ -193,6 +279,61 @@ export async function buildCodexAgents() {
   return outputs;
 }
 
+// Antigravity reads `<workspace>/.agents/agents/*.md` and `~/.gemini/config/agents/*.md`
+// using its own custom-agent YAML schema and tool names; unmapped Claude tool names
+// hang or skip subagent loading, so every tool and model tier is validated explicitly.
+export async function buildAntigravityAgents(sourceDir = agentsSourceDir) {
+  const names = (await readdir(sourceDir)).filter((name) => name.endsWith('.md')).sort();
+  const outputs = {};
+  for (const name of names) {
+    const { fields, body } = parseAgentDefinition(name, await readFile(resolve(sourceDir, name), 'utf8'));
+    const model = Object.hasOwn(ANTIGRAVITY_MODEL_BY_CLAUDE_MODEL, fields.model)
+      ? ANTIGRAVITY_MODEL_BY_CLAUDE_MODEL[fields.model]
+      : null;
+    if (!model) {
+      throw new Error(`${name}: no Antigravity model for Claude model "${fields.model}"; add it to ANTIGRAVITY_MODEL_BY_CLAUDE_MODEL`);
+    }
+    const rawTools = (fields.tools ?? '').split(',').map((tool) => tool.trim()).filter(Boolean);
+    if (rawTools.length === 0) {
+      throw new Error(`${name}: frontmatter needs tools`);
+    }
+    const mappedTools = rawTools.flatMap((tool) => {
+      if (!Object.hasOwn(CLAUDE_TO_ANTIGRAVITY_TOOLS, tool)) {
+        throw new Error(`${name}: no Antigravity tool for Claude tool "${tool}"; add it to CLAUDE_TO_ANTIGRAVITY_TOOLS`);
+      }
+      return CLAUDE_TO_ANTIGRAVITY_TOOLS[tool];
+    });
+    const tools = [...new Set([...mappedTools, 'send_message'])];
+    const lines = [
+      '---',
+      `name: ${fields.name}`,
+      `description: ${JSON.stringify(fields.description)}`,
+      'tools:',
+      ...tools.map((tool) => `  - ${tool}`),
+      'subagent: true',
+      'mainAgent: false',
+      `model: ${model}`,
+      'commandExecutionPolicy: sandbox',
+      '---',
+      '',
+      `<!-- Generated from .aw_registry/workspace/agents/${name} by scripts/sync-instructions.mjs; do not edit. -->`,
+      '',
+      body,
+      '',
+    ];
+    outputs[`.agents/agents/${name}`] = lines.join('\n');
+  }
+  return outputs;
+}
+
+const GENERATED_DIRS = [
+  { dir: rulesDir, relativeDir: '.agents/rules', pattern: RULE_FILE_PATTERN },
+  { dir: antigravityRulesDir, relativeDir: '.agents/antigravity-rules', pattern: RULE_FILE_PATTERN },
+  { dir: claudeAgentsDir, relativeDir: '.agents/claude-agents', pattern: /\.md$/ },
+  { dir: agentsDir, relativeDir: '.agents/agents', pattern: /\.md$/ },
+  { dir: codexAgentsDir, relativeDir: '.agents/codex-agents', pattern: /\.toml$/ },
+];
+
 async function staleFiles(dir, relativeDir, pattern, expected) {
   const existing = await readdir(dir).catch((error) => {
     if (error.code === 'ENOENT') return [];
@@ -201,22 +342,28 @@ async function staleFiles(dir, relativeDir, pattern, expected) {
   return existing.filter((name) => pattern.test(name) && !(`${relativeDir}/${name}` in expected));
 }
 
-const staleRuleFiles = (expected) => staleFiles(rulesDir, '.agents/rules', RULE_FILE_PATTERN, expected);
-const staleAgentFiles = (expected) => staleFiles(agentsDir, '.agents/agents', /\.md$/, expected);
-const staleCodexAgentFiles = (expected) => staleFiles(codexAgentsDir, '.agents/codex-agents', /\.toml$/, expected);
-
 async function main() {
-  const outputs = { ...(await buildGeneratedInstructions()), ...(await buildGlobalInstructions()), ...(await buildAgentMirrors()), ...(await buildCodexAgents()) };
+  const outputs = {
+    ...(await buildGeneratedInstructions()),
+    ...(await buildGlobalInstructions()),
+    ...(await buildClaudeAgents()),
+    ...(await buildAntigravityAgents()),
+    ...(await buildCodexAgents()),
+  };
 
   if (process.argv.includes('--check')) {
     const problems = [];
     for (const [path, contents] of Object.entries(outputs)) {
-      const existing = await readFile(fromRepoRoot(...path.split('/')), 'utf8').catch(() => null);
+      const existing = await readFile(fromRepoRoot(...path.split('/')), 'utf8').catch((error) => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
       if (existing !== contents) problems.push(path);
     }
-    problems.push(...(await staleRuleFiles(outputs)).map((name) => `.agents/rules/${name} (stale)`));
-    problems.push(...(await staleAgentFiles(outputs)).map((name) => `.agents/agents/${name} (stale)`));
-    problems.push(...(await staleCodexAgentFiles(outputs)).map((name) => `.agents/codex-agents/${name} (stale)`));
+    for (const { dir, relativeDir, pattern } of GENERATED_DIRS) {
+      const stale = await staleFiles(dir, relativeDir, pattern, outputs);
+      problems.push(...stale.map((name) => `${relativeDir}/${name} (stale)`));
+    }
     if (problems.length > 0) {
       process.stderr.write(`Generated instructions are out of sync: ${problems.join(', ')}. Run \`node scripts/sync-instructions.mjs\`.\n`);
       process.exit(1);
@@ -228,10 +375,12 @@ async function main() {
   for (const [path, contents] of Object.entries(outputs)) {
     await writeGeneratedFile(fromRepoRoot(...path.split('/')), contents);
   }
-  for (const name of await staleRuleFiles(outputs)) await rm(resolve(rulesDir, name));
-  for (const name of await staleAgentFiles(outputs)) await rm(resolve(agentsDir, name));
-  for (const name of await staleCodexAgentFiles(outputs)) await rm(resolve(codexAgentsDir, name));
-  process.stdout.write('Synced canonical instructions into repo instruction files, .agents/global/, .agents/rules/, .agents/agents/, and .agents/codex-agents/.\n');
+  for (const { dir, relativeDir, pattern } of GENERATED_DIRS) {
+    for (const name of await staleFiles(dir, relativeDir, pattern, outputs)) {
+      await rm(resolve(dir, name));
+    }
+  }
+  process.stdout.write('Synced canonical instructions into repo instruction files, .agents/global/, .agents/rules/, .agents/antigravity-rules/, .agents/claude-agents/, .agents/agents/, and .agents/codex-agents/.\n');
 }
 
 // Runs only as a script, so tests can import buildGeneratedInstructions.

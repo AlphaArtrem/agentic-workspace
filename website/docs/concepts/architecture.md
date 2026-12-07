@@ -28,8 +28,8 @@ flowchart TB
   syncRules --> digest[".aw_rules/AGENTS.md (committed)"]
   syncDocs --> catalog["Docs catalog pages"]
 
-  mirror -- "installer links" --> homeSkills["~/.agents, ~/.claude, ~/.cursor: skills + references"]
-  instrFiles -- "installer links" --> homeInstr["~/.claude/CLAUDE.md, ~/.codex/AGENTS.md"]
+  mirror -- "installer links / skills.json" --> homeSkills["~/.agents, ~/.claude, ~/.cursor, ~/.gemini/config"]
+  instrFiles -- "installer links" --> homeInstr["~/.claude/CLAUDE.md, ~/.codex/AGENTS.md, ~/.gemini/config/AGENTS.md"]
 ```
 
 The top row is canonical and committed (under `.aw_registry/` and `.aw_rules/`). Everything below the scripts is generated; only `.aw_rules/AGENTS.md` is committed. The last row is symbolic links in your home directory. The rules and instruction scripts also read the registry, to resolve the reference names that rules point at.
@@ -39,7 +39,7 @@ The top row is canonical and committed (under `.aw_registry/` and `.aw_rules/`).
 Each script, what it reads, and what it writes:
 
 - **`scripts/sync-skills.mjs`** reads `.aw_registry/registry.json` and the files it lists, and writes `.agents/skills/<aw-slug>/SKILL.md`, `.agents/skills/README.md`, and `.agents/references/*.md`. Not committed. Check: `node scripts/sync-skills.mjs --check`.
-- **`scripts/sync-instructions.mjs`** reads `.aw_registry/workspace/instructions/agent-workspace.md` and the rule manifest, and writes `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, and `.cursor/rules/agentic-workspace.mdc`. Not committed. It has no check mode; re-running it is always safe.
+- **`scripts/sync-instructions.mjs`** reads `.aw_registry/workspace/instructions/agent-workspace.md`, `global.md`, and the rule manifest, and writes `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/agentic-workspace.mdc`, `.agents/global/{CLAUDE,AGENTS,GEMINI}.md`, `.agents/rules/`, `.agents/antigravity-rules/`, `.agents/agents/`, `.agents/claude-agents/`, and `.agents/codex-agents/`. Not committed. Check: `node scripts/sync-instructions.mjs --check`.
 - **`scripts/sync-rules.mjs`** reads `.aw_rules/rule-manifest.json` and writes `.aw_rules/AGENTS.md`. Committed. Check: `node scripts/sync-rules.mjs --check`.
 - **`scripts/sync-docs.mjs`** reads the registry, the rule manifest, the memory CLI usage, and the memory MCP tool definitions, and writes `website/docs/catalog/`, `website/docs/reference/generated/`, and `website/generated/edit-sources.json`. Not committed. Check: `node scripts/sync-docs.mjs --check`.
 
@@ -49,12 +49,12 @@ Some details worth knowing:
 - **Rules reach agents without a lookup.** Because the digest is inside the instruction files, an agent that loads its instructions already has the rules. See [Rules system](./rules-system.md).
 - **The mirror renames skills.** Canonical skills are named `<domain>:<slug>`; mirror folders are named `aw-<category>-<slug>`, and the mirror rewrites each skill's `name:` and its links to other skills and references to match. See [Skills and naming](./skills-and-naming.md).
 - **References are flattened.** `.agents/references/` holds every reference in one flat folder (a reference is renamed after its path only when two references share a file name), which is why skill links read `../../references/<name>.md`, and why the installer links a `references` folder next to every `skills` folder.
-- **The installer is a thin wrapper.** `scripts/install-aw-unix.sh` and `scripts/install-aw-windows.ps1` run `sync-rules`, `sync-instructions`, and `sync-skills`, then create eight symbolic links. See [Install](../getting-started/install.mdx).
+- **The installer is a thin wrapper.** `scripts/install-aw-unix.sh` and `scripts/install-aw-windows.ps1` run `sync-rules`, `sync-instructions`, and `sync-skills`, then create the user-level links, role files, skill manifests, and hooks across Claude Code, Codex, Antigravity, and Cursor. See [Install](../getting-started/install.mdx).
 - **The docs catalog is another generated view.** `sync-docs.mjs` builds one page per skill and reference, category and phase pages, and the rules, memory CLI, and MCP tool reference pages. `npm --prefix website run start` and `run build` run it first.
 
 ## Why generate instead of commit
 
-- **One edit, every tool.** A skill fix lands in Claude Code, Codex, Cursor, and the docs site at once.
+- **One edit, every tool.** A skill fix lands in Claude Code, Codex, Antigravity, Cursor, and the docs site at once.
 - **No drift.** The `--check` modes run in the pre-commit hook and CI, so a stale skill mirror, rules digest, or docs catalog fails the check instead of quietly misleading an agent.
 - **Small diffs.** Pull requests change canonical files (plus the small committed rules digest); reviewers do not read generated copies.
 

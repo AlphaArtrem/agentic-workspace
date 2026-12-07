@@ -9,6 +9,11 @@ case "${AW_CODEX_HOME}" in
   /*) ;;
   *) AW_CODEX_HOME="${PWD}/${AW_CODEX_HOME}" ;;
 esac
+AW_GEMINI_CONFIG_DIR="${GEMINI_CONFIG_DIR:-${AW_HOME}/.gemini/config}"
+case "${AW_GEMINI_CONFIG_DIR}" in
+  /*) ;;
+  *) AW_GEMINI_CONFIG_DIR="${PWD}/${AW_GEMINI_CONFIG_DIR}" ;;
+esac
 
 remove_path_if_present() {
   local target_path="$1"
@@ -26,12 +31,13 @@ remove_path_if_present() {
 remove_workspace_link() {
   local source_path="$1"
   local target_path="$2"
+  local legacy_source="${3:-}"
 
   if [ ! -e "${target_path}" ] && [ ! -L "${target_path}" ]; then
     return
   fi
 
-  if [ -L "${target_path}" ] && [ "$(readlink "${target_path}")" = "${source_path}" ]; then
+  if [ -L "${target_path}" ] && { [ "$(readlink "${target_path}")" = "${source_path}" ] || { [ -n "${legacy_source}" ] && [ "$(readlink "${target_path}")" = "${legacy_source}" ]; }; }; then
     rm -f "${target_path}"
     echo "Removed ${target_path}"
   else
@@ -66,6 +72,8 @@ USER_TARGETS=(
   "${AW_CODEX_HOME}/AGENTS.md"
   "${AW_HOME}/.claude/CLAUDE.md"
   "${AW_HOME}/.claude/rules"
+  "${AW_GEMINI_CONFIG_DIR}/AGENTS.md"
+  "${AW_GEMINI_CONFIG_DIR}/references"
 )
 USER_SOURCES=(
   "${REPO_ROOT}/.agents/skills"
@@ -77,18 +85,37 @@ USER_SOURCES=(
   "${REPO_ROOT}/.agents/global/AGENTS.md"
   "${REPO_ROOT}/.agents/global/CLAUDE.md"
   "${REPO_ROOT}/.agents/rules"
+  "${REPO_ROOT}/.agents/global/GEMINI.md"
+  "${REPO_ROOT}/.agents/references"
 )
 
 for index in "${!USER_TARGETS[@]}"; do
   remove_workspace_link "${USER_SOURCES[${index}]}" "${USER_TARGETS[${index}]}"
 done
 
-# Agents are linked file by file; remove only the links that point into this clone.
+# Rules and agents are linked file by file; remove only the links that point into this clone.
 # Their targets join the backup listing below.
+for rule_source in "${REPO_ROOT}/.agents/antigravity-rules"/*.md; do
+  [ -e "${rule_source}" ] || continue
+  rule_target="${AW_GEMINI_CONFIG_DIR}/rules/$(basename "${rule_source}")"
+  remove_workspace_link "${rule_source}" "${rule_target}"
+  USER_TARGETS+=("${rule_target}")
+done
+for agent_source in "${REPO_ROOT}/.agents/claude-agents"/*.md; do
+  [ -e "${agent_source}" ] || continue
+  agent_name="$(basename "${agent_source}")"
+  remove_workspace_link "${agent_source}" "${AW_HOME}/.claude/agents/${agent_name}" "${REPO_ROOT}/.agents/agents/${agent_name}"
+  USER_TARGETS+=("${AW_HOME}/.claude/agents/${agent_name}")
+done
 for agent_source in "${REPO_ROOT}/.agents/agents"/*.md; do
   [ -e "${agent_source}" ] || continue
-  remove_workspace_link "${agent_source}" "${AW_HOME}/.claude/agents/$(basename "${agent_source}")"
-  USER_TARGETS+=("${AW_HOME}/.claude/agents/$(basename "${agent_source}")")
+  agent_name="$(basename "${agent_source}")"
+  if [ ! -e "${REPO_ROOT}/.agents/claude-agents/${agent_name}" ]; then
+    remove_workspace_link "${agent_source}" "${AW_HOME}/.claude/agents/${agent_name}"
+    USER_TARGETS+=("${AW_HOME}/.claude/agents/${agent_name}")
+  fi
+  remove_workspace_link "${agent_source}" "${AW_GEMINI_CONFIG_DIR}/agents/${agent_name}"
+  USER_TARGETS+=("${AW_GEMINI_CONFIG_DIR}/agents/${agent_name}")
 done
 CODEX_AGENTS_SOURCE="${REPO_ROOT}/.agents/codex-agents"
 CODEX_AGENTS_TARGET="${AW_CODEX_HOME}/agents"
@@ -108,9 +135,12 @@ done
 # Drop the aw-* skill overrides the installer merged into the user's settings.
 if command -v node >/dev/null 2>&1; then
   node "${REPO_ROOT}/scripts/aw-skills.mjs" apply --user --remove --settings "${AW_HOME}/.claude/settings.json"
+  node "${REPO_ROOT}/scripts/aw-skills.mjs" apply --user --remove --target antigravity --settings "${AW_GEMINI_CONFIG_DIR}/skills.json"
   node "${REPO_ROOT}/scripts/aw-memory.mjs" hooks uninstall --user --settings "${AW_HOME}/.claude/settings.json"
   node "${REPO_ROOT}/scripts/aw-memory.mjs" hooks uninstall --user --targets codex --settings "${AW_CODEX_HOME}/hooks.json"
+  node "${REPO_ROOT}/scripts/aw-memory.mjs" hooks uninstall --user --targets antigravity --settings "${AW_GEMINI_CONFIG_DIR}/hooks.json"
   node "${REPO_ROOT}/scripts/aw-skills.mjs" hooks uninstall --user --settings "${AW_HOME}/.claude/settings.json"
+  node "${REPO_ROOT}/scripts/aw-skills.mjs" hooks uninstall --user --target antigravity --settings "${AW_GEMINI_CONFIG_DIR}/hooks.json"
   node "${REPO_ROOT}/scripts/aw-model-split.mjs" uninstall --user --settings "${AW_HOME}/.claude/settings.json"
 else
   echo "Skipped skill override cleanup: node not found"
@@ -134,6 +164,8 @@ remove_path_if_present "${REPO_ROOT}/.agents/skills"
 remove_path_if_present "${REPO_ROOT}/.agents/references"
 remove_path_if_present "${REPO_ROOT}/.agents/global"
 remove_path_if_present "${REPO_ROOT}/.agents/rules"
+remove_path_if_present "${REPO_ROOT}/.agents/antigravity-rules"
+remove_path_if_present "${REPO_ROOT}/.agents/claude-agents"
 remove_path_if_present "${REPO_ROOT}/.agents/agents"
 remove_path_if_present "${REPO_ROOT}/.agents/codex-agents"
 

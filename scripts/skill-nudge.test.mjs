@@ -5,7 +5,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { NUDGE_SKILL, THRESHOLDS, emptyTask, nudgeFor, taskKey, updateTask } from './lib/skill-nudge.mjs';
+import {
+  NUDGE_SKILL,
+  THRESHOLDS,
+  antigravityTaskKey,
+  emptyTask,
+  normalizeAntigravityToolCall,
+  nudgeFor,
+  taskKey,
+  updateTask,
+} from './lib/skill-nudge.mjs';
 
 const hook = fileURLToPath(new URL('./skill-nudge-hook.mjs', import.meta.url));
 
@@ -157,4 +166,228 @@ test('state lives in the state dir and holds paths and counts, never contents', 
   const raw = await readFile(join(dir, files[0]), 'utf8');
   assert.ok(!raw.includes('SECRET'));
   assert.ok(raw.includes('/e/f1.txt'));
+});
+
+// ---- Antigravity PostToolUse + PostInvocation ----
+
+function runAntigravityHook(input, dir, env = {}, extraArgs = ['--antigravity']) {
+  const stdin = typeof input === 'string'
+    ? input
+    : JSON.stringify({ conversationId: 'conv-1', lastUserInput: 'Implement feature X', ...input });
+  return spawnSync('node', [hook, ...extraArgs], {
+    input: stdin,
+    encoding: 'utf8',
+    env: { ...process.env, AW_SKILLS_STATE_DIR: dir, ...env },
+  });
+}
+
+test('normalizeAntigravityToolCall maps read_file, run_command, write_file, edit_file (Replacement & Edits[]), and suppressions', () => {
+  let task = emptyTask();
+  for (let i = 1; i <= 6; i += 1) {
+    task = updateTask(task, [normalizeAntigravityToolCall({ name: 'read_file', args: { Path: `/ag/r${i}.js` } })]);
+  }
+  for (let i = 1; i <= 6; i += 1) {
+    task = updateTask(task, [normalizeAntigravityToolCall({ name: 'run_command', args: { CommandLine: `rg sym${i} src` } })]);
+  }
+  task = updateTask(task, [normalizeAntigravityToolCall({ name: 'run_command', args: { CommandLine: 'npm test' } })]);
+  task = updateTask(task, [
+    normalizeAntigravityToolCall({ name: 'edit_file', args: { Path: '/ag/e1.js', Target: 'a', Replacement: 'b' } }),
+  ]);
+  assert.equal(nudgeFor(task)?.signal, 'research');
+
+  let deepTask = emptyTask();
+  deepTask = updateTask(deepTask, [
+    normalizeAntigravityToolCall({ name: 'write_file', args: { Path: '/ag/w.js', Content: lines(100) } }),
+    normalizeAntigravityToolCall({ name: 'edit_file', args: { Path: '/ag/e2.js', Replacement: lines(50) } }),
+    normalizeAntigravityToolCall({
+      name: 'edit_file',
+      args: { Path: '/ag/e3.js', Edits: [{ Replacement: lines(25) }, { Replacement: lines(25) }] },
+    }),
+  ]);
+  assert.equal(nudgeFor(deepTask)?.signal, 'deep');
+
+  const invoked = updateTask(deepTask, [
+    normalizeAntigravityToolCall({ name: 'invoke_subagent', args: { TypeName: 'scout', Role: 'Scout', Prompt: 'find' } }),
+  ]);
+  assert.equal(invoked.skillLoaded, true);
+  assert.equal(nudgeFor(invoked), null);
+
+  const readSkill = updateTask(deepTask, [
+    normalizeAntigravityToolCall({
+      name: 'read_file',
+      args: { Path: '/repo/.agents/skills/aw-workspace-subagent-orchestration/SKILL.md' },
+    }),
+  ]);
+  assert.equal(readSkill.skillLoaded, true);
+  assert.equal(nudgeFor(readSkill), null);
+});
+
+test('antigravityTaskKey preserves task continuity on <SYSTEM_MESSAGE> wakeups and separates distinct prompts', () => {
+  const k1 = antigravityTaskKey({ conversationId: 'c1', lastUserInput: 'Build slice 1' }, {});
+  const k2 = antigravityTaskKey({ conversationId: 'c1', lastUserInput: 'Build slice 2' }, { [k1]: emptyTask() });
+  assert.notEqual(k1, k2);
+
+  const wake1 = antigravityTaskKey(
+    { conversationId: 'c1', lastUserInput: '<SYSTEM_MESSAGE>\nBackground task done\n</SYSTEM_MESSAGE>' },
+    { [k1]: emptyTask(), [k2]: emptyTask() },
+  );
+  assert.equal(wake1, k2);
+
+  const wakePrefixed = antigravityTaskKey(
+    {
+      conversationId: 'c1',
+      lastUserInput: 'The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>ok</SYSTEM_MESSAGE>',
+    },
+    { [k1]: emptyTask() },
+  );
+  assert.equal(wakePrefixed, k1);
+});
+
+test('Antigravity PostToolUse emits {} and PostInvocation emits injectSteps once per prompt (research, wide, deep)', async (t) => {
+  const dir = await sandbox(t);
+
+  // Research threshold (12 lookups before first edit) via PostToolUse + PostInvocation (also works without --antigravity flag)
+  for (let i = 1; i <= 10; i += 1) {
+    const res = runAntigravityHook(
+      { hookEventName: 'PostToolUse', toolCall: { name: 'read_file', args: { Path: `/src/f${i}.ts` } } },
+      dir,
+      {},
+      [],
+    );
+    assert.equal(res.status, 0);
+    assert.deepEqual(JSON.parse(res.stdout), {});
+  }
+  for (let i = 1; i <= 2; i += 1) {
+    const res = runAntigravityHook(
+      { hookEventName: 'PostToolUse', toolCall: { name: 'run_command', args: { CommandLine: `grep -rn q${i} src` } } },
+      dir,
+    );
+    assert.deepEqual(JSON.parse(res.stdout), {});
+  }
+  const firstEdit = runAntigravityHook(
+    { hookEventName: 'PostToolUse', toolCall: { name: 'edit_file', args: { Path: '/src/e1.ts', Replacement: 'x' } } },
+    dir,
+  );
+  assert.deepEqual(JSON.parse(firstEdit.stdout), {});
+
+  const post1 = runAntigravityHook({ hookEventName: 'PostInvocation' }, dir);
+  assert.equal(post1.status, 0);
+  const parsed1 = JSON.parse(post1.stdout);
+  assert.equal(Array.isArray(parsed1.injectSteps), true);
+  assert.equal(parsed1.injectSteps.length, 1);
+  assert.match(
+    parsed1.injectSteps[0].systemMessage.systemMessage,
+    /^\[aw-skills\] This task made 12 reads and searches before its first edit \(research first\)\. Load the aw-workspace-subagent-orchestration skill/,
+  );
+
+  // Second PostInvocation on same prompt stays quiet ({})
+  const post1Again = runAntigravityHook({ hookEventName: 'PostInvocation' }, dir);
+  assert.deepEqual(JSON.parse(post1Again.stdout), {});
+
+  // New user prompt: wide threshold across <SYSTEM_MESSAGE> wakeup continuity
+  for (let i = 1; i <= 3; i += 1) {
+    const res = runAntigravityHook(
+      {
+        lastUserInput: 'Wide refactor across modules',
+        hookEventName: 'PostToolUse',
+        toolCall: { name: 'write_file', args: { Path: `/src/w${i}.ts`, Content: 'export const x = 1;' } },
+      },
+      dir,
+    );
+    assert.deepEqual(JSON.parse(res.stdout), {});
+  }
+  assert.deepEqual(
+    JSON.parse(runAntigravityHook({ lastUserInput: 'Wide refactor across modules', hookEventName: 'PostInvocation' }, dir).stdout),
+    {},
+  );
+  for (let i = 4; i <= 6; i += 1) {
+    const res = runAntigravityHook(
+      {
+        lastUserInput: '<SYSTEM_MESSAGE>Timer fired</SYSTEM_MESSAGE>',
+        hookEventName: 'PostToolUse',
+        toolCall: { name: 'edit_file', args: { Path: `/src/w${i}.ts`, Edits: [{ Replacement: 'export const y = 2;' }] } },
+      },
+      dir,
+    );
+    assert.deepEqual(JSON.parse(res.stdout), {});
+  }
+  const postWide = JSON.parse(
+    runAntigravityHook({ lastUserInput: '<SYSTEM_MESSAGE>Timer fired</SYSTEM_MESSAGE>', hookEventName: 'PostInvocation' }, dir).stdout,
+  );
+  assert.match(postWide.injectSteps[0].systemMessage.systemMessage, /has edited 6 files \(wide\)/);
+
+  // Third user prompt: deep threshold (200 lines) suppressed by invoke_subagent
+  runAntigravityHook(
+    {
+      lastUserInput: 'Deep rewrite with subagent',
+      hookEventName: 'PostToolUse',
+      toolCall: { name: 'invoke_subagent', args: { TypeName: 'implementer', Role: 'Implementer', Prompt: 'go' } },
+    },
+    dir,
+  );
+  runAntigravityHook(
+    {
+      lastUserInput: 'Deep rewrite with subagent',
+      hookEventName: 'PostToolUse',
+      toolCall: { name: 'write_file', args: { Path: '/src/big.ts', Content: lines(250) } },
+    },
+    dir,
+  );
+  assert.deepEqual(
+    JSON.parse(runAntigravityHook({ lastUserInput: 'Deep rewrite with subagent', hookEventName: 'PostInvocation' }, dir).stdout),
+    {},
+  );
+});
+
+test('Antigravity mode emits {} when AW_SKILLS_NUDGE=off or stdin is malformed', async (t) => {
+  const dir = await sandbox(t);
+  const off = runAntigravityHook(
+    { hookEventName: 'PostInvocation' },
+    dir,
+    { AW_SKILLS_NUDGE: 'off' },
+    [],
+  );
+  assert.equal(off.status, 0);
+  assert.deepEqual(JSON.parse(off.stdout), {});
+  assert.deepEqual(await readdir(dir), []);
+
+  for (const bad of ['not json', '', '[]', '{"conversationId":""}', '{"hookEventName":"PostInvocation"}']) {
+    const res = runAntigravityHook(bad, dir);
+    assert.equal(res.status, 0, bad);
+    assert.deepEqual(JSON.parse(res.stdout), {}, bad);
+  }
+});
+
+test('Antigravity subagent conversations starting with <SYSTEM_MESSAGE> are never nudged, and metadata wrappers do not split a prompt', async (t) => {
+  const dir = await sandbox(t);
+  const subPrompt = 'The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>Implement slice</SYSTEM_MESSAGE>';
+  for (let i = 1; i <= 7; i += 1) {
+    const res = runAntigravityHook(
+      {
+        conversationId: 'subagent-conv-1',
+        lastUserInput: subPrompt,
+        hookEventName: 'PostToolUse',
+        toolCall: { name: 'write_file', args: { Path: `/src/sub${i}.ts`, Content: lines(50) } },
+      },
+      dir,
+    );
+    assert.equal(res.status, 0);
+    assert.deepEqual(JSON.parse(res.stdout), {});
+  }
+  const subPost = runAntigravityHook(
+    { conversationId: 'subagent-conv-1', lastUserInput: subPrompt, hookEventName: 'PostInvocation' },
+    dir,
+  );
+  assert.equal(subPost.status, 0);
+  assert.deepEqual(JSON.parse(subPost.stdout), {});
+
+  const kPlain = antigravityTaskKey({ conversationId: 'c1', lastUserInput: '<USER_REQUEST>\nFix bug\n</USER_REQUEST>' }, {});
+  const kMeta = antigravityTaskKey(
+    {
+      conversationId: 'c1',
+      lastUserInput: '<USER_REQUEST>\nFix bug\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\ntime: now\n</ADDITIONAL_METADATA>',
+    },
+    {},
+  );
+  assert.equal(kPlain, kMeta);
 });

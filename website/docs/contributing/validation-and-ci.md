@@ -56,7 +56,7 @@ Enable them once per clone:
 
 `git commit --no-verify` skips both hooks; CI runs the same checks.
 
-Claude Code and Codex sessions in this repository also get a Stop hook that reminds the agent, once per session, to update the docs before it finishes. See [Agent hooks](./writing-docs.md#agent-hooks).
+Claude Code, Codex, and Antigravity sessions in this repository also get a Stop hook that reminds the agent, once per session, to update the docs before it finishes. See [Agent hooks](./writing-docs.md#agent-hooks).
 
 ## Full local stack
 

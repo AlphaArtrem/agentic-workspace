@@ -50,6 +50,7 @@ const sidebars = {
       items: [
         'guides/claude-code',
         'guides/codex',
+        'guides/antigravity',
         'guides/cursor',
         'guides/other-agents',
         'guides/find-and-use-skills',

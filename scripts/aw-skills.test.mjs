@@ -105,6 +105,128 @@ test('apply --remove deletes only aw keys and an emptied skillOverrides', async 
   assert.deepEqual(JSON.parse(await readFile(settings, 'utf8')), { a: 1 });
 });
 
+test('apply --target antigravity writes skills.json entry, preserves user config, backs up once, and is byte-stable', async (t) => {
+  const dir = await sandbox(t);
+  const skillsJson = join(dir, 'skills.json');
+  const expectedSkillsDir = join(repo, '.agents', 'skills');
+  const onDiskOverrides = JSON.parse(await readFile(join(repo, '.agents', 'skill-overrides.json'), 'utf8'));
+  const expectedDeprecated = Object.entries(onDiskOverrides)
+    .filter(([, value]) => value === 'off')
+    .map(([slug]) => slug)
+    .sort();
+
+  await writeFile(skillsJson, JSON.stringify({
+    inherits: [{ path: '/shared/skills.json' }],
+    entries: [
+      { path: '~/personal-skills' },
+      { path: expectedSkillsDir, exclude: ['stale-slug'] },
+    ],
+  }));
+
+  const dry = run(['apply', '--user', '--target', 'antigravity', '--dry-run', '--settings', skillsJson]);
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.deepEqual(await backupsOf(dir), []);
+
+  const first = run(['apply', '--user', '--target', 'antigravity', '--settings', skillsJson]);
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal((await backupsOf(dir)).length, 1);
+
+  const merged = JSON.parse(await readFile(skillsJson, 'utf8'));
+  assert.deepEqual(merged.inherits, [{ path: '/shared/skills.json' }]);
+  assert.equal(merged.entries.length, 2);
+  assert.deepEqual(merged.entries[0], { path: '~/personal-skills' });
+  const expectedEntry = expectedDeprecated.length > 0
+    ? { path: expectedSkillsDir, exclude: expectedDeprecated }
+    : { path: expectedSkillsDir };
+  assert.deepEqual(merged.entries[1], expectedEntry);
+
+  const afterFirst = await readFile(skillsJson, 'utf8');
+  const second = run(['apply', '--user', '--target', 'antigravity', '--settings', skillsJson]);
+  assert.equal(second.status, 0, second.stderr);
+  assert.equal((await backupsOf(dir)).length, 1);
+  assert.equal(await readFile(skillsJson, 'utf8'), afterFirst);
+});
+
+test('apply --target antigravity defaults to GEMINI_CONFIG_DIR/skills.json and AW_HOME/.gemini/config/skills.json', async (t) => {
+  const dir = await sandbox(t);
+  const geminiDir = join(dir, 'custom-gemini');
+  const viaGeminiEnv = run(['apply', '--user', '--target', 'antigravity'], {
+    env: { ...process.env, GEMINI_CONFIG_DIR: geminiDir },
+  });
+  assert.equal(viaGeminiEnv.status, 0, viaGeminiEnv.stderr);
+  const created = JSON.parse(await readFile(join(geminiDir, 'skills.json'), 'utf8'));
+  assert.equal(created.entries.length, 1);
+  assert.equal(created.entries[0].path, join(repo, '.agents', 'skills'));
+
+  const fakeHome = join(dir, 'fake-home');
+  const envWithoutGemini = { ...process.env, AW_HOME: fakeHome };
+  delete envWithoutGemini.GEMINI_CONFIG_DIR;
+  const viaAwHome = run(['apply', '--user', '--target', 'antigravity'], { env: envWithoutGemini });
+  assert.equal(viaAwHome.status, 0, viaAwHome.stderr);
+  const homeCreated = JSON.parse(await readFile(join(fakeHome, '.gemini', 'config', 'skills.json'), 'utf8'));
+  assert.equal(homeCreated.entries[0].path, join(repo, '.agents', 'skills'));
+});
+
+test('apply --target antigravity includes exclude when deprecated skills exist and removes cleanly', async (t) => {
+  const { planAntigravitySkills } = await import('./aw-skills.mjs');
+  const skillsDir = join(repo, '.agents', 'skills');
+  const withDeprecated = planAntigravitySkills(
+    { inherits: [{ path: '/team/skills.json' }], entries: [{ path: '/other/skills' }] },
+    skillsDir,
+    { 'aw-core-a': 'on', 'aw-old-b': 'off', 'aw-rare-c': 'name-only' },
+    false,
+  );
+  assert.deepEqual(withDeprecated, {
+    inherits: [{ path: '/team/skills.json' }],
+    entries: [
+      { path: '/other/skills' },
+      { path: skillsDir, exclude: ['aw-old-b'] },
+    ],
+  });
+
+  const withoutDeprecated = planAntigravitySkills({}, skillsDir, { 'aw-core-a': 'on' }, false);
+  assert.deepEqual(withoutDeprecated, { entries: [{ path: skillsDir }] });
+
+  const dir = await sandbox(t);
+  const sharedJson = join(dir, 'shared-skills.json');
+  await writeFile(sharedJson, JSON.stringify({
+    inherits: [{ path: '/team/skills.json' }],
+    entries: [{ path: skillsDir }, { path: '/keep/skills' }],
+  }));
+  const removeShared = run(['apply', '--user', '--target', 'antigravity', '--remove', '--settings', sharedJson]);
+  assert.equal(removeShared.status, 0, removeShared.stderr);
+  assert.deepEqual(JSON.parse(await readFile(sharedJson, 'utf8')), {
+    inherits: [{ path: '/team/skills.json' }],
+    entries: [{ path: '/keep/skills' }],
+  });
+
+  const soloJson = join(dir, 'solo-skills.json');
+  assert.equal(run(['apply', '--user', '--target', 'antigravity', '--settings', soloJson]).status, 0);
+  const removeDry = run(['apply', '--user', '--target', 'antigravity', '--remove', '--dry-run', '--settings', soloJson]);
+  assert.equal(removeDry.status, 0, removeDry.stderr);
+  assert.equal((await readdir(dir)).includes('solo-skills.json'), true);
+
+  const removeSolo = run(['apply', '--user', '--target', 'antigravity', '--remove', '--settings', soloJson]);
+  assert.equal(removeSolo.status, 0, removeSolo.stderr);
+  assert.equal((await readdir(dir)).includes('solo-skills.json'), false);
+
+  const removeMissing = run(['apply', '--user', '--target', 'antigravity', '--remove', '--settings', soloJson]);
+  assert.equal(removeMissing.status, 0, removeMissing.stderr);
+  assert.match(removeMissing.stdout, /No change/);
+});
+
+test('apply rejects unknown --target and malformed entries in antigravity skills.json', async (t) => {
+  const dir = await sandbox(t);
+  const badTarget = run(['apply', '--user', '--target', 'bogus']);
+  assert.notEqual(badTarget.status, 0);
+
+  const badEntries = join(dir, 'skills.json');
+  await writeFile(badEntries, JSON.stringify({ entries: {} }));
+  const res = run(['apply', '--user', '--target', 'antigravity', '--settings', badEntries]);
+  assert.notEqual(res.status, 0);
+  assert.match(res.stderr, /entries/);
+});
+
 test('apply leaves invalid JSON untouched and fails', async (t) => {
   const dir = await sandbox(t);
   const settings = join(dir, 'settings.json');

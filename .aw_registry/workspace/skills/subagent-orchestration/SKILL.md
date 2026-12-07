@@ -19,14 +19,14 @@ First check fit. Orchestrate when any one of these holds:
 - **Wide:** the change edits more than five files.
 - **Deep:** the change is about 200 lines or more, even if it sits in one or two files.
 
-Answer questions, write summaries, review code, and make small edits directly, without this skill. In Claude Code a
-hook may tell you mid-task that one of these lines was crossed; run this check then.
+Answer questions, write summaries, review code, and make small edits directly, without this skill. In Claude Code or
+Antigravity a hook may tell you mid-task that one of these lines was crossed; run this check then.
 
 Use the installed `scout` role for read-only research, `runner` for test and build evidence, and
 `implementer` for a file-owned change. These assignments are part of the workflow when the fit check
 passes, even when the user describes only the engineering goal. Select the named role through the
-harness's role selector when available. If the harness only lets you name a task, name the task for
-the role and include its responsibilities in the brief.
+harness's role or subagent type selector (`scout`, `runner`, `implementer`) when available. If the harness only lets
+you name a task, name the task for the role and include its responsibilities in the brief.
 
 Then pick the shape. Steps 1 and 6 to 10 apply to every shape; steps 2 to 5 change:
 
@@ -36,8 +36,9 @@ Then pick the shape. Steps 1 and 6 to 10 apply to every shape; steps 2 to 5 chan
 - **Deep:** one implementer, or the orchestrator, builds the concentrated change in stages; two agents never edit the
   same file. The plan, gates, independent review and test loops are what pay off here.
 
-1. **Plan (orchestrator).** Read the code the change touches. Write one plan file in the scratchpad for every agent
-   to read. It holds:
+1. **Plan (orchestrator).** Read the code the change touches. Write one plan file in a shared gitignored scratch
+   location inside the workspace (not a conversation-private artifact directory that subagents cannot read) for every
+   agent to read. It holds:
    - the evidence and findings being fixed;
    - the slices;
    - the shared rules;

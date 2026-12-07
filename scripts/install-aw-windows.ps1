@@ -5,6 +5,8 @@ $repoRoot = (Resolve-Path (Join-Path $scriptDir '..')).Path
 $awHome = if ($env:AW_HOME) { $env:AW_HOME } elseif ($env:USERPROFILE) { $env:USERPROFILE } else { [Environment]::GetFolderPath('UserProfile') }
 $awCodexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $awHome '.codex' }
 $awCodexHome = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($awCodexHome)
+$awGeminiConfigDir = if ($env:GEMINI_CONFIG_DIR) { $env:GEMINI_CONFIG_DIR } else { Join-Path $awHome '.gemini/config' }
+$awGeminiConfigDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($awGeminiConfigDir)
 
 function Require-Command {
   param(
@@ -60,15 +62,20 @@ function New-WorkspaceLink {
     [Parameter(Mandatory = $true)]
     [string]$SourcePath,
     [Parameter(Mandatory = $true)]
-    [string]$TargetPath
+    [string]$TargetPath,
+    [string]$LegacySourcePath = ''
   )
 
   $existing = Get-LinkAwareItem -Path $TargetPath
+  $replaceLegacy = $false
   if ($existing -and $existing.LinkType) {
     # Windows PowerShell returns Target as an array; PowerShell 7 as a string.
     $currentTarget = @($existing.Target)[0]
     if ($currentTarget -and [System.IO.Path]::GetFullPath($currentTarget) -eq [System.IO.Path]::GetFullPath($SourcePath)) {
       return
+    }
+    if ($LegacySourcePath -and $currentTarget -and [System.IO.Path]::GetFullPath($currentTarget) -eq [System.IO.Path]::GetFullPath($LegacySourcePath)) {
+      $replaceLegacy = $true
     }
   }
 
@@ -77,7 +84,9 @@ function New-WorkspaceLink {
     New-Item -ItemType Directory -Force -Path $parentPath | Out-Null
   }
 
-  if ($existing) {
+  if ($replaceLegacy) {
+    [System.IO.File]::Delete($TargetPath)
+  } elseif ($existing) {
     Backup-ExistingPath -TargetPath $TargetPath
   }
 
@@ -149,7 +158,9 @@ $agentsReferencesSource = Join-Path $repoRoot '.agents/references'
 # file path through ~/.claude/rules.
 $codexInstructionsSource = Join-Path $repoRoot '.agents/global/AGENTS.md'
 $claudeInstructionsSource = Join-Path $repoRoot '.agents/global/CLAUDE.md'
+$geminiInstructionsSource = Join-Path $repoRoot '.agents/global/GEMINI.md'
 $claudeRulesSource = Join-Path $repoRoot '.agents/rules'
+$antigravityRulesSource = Join-Path $repoRoot '.agents/antigravity-rules'
 $agentsSkillsTarget = Join-Path $awHome '.agents/skills'
 $agentsReferencesTarget = Join-Path $awHome '.agents/references'
 $cursorSkillsTarget = Join-Path $awHome '.cursor/skills'
@@ -159,6 +170,9 @@ $claudeReferencesTarget = Join-Path $awHome '.claude/references'
 $codexInstructionsTarget = Join-Path $awCodexHome 'AGENTS.md'
 $claudeInstructionsTarget = Join-Path $awHome '.claude/CLAUDE.md'
 $claudeRulesTarget = Join-Path $awHome '.claude/rules'
+$geminiInstructionsTarget = Join-Path $awGeminiConfigDir 'AGENTS.md'
+$geminiReferencesTarget = Join-Path $awGeminiConfigDir 'references'
+$geminiRulesTarget = Join-Path $awGeminiConfigDir 'rules'
 
 New-WorkspaceLink -SourcePath $agentsSkillsSource -TargetPath $agentsSkillsTarget
 New-WorkspaceLink -SourcePath $agentsReferencesSource -TargetPath $agentsReferencesTarget
@@ -169,13 +183,29 @@ New-WorkspaceLink -SourcePath $agentsReferencesSource -TargetPath $claudeReferen
 New-WorkspaceLink -SourcePath $codexInstructionsSource -TargetPath $codexInstructionsTarget
 New-WorkspaceLink -SourcePath $claudeInstructionsSource -TargetPath $claudeInstructionsTarget
 New-WorkspaceLink -SourcePath $claudeRulesSource -TargetPath $claudeRulesTarget
+New-WorkspaceLink -SourcePath $geminiInstructionsSource -TargetPath $geminiInstructionsTarget
+New-WorkspaceLink -SourcePath $agentsReferencesSource -TargetPath $geminiReferencesTarget
 
-# Subagents link file by file: ~/.claude/agents may hold the user's own agents.
+# Antigravity rules link file by file so the user's own ~/.gemini/config/rules stay.
+if (Test-Path -LiteralPath $antigravityRulesSource) {
+  foreach ($ruleFile in Get-ChildItem -LiteralPath $antigravityRulesSource -Filter '*.md' -File) {
+    New-WorkspaceLink -SourcePath $ruleFile.FullName -TargetPath (Join-Path $geminiRulesTarget $ruleFile.Name)
+  }
+}
+
+# Subagents link file by file: ~/.claude/agents and ~/.gemini/config/agents may hold the user's own agents.
+$claudeAgentDefsSource = Join-Path $repoRoot '.agents/claude-agents'
 $agentDefsSource = Join-Path $repoRoot '.agents/agents'
 $claudeAgentsTarget = Join-Path $awHome '.claude/agents'
+$geminiAgentsTarget = Join-Path $awGeminiConfigDir 'agents'
+if (Test-Path -LiteralPath $claudeAgentDefsSource) {
+  foreach ($agentFile in Get-ChildItem -LiteralPath $claudeAgentDefsSource -Filter '*.md' -File) {
+    New-WorkspaceLink -SourcePath $agentFile.FullName -TargetPath (Join-Path $claudeAgentsTarget $agentFile.Name) -LegacySourcePath (Join-Path $agentDefsSource $agentFile.Name)
+  }
+}
 if (Test-Path -LiteralPath $agentDefsSource) {
   foreach ($agentFile in Get-ChildItem -LiteralPath $agentDefsSource -Filter '*.md' -File) {
-    New-WorkspaceLink -SourcePath $agentFile.FullName -TargetPath (Join-Path $claudeAgentsTarget $agentFile.Name)
+    New-WorkspaceLink -SourcePath $agentFile.FullName -TargetPath (Join-Path $geminiAgentsTarget $agentFile.Name)
   }
 }
 
@@ -194,12 +224,17 @@ Push-Location $repoRoot
 try {
   & node 'scripts/aw-skills.mjs' 'apply' '--user' '--settings' (Join-Path $awHome '.claude/settings.json')
   if ($LASTEXITCODE -ne 0) { throw 'aw-skills apply failed' }
+  & node 'scripts/aw-skills.mjs' 'apply' '--user' '--target' 'antigravity' '--settings' (Join-Path $awGeminiConfigDir 'skills.json')
+  if ($LASTEXITCODE -ne 0) { throw 'aw-skills Antigravity apply failed' }
   # Gated, user-level Claude Code hooks: they only start node where .aw/memory exists.
   & node 'scripts/aw-memory.mjs' 'hooks' 'install' '--user' '--settings' (Join-Path $awHome '.claude/settings.json')
   if ($LASTEXITCODE -ne 0) { throw 'aw-memory hooks install failed' }
   # Codex requires review of newly registered command hooks.
   & node 'scripts/aw-memory.mjs' 'hooks' 'install' '--user' '--targets' 'codex' '--settings' (Join-Path $awCodexHome 'hooks.json')
   if ($LASTEXITCODE -ne 0) { throw 'aw-memory Codex hooks install failed' }
+  # Antigravity user-level memory hooks across App, CLI, and IDE.
+  & node 'scripts/aw-memory.mjs' 'hooks' 'install' '--user' '--targets' 'antigravity' '--settings' (Join-Path $awGeminiConfigDir 'hooks.json')
+  if ($LASTEXITCODE -ne 0) { throw 'aw-memory Antigravity hooks install failed' }
   # Per-model auto-compact windows, only for models with none set (never
   # overwrites the user's value). The same script runs in the Unix installer;
   # it goes through stdin so no argument quoting can change it.
@@ -261,9 +296,11 @@ console.log(`modelSettings autoCompactWindow added for ${added.join(', ')}`);
 '@
   $modelSettingsJs | & node - (Join-Path $awHome '.claude/settings.json')
   if ($LASTEXITCODE -ne 0) { throw 'modelSettings update failed' }
-  # Skill nudge: a PostToolBatch hook that points big tasks at the orchestration skill.
+  # Skill nudge: a PostToolBatch / PostInvocation hook that points big tasks at the orchestration skill.
   & node 'scripts/aw-skills.mjs' 'hooks' 'install' '--user' '--settings' (Join-Path $awHome '.claude/settings.json')
   if ($LASTEXITCODE -ne 0) { throw 'aw-skills hooks install failed' }
+  & node 'scripts/aw-skills.mjs' 'hooks' 'install' '--user' '--target' 'antigravity' '--settings' (Join-Path $awGeminiConfigDir 'hooks.json')
+  if ($LASTEXITCODE -ne 0) { throw 'aw-skills Antigravity hooks install failed' }
   # Model split: Sonnet main session (CLI default when no model is set); in Sonnet sessions a hook
   # asks Opus first on review and decision prompts. Opus sessions are left alone.
   & node 'scripts/aw-model-split.mjs' 'install' '--user' '--settings' (Join-Path $awHome '.claude/settings.json')
@@ -293,7 +330,11 @@ Write-Host "  $claudeReferencesTarget -> $agentsReferencesSource"
 Write-Host "  $codexInstructionsTarget -> $codexInstructionsSource"
 Write-Host "  $claudeInstructionsTarget -> $claudeInstructionsSource"
 Write-Host "  $claudeRulesTarget -> $claudeRulesSource"
-Write-Host "  $claudeAgentsTarget\<name>.md -> $agentDefsSource\<name>.md (scout, runner, implementer)"
+Write-Host "  $claudeAgentsTarget\<name>.md -> $claudeAgentDefsSource\<name>.md (scout, runner, implementer, advisor)"
+Write-Host "  $geminiInstructionsTarget -> $geminiInstructionsSource"
+Write-Host "  $geminiReferencesTarget -> $agentsReferencesSource"
+Write-Host "  $geminiRulesTarget\aw-<domain>.md -> $antigravityRulesSource\aw-<domain>.md"
+Write-Host "  $geminiAgentsTarget\<name>.md -> $agentDefsSource\<name>.md (scout, runner, implementer, advisor)"
 Write-Host "Installed Codex role copies in $codexAgentsTarget"
 
 if ($script:backupCount -gt 0) {

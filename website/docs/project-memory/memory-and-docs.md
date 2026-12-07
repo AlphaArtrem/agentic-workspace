@@ -12,10 +12,10 @@ In a project with AW project memory, agents take project context from memory fir
 | Source | What agents use it for |
 | --- | --- |
 | Memory: session-start boot context, `aw-memory search`, `aw-memory tool find`, the guard | Project facts, current state, traps, decisions, and handoff |
-| `AGENTS.md`, `CLAUDE.md` | How to work: style, output format, validation, and safety rules |
+| `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` | How to work: style, output format, validation, and safety rules |
 | Project docs (`docs/`, handoff, tracker, traps files) | Read only when the user asks for them in the session, or to update them for humans |
 | Claude Code's auto memory (`~/.claude/projects/<folder>/memory/`) | Only how the user wants agents to work. Project facts go to AW memory, so the two stores never hold diverging copies of the same fact |
-| Codex memory, when enabled | User preferences and working habits. AW remains the source for facts and decisions about projects with AW memory. |
+| Codex or Antigravity harness memory, when enabled | User preferences and working habits. AW remains the source for facts and decisions about projects with AW memory. |
 
 When an agent changes behaviour, it updates the related docs concisely and captures what it learned in memory. It does both, not one instead of the other.
 
@@ -139,7 +139,7 @@ A read always goes ahead when:
 - the user asked for the docs in this session: the prompt names an existing doc (`docs/runbook.md`, or just `runbook.md`), or says something like "use the docs", "read docs/...", "according to the documentation", or "check the documentation". "Don't read the docs" does not count.
 - the session is updating that doc: it already edited it, it ran `aw-memory docs intent <path>`, or the stop hook asked it to update the doc.
 
-The check covers `Read`, `Grep`, and `Glob` on docs, and shell reads such as `cat`, `head`, `tail`, `grep`, `rg`, and `sed -n`. Human docs are `docs/**` plus any other globs in `context.human_docs` and every doc memory has imported. `AGENTS.md`, `CLAUDE.md`, READMEs outside `docs/`, and source code are never checked. Memory's own evidence checks read files directly and are never affected.
+The check covers `Read`, `Grep`, `Glob`, and Antigravity `read_file` on docs, and shell reads such as `cat`, `head`, `tail`, `grep`, `rg`, and `sed -n`. Human docs are `docs/**` plus any other globs in `context.human_docs` and every doc memory has imported. `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, READMEs outside `docs/`, and source code are never checked. Memory's own evidence checks read files directly and are never affected.
 
 ### Switch To Block
 

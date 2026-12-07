@@ -26,7 +26,8 @@ Take a skill from idea to published, discoverable, and validated, with canonical
    (catalog page and phase lists).
 7. Make it discoverable: run `node scripts/aw-skills.mjs find "<phrasing>"` with two or three phrasings a user would
    type. The skill should rank in the top 3; if not, sharpen the description and body wording and rerun step 6.
-8. Update the local install: `node scripts/aw-skills.mjs apply --user` tiers the Claude Code listing. Home links
+8. Update the local install: run the workspace installer (or `node scripts/aw-skills.mjs apply --user` for Claude Code
+   and `node scripts/aw-skills.mjs apply --user --target antigravity` for Antigravity). Home links and `skills.json`
    already point at the mirror, so start a new agent session to pick the skill up.
 9. Docs and changelog: `git add` the changes, run `node scripts/docs-impact.mjs --staged`, update the pages it
    names (always the human guide when the process changed), and add a `website/docs/changelog.md` entry.
@@ -37,8 +38,8 @@ Take a skill from idea to published, discoverable, and validated, with canonical
     and `git diff --check`.
 11. Publish: commit the canonical source, registry, eval, docs, and changelog together (generated `.agents/` is
     gitignored). Push or open a PR per repo policy, only with the user's go-ahead and never with failing checks.
-12. Other machines: `git pull`, rerun the installer (or sync-rules, sync-instructions, sync-skills), then
-    `aw-skills apply --user`.
+12. Other machines: `git pull`, then rerun the workspace installer (`bash scripts/install-aw-unix.sh` or
+    `.\scripts\install-aw-windows.ps1`), which regenerates outputs and updates Claude Code, Codex, Cursor, and Antigravity.
 
 To change a skill, edit the canonical file, update `reviewedAt`, and rerun steps 6 to 10. To deprecate, set
 `status: deprecated` and `replacement`. To remove, delete the folder, registry entry, eval, and inbound links.
@@ -56,7 +57,7 @@ To change a skill, edit the canonical file, update `reviewedAt`, and rerun steps
 
 ## Guardrails
 
-- Generated files (`.agents/`, `website/docs/catalog/`, `AGENTS.md`, `CLAUDE.md`) are never the source; regenerate them.
+- Generated files (`.agents/`, `website/docs/catalog/`, `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/`) are never the source; regenerate them.
 - Ask before pushing or opening a PR.
 - No private names, URLs, or secrets; rewrite or drop dependencies on unavailable private tools.
 - Do not raise a skill to the `core` tier without a reason; it costs listing budget in every session.

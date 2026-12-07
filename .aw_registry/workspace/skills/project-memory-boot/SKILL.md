@@ -49,8 +49,8 @@ govern how to work, and its docs are for humans.
 7. Treat unreviewed candidates as leads, not facts.
    They appear only with `include_candidates` / `--include-candidates`.
 8. Leave the docs to humans unless asked.
-   Do not open `docs/`, handoff, tracker, or traps files for context, even when `AGENTS.md` or
-   `CLAUDE.md` lists them to read first; search memory instead. Read a doc when the user asks for
+   Do not open `docs/`, handoff, tracker, or traps files for context, even when `AGENTS.md`,
+   `CLAUDE.md`, or `GEMINI.md` lists them to read first; search memory instead. Read a doc when the user asks for
    docs in this session, or to update it. With `context.docs_access` set, the hooks add a note
    (`warn`) or deny the read (`block`); in block mode run `aw-memory docs intent <path>` before
    reading a doc you are about to update.

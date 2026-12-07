@@ -47,7 +47,7 @@ Skills marked **Experimental** work, but their workflow may still change.
 
 ## Use a skill well
 
-- **Name it when it matters.** Agents pick skills automatically from their descriptions, but invoking by name (`/aw-...` in Claude Code, `$aw-...` in Codex, `/` then search in Cursor) is predictable. See the guide for your agent: [Claude Code](./claude-code.md), [Codex](./codex.md), [Cursor](./cursor.md), [other agents](./other-agents.md).
+- **Name it when it matters.** Agents pick skills automatically from their descriptions, but invoking by name (`/aw-...` in Claude Code and Antigravity, `$aw-...` in Codex, `/` then search in Cursor) is predictable. See the guide for your agent: [Claude Code](./claude-code.md), [Codex](./codex.md), [Antigravity](./antigravity.md), [Cursor](./cursor.md), [other agents](./other-agents.md).
 - **Give it the concrete task.** "Find where invoice dates are formatted" gets a better result than "look at dates".
 - **Prefer a narrow skill.** The workspace instructions ask agents to prefer narrow, relevant skills over broad ones; do the same. A security review of a diff is `aw-review-security-review`, not a general code review.
 - **Chain along phases.** A typical change goes discovery (`aw-workspace-codebase-discovery`), then planning (`aw-workspace-implementation-planning`), then build skills for the stack, then review (`aw-workspace-code-review` or a `aw-review-` lens), then ship (`aw-workspace-release-readiness`). [Your first session](../getting-started/first-session.md) walks through the first steps.
@@ -59,7 +59,7 @@ Claude Code lists most skills by name without a description, to save context. Th
 
 ## Search for a skill
 
-Not sure which skill fits? Run `node scripts/aw-skills.mjs find "rate limiting for an api"`. It searches every skill and reference by keyword and prints the top three with the path to read (`--limit N`, `--type skill|reference`, `--json`). Agents get the same thing from the always-listed `aw-workspace-skill-find` skill. Use the nouns and verbs a skill would use; the search is lexical, not semantic.
+Not sure which skill fits? Run `aw-skills find "rate limiting for an api"` (or `node scripts/aw-skills.mjs find "rate limiting for an api"` inside this clone). It searches every skill and reference by keyword and prints the top three with the path to read (`--limit N`, `--type skill|reference`, `--json`). Agents get the same thing from the always-listed `aw-workspace-skill-find` skill across Claude Code, Codex, Antigravity, and Cursor. Use the nouns and verbs a skill would use; the search is lexical, not semantic.
 
 ## When no skill fits
 

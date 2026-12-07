@@ -10,7 +10,7 @@ sidebar_position: 5
 
 ## Why a pull alone is not enough
 
-The files your agents actually read (`AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/agentic-workspace.mdc`, `.agents/skills/`, `.agents/references/`, `.agents/global/`, and `.agents/rules/`) are generated and gitignored. `git pull` updates their canonical sources under `.aw_registry/` and `.aw_rules/`, but leaves the generated copies as they were until a sync script runs.
+The files your agents actually read (`AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/agentic-workspace.mdc`, `.agents/skills/`, `.agents/references/`, `.agents/global/`, `.agents/rules/`, `.agents/antigravity-rules/`, `.agents/agents/`, `.agents/claude-agents/`, and `.agents/codex-agents/`) are generated and gitignored. `git pull` updates their canonical sources under `.aw_registry/` and `.aw_rules/`, but leaves the generated copies as they were until a sync script runs.
 
 The links in your home directory point at those generated paths inside the clone, so they do not need to change. The sync scripts rewrite the files in place: `sync-skills.mjs` deletes and recreates `.agents/skills/` and `.agents/references/` at the same paths, and the existing links keep working.
 
@@ -30,7 +30,7 @@ The links in your home directory point at those generated paths inside the clone
    powershell -ExecutionPolicy Bypass -File .\scripts\install-aw-windows.ps1  # Windows
    ```
 
-   Use the installer, not the sync scripts alone. Besides the three sync scripts, it updates the Claude Code skill listing (`aw-skills apply --user`) and the user-level hooks (`aw-memory hooks install --user`), and that is where every release puts the setup it needs, so an update never asks you for anything else. It also lists the seven bundled skills name-only when you have no entry for them, and adds a per-model `autoCompactWindow` for any model that has none, and never changes one you set.
+   Use the installer, not the sync scripts alone. Besides the three sync scripts, it updates the Claude Code and Antigravity skill listings (`aw-skills apply --user`) and the user-level hooks (`aw-memory hooks install --user` and `aw-skills hooks install --user`), and that is where every release puts the setup it needs, so an update never asks you for anything else. It also lists the seven bundled Claude Code skills name-only when you have no entry for them, and adds a per-model `autoCompactWindow` for any model that has none, and never changes one you set.
 
    :::caution
    The installer keeps existing links to the clone at paths that still use links. It refreshes generated Codex role copies and replaces old workspace role links with regular files. If the installer needs to replace a custom file, it moves it to `<path>.aw-backup-<UTC timestamp>` and prints a `Backed up` line. See [Check what would be moved aside](./install.mdx#2-check-what-would-be-moved-aside).
@@ -41,11 +41,12 @@ The links in your home directory point at those generated paths inside the clone
 ## Verify
 
 ```bash
-node scripts/sync-rules.mjs --check    # .aw_rules/AGENTS.md matches rule-manifest.json.
-node scripts/sync-skills.mjs --check   # Skill mirror is in sync.
+node scripts/sync-rules.mjs --check          # .aw_rules/AGENTS.md matches rule-manifest.json.
+node scripts/sync-instructions.mjs --check   # Instruction, rule, and agent files are in sync.
+node scripts/sync-skills.mjs --check         # Skill mirror is in sync.
 ```
 
-Both exit 0 when the generated files match the sources. `sync-instructions.mjs` has no `--check` mode; running it again is always safe.
+All three exit 0 when the generated files match the sources.
 
 ## If you also build the docs site
 

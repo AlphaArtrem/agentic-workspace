@@ -165,10 +165,11 @@ The skill should rank in the top 3. If it does not, sharpen the description or b
 
 ## 7. Update your local install
 
-Home links point into this clone's `.agents/skills`, so running `sync-skills` already makes the skill available. To update the Claude Code listing tiers, run:
+Home links and Antigravity's `~/.gemini/config/skills.json` entry point into this clone's `.agents/skills`, so running `sync-skills` already makes the skill available across agents. To update the Claude Code listing tiers (or re-verify the Antigravity manifest entry), run:
 
 ```bash
 node scripts/aw-skills.mjs apply --user
+node scripts/aw-skills.mjs apply --user --target antigravity
 ```
 
 Then start a new agent session. On other machines, `git pull` and rerun the installer or the sync scripts, then `apply --user`; see [Update](../getting-started/update.md).
@@ -213,7 +214,7 @@ With the sample skill all of these passed: 105 skills validated, the 20 workspac
 
 ## Sibling files
 
-A skill folder can hold more than `SKILL.md`, such as a small launcher script or a template. `sync-skills` copies each of them into the mirror folder with the same relative path, and `sync-skills --check` fails when one is missing, extra, or differs. Reference them from the skill body with `${CLAUDE_SKILL_DIR}/<file>`. The installed skills directory is a symlink, so a script there should locate the repo from its own real path, as `skill-find/find.mjs` does.
+A skill folder can hold more than `SKILL.md`, such as a small launcher script or a template. `sync-skills` copies each of them into the mirror folder with the same relative path, and `sync-skills --check` fails when one is missing, extra, or differs. Claude Code expands `${CLAUDE_SKILL_DIR}/<file>`, while Codex, Antigravity, and Cursor do not, so cross-agent skills should prefer installed wrappers (`aw-skills`, `~/.agents/bin/aw-skills`) or fall back to resolving sibling files relative to the `SKILL.md` path the agent read.
 
 ## Change, deprecate, or remove a skill
 

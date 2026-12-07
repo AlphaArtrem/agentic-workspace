@@ -6,14 +6,25 @@
 //   find    search skills and references for a task
 //   use     turn whole stacks fully on for one project (settings.local.json)
 //   hooks   install/uninstall/status of the skill-nudge PostToolBatch hook
+import { realpathSync } from 'node:fs';
 import { copyFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { buildReferenceMirrorMap } from './lib/mirror.mjs';
 import { repoRoot } from './lib/paths.mjs';
 import { KNOWN_STACKS, loadRegisteredReferences, loadRegisteredSkills } from './lib/registry.mjs';
 import { buildSkillIndex, searchSkills } from './lib/skill-find.mjs';
-import { mergeNudgeHook, nudgeCommand, nudgeHookInstalled, removeNudgeHook } from './lib/skill-nudge-install.mjs';
+import {
+  antigravityNudgeCommand,
+  antigravityNudgeHookInstalled,
+  mergeAntigravityNudgeHook,
+  mergeNudgeHook,
+  nudgeCommand,
+  nudgeHookInstalled,
+  removeAntigravityNudgeHook,
+  removeNudgeHook,
+} from './lib/skill-nudge-install.mjs';
 import {
   OVERRIDE_PREFIX,
   addBundledNameOnly,
@@ -26,11 +37,28 @@ import {
 
 const USAGE = `Usage:
   aw-skills report [--project <dir>] [--settings <userSettingsPath>] [--json]
-  aw-skills apply --user [--settings <path>] [--dry-run] [--remove]
+  aw-skills apply --user [--target claude|antigravity] [--settings <path>] [--dry-run] [--remove]
   aw-skills find "<query>" [--limit N] [--type skill|reference] [--json]
   aw-skills use <stack...> [--project <dir>]
   aw-skills use --list | --clear [--project <dir>]
-  aw-skills hooks install|uninstall|status --user [--settings <path>] [--dry-run] [--json]`;
+  aw-skills hooks install|uninstall|status --user [--target claude|antigravity] [--settings <path>] [--dry-run] [--json]`;
+
+const TARGETS = new Set(['claude', 'antigravity']);
+
+function resolveTarget(rawTarget) {
+  const target = rawTarget ?? 'claude';
+  if (!TARGETS.has(target)) {
+    throw new UsageError(`unknown target: ${target} (expected claude or antigravity)`);
+  }
+  return target;
+}
+
+function antigravityConfigDir(env = process.env) {
+  const custom = typeof env.GEMINI_CONFIG_DIR === 'string' && env.GEMINI_CONFIG_DIR.trim() !== ''
+    ? resolve(process.cwd(), env.GEMINI_CONFIG_DIR)
+    : null;
+  return custom ?? join(env.AW_HOME || env.HOME || homedir(), '.gemini', 'config');
+}
 
 class UsageError extends Error {}
 
@@ -155,9 +183,88 @@ function planApply(settings, generated, added, remove) {
   return { next, nextAdded: bundled.added };
 }
 
+// Pure: merges or removes the repo's `.agents/skills` entry in Antigravity `skills.json`.
+export function planAntigravitySkills(settings, skillsDir, generated, remove) {
+  if (settings.entries !== undefined && !Array.isArray(settings.entries)) {
+    throw new TypeError('"entries" is not an array');
+  }
+  const targetResolved = resolve(skillsDir);
+  const matchesDir = (entry) => (
+    entry !== null
+    && typeof entry === 'object'
+    && !Array.isArray(entry)
+    && typeof entry.path === 'string'
+    && resolve(entry.path) === targetResolved
+  );
+
+  if (remove) {
+    const kept = (settings.entries ?? []).filter((entry) => !matchesDir(entry));
+    const next = { ...settings };
+    if (kept.length === 0) delete next.entries;
+    else next.entries = kept;
+    return next;
+  }
+
+  const deprecated = Object.entries(generated)
+    .filter(([, value]) => value === 'off')
+    .map(([slug]) => slug)
+    .sort();
+  const wanted = deprecated.length > 0 ? { path: skillsDir, exclude: deprecated } : { path: skillsDir };
+  const existing = settings.entries ?? [];
+  let replaced = false;
+  const entries = [];
+  for (const item of existing) {
+    if (matchesDir(item)) {
+      if (!replaced) {
+        entries.push(wanted);
+        replaced = true;
+      }
+    } else {
+      entries.push(item);
+    }
+  }
+  if (!replaced) entries.push(wanted);
+  return { ...settings, entries };
+}
+
+async function applyAntigravitySkills(flags) {
+  const path = resolve(flags['--settings'] ?? join(antigravityConfigDir(), 'skills.json'));
+  const remove = Boolean(flags['--remove']);
+  const settings = await readSettings(path);
+  if (settings.entries !== undefined && !Array.isArray(settings.entries)) {
+    throw new Error(`${path} has an entries field that is not an array; leaving it untouched`);
+  }
+  const skillsDir = join(repoRoot, '.agents', 'skills');
+  const generated = remove ? {} : await loadGeneratedOverrides();
+  const next = planAntigravitySkills(settings, skillsDir, generated, remove);
+
+  if (JSON.stringify(next) === JSON.stringify(settings)) {
+    console.log(`No change: ${path}`);
+    return;
+  }
+  const deleteEmpty = remove && Object.keys(next).length === 0;
+  const what = remove ? 'remove Antigravity skills entry' : 'apply Antigravity skills entry';
+  if (flags['--dry-run']) {
+    console.log(`Would ${deleteEmpty ? 'remove' : 'update'} ${path} (${what})`);
+    return;
+  }
+  if (deleteEmpty) {
+    await rm(path, { force: true });
+    console.log(`Removed ${path} (removed Antigravity skills entry)`);
+    return;
+  }
+  await writeSettings(path, next, { backup: true });
+  console.log(`Updated ${path} (${remove ? 'removed' : 'applied'} Antigravity skills entry)`);
+}
+
 async function applyCommand(argv) {
-  const { flags } = parseArgs(argv, ['--settings'], ['--user', '--dry-run', '--remove']);
+  const { flags } = parseArgs(argv, ['--settings', '--target'], ['--user', '--dry-run', '--remove']);
   if (!flags['--user']) throw new UsageError('apply needs --user');
+  const target = resolveTarget(flags['--target']);
+  if (target === 'antigravity') {
+    await applyAntigravitySkills(flags);
+    return;
+  }
   const path = resolve(flags['--settings'] ?? join(homedir(), '.claude', 'settings.json'));
   const remove = Boolean(flags['--remove']);
   const settings = await readSettings(path);
@@ -202,11 +309,17 @@ async function hooksCommand(argv) {
   if (!['install', 'uninstall', 'status'].includes(action)) {
     throw new UsageError('hooks needs install, uninstall, or status');
   }
-  const { flags } = parseArgs(rest, ['--settings'], ['--user', '--dry-run', '--json']);
+  const { flags } = parseArgs(rest, ['--settings', '--target'], ['--user', '--dry-run', '--json']);
   if (!flags['--user']) throw new UsageError(`hooks ${action} needs --user`);
-  const path = resolve(flags['--settings'] ?? join(homedir(), '.claude', 'settings.json'));
+  const target = resolveTarget(flags['--target']);
+  const defaultPath = target === 'antigravity'
+    ? join(antigravityConfigDir(), 'hooks.json')
+    : join(homedir(), '.claude', 'settings.json');
+  const path = resolve(flags['--settings'] ?? defaultPath);
   const settings = await readSettings(path);
-  const installed = nudgeHookInstalled(settings);
+  const installed = target === 'antigravity'
+    ? antigravityNudgeHookInstalled(settings)
+    : nudgeHookInstalled(settings);
 
   if (action === 'status') {
     if (flags['--json']) console.log(JSON.stringify({ path, installed }, null, 2));
@@ -214,7 +327,9 @@ async function hooksCommand(argv) {
     return;
   }
   const install = action === 'install';
-  const next = install ? mergeNudgeHook(settings, nudgeCommand()) : removeNudgeHook(settings);
+  const next = target === 'antigravity'
+    ? (install ? mergeAntigravityNudgeHook(settings, antigravityNudgeCommand()) : removeAntigravityNudgeHook(settings))
+    : (install ? mergeNudgeHook(settings, nudgeCommand()) : removeNudgeHook(settings));
   if (JSON.stringify(next) === JSON.stringify(settings)) {
     console.log(`No change: ${path}`);
     return;
@@ -358,12 +473,24 @@ async function findCommand(argv) {
 
 const commands = { find: findCommand, report: reportCommand, apply: applyCommand, use: useCommand, hooks: hooksCommand };
 
-try {
-  const [command, ...rest] = process.argv.slice(2);
-  if (!commands[command]) throw new UsageError(command ? `unknown command: ${command}` : 'missing command');
-  await commands[command](rest);
-} catch (error) {
-  console.error(`aw-skills: ${error.message}`);
-  if (error instanceof UsageError) console.error(USAGE);
-  process.exitCode = 1;
+function isDirectRun() {
+  if (!process.argv[1]) return false;
+  const scriptPath = fileURLToPath(import.meta.url);
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(scriptPath);
+  } catch {
+    return resolve(process.argv[1]) === resolve(scriptPath);
+  }
+}
+
+if (isDirectRun()) {
+  try {
+    const [command, ...rest] = process.argv.slice(2);
+    if (!commands[command]) throw new UsageError(command ? `unknown command: ${command}` : 'missing command');
+    await commands[command](rest);
+  } catch (error) {
+    console.error(`aw-skills: ${error.message}`);
+    if (error instanceof UsageError) console.error(USAGE);
+    process.exitCode = 1;
+  }
 }

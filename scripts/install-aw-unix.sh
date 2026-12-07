@@ -9,6 +9,11 @@ case "${AW_CODEX_HOME}" in
   /*) ;;
   *) AW_CODEX_HOME="${PWD}/${AW_CODEX_HOME}" ;;
 esac
+AW_GEMINI_CONFIG_DIR="${GEMINI_CONFIG_DIR:-${AW_HOME}/.gemini/config}"
+case "${AW_GEMINI_CONFIG_DIR}" in
+  /*) ;;
+  *) AW_GEMINI_CONFIG_DIR="${PWD}/${AW_GEMINI_CONFIG_DIR}" ;;
+esac
 
 require_command() {
   local command_name="$1"
@@ -47,13 +52,16 @@ backup_path() {
 link_path() {
   local source_path="$1"
   local target_path="$2"
+  local legacy_source="${3:-}"
 
   if [ -L "${target_path}" ] && [ "$(readlink "${target_path}")" = "${source_path}" ]; then
     return
   fi
 
   mkdir -p "$(dirname "${target_path}")"
-  if [ -e "${target_path}" ] || [ -L "${target_path}" ]; then
+  if [ -n "${legacy_source}" ] && [ -L "${target_path}" ] && [ "$(readlink "${target_path}")" = "${legacy_source}" ]; then
+    rm -f "${target_path}"
+  elif [ -e "${target_path}" ] || [ -L "${target_path}" ]; then
     backup_path "${target_path}"
   fi
   ln -s "${source_path}" "${target_path}"
@@ -115,7 +123,9 @@ AGENTS_REFERENCES_SOURCE="${REPO_ROOT}/.agents/references"
 # full instructions; domain rules load by file path through ~/.claude/rules.
 CODEX_INSTRUCTIONS_SOURCE="${REPO_ROOT}/.agents/global/AGENTS.md"
 CLAUDE_INSTRUCTIONS_SOURCE="${REPO_ROOT}/.agents/global/CLAUDE.md"
+GEMINI_INSTRUCTIONS_SOURCE="${REPO_ROOT}/.agents/global/GEMINI.md"
 CLAUDE_RULES_SOURCE="${REPO_ROOT}/.agents/rules"
+ANTIGRAVITY_RULES_SOURCE="${REPO_ROOT}/.agents/antigravity-rules"
 AGENTS_SKILLS_TARGET="${AW_HOME}/.agents/skills"
 AGENTS_REFERENCES_TARGET="${AW_HOME}/.agents/references"
 CURSOR_SKILLS_TARGET="${AW_HOME}/.cursor/skills"
@@ -125,8 +135,13 @@ CLAUDE_REFERENCES_TARGET="${AW_HOME}/.claude/references"
 CODEX_INSTRUCTIONS_TARGET="${AW_CODEX_HOME}/AGENTS.md"
 CLAUDE_INSTRUCTIONS_TARGET="${AW_HOME}/.claude/CLAUDE.md"
 CLAUDE_RULES_TARGET="${AW_HOME}/.claude/rules"
+GEMINI_INSTRUCTIONS_TARGET="${AW_GEMINI_CONFIG_DIR}/AGENTS.md"
+GEMINI_REFERENCES_TARGET="${AW_GEMINI_CONFIG_DIR}/references"
+GEMINI_RULES_TARGET="${AW_GEMINI_CONFIG_DIR}/rules"
+CLAUDE_AGENT_DEFS_SOURCE="${REPO_ROOT}/.agents/claude-agents"
 AGENT_DEFS_SOURCE="${REPO_ROOT}/.agents/agents"
 CLAUDE_AGENTS_TARGET="${AW_HOME}/.claude/agents"
+GEMINI_AGENTS_TARGET="${AW_GEMINI_CONFIG_DIR}/agents"
 CODEX_AGENTS_SOURCE="${REPO_ROOT}/.agents/codex-agents"
 CODEX_AGENTS_TARGET="${AW_CODEX_HOME}/agents"
 
@@ -139,11 +154,24 @@ link_path "${AGENTS_REFERENCES_SOURCE}" "${CLAUDE_REFERENCES_TARGET}"
 link_path "${CODEX_INSTRUCTIONS_SOURCE}" "${CODEX_INSTRUCTIONS_TARGET}"
 link_path "${CLAUDE_INSTRUCTIONS_SOURCE}" "${CLAUDE_INSTRUCTIONS_TARGET}"
 link_path "${CLAUDE_RULES_SOURCE}" "${CLAUDE_RULES_TARGET}"
+link_path "${GEMINI_INSTRUCTIONS_SOURCE}" "${GEMINI_INSTRUCTIONS_TARGET}"
+link_path "${AGENTS_REFERENCES_SOURCE}" "${GEMINI_REFERENCES_TARGET}"
 
-# Subagents link file by file: ~/.claude/agents may hold the user's own agents.
+# Antigravity rules link file by file so the user's own ~/.gemini/config/rules stay.
+for rule_source in "${ANTIGRAVITY_RULES_SOURCE}"/*.md; do
+  [ -e "${rule_source}" ] || continue
+  link_path "${rule_source}" "${GEMINI_RULES_TARGET}/$(basename "${rule_source}")"
+done
+
+# Subagents link file by file: ~/.claude/agents and ~/.gemini/config/agents may hold the user's own agents.
+for agent_source in "${CLAUDE_AGENT_DEFS_SOURCE}"/*.md; do
+  [ -e "${agent_source}" ] || continue
+  agent_name="$(basename "${agent_source}")"
+  link_path "${agent_source}" "${CLAUDE_AGENTS_TARGET}/${agent_name}" "${AGENT_DEFS_SOURCE}/${agent_name}"
+done
 for agent_source in "${AGENT_DEFS_SOURCE}"/*.md; do
   [ -e "${agent_source}" ] || continue
-  link_path "${agent_source}" "${CLAUDE_AGENTS_TARGET}/$(basename "${agent_source}")"
+  link_path "${agent_source}" "${GEMINI_AGENTS_TARGET}/$(basename "${agent_source}")"
 done
 
 # Install each Codex role without replacing the user's agents directory.
@@ -155,6 +183,7 @@ done
 # Tier the skill listing: core skills stay in full, the rest list name-only, and
 # long Anthropic bundled skills list name-only unless the user set a value.
 node scripts/aw-skills.mjs apply --user --settings "${AW_HOME}/.claude/settings.json"
+node scripts/aw-skills.mjs apply --user --target antigravity --settings "${AW_GEMINI_CONFIG_DIR}/skills.json"
 
 # Gated, user-level Claude Code hooks: every project gets them, and they only
 # start node where .aw/memory exists.
@@ -162,6 +191,9 @@ node scripts/aw-memory.mjs hooks install --user --settings "${AW_HOME}/.claude/s
 
 # Codex requires review of newly registered command hooks.
 node scripts/aw-memory.mjs hooks install --user --targets codex --settings "${AW_CODEX_HOME}/hooks.json"
+
+# Antigravity user-level memory hooks across App, CLI, and IDE.
+node scripts/aw-memory.mjs hooks install --user --targets antigravity --settings "${AW_GEMINI_CONFIG_DIR}/hooks.json"
 # Per-model auto-compact windows, only for models with none set (never
 # overwrites the user's value). The same script runs in the Windows installer.
 node - "${AW_HOME}/.claude/settings.json" <<'MODEL_SETTINGS_JS'
@@ -221,8 +253,9 @@ fs.renameSync(temp, target);
 console.log(`modelSettings autoCompactWindow added for ${added.join(', ')}`);
 MODEL_SETTINGS_JS
 
-# Skill nudge: a PostToolBatch hook that points big tasks at the orchestration skill.
+# Skill nudge: a PostToolBatch / PostInvocation hook that points big tasks at the orchestration skill.
 node scripts/aw-skills.mjs hooks install --user --settings "${AW_HOME}/.claude/settings.json"
+node scripts/aw-skills.mjs hooks install --user --target antigravity --settings "${AW_GEMINI_CONFIG_DIR}/hooks.json"
 
 # Model split: Sonnet runs the main session (CLI default when no model is set), and in Sonnet
 # sessions a hook asks Opus first on review and decision prompts. Opus sessions are left alone.
@@ -251,7 +284,11 @@ Installed Agentic Workspace links:
   ${CODEX_INSTRUCTIONS_TARGET} -> ${CODEX_INSTRUCTIONS_SOURCE}
   ${CLAUDE_INSTRUCTIONS_TARGET} -> ${CLAUDE_INSTRUCTIONS_SOURCE}
   ${CLAUDE_RULES_TARGET} -> ${CLAUDE_RULES_SOURCE}
-  ${CLAUDE_AGENTS_TARGET}/<name>.md -> ${AGENT_DEFS_SOURCE}/<name>.md (scout, runner, implementer)
+  ${CLAUDE_AGENTS_TARGET}/<name>.md -> ${CLAUDE_AGENT_DEFS_SOURCE}/<name>.md (scout, runner, implementer, advisor)
+  ${GEMINI_INSTRUCTIONS_TARGET} -> ${GEMINI_INSTRUCTIONS_SOURCE}
+  ${GEMINI_REFERENCES_TARGET} -> ${AGENTS_REFERENCES_SOURCE}
+  ${GEMINI_RULES_TARGET}/aw-<domain>.md -> ${ANTIGRAVITY_RULES_SOURCE}/aw-<domain>.md
+  ${GEMINI_AGENTS_TARGET}/<name>.md -> ${AGENT_DEFS_SOURCE}/<name>.md (scout, runner, implementer, advisor)
 Installed Codex role copies in ${CODEX_AGENTS_TARGET}/
 EOF
 

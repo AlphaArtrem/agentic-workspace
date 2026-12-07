@@ -12,7 +12,7 @@ Pick the right skill or reference for a task without loading them all.
 ## Workflow
 
 1. Skip this for tasks a listed core skill already covers.
-2. Run `node "${CLAUDE_SKILL_DIR}/find.mjs" "<task in a few words>"`.
+2. Run `aw-skills find "<task in a few words>"` (if `aw-skills` is not on `PATH`, run `"$HOME/.agents/bin/aw-skills" find "<task in a few words>"`, or `node "<this-skill-dir>/find.mjs" "<task in a few words>"` / `node "${CLAUDE_SKILL_DIR}/find.mjs" "<task in a few words>"`).
 3. Read the file of the top hit, then follow it as the skill.
 4. If the top hit misses, rephrase with other keywords or add `--limit 5`.
 

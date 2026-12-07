@@ -7,6 +7,8 @@ node_modules/
 .agents/skills/
 .agents/global/
 .agents/rules/
+.agents/antigravity-rules/
+.agents/claude-agents/
 .agents/agents/
 .agents/codex-agents/
 .agents/skill-overrides.json

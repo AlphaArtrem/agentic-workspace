@@ -7,11 +7,17 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { hookCommand, mergeHookSettings, removeHookSettings } from './lib/memory/hook-install.mjs';
 import {
+  ANTIGRAVITY_NUDGE_BUNDLE,
+  ANTIGRAVITY_NUDGE_MATCHER,
   NUDGE_HOOK_PATH,
+  antigravityNudgeCommand,
+  antigravityNudgeHookInstalled,
   isNudgeCommand,
+  mergeAntigravityNudgeHook,
   mergeNudgeHook,
   nudgeCommand,
   nudgeHookInstalled,
+  removeAntigravityNudgeHook,
   removeNudgeHook,
 } from './lib/skill-nudge-install.mjs';
 
@@ -127,4 +133,103 @@ test('CLI creates an absent settings file and refuses invalid JSON', async (t) =
 test('CLI rejects a missing --user and an unknown hooks action', () => {
   assert.notEqual(run(['hooks', 'install']).status, 0);
   assert.notEqual(run(['hooks', 'bogus', '--user']).status, 0);
+  assert.notEqual(run(['hooks', 'install', '--user', '--target', 'bogus']).status, 0);
+});
+
+// ---- Antigravity hooks.json ----
+
+test('antigravityNudgeCommand supports POSIX and win32, carries marker, and emits {} when missing', () => {
+  const posix = antigravityNudgeCommand('/missing/skill-nudge-hook.mjs', { platform: 'darwin' });
+  assert.equal(isNudgeCommand(posix), true);
+  const shellRun = spawnSync('sh', ['-c', posix], {
+    encoding: 'utf8',
+    env: { ...process.env, AW_SKILLS_NUDGE_HOOK: '/nonexistent/missing-hook.mjs' },
+  });
+  assert.equal(shellRun.status, 0);
+  assert.deepEqual(JSON.parse(shellRun.stdout), {});
+
+  const win = antigravityNudgeCommand('C:\\repo\\scripts\\skill-nudge-hook.mjs', { platform: 'win32', runtime: 'C:\\Program Files\\nodejs\\node.exe' });
+  assert.equal(isNudgeCommand(win), true);
+  assert.ok(win.includes('"C:\\Program Files\\nodejs\\node.exe" "C:\\repo\\scripts\\skill-nudge-hook.mjs" --antigravity || echo {}'));
+  assert.ok(!win.includes('%AW_SKILLS_NUDGE_HOOK%'), 'Windows user command must not expand environment variables in cmd.exe');
+  assert.match(win, /rem AW_SKILLS_NUDGE_HOOK$/);
+});
+
+test('mergeAntigravityNudgeHook writes aw-skill-nudge bundle, preserves aw-memory and enabled: false, and is idempotent', () => {
+  assert.equal(ANTIGRAVITY_NUDGE_BUNDLE, 'aw-skill-nudge');
+  assert.equal(ANTIGRAVITY_NUDGE_MATCHER, 'read_file|edit_file|write_file|run_command|invoke_subagent');
+
+  const agCmd = antigravityNudgeCommand('/repo/scripts/skill-nudge-hook.mjs', { platform: 'linux' });
+  const base = {
+    'aw-memory': { SessionStart: [{ type: 'command', command: 'mem', timeout: 10 }] },
+    'aw-skill-nudge': { enabled: false },
+  };
+  const once = mergeAntigravityNudgeHook(base, agCmd);
+  assert.deepEqual(once['aw-memory'], base['aw-memory']);
+  assert.equal(once['aw-skill-nudge'].enabled, false);
+  assert.deepEqual(once['aw-skill-nudge'].PostToolUse, [
+    {
+      matcher: 'read_file|edit_file|write_file|run_command|invoke_subagent',
+      hooks: [{ type: 'command', command: agCmd, timeout: 5 }],
+    },
+  ]);
+  assert.deepEqual(once['aw-skill-nudge'].PostInvocation, [
+    { type: 'command', command: agCmd, timeout: 5 },
+  ]);
+  assert.equal(antigravityNudgeHookInstalled(once), true);
+  assert.equal(antigravityNudgeHookInstalled(base), false);
+  assert.deepEqual(mergeAntigravityNudgeHook(once, agCmd), once);
+
+  const removed = removeAntigravityNudgeHook(once);
+  assert.deepEqual(removed, { 'aw-memory': base['aw-memory'] });
+  assert.equal(antigravityNudgeHookInstalled(removed), false);
+});
+
+test('mergeAntigravityNudgeHook refuses malformed aw-skill-nudge blocks while status and remove stay safe', () => {
+  const agCmd = antigravityNudgeCommand('/repo/scripts/skill-nudge-hook.mjs', { platform: 'linux' });
+  assert.throws(() => mergeAntigravityNudgeHook({ 'aw-skill-nudge': [] }, agCmd), /aw-skill-nudge/);
+  assert.equal(antigravityNudgeHookInstalled({ 'aw-skill-nudge': [] }), false);
+  assert.deepEqual(removeAntigravityNudgeHook({ 'aw-skill-nudge': [] }), { 'aw-skill-nudge': [] });
+});
+
+test('CLI hooks --target antigravity round-trips hooks.json and honours GEMINI_CONFIG_DIR', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'aw-nudge-ag-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const hooksJson = join(dir, 'hooks.json');
+  await writeFile(
+    hooksJson,
+    `${JSON.stringify({ 'aw-memory': { Stop: [{ type: 'command', command: 'mem-stop', timeout: 30 }] } }, null, 2)}\n`,
+  );
+  const original = await readFile(hooksJson, 'utf8');
+  const args = (sub, ...more) => ['hooks', sub, '--user', '--target', 'antigravity', '--settings', hooksJson, ...more];
+
+  assert.equal(JSON.parse(run(args('status', '--json')).stdout).installed, false);
+
+  const dry = run(args('install', '--dry-run'));
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.equal(await readFile(hooksJson, 'utf8'), original);
+
+  const install = run(args('install'));
+  assert.equal(install.status, 0, install.stderr);
+  const installed = JSON.parse(await readFile(hooksJson, 'utf8'));
+  assert.deepEqual(installed['aw-memory'], JSON.parse(original)['aw-memory']);
+  assert.equal(antigravityNudgeHookInstalled(installed), true);
+  assert.equal((await readdir(dir)).filter((n) => n.includes('.aw-backup-')).length, 1);
+  assert.equal(JSON.parse(run(args('status', '--json')).stdout).installed, true);
+
+  const again = run(args('install'));
+  assert.match(again.stdout, /No change/);
+  assert.equal((await readdir(dir)).filter((n) => n.includes('.aw-backup-')).length, 1);
+
+  const uninstall = run(args('uninstall'));
+  assert.equal(uninstall.status, 0, uninstall.stderr);
+  assert.deepEqual(JSON.parse(await readFile(hooksJson, 'utf8')), JSON.parse(original));
+
+  const geminiDir = join(dir, 'gemini-cfg');
+  const viaEnv = spawnSync(process.execPath, [cli, 'hooks', 'install', '--user', '--target', 'antigravity'], {
+    encoding: 'utf8',
+    env: { ...process.env, GEMINI_CONFIG_DIR: geminiDir },
+  });
+  assert.equal(viaEnv.status, 0, viaEnv.stderr);
+  assert.equal(antigravityNudgeHookInstalled(JSON.parse(await readFile(join(geminiDir, 'hooks.json'), 'utf8'))), true);
 });

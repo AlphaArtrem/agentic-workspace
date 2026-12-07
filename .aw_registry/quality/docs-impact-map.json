@@ -16,7 +16,8 @@
         "scripts/lib/docs-impact.mjs",
         ".aw_registry/quality/docs-impact-map.json",
         ".claude/settings.json",
-        ".codex/hooks.json"
+        ".codex/hooks.json",
+        ".agents/hooks.json"
       ],
       "docs": [
         "website/docs/contributing/writing-docs.md",

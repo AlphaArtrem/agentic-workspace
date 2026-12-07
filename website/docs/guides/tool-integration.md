@@ -37,7 +37,7 @@ Windows PowerShell:
 powershell -ExecutionPolicy Bypass -File .\scripts\uninstall-aw-windows.ps1
 ```
 
-These installers regenerate `.agents/skills/`, `.agents/references/`, `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, and `.cursor/rules/agentic-workspace.mdc`, then replace the user-level symlinks at `~/.agents/skills`, `~/.agents/references`, `~/.cursor/skills`, `~/.cursor/references`, `~/.claude/skills`, `~/.claude/references`, `~/.codex/AGENTS.md`, and `~/.claude/CLAUDE.md`. Links that already point into the clone are left unchanged; anything else at those paths is moved to `<path>.aw-backup-<UTC timestamp>`, not deleted.
+These installers regenerate `.agents/skills/`, `.agents/references/`, `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/agentic-workspace.mdc`, `.agents/global/`, `.agents/rules/`, `.agents/antigravity-rules/`, `.agents/agents/`, `.agents/claude-agents/`, and `.agents/codex-agents/`, then wire the user-level links and settings under `~/.agents/`, `~/.claude/`, `~/.codex/`, `~/.cursor/`, and `~/.gemini/config/`. Links that already point into the clone are left unchanged; anything else at those paths is moved to `<path>.aw-backup-<UTC timestamp>`, not deleted.
 
 The uninstallers remove those same user-level links and delete the generated repo-local outputs in the cloned workspace.
 
@@ -92,7 +92,7 @@ Project memory tooling (`scripts/aw-memory.mjs` CLI and `scripts/aw-memory-mcp.m
 - What it is and how the pieces fit: [Project Memory](../project-memory/index.md).
 - Set it up with the one-command `aw-memory scaffold`: [Quickstart](../project-memory/quickstart.mdx). Moving an existing docs set into memory: [Adopting Project Memory](../project-memory/project-memory-adoption.md).
 - Automatic hooks and the pre-action guard: [Hooks And The Guard](../project-memory/hooks-and-guard.md).
-- MCP registration for Claude Code, Codex, and Cursor: [Project Memory MCP Server](../project-memory/project-memory-mcp.md).
+- MCP registration for Claude Code, Codex, Antigravity, and Cursor: [Project Memory MCP Server](../project-memory/project-memory-mcp.md).
 - Review, freshness, the health report, scheduled upkeep, compaction, and export/import: [Project Memory Maintenance](../project-memory/project-memory-maintenance.md).
 - Which AI reviews and embeds, with no API key required: [Which AI It Uses](../project-memory/ai-providers.mdx).
 - Sharing lessons between projects: [Federation](../project-memory/federation.md). Problems: [Troubleshooting](../project-memory/troubleshooting.md).
@@ -116,6 +116,15 @@ Setup, skill invocation, and checks: [Claude Code guide](./claude-code.md).
 - Use generated `CLAUDE.md` as the high-level session contract.
 - Point Claude-friendly workflows at `.agents/skills/` when a plain skill directory is needed.
 - Treat registered `.aw_registry/**/skills/` files as the editable skill source.
+
+## Antigravity
+
+Setup, skill invocation, and checks: [Antigravity guide](./antigravity.md).
+
+- Global instructions link `~/.gemini/config/AGENTS.md` to `.agents/global/GEMINI.md`; path-scoped rules link `~/.gemini/config/rules/aw-<domain>.md` to `.agents/antigravity-rules/`.
+- `aw-skills.mjs apply --user --target antigravity` registers `.agents/skills/` in `~/.gemini/config/skills.json` without replacing `~/.gemini/config/skills/`.
+- Custom subagents in `.agents/agents/` link into `~/.gemini/config/agents/`, while Claude Code's verbatim subagent mirrors live in `.agents/claude-agents/`.
+- User-level `aw-memory` and `aw-skill-nudge` hook bundles merge into `~/.gemini/config/hooks.json`.
 
 ## Cursor
 
