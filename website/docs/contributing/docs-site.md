@@ -31,8 +31,8 @@ The workspace documentation is a [Docusaurus](https://docusaurus.io/) 3 site tha
 | --- | --- |
 | `website/docs/catalog/` | `.aw_registry/registry.json` and the registered skill and reference files: one page per skill and reference, category pages, phase pages. |
 | `website/docs/reference/generated/rules.md` | `.aw_rules/rule-manifest.json` |
-| `website/docs/reference/generated/memory-cli.md` | The usage text of `node scripts/aw-memory.mjs` |
-| `website/docs/reference/generated/memory-mcp-tools.md` | The tool definitions in `scripts/lib/memory/mcp-tools.mjs` |
+| `website/docs/reference/generated/memory-cli.md` | The full usage text of `node scripts/aw-memory.mjs --help --all` |
+| `website/docs/reference/generated/memory-mcp-tools.md` | The tool definitions in `packages/mnema/lib/memory/mcp-tools.mjs` |
 | `website/generated/edit-sources.json` | Maps each generated page to its canonical file so "Edit this page" opens that file. |
 
 Do not edit generated pages; change the source and rerun the generator. `node scripts/sync-docs.mjs --check` exits 1 when the generated files are missing, stale, or changed, and the generator fails on a registry path that does not exist, a skill without frontmatter, a canonical link that does not resolve to a registered entry, a category without a blurb, or a phase that is not defined. Category blurbs live in `CATEGORY_BLURBS` in `scripts/lib/docs-catalog.mjs`.

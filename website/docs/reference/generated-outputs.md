@@ -53,8 +53,8 @@ Output paths are relative to `website/`.
 | --- | --- | --- |
 | `docs/catalog/` | The registry and its files; category blurbs in `scripts/lib/docs-catalog.mjs` | No |
 | `docs/reference/generated/rules.md` | `.aw_rules/rule-manifest.json` | No |
-| `docs/reference/generated/memory-cli.md` | The usage printed by `node scripts/aw-memory.mjs` | No |
-| `docs/reference/generated/memory-mcp-tools.md` | `scripts/lib/memory/mcp-tools.mjs` | No |
+| `docs/reference/generated/memory-cli.md` | The full usage printed by `node scripts/aw-memory.mjs --help --all` | No |
+| `docs/reference/generated/memory-mcp-tools.md` | `packages/mnema/lib/memory/mcp-tools.mjs` | No |
 | `generated/edit-sources.json` | The generated pages and their canonical files | No |
 
 Check: `node scripts/sync-docs.mjs --check`.

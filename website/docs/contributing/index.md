@@ -61,4 +61,4 @@ The [Scripts](../reference/scripts.md) reference describes every script in `scri
 - **Verified facts.** Commands, paths, and behavior in skills and docs must match the code. Run what you document.
 - **Small, reversible changes**, with tests for behavior changes. These are also rules in the manifest the workspace compiles for itself.
 
-Project memory has its own contributor surface (`scripts/aw-memory.mjs` and `scripts/lib/memory/`); start from the [design history](../project-memory/design/project-memory-system-plan.md) and the memory tests. Lessons shared between projects can become registry references through `aw-memory share export`; see [Federation](../project-memory/federation.md).
+Project memory lives in the standalone `mnema` submodule (`packages/mnema/lib/memory/`), exposed here via compatibility shims (`scripts/aw-memory.mjs` and `scripts/aw-memory-mcp.mjs`); start from the [design history](../project-memory/design/project-memory-system-plan.md) and the `packages/mnema/test/` suite. Lessons shared between projects can be exported as standalone markdown drafts through `aw-memory share export`; see [Federation](../project-memory/federation.md).

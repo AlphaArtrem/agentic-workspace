@@ -16,7 +16,7 @@ These pages are rebuilt by `node scripts/sync-docs.mjs` on every docs build, so 
 | --- | --- | --- |
 | [Engineering rules](./generated/rules.md) | Every rule in the manifest by domain, with severity, statement, and a link to its reference. Each rule has a stable anchor (its id). | `.aw_rules/rule-manifest.json` |
 | [Memory CLI](./generated/memory-cli.md) | Every `aw-memory` command and option. | `scripts/aw-memory.mjs` |
-| [Memory MCP tools](./generated/memory-mcp-tools.md) | Every tool of the memory MCP server with its arguments and input schema. | `scripts/lib/memory/mcp-tools.mjs` |
+| [Memory MCP tools](./generated/memory-mcp-tools.md) | Every tool of the memory MCP server with its arguments and input schema. | `packages/mnema/lib/memory/mcp-tools.mjs` |
 
 ## Written by hand, checked against the source
 

@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildDocsCatalog, CATEGORY_BLURBS, EDIT_SOURCES_FILE, OWNED_DIRS } from './lib/docs-catalog.mjs';
-import { normalizePolicy, validatePolicy } from './lib/memory/policy.mjs';
+import { normalizePolicy, validatePolicy } from '../packages/mnema/lib/memory/policy.mjs';
 import { fromRepoRoot, repoRoot } from './lib/paths.mjs';
 import { deriveMirrorSlug, loadRegistry, MIRROR_CATEGORIES } from './lib/registry.mjs';
 import { SKILL_PHASES } from './lib/mirror.mjs';
@@ -116,7 +116,7 @@ test('sync-docs --check fails on missing, stale, and changed files', async (t) =
   const scratch = await mkdtemp(join(tmpdir(), 'aw-sync-docs-'));
   t.after(() => rm(scratch, { recursive: true, force: true }));
 
-  for (const dir of ['scripts', '.aw_registry', '.aw_rules', 'website/docs']) {
+  for (const dir of ['scripts', 'packages/mnema', '.aw_registry', '.aw_rules', 'website/docs']) {
     await cp(join(repoRoot, dir), join(scratch, dir), {
       recursive: true,
       // Leave out previously generated pages so the copy starts clean.

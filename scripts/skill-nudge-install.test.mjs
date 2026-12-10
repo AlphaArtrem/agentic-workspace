@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { hookCommand, mergeHookSettings, removeHookSettings } from './lib/memory/hook-install.mjs';
+import { hookCommand, mergeHookSettings, removeHookSettings } from '../packages/mnema/lib/memory/hook-install.mjs';
 import {
   ANTIGRAVITY_NUDGE_BUNDLE,
   ANTIGRAVITY_NUDGE_MATCHER,

@@ -17,13 +17,13 @@ import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fromRepoRoot } from './lib/paths.mjs';
-import { initMemoryProject } from './lib/memory/store.mjs';
-import { defaultPolicy } from './lib/memory/policy.mjs';
-import { runDocImport } from './lib/memory/doc-import.mjs';
-import { runAutoReview } from './lib/memory/auto-review.mjs';
-import { scoreExtraction } from './lib/memory/doc-extract-eval.mjs';
+import { initMemoryProject } from '../packages/mnema/lib/memory/store.mjs';
+import { defaultPolicy } from '../packages/mnema/lib/memory/policy.mjs';
+import { runDocImport } from '../packages/mnema/lib/memory/doc-import.mjs';
+import { runAutoReview } from '../packages/mnema/lib/memory/auto-review.mjs';
+import { scoreExtraction } from '../packages/mnema/lib/memory/doc-extract-eval.mjs';
 
-const FIXTURE = fromRepoRoot('scripts', 'fixtures', 'memory-doc-extract');
+const FIXTURE = fromRepoRoot('packages', 'mnema', 'test', 'fixtures', 'memory-doc-extract');
 
 function parseArgs(argv) {
   const options = { ai: 'auto', review: false, maxReviews: 40, json: false };

@@ -1,0 +1,3 @@
+[submodule "packages/mnema"]
+	path = packages/mnema
+	url = https://github.com/AlphaArtrem/mnema.git

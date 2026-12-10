@@ -15,7 +15,7 @@ Three layers run the same checks with different weight: the Git hooks (fast, loc
 
 | Step | Command | Why |
 | --- | --- | --- |
-| Checkout | `actions/checkout` with `fetch-depth: 0` | Full history, so the docs impact check can diff the pull request or the pushed commits. |
+| Checkout | `actions/checkout` with `fetch-depth: 0`, `submodules: true` | Full history for the docs impact diff, plus the Mnema submodule under `packages/mnema`. |
 | Setup Node | `actions/setup-node` with an npm cache keyed on `website/package-lock.json` | Node 22 for every script; the cache speeds up the docs install. |
 | Check docs impact | `node scripts/docs-impact.mjs --range <base>...<head>` on a pull request, `--range <before>..<after>` on a push | Changed scripts, hooks, CI, or canonical sources come with their docs and a changelog entry. See [Writing docs](./writing-docs.md#docs-travel-with-the-change). |
 | Check docs references | `node scripts/docs-impact.mjs --references` | Hand-written docs name no missing script, option, command, or path, and every script is on the Scripts page. |
@@ -27,7 +27,7 @@ Three layers run the same checks with different weight: the Git hooks (fast, loc
 | Run skill search and instructions tests | `node --test scripts/aw-skills.test.mjs scripts/global-instructions.test.mjs` | `aw-skills` commands, the mirror's sibling files, and the routing eval: natural prompts in `scripts/fixtures/skill-routing.json` must find their expected skill in the top 3 of `aw-skills find` at least 80% of the time, so a new skill that crowds out others fails CI. Also the generated global instructions and agent mirrors. |
 | Run skill nudge tests | `node --test scripts/skill-nudge.test.mjs scripts/skill-nudge-install.test.mjs` | The routing nudge hook: each signal fires once at its threshold and not below it, questions that only read never trigger it, subagent batches are ignored, and installing or removing it keeps every other hook, including the aw-memory ones. |
 | Run model split tests | `node --test scripts/model-split.test.mjs` | The Sonnet-main and Opus-advisor hooks: the guide and the advisor run only in an interactive Sonnet session and only on decision messages, the hook fails open when the advisor fails or hangs, and install or uninstall keep every other hook and a model you chose. |
-| Run project memory tests | `node --test scripts/project-memory-contract.test.mjs scripts/memory-*.test.mjs` | The memory tests. `sqlite3` and `git` are preinstalled on the runner; the code falls back when they are missing. |
+| Run project memory tests | `node --test scripts/project-memory-contract.test.mjs scripts/mnema-shim.test.mjs` and `npm --prefix packages/mnema test` | The memory tests. `sqlite3` and `git` are preinstalled on the runner; the code falls back when they are missing. |
 | Validate canonical skill quality | `node scripts/validate-skill-quality.mjs` | The skill rubric and the duplication checks. |
 | Run deterministic skill evals | `node scripts/run-skill-evals.mjs` | Skills keep their required concepts. |
 | Run installability smoke test | `node scripts/installability-smoke-test.mjs` | The mirror works when copied into another repository. |
@@ -70,7 +70,8 @@ node --test scripts/generic-workspace.test.mjs
 node --test scripts/installer-setup.test.mjs
 node --test scripts/aw-skills.test.mjs scripts/global-instructions.test.mjs
 node --test scripts/skill-nudge.test.mjs scripts/skill-nudge-install.test.mjs
-node --test scripts/project-memory-contract.test.mjs scripts/memory-*.test.mjs
+node --test scripts/project-memory-contract.test.mjs scripts/mnema-shim.test.mjs
+npm --prefix packages/mnema test
 node scripts/validate-skill-quality.mjs && node scripts/run-skill-evals.mjs && node scripts/installability-smoke-test.mjs
 node scripts/sync-docs.mjs && node scripts/sync-docs.mjs --check && node --test scripts/sync-docs.test.mjs
 node --test scripts/docs-impact.test.mjs
@@ -78,7 +79,7 @@ npm --prefix website ci && npm --prefix website run build
 git diff --check
 ```
 
-Apart from the docs build (up to about 30 seconds without a cache), the memory tests are the slowest step (about 12 seconds on a recent laptop). Run them whenever you touch `scripts/aw-memory.mjs` or `scripts/lib/memory/`.
+Apart from the docs build (up to about 30 seconds without a cache), the `packages/mnema` memory tests are the slowest step (about 60 seconds for the full suite). Run them whenever you touch `scripts/aw-memory.mjs` or `packages/mnema/`.
 
 ## Pull requests
 
