@@ -150,6 +150,13 @@ Run by Claude Code, not by hand: the hook `aw-model-split install --user` adds.
 - **Checks**: that `scripts/aw-memory.mjs` and `scripts/aw-memory-mcp.mjs` delegate cleanly to `packages/mnema/`, preserve `.aw/memory/` as the workspace default store layout, and that generated instruction files keep the global Project Context rule.
 - **When**: after changing the `scripts/aw-memory*.mjs` shims, updating the `packages/mnema` submodule, or editing `global.md`.
 
+### `mnema-bridge.test.mjs`
+
+`node --test scripts/mnema-bridge.test.mjs`
+
+- **Checks**: that memory run through the shims keeps AW's names: `setup` and `hooks install` (project and user level) write the same hooks, `.gitattributes` line (`merge=aw-ledger`), merge driver, `.git/aw-memory-bin` pin, and `.aw/bin/aw-memory` shim as before, update them in place on a re-run, keep other hooks, and create nothing named `mnema`; that `schedule` uses `~/.aw-memory/schedule/` and `com.aw-memory.upkeep.<id>`; that the user config is `~/.aw-memory/config.json`; that Mnema's background runs load AW's modules through the preload; that every name Mnema imports from a replaced module is exported by AW's copy; and that a missing submodule prints the fix line, keeps hook calls safe, and fails direct calls cleanly.
+- **When**: after changing `scripts/lib/mnema-bridge.mjs`, `scripts/lib/memory/`, or updating the `packages/mnema` submodule.
+
 ### `aw-skills.test.mjs`
 
 `node --test scripts/aw-skills.test.mjs`
@@ -196,7 +203,7 @@ Run by Claude Code, not by hand: the hook `aw-model-split install --user` adds.
 `node --test scripts/installer-team.test.mjs`
 
 - **Checks**: the team-sharing setup: the hook command resolution chain and the "not installed" notice, the committed `.aw/memory/.gitignore` and `.gitattributes` lines, and that the installers add `autoCompactWindow` per model only when absent.
-- **When**: after changing the installers or `packages/mnema/lib/memory/hook-install.mjs`.
+- **When**: after changing the installers or `scripts/lib/memory/hook-install.mjs`.
 
 ### `validate-skill-quality.mjs`
 
@@ -255,13 +262,13 @@ Run by Claude Code, not by hand: the hook `aw-model-split install --user` adds.
 
 `node scripts/aw-memory.mjs <command> [--root <dir>]`
 
-Thin compatibility shim that defaults `AW_MEMORY_STORE_DIR=.aw/memory` and delegates to `packages/mnema/bin/mnema.mjs`. With no arguments it prints the concise core commands; pass `--help --all` for the full reference captured in [Memory CLI](./generated/memory-cli.md). Start from [Project Memory](../project-memory/index.md).
+Runs the Mnema engine (`packages/mnema/bin/mnema.mjs`) as AW memory through `scripts/lib/mnema-bridge.mjs`: it maps `AW_MEMORY_*`, `AW_HOME`, and `AW_USER_SETTINGS` to Mnema's variables, keeps the store in `.aw/memory`, and makes Mnema load AW's own `hook-install`, `schedule`, `ai-config`, and `keychain` modules (`scripts/lib/memory/`), so hooks, git setup, the nightly jobs, the user config (`~/.aw-memory/`), and the keychain keep the names they had before the engine moved. When `packages/mnema` is empty (a plain `git pull`), it prints `git -C <clone> submodule update --init packages/mnema` to stderr instead of crashing: hook calls exit 0 (SessionStart also tells the agent), direct calls exit 1. With no arguments it prints the concise core commands; pass `--help --all` for the full reference captured in [Memory CLI](./generated/memory-cli.md). Start from [Project Memory](../project-memory/index.md).
 
 ### `aw-memory-mcp.mjs`
 
 `node scripts/aw-memory-mcp.mjs [--root <dir>]`
 
-Thin compatibility shim that defaults `AW_MEMORY_STORE_DIR=.aw/memory` and delegates to `packages/mnema/bin/mnema-mcp.mjs`, serving the [memory tools](./generated/memory-mcp-tools.md) over stdio JSON-RPC 2.0. Registration is in [MCP Server](../project-memory/project-memory-mcp.md).
+Runs `packages/mnema/bin/mnema-mcp.mjs` through the same bridge as `aw-memory.mjs`, serving the [memory tools](./generated/memory-mcp-tools.md) over stdio JSON-RPC 2.0. Registration is in [MCP Server](../project-memory/project-memory-mcp.md).
 
 ### `memory-doc-extract-eval.mjs`
 
@@ -273,7 +280,7 @@ Measures `aw-memory import docs` on the fixture in `packages/mnema/test/fixtures
 
 | Path | What it is |
 | --- | --- |
-| `scripts/lib/` | Shared modules: `paths.mjs` (repository paths), `registry.mjs` (registry loading, `MIRROR_CATEGORIES`, mirror slugs), `mirror.mjs` (mirror contents, `SKILL_PHASES`, link rewriting), `rules.mjs` (manifest validation and the digest), `quality.mjs` (the skill rubric checks), `markdown.mjs` (frontmatter, headings, links), `neutrality.mjs` (neutrality patterns), `reporting.mjs` (report tables and paths), `docs-catalog.mjs` (the docs generator), and `docs-impact.mjs` (the docs impact map, trailer, and reference checks). Project memory lives in `packages/mnema/lib/memory/`. |
+| `scripts/lib/` | Shared modules: `paths.mjs` (repository paths), `registry.mjs` (registry loading, `MIRROR_CATEGORIES`, mirror slugs), `mirror.mjs` (mirror contents, `SKILL_PHASES`, link rewriting), `rules.mjs` (manifest validation and the digest), `quality.mjs` (the skill rubric checks), `markdown.mjs` (frontmatter, headings, links), `neutrality.mjs` (neutrality patterns), `reporting.mjs` (report tables and paths), `docs-catalog.mjs` (the docs generator), and `docs-impact.mjs` (the docs impact map, trailer, and reference checks). Project memory lives in `packages/mnema/lib/memory/`; `mnema-bridge.mjs` and `mnema-preload.mjs` run it as AW memory, and `memory/` holds the four AW-owned modules Mnema loads in place of its own (`hook-install`, `schedule`, `ai-config`, `keychain`). |
 | `scripts/codemods/remove-ponytail-lens-bullets.mjs` | A one-off codemod kept for history: it removed a restated bullet from every canonical skill when that guidance became a compiled rule. Running it again changes nothing. |
 | `scripts/fixtures/empty-target-repo/` | Documents the shape of the empty target repository the installability smoke test copies into. |
 

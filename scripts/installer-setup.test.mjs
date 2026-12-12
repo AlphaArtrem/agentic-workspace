@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   copyFile, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, stat, symlink, writeFile,
 } from 'node:fs/promises';
@@ -639,4 +639,27 @@ test('unix uninstaller removes only agent links into this clone', unixOnly, asyn
 
   assert.deepEqual((await readdir(agents)).sort(), ['other-project-agent.md', 'runner.md']);
   assert.equal(await readFile(join(agents, 'runner.md'), 'utf8'), 'my own runner\n');
+});
+
+test('unix installer fetches the Mnema submodule and warns, without failing, when it cannot', unixOnly, async (t) => {
+  const { repo, home } = await createInstallSandbox(t);
+  // A git work tree with .gitmodules but no registered submodule: the fetch
+  // fails the way an offline update does.
+  execFileSync('git', ['init', '-q'], { cwd: repo });
+  await writeFile(join(repo, '.gitmodules'), '[submodule "packages/mnema"]\n\tpath = packages/mnema\n\turl = https://example.invalid/mnema.git\n');
+  const result = spawnSync('bash', [join(repo, 'scripts', 'install-aw-unix.sh')], {
+    cwd: home,
+    encoding: 'utf8',
+    env: { ...process.env, HOME: home, AW_HOME: home, CODEX_HOME: '', GEMINI_CONFIG_DIR: '' },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /could not fetch packages\/mnema; AW memory stays off until: git -C ".+" submodule update --init packages\/mnema/);
+  assert.match(await readFile(join(repo, 'aw-memory-calls.log'), 'utf8'), /hooks install --user/);
+});
+
+test('both installers run git submodule update --init for packages/mnema before anything else uses it', async () => {
+  const unix = await readFile(join(repoRoot, 'scripts', 'install-aw-unix.sh'), 'utf8');
+  const windows = await readFile(join(repoRoot, 'scripts', 'install-aw-windows.ps1'), 'utf8');
+  assert.ok(unix.indexOf('git submodule update --init packages/mnema') < unix.indexOf('scripts/aw-memory.mjs hooks install'));
+  assert.ok(windows.indexOf('git submodule update --init packages/mnema') < windows.indexOf("'scripts/aw-memory.mjs' 'hooks' 'install'"));
 });

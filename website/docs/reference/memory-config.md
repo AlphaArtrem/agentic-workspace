@@ -472,6 +472,8 @@ Precedence for the non-secret settings is environment, then this file, then the 
 
 ### Project memory
 
+Memory runs on the Mnema engine (`packages/mnema`). `scripts/aw-memory.mjs` copies every `AW_MEMORY_<NAME>` to `MNEMA_<NAME>`, `AW_HOME` to `MNEMA_HOME`, and `AW_USER_SETTINGS` to `MNEMA_USER_SETTINGS` (a `MNEMA_` value you set yourself wins), so the `AW_MEMORY_` names below keep working. It also sets `NODE_OPTIONS` to preload `scripts/lib/mnema-preload.mjs`, which Mnema's background runs inherit.
+
 | Variable | Effect |
 | --- | --- |
 | `AW_MEMORY_DISCOVERY` | `off`, `0`, `false`, or `no` turns off AI CLI discovery, the LM Studio probe, the user config, and Keychain reads. Use it in CI and tests. |

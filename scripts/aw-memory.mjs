@@ -1,10 +1,6 @@
 #!/usr/bin/env node
-for (const [key, value] of Object.entries(process.env)) {
-  if (key.startsWith('AW_MEMORY_') && value !== undefined) {
-    process.env[`MNEMA_${key.slice('AW_MEMORY_'.length)}`] ??= value;
-  }
-}
-if (process.env.AW_HOME !== undefined) process.env.MNEMA_HOME ??= process.env.AW_HOME;
-if (process.env.AW_USER_SETTINGS !== undefined) process.env.MNEMA_USER_SETTINGS ??= process.env.AW_USER_SETTINGS;
-process.env.MNEMA_STORE_DIR ??= '.aw/memory';
-await import('../packages/mnema/bin/mnema.mjs');
+// AW memory runs on Mnema (packages/mnema). The bridge maps AW settings, keeps
+// the .aw/memory store and AW names, and reports a missing submodule.
+import { prepareMnema } from './lib/mnema-bridge.mjs';
+
+if (prepareMnema('mnema.mjs')) await import('../packages/mnema/bin/mnema.mjs');
