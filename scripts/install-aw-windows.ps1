@@ -142,6 +142,13 @@ Require-Command -Name 'node'
 
 Push-Location $repoRoot
 try {
+  # AW memory runs on the Mnema submodule (packages/mnema). A plain `git pull`
+  # leaves it empty or stale, so every install (and so every update) fetches
+  # the pinned commit. Offline, memory reports the fix itself.
+  if ((Test-Path -LiteralPath '.gitmodules') -and (Get-Command git -ErrorAction SilentlyContinue)) {
+    & git submodule update --init packages/mnema
+    if ($LASTEXITCODE -ne 0) { Write-Warning "Could not fetch packages/mnema; AW memory stays off until: git -C `"$repoRoot`" submodule update --init packages/mnema" }
+  }
   & node 'scripts/sync-rules.mjs'
   if ($LASTEXITCODE -ne 0) { throw 'sync-rules failed' }
   & node 'scripts/sync-instructions.mjs'

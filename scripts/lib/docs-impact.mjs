@@ -236,7 +236,7 @@ export function findNodeScriptCalls(code) {
 export function parseMemoryUsage(usage) {
   const commands = new Map();
   for (const line of usage.split('\n')) {
-    const match = line.match(/^ {2}aw-memory (\S+)(?: (\S+))?/);
+    const match = line.match(/^ {2}(?:aw-memory|mnema) (\S+)(?: (\S+))?/);
     if (!match) continue;
     if (!commands.has(match[1])) commands.set(match[1], new Set());
     if (match[2] && /^[a-z][a-z|-]*$/.test(match[2])) {

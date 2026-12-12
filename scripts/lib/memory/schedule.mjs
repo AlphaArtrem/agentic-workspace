@@ -1,3 +1,10 @@
+// AW-owned copy (restored from main when memory moved to packages/mnema).
+// scripts/lib/mnema-bridge.mjs makes Mnema import this file in place of its
+// own module of the same name, so hooks, git setup, the nightly schedule,
+// and the user config keep AW names: .aw/memory gates, scripts/aw-memory.mjs,
+// aw-ledger, aw-memory-bin, ~/.aw-memory, com.aw-memory.upkeep.*, and the
+// aw-memory keychain service. Keep its exports a superset of what Mnema
+// imports from the module it replaces (scripts/mnema-bridge.test.mjs checks).
 // Local scheduling for `aw-memory upkeep`: `aw-memory schedule
 // install|uninstall|status [--ci github]`, also called by the scaffold.
 //
@@ -50,8 +57,8 @@ import { chmod, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { binShellWord, DEFAULT_MEMORY_BIN } from './hook-install.mjs';
-import { loadPolicy } from './policy.mjs';
-import { normalizeUpkeepConfig, parseUpkeepTime } from './upkeep-config.mjs';
+import { loadPolicy } from '../../../packages/mnema/lib/memory/policy.mjs';
+import { normalizeUpkeepConfig, parseUpkeepTime } from '../../../packages/mnema/lib/memory/upkeep-config.mjs';
 
 export const SCHEDULERS = Object.freeze(['launchd', 'systemd', 'cron']);
 export const SCHEDULE_MODES = Object.freeze(['local', 'none']);

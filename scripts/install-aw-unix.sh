@@ -113,6 +113,13 @@ install_codex_role() {
 require_command node
 
 cd "${REPO_ROOT}"
+# AW memory runs on the Mnema submodule (packages/mnema). A plain `git pull`
+# leaves it empty or stale, so every install (and so every update) fetches the
+# pinned commit. Offline, memory reports the fix itself; the rest installs.
+if [ -f .gitmodules ] && command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  git submodule update --init packages/mnema \
+    || echo "Warning: could not fetch packages/mnema; AW memory stays off until: git -C \"${REPO_ROOT}\" submodule update --init packages/mnema" >&2
+fi
 node scripts/sync-rules.mjs
 node scripts/sync-instructions.mjs
 node scripts/sync-skills.mjs

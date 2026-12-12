@@ -1,3 +1,10 @@
+// AW-owned copy (restored from main when memory moved to packages/mnema).
+// scripts/lib/mnema-bridge.mjs makes Mnema import this file in place of its
+// own module of the same name, so hooks, git setup, the nightly schedule,
+// and the user config keep AW names: .aw/memory gates, scripts/aw-memory.mjs,
+// aw-ledger, aw-memory-bin, ~/.aw-memory, com.aw-memory.upkeep.*, and the
+// aw-memory keychain service. Keep its exports a superset of what Mnema
+// imports from the module it replaces (scripts/mnema-bridge.test.mjs checks).
 // Installs, removes, and reports the harness and git hooks that run
 // `aw-memory hook <event>` (see hooks.mjs).
 //
@@ -54,7 +61,7 @@ import { chmod, copyFile, lstat, mkdir, readFile, rename, rm, stat, writeFile } 
 import { homedir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { atomicWriteFile } from './atomic-file.mjs';
+import { atomicWriteFile } from '../../../packages/mnema/lib/memory/atomic-file.mjs';
 import { promisify } from 'node:util';
 
 const execFile = promisify(execFileCallback);
@@ -1208,4 +1215,11 @@ export function renderHookStatus(status) {
   }
   lines.push('', status.override ? `AW_MEMORY_BIN is set: ${status.override}.` : 'AW_MEMORY_BIN is not set; harness hooks and the merge driver use the pin, then `aw-memory` on PATH, then ~/.agents/bin/aw-memory; git hooks use the path baked in at install time.', '');
   return lines.join('\n');
+}
+
+// Mnema's CLI imports applyCursorExtras for its `cursor` setup target. AW
+// memory has no Cursor target (normalizeHookTargets above rejects it), so this
+// is never reached with work to do; it exists so Mnema's import links.
+export async function applyCursorExtras() {
+  return [];
 }

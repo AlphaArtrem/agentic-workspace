@@ -61,7 +61,7 @@ See website/docs/contributing/writing-docs.md.
 | Area | Changed files | Pages |
 | --- | --- | --- |
 | Docs impact check | `scripts/docs-impact.mjs`, its library and map, `.claude/settings.json`, `.codex/hooks.json`, `.agents/hooks.json` | This page, Validation and CI, Scripts |
-| Project memory | `scripts/aw-memory*.mjs`, `scripts/lib/memory/`, the doc-extract eval | Any Project Memory page, Memory configuration, Onboard a project |
+| Project memory | `scripts/aw-memory*.mjs`, `packages/mnema`, the doc-extract eval | Any Project Memory page, Memory configuration, Onboard a project |
 | Installers | `scripts/install-aw-*`, `scripts/uninstall-aw-*` | Install, Update, Uninstall, Scripts, `README.md` |
 | Docs generator | `scripts/sync-docs.mjs`, `scripts/lib/docs-catalog.mjs` | Docs site, Generated outputs, Scripts |
 | Rules compiler | `scripts/sync-rules.mjs`, `scripts/lib/rules.mjs` | Rules system, Add a rule, Scripts |

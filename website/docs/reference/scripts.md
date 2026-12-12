@@ -113,7 +113,7 @@ Run by Claude Code, not by hand: the hook `aw-model-split install --user` adds.
 
 - **Does**: generates the docs catalog (one page per skill and reference, category and phase pages), the rules page, the memory CLI page, the memory MCP tools page, and the edit-link map. Writes only changed files and removes stale ones. Fails on a missing registry path, a skill without frontmatter, an unresolved link, a category without a blurb, or an unknown phase.
 - **When**: after changing a skill, reference, rule, the memory CLI usage, or the MCP tool definitions. `npm --prefix website run start` and `run build` run it first.
-- **Reads**: the registry and its files, the rule manifest, the output of `node scripts/aw-memory.mjs`, and `scripts/lib/memory/mcp-tools.mjs`.
+- **Reads**: the registry and its files, the rule manifest, the output of `node scripts/aw-memory.mjs --help --all`, and `packages/mnema/lib/memory/mcp-tools.mjs`.
 - **Writes**: `website/docs/catalog/`, `website/docs/reference/generated/`, `website/generated/edit-sources.json`.
 
 ### `generate-coverage-matrix.mjs`
@@ -143,96 +143,19 @@ Run by Claude Code, not by hand: the hook `aw-model-split install --user` adds.
 - **Checks** (20 tests): the project-neutrality and secret scan over every text file (patterns in `.aw_registry/quality/neutrality-patterns.json`); documentation entry points; the registry schema and contract (every registered file exists, every canonical file is registered, unique names, paths, and mirror slugs, domain to category mapping, no slug stutter, lifecycle metadata, phases); frontmatter names matching the registry; the mirror matching the registry; relative Markdown links in registry files, hand-written docs, and the README (links into generated pages are checked against the generator output); the rules digest in every instruction file; the restoration backlog; and skill quality.
 - **When**: before every commit; the pre-commit hook runs it.
 
-### `memory-background-hard-stop.test.mjs`
+### `mnema-shim.test.mjs`
 
-`node --test scripts/memory-background-hard-stop.test.mjs`
+`node --test scripts/mnema-shim.test.mjs`
 
-- **Does**: checks the hard stop for detached `--background` runs: the default and `AW_MEMORY_BACKGROUND_MAX_S`, the unref'd timer, the group kill and its fallback, and end to end that a freshness run stuck on a `git` that ignores SIGTERM is killed with that `git` and logs the stop to `hook.log`. Every process it starts carries its own temp dir, and only those are killed.
-- **When**: after changing `background-hard-stop.mjs` or the `--background` commands in `aw-memory.mjs`.
+- **Checks**: that `scripts/aw-memory.mjs` and `scripts/aw-memory-mcp.mjs` delegate cleanly to `packages/mnema/`, preserve `.aw/memory/` as the workspace default store layout, and that generated instruction files keep the global Project Context rule.
+- **When**: after changing the `scripts/aw-memory*.mjs` shims, updating the `packages/mnema` submodule, or editing `global.md`.
 
-### `memory-baseline-cut.test.mjs`
+### `mnema-bridge.test.mjs`
 
-`node --test scripts/memory-baseline-cut.test.mjs`
+`node --test scripts/mnema-bridge.test.mjs`
 
-- **Does**: checks `aw-memory review triage --before`: candidates before the cut are rejected, kept types survive unless they have an accepted near-duplicate, `--keep-types` changes the list, and accepted records are untouched. Also `aw-memory review auto --since`: only recent candidates are reviewed.
-- **When**: after changing `runTriage` or the `since` option of `runAutoReview` in `auto-review.mjs`.
-
-### `memory-cli-friction.test.mjs`
-
-`node --test scripts/memory-cli-friction.test.mjs`
-
-- **Does**: checks the CLI's error handling: `<command> --help` prints only that command's usage, a usage error prints one line plus that command's usage (never the full help), tags are normalised to lowercase with a warning, and over-length attempt fields are shortened at a word boundary with a warning.
-- **When**: after changing argument parsing or usage text in `aw-memory.mjs`.
-
-### `memory-context-cards.test.mjs`
-
-`node --test scripts/memory-context-cards.test.mjs`
-
-- **Does**: checks the session and subagent cards: attempts budgets (1,500 and 600 characters), cuts at word boundaries, the stale-handoff marker, local dates, the write-syntax line, and that redaction keeps file names while still masking real secrets.
-- **When**: after changing `boot-card.mjs`, `attempts.mjs`, `stage-handoff.mjs`, or `redaction.mjs`.
-
-### `memory-guard-precision.test.mjs`
-
-`node --test scripts/memory-guard-precision.test.mjs`
-
-- **Does**: checks that the guard reads commands precisely (heredoc bodies as data, data arguments of `grep` and similar, write-then-run detection, stricter path tokens, doc-imported facts matching only an exact path) and that the guard index in `scripts/lib/memory/guard-index.mjs` gives the same answers as a full load.
-- **When**: after changing `guard.mjs`, `guard-index.mjs`, or the guard path in `operations.mjs`.
-
-### `memory-hooks-lean.test.mjs`
-
-`node --test scripts/memory-hooks-lean.test.mjs`
-
-- **Does**: checks the leaner hooks: oversized input, the guard-unavailable notice, per-subagent warnings, incremental Stop reading, resume and compact cards, and the worktree "capture is off" line.
-- **When**: after changing `hooks.mjs` or `hook-state.mjs`.
-
-### `memory-retention.test.mjs`
-
-`node --test scripts/memory-retention.test.mjs`
-
-- **Does**: checks append-only supersession, the cold archive, freshness compaction, cache pruning in `scripts/lib/memory/retention.mjs`, the once-a-day `retention` upkeep step, and that archived records are still found by `show`.
-- **When**: after changing `retention.mjs`, `latest-wins.mjs`, `freshness*.mjs`, `store.mjs`, or `upkeep.mjs`.
-
-### `memory-ledger-merge.test.mjs`
-
-`node --test scripts/memory-ledger-merge.test.mjs`
-
-- **Does**: checks the three-way ledger merge in `scripts/lib/memory/ledger-merge.mjs` and the `aw-memory merge-driver` command, including a real two-clone git merge, the later-timestamp rule, and unparseable input falling back to a git conflict.
-- **When**: after changing `ledger-merge.mjs`, the merge driver wiring in `hook-install.mjs`, or ledger formats.
-
-### `memory-team-files-safety.test.mjs`
-
-`node --test scripts/memory-team-files-safety.test.mjs`
-
-- **Does**: checks that team-file setup never writes outside the project: a Codex user Stop hook writes no pin, team files or merge driver, a Claude session start skips a symlinked or hard-linked `.gitattributes` and logs why, and a normal project still gets its team files.
-- **When**: after changing the team files, the pin or the merge driver setup in `hook-install.mjs`, or `initMemoryProject` in `store.mjs`.
-
-### `memory-spool-archive.test.mjs`
-
-`node --test scripts/memory-spool-archive.test.mjs`
-
-- **Does**: checks that draining the write spool skips ids already moved to `events.archive.jsonl`.
-- **When**: after changing `write-layer.mjs` or retention.
-
-### `memory-precompact.test.mjs`
-
-`node --test scripts/memory-precompact.test.mjs`
-
-- **Does**: checks the `pre-compact` hook (exit 0 and the summariser instructions on stdout for manual and auto, transcript capture, no transcript, invalid input, no memory) and the session card's record-each-test and after-compaction lines in temporary directories. It verifies a single, idempotent `PreCompact` entry in Claude project and user installs and confirms that the Codex project target omits the entry.
-- **When**: after changing `preCompactHook` or `compactInstructions` in `hooks.mjs`, the hook entries in `hook-install.mjs`, or the attempts hint in `attempts.mjs`.
-
-### `codex-user-hooks.test.mjs`
-
-`node --test scripts/codex-user-hooks.test.mjs`
-
-- **Does**: exercises gated Codex user hooks using recorded hook payloads and scratch projects. Covers settings ownership, repeat installation, advisory guard output, worktree handling, pre-compaction capture, and session card replay.
-- **When**: after changing Codex user hook installation or dispatch.
-
-### `memory-user-hooks.test.mjs`
-
-`node --test scripts/memory-user-hooks.test.mjs`
-
-- **Does**: checks the user-level hook install and uninstall (merge, backup, idempotence, invalid JSON, other hooks kept), the shell gate, the project-level skip, and that `init` writes the shim and `.gitignore` files, all in temporary directories.
-- **When**: after changing `hook-install.mjs` or `initMemoryProject`.
+- **Checks**: that memory run through the shims keeps AW's names: `setup` and `hooks install` (project and user level) write the same hooks, `.gitattributes` line (`merge=aw-ledger`), merge driver, `.git/aw-memory-bin` pin, and `.aw/bin/aw-memory` shim as before, update them in place on a re-run, keep other hooks, and create nothing named `mnema`; that `schedule` uses `~/.aw-memory/schedule/` and `com.aw-memory.upkeep.<id>`; that the user config is `~/.aw-memory/config.json`; that Mnema's background runs load AW's modules through the preload; that every name Mnema imports from a replaced module is exported by AW's copy; and that a missing submodule prints the fix line, keeps hook calls safe, and fails direct calls cleanly.
+- **When**: after changing `scripts/lib/mnema-bridge.mjs`, `scripts/lib/memory/`, or updating the `packages/mnema` submodule.
 
 ### `aw-skills.test.mjs`
 
@@ -280,7 +203,7 @@ Run by Claude Code, not by hand: the hook `aw-model-split install --user` adds.
 `node --test scripts/installer-team.test.mjs`
 
 - **Checks**: the team-sharing setup: the hook command resolution chain and the "not installed" notice, the committed `.aw/memory/.gitignore` and `.gitattributes` lines, and that the installers add `autoCompactWindow` per model only when absent.
-- **When**: after changing the installers or `hook-install.mjs`.
+- **When**: after changing the installers or `scripts/lib/memory/hook-install.mjs`.
 
 ### `validate-skill-quality.mjs`
 
@@ -328,11 +251,10 @@ Run by Claude Code, not by hand: the hook `aw-model-split install --user` adds.
 
 ### Project memory tests
 
-`node --test scripts/project-memory-contract.test.mjs scripts/memory-*.test.mjs`
+`node --test scripts/project-memory-contract.test.mjs scripts/mnema-shim.test.mjs && npm --prefix packages/mnema test`
 
-- **Checks**: the record contract and fixtures, ledger, projections, index, retrieval, guard, importers, MCP server, session close, docs drift, reports, archive and compaction, scaffold, hooks, auto-review, freshness, semantic judgement, upkeep, concurrency and self-repair, AI providers, federation, doc fact extraction, the memory-first protocol, the pilot fixes, and the adoption acceptance tests on `scripts/fixtures/memory-onboarding/` (the handoff, report-table, trusted-section, and present-tense ranking tests now pass; the rest are marked `todo` until the slice that enables them lands), the doc classes `archive` and `transient`, trusted live-state sections (stamp state, live-value extraction, auto-review without AI, re-stamp retirement), the review queue order (live-state first, newest source doc first, the deterministic path and its `free_limit`), and batched review (one call per doc section, partial and malformed answers, quota, tiers, budget), and search that applies query intent, eras, trust, and supersede chains to a pool before the limit, embeds archive chunks, steps imported inventory back for questions, drops question words from queries, and reranks the top candidates with a mocked model or a command stub (the prompt as data, partial and garbage answers, the failure circuit, auto-local discovery limited to loopback, key handling, and that hooks and the guard never call it). They are hermetic: temporary directories, `AW_MEMORY_DISCOVERY=off`, fake CLIs and schedulers, and a mocked network.
-- **Files**, one per area: `memory-ledger`, `memory-projections`, `memory-index`, `memory-retrieval`, `memory-guard`, `memory-importers`, `memory-mcp`, `memory-session-close`, `memory-stage-handoff`, `memory-attempts`, `memory-attempts-hooks`, `memory-attempts-boot-redaction`, `memory-attempts-review-fixes`, `memory-root-resolution`, `memory-docs-drift`, `memory-report`, `memory-archive`, `memory-scaffold`, `memory-hooks`, `memory-auto-review`, `memory-freshness`, `memory-semantic`, `memory-upkeep`, `memory-concurrency`, `memory-ai-providers`, `memory-ai-health`, `memory-federation`, `memory-doc-extract`, `memory-first-protocol`, `memory-pilot-fixes`, `memory-phase24-fixes`, `memory-phase26-briefing`, `memory-phase28-retrieval`, `memory-phase30-reconcile`, `memory-phase31-live-state`, `memory-phase33-eras`, `memory-phase34-sections`, `memory-phase34-supersession`, `memory-phase35-classes`, `memory-phase35-archive`, `memory-phase35-hygiene`, `memory-phase35-trusted`, `memory-phase35-queue`, `memory-phase35-batch`, `memory-phase35-plan`, `memory-phase36-ranking`, `memory-phase36-retrieval2`, `memory-phase36-rerank`, `memory-phase36-disputes`, `memory-phase36-concurrency`, `memory-phase38-migrate`, `memory-phase41-change-rows`, `memory-phase41-plan-results`, `memory-phase41-diversity`, `memory-phase41-carry-forward`, `memory-phase42-review-speed`, `memory-phase42-embeddings-store`, `memory-phase42-embeddings-f16`, `memory-phase42-validated-snapshot`, `memory-phase42-search-speed`, `memory-phase42-lexical-store`, `memory-phase42-lexical-store-search`, `memory-phase42-embeddings-prefetch`, `memory-phase42-records-snapshot`, `memory-phase42-scoring-speed`, `memory-phase43-compact-output`, `memory-phase43-triage`, `memory-phase42-lexical-index`, `memory-phase41-bold-label`, `memory-antigravity-hooks`, `memory-onboarding`, and `project-memory-contract`.
-- **When**: after changing `scripts/aw-memory.mjs` or anything under `scripts/lib/memory/`.
+- **Checks**: `project-memory-contract.test.mjs` validates the workspace registry fixtures against the schema contract; `mnema-shim.test.mjs` verifies the `aw-memory` shims; and `packages/mnema/test/` runs the full standalone Mnema unit, hook, guard, retrieval, compaction, and adoption suite (1,170+ tests across Claude Code, Codex CLI, Cursor, Antigravity, and Git).
+- **When**: after changing `scripts/aw-memory*.mjs` or updating the `packages/mnema` submodule.
 
 ## Project memory
 
@@ -340,25 +262,25 @@ Run by Claude Code, not by hand: the hook `aw-model-split install --user` adds.
 
 `node scripts/aw-memory.mjs <command> [--root <dir>]`
 
-The project memory CLI: init and scaffold, record and review, boot and search, the guard, hooks, freshness, upkeep, sharing, export and import. It works on the project in the current directory or `--root`. With no arguments it prints its usage and exits 0; that usage is the [Memory CLI](./generated/memory-cli.md) page. Start from [Project Memory](../project-memory/index.md).
+Runs the Mnema engine (`packages/mnema/bin/mnema.mjs`) as AW memory through `scripts/lib/mnema-bridge.mjs`: it maps `AW_MEMORY_*`, `AW_HOME`, and `AW_USER_SETTINGS` to Mnema's variables, keeps the store in `.aw/memory`, and makes Mnema load AW's own `hook-install`, `schedule`, `ai-config`, and `keychain` modules (`scripts/lib/memory/`), so hooks, git setup, the nightly jobs, the user config (`~/.aw-memory/`), and the keychain keep the names they had before the engine moved. When `packages/mnema` is empty (a plain `git pull`), it prints `git -C <clone> submodule update --init packages/mnema` to stderr instead of crashing: hook calls exit 0 (SessionStart also tells the agent), direct calls exit 1. With no arguments it prints the concise core commands; pass `--help --all` for the full reference captured in [Memory CLI](./generated/memory-cli.md). Start from [Project Memory](../project-memory/index.md).
 
 ### `aw-memory-mcp.mjs`
 
 `node scripts/aw-memory-mcp.mjs [--root <dir>]`
 
-A local stdio MCP server (newline-delimited JSON-RPC 2.0) that serves the [memory tools](./generated/memory-mcp-tools.md) for one project root, fixed at startup: `--root`, else `AW_MEMORY_ROOT`, else the working directory. Diagnostics go to stderr. Registration is in [MCP Server](../project-memory/project-memory-mcp.md).
+Runs `packages/mnema/bin/mnema-mcp.mjs` through the same bridge as `aw-memory.mjs`, serving the [memory tools](./generated/memory-mcp-tools.md) over stdio JSON-RPC 2.0. Registration is in [MCP Server](../project-memory/project-memory-mcp.md).
 
 ### `memory-doc-extract-eval.mjs`
 
 `node scripts/memory-doc-extract-eval.mjs [--ai auto|off] [--review] [--max-reviews <n>] [--json]`
 
-Measures `aw-memory import docs` on the fixture in `scripts/fixtures/memory-doc-extract/`: facts per doc, quotes dropped by verification, AI calls, and time, scored against hand-labelled expected facts. It works on a temporary copy. `--ai auto` uses the same AI as auto-review and can spend model calls; `--ai off` measures the rules alone. With `--review` it also runs auto-review on the extracted candidates. The hermetic regression test for the same fixture is `memory-doc-extract.test.mjs`.
+Measures `aw-memory import docs` on the fixture in `packages/mnema/test/fixtures/memory-doc-extract/`: facts per doc, quotes dropped by verification, AI calls, and time, scored against hand-labelled expected facts. It works on a temporary copy. `--ai auto` uses the same AI as auto-review and can spend model calls; `--ai off` measures the rules alone. With `--review` it also runs auto-review on the extracted candidates.
 
 ## Supporting files
 
 | Path | What it is |
 | --- | --- |
-| `scripts/lib/` | Shared modules: `paths.mjs` (repository paths), `registry.mjs` (registry loading, `MIRROR_CATEGORIES`, mirror slugs), `mirror.mjs` (mirror contents, `SKILL_PHASES`, link rewriting), `rules.mjs` (manifest validation and the digest), `quality.mjs` (the skill rubric checks), `markdown.mjs` (frontmatter, headings, links), `neutrality.mjs` (neutrality patterns), `reporting.mjs` (report tables and paths), `docs-catalog.mjs` (the docs generator), `docs-impact.mjs` (the docs impact map, trailer, and reference checks), and `memory/` (the project memory system). |
+| `scripts/lib/` | Shared modules: `paths.mjs` (repository paths), `registry.mjs` (registry loading, `MIRROR_CATEGORIES`, mirror slugs), `mirror.mjs` (mirror contents, `SKILL_PHASES`, link rewriting), `rules.mjs` (manifest validation and the digest), `quality.mjs` (the skill rubric checks), `markdown.mjs` (frontmatter, headings, links), `neutrality.mjs` (neutrality patterns), `reporting.mjs` (report tables and paths), `docs-catalog.mjs` (the docs generator), and `docs-impact.mjs` (the docs impact map, trailer, and reference checks). Project memory lives in `packages/mnema/lib/memory/`; `mnema-bridge.mjs` and `mnema-preload.mjs` run it as AW memory, and `memory/` holds the four AW-owned modules Mnema loads in place of its own (`hook-install`, `schedule`, `ai-config`, `keychain`). |
 | `scripts/codemods/remove-ponytail-lens-bullets.mjs` | A one-off codemod kept for history: it removed a restated bullet from every canonical skill when that guidance became a compiled rule. Running it again changes nothing. |
 | `scripts/fixtures/empty-target-repo/` | Documents the shape of the empty target repository the installability smoke test copies into. |
 

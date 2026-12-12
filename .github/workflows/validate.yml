@@ -18,8 +18,9 @@ jobs:
         uses: actions/checkout@v4
         with:
           # Full history, so the docs impact check can diff the pull request
-          # or the pushed commits.
+          # or the pushed commits, plus the Mnema submodule.
           fetch-depth: 0
+          submodules: true
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -79,7 +80,9 @@ jobs:
       # sqlite3 and git are preinstalled on ubuntu-latest; the memory index and
       # git-based importers use them and fall back gracefully when absent.
       - name: Run project memory tests
-        run: node --test scripts/project-memory-contract.test.mjs scripts/memory-*.test.mjs
+        run: |
+          node --test scripts/project-memory-contract.test.mjs scripts/mnema-shim.test.mjs
+          npm --prefix packages/mnema test
 
       - name: Validate canonical skill quality
         run: node scripts/validate-skill-quality.mjs

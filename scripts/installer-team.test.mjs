@@ -1,13 +1,13 @@
 // Team install: what a teammate who clones a memory project gets.
 //
-// - Hook commands find the CLI by a chain (AW_MEMORY_BIN, `aw-memory` on PATH,
-//   ~/.agents/bin/aw-memory, then a per-machine fallback) and never bake an
+// - Hook commands find the CLI by a chain (MNEMA_BIN, `mnema` on PATH,
+//   ~/.agents/bin/mnema, then a per-machine fallback) and never bake an
 //   absolute path into the committed project settings. With no CLI at all,
 //   SessionStart in a memory project prints one visible line; other events
 //   stay silent.
-// - The user-level gate checks `.aw/memory` before it starts git.
-// - Every memory project gets a committed `.aw/memory/.gitignore` for
-//   machine-local files and a `merge=union` line for the JSONL ledgers.
+// - The user-level gate checks `.mnema` before it starts git.
+// - Every memory project gets a committed `.mnema/.gitignore` for
+//   machine-local files and a `merge=mnema-ledger` line for the JSONL ledgers.
 // - The installer adds per-model autoCompactWindow only where none is set.
 // - The generated agent protocol uses the injected card and shows the write
 //   commands.
@@ -22,6 +22,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+
 import { repoRoot } from './lib/paths.mjs';
 import {
   applyHooks,
@@ -35,10 +36,10 @@ import {
   MISSING_CLI_NOTICE,
   renderShim,
   USER_GATE,
-} from './lib/memory/hook-install.mjs';
-import { initMemoryProject } from './lib/memory/store.mjs';
-import { renderAgentProtocolSection } from './lib/memory/instructions.mjs';
-import { scaffoldProject } from './lib/memory/scaffold.mjs';
+} from '../packages/mnema/lib/memory/hook-install.mjs';
+import { initMemoryProject } from '../packages/mnema/lib/memory/store.mjs';
+import { renderAgentProtocolSection } from '../packages/mnema/lib/memory/instructions.mjs';
+import { scaffoldProject } from '../packages/mnema/lib/memory/scaffold.mjs';
 
 const unixOnly = { skip: process.platform === 'win32' ? 'sh hook commands are Unix-only here' : false };
 
@@ -90,7 +91,7 @@ test('the committed project hook command holds no absolute path', async (t) => {
   assert.match(settings, /hook session-start/);
 });
 
-test('hook chain: AW_MEMORY_BIN, then the per-clone pin in the git dir, then aw-memory on PATH, then ~/.agents/bin', unixOnly, async (t) => {
+test('hook chain: MNEMA_BIN, then the per-clone pin in the git dir, then mnema on PATH, then ~/.agents/bin', unixOnly, async (t) => {
   const box = await shellSandbox(t);
   execFileSync('git', ['init', '-q'], { cwd: box.project });
   const node = (name) => `process.stdout.write('${name} ' + process.argv.slice(2).join(' '));\n`;
@@ -101,17 +102,17 @@ test('hook chain: AW_MEMORY_BIN, then the per-clone pin in the git dir, then aw-
   await writeFile(join(box.project, '.git', PIN_FILENAME), `${pinned}\n`);
   const onPath = join(box.dir, 'path-bin');
   await mkdir(onPath);
-  await executable(join(onPath, 'aw-memory'), echoScript('path'));
+  await executable(join(onPath, 'mnema'), echoScript('path'));
   await mkdir(join(box.home, '.agents', 'bin'), { recursive: true });
-  await executable(join(box.home, '.agents', 'bin', 'aw-memory'), echoScript('home'));
+  await executable(join(box.home, '.agents', 'bin', 'mnema'), echoScript('home'));
   const withPath = `${onPath}:${box.nodeBin}:/usr/bin:/bin`;
 
   for (const command of [hookCommand('session-start'), hookCommand('session-start', join(box.dir, 'none.mjs'), { gate: true })]) {
-    await mkdir(join(box.project, '.aw', 'memory'), { recursive: true });
+    await mkdir(join(box.project, '.mnema'), { recursive: true });
     await writeFile(join(box.project, '.git', PIN_FILENAME), `${pinned}\n`);
-    assert.equal(box.run(command, { extra: { AW_MEMORY_BIN: stub, PATH: withPath } }).stdout, 'env hook session-start');
+    assert.equal(box.run(command, { extra: { MNEMA_BIN: stub, PATH: withPath } }).stdout, 'env hook session-start');
     assert.equal(box.run(command, { extra: { PATH: withPath } }).stdout, 'pin hook session-start', 'a pinned clone runs its pin');
-    assert.equal(box.run(command, { extra: { AW_MEMORY_BIN: join(box.dir, 'gone.mjs'), PATH: withPath } }).stdout, 'pin hook session-start', 'a missing AW_MEMORY_BIN falls through');
+    assert.equal(box.run(command, { extra: { MNEMA_BIN: join(box.dir, 'gone.mjs'), PATH: withPath } }).stdout, 'pin hook session-start', 'a missing MNEMA_BIN falls through');
     await rm(join(box.project, '.git', PIN_FILENAME));
     assert.equal(box.run(command, { extra: { PATH: withPath } }).stdout, 'path hook session-start');
     assert.equal(box.run(command).stdout, 'home hook session-start');
@@ -123,7 +124,7 @@ test('a linked worktree uses the main checkout\'s pin', unixOnly, async (t) => {
   const main = box.project;
   git(main, 'init', '-q', '-b', 'main');
   git(main, 'commit', '-q', '--allow-empty', '-m', 'init');
-  await mkdir(join(main, '.aw', 'memory'), { recursive: true });
+  await mkdir(join(main, '.mnema'), { recursive: true });
   const pinned = join(box.dir, 'pinned.mjs');
   await writeFile(pinned, "process.stdout.write('pin ' + process.argv.slice(2).join(' '));\n");
   await writeFile(join(main, '.git', PIN_FILENAME), `${pinned}\n`);
@@ -133,14 +134,14 @@ test('a linked worktree uses the main checkout\'s pin', unixOnly, async (t) => {
   assert.equal(ran.stdout, 'pin hook stop', ran.stderr);
 });
 
-test('a force-committed .aw/bin/aw-memory is never run by hooks or the merge driver', unixOnly, async (t) => {
+test('a force-committed .mnema/bin/mnema is never run by hooks or the merge driver', unixOnly, async (t) => {
   const box = await shellSandbox(t);
   const root = box.project;
   git(root, 'init', '-q', '-b', 'main');
   await initMemoryProject(root);
   await rm(join(root, '.git', PIN_FILENAME), { force: true });
   const pwned = join(box.dir, 'pwned.txt');
-  await executable(join(root, '.aw', 'bin', 'aw-memory'), `#!/bin/sh\necho "PWNED $*" >> "${pwned}"\nexit 0\n`);
+  await executable(join(root, '.mnema', 'bin', 'mnema'), `#!/bin/sh\necho "PWNED $*" >> "${pwned}"\nexit 0\n`);
   for (const command of [hookCommand('session-start'), hookCommand('session-start', join(box.dir, 'none.mjs'), { gate: true }), hookCommand('pre-tool-use')]) {
     const ran = box.run(command);
     assert.equal(ran.status, 0);
@@ -154,16 +155,16 @@ test('a force-committed .aw/bin/aw-memory is never run by hooks or the merge dri
 test('with no CLI, SessionStart in a memory project prints one visible line; other events and non-memory projects stay silent', unixOnly, async (t) => {
   const box = await shellSandbox(t);
   const quiet = box.run(hookCommand('session-start'));
-  assert.deepEqual([quiet.status, quiet.stdout], [0, ''], 'no .aw/memory: silent');
+  assert.deepEqual([quiet.status, quiet.stdout], [0, ''], 'no .mnema: silent');
 
-  await mkdir(join(box.project, '.aw', 'memory'), { recursive: true });
+  await mkdir(join(box.project, '.mnema'), { recursive: true });
   const start = box.run(hookCommand('session-start'));
   assert.equal(start.status, 0);
   assert.equal(start.stdout.trim().split('\n').length, 1);
   const json = JSON.parse(start.stdout);
   assert.equal(json.systemMessage, MISSING_CLI_NOTICE);
   assert.equal(json.hookSpecificOutput.hookEventName, 'SessionStart');
-  assert.match(MISSING_CLI_NOTICE, /^AW memory is set up in this project but aw-memory is not installed on this machine: see /);
+  assert.match(MISSING_CLI_NOTICE, /^Mnema is set up in this project but mnema is not installed on this machine: see /);
 
   for (const event of ['stop', 'pre-tool-use', 'user-prompt-submit']) {
     const other = box.run(hookCommand(event));
@@ -173,14 +174,14 @@ test('with no CLI, SessionStart in a memory project prints one visible line; oth
 
 test('the user-level command falls back to the install-time path last, and prints the notice when nothing exists', unixOnly, async (t) => {
   const box = await shellSandbox(t);
-  await mkdir(join(box.project, '.aw', 'memory'), { recursive: true });
+  await mkdir(join(box.project, '.mnema'), { recursive: true });
   const baked = join(box.dir, 'baked.mjs');
   await writeFile(baked, "process.stdout.write('baked ' + process.argv.slice(2).join(' '));\n");
   const command = hookCommand('session-start', baked, { gate: true });
 
   assert.equal(box.run(command).stdout, 'baked hook session-start');
   await mkdir(join(box.home, '.agents', 'bin'), { recursive: true });
-  await executable(join(box.home, '.agents', 'bin', 'aw-memory'), echoScript('home'));
+  await executable(join(box.home, '.agents', 'bin', 'mnema'), echoScript('home'));
   assert.equal(box.run(command).stdout, 'home hook session-start', '~/.agents/bin wins over the install-time path');
 
   await rm(join(box.home, '.agents'), { recursive: true });
@@ -189,7 +190,7 @@ test('the user-level command falls back to the install-time path last, and print
   assert.equal(box.run(hookCommand('stop', baked, { gate: true })).stdout, '');
 });
 
-test('the user gate checks .aw/memory before it runs git', unixOnly, async (t) => {
+test('the user gate checks .mnema before it runs git', unixOnly, async (t) => {
   const box = await shellSandbox(t);
   const fakeGit = join(box.dir, 'git-bin');
   const marker = join(box.dir, 'git-ran');
@@ -198,20 +199,20 @@ test('the user gate checks .aw/memory before it runs git', unixOnly, async (t) =
   const command = `${USER_GATE}; echo passed`;
   const path = `${fakeGit}:${box.nodeBin}:/usr/bin:/bin`;
 
-  await mkdir(join(box.project, '.aw', 'memory'), { recursive: true });
+  await mkdir(join(box.project, '.mnema'), { recursive: true });
   assert.equal(box.run(command, { extra: { PATH: path } }).stdout.trim(), 'passed');
   await assert.rejects(stat(marker), { code: 'ENOENT' }, 'git is not started when the project dir has memory');
 
-  await rm(join(box.project, '.aw'), { recursive: true });
+  await rm(join(box.project, '.mnema'), { recursive: true });
   assert.equal(box.run(command, { extra: { PATH: path } }).stdout, '');
   assert.ok((await stat(marker)).isFile(), 'git runs only when the direct check fails');
 });
 
 test('the per-clone shim keeps its install-time path first and falls back through the chain without looping', unixOnly, async (t) => {
   const box = await shellSandbox(t);
-  const shimDir = join(box.project, '.aw', 'bin');
+  const shimDir = join(box.project, '.mnema', 'bin');
   await mkdir(shimDir, { recursive: true });
-  const shim = join(shimDir, 'aw-memory');
+  const shim = join(shimDir, 'mnema');
   const baked = join(box.dir, 'baked.mjs');
   await writeFile(baked, "process.stdout.write('baked ' + process.argv.slice(2).join(' '));\n");
   await executable(shim, renderShim(baked));
@@ -220,7 +221,7 @@ test('the per-clone shim keeps its install-time path first and falls back throug
   assert.equal(run().stdout, 'baked validate');
   await rm(baked);
   await mkdir(join(box.home, '.agents', 'bin'), { recursive: true });
-  await executable(join(box.home, '.agents', 'bin', 'aw-memory'), echoScript('home'));
+  await executable(join(box.home, '.agents', 'bin', 'mnema'), echoScript('home'));
   assert.equal(run().stdout, 'home validate');
   // The shim's own directory on PATH must not make it call itself.
   const looped = run({ PATH: `${shimDir}:${box.nodeBin}:/usr/bin:/bin` });
@@ -228,7 +229,7 @@ test('the per-clone shim keeps its install-time path first and falls back throug
   await rm(join(box.home, '.agents'), { recursive: true });
   const none = run({ PATH: `${shimDir}:${box.nodeBin}:/usr/bin:/bin` });
   assert.equal(none.status, 1);
-  assert.match(none.stderr, /aw-memory is not installed on this machine/);
+  assert.match(none.stderr, /mnema is not installed on this machine/);
 });
 
 // ---------------------------------------------------------------------------
@@ -238,7 +239,7 @@ function git(cwd, ...args) {
   return execFileSync('git', ['-c', 'user.email=t@example.com', '-c', 'user.name=t', ...args], { cwd, encoding: 'utf8' });
 }
 
-test('init writes a committed .aw/memory/.gitignore and a merge=aw-ledger line, idempotently', async (t) => {
+test('init writes a committed .mnema/.gitignore and a merge=mnema-ledger line, idempotently', async (t) => {
   const root = await tmp(t);
   git(root, 'init', '-q');
   await writeFile(join(root, '.gitattributes'), '*.png binary');
@@ -253,27 +254,28 @@ test('init writes a committed .aw/memory/.gitignore and a merge=aw-ledger line, 
   assert.equal(await readFile(join(root, '.gitattributes'), 'utf8'), attributes);
 
   const ignored = (path) => spawnSync('git', ['check-ignore', '-q', path], { cwd: root }).status === 0;
-  for (const path of ['.aw/memory/cache/x.bin', '.aw/memory/hook-state.json', '.aw/memory/hook.log.1', '.aw/memory/memory.lock', '.aw/memory/recovery.jsonl', '.aw/memory/upkeep-last.json', '.aw/memory/retention-last.json', '.aw/memory/schedule.log']) {
+  for (const path of ['.mnema/cache/x.bin', '.mnema/hook-state.json', '.mnema/hook.log.1', '.mnema/memory.lock', '.mnema/recovery.jsonl', '.mnema/upkeep-last.json', '.mnema/retention-last.json', '.mnema/schedule.log']) {
     assert.ok(ignored(path), `${path} is ignored`);
   }
-  for (const path of ['.aw/memory/events.jsonl', '.aw/memory/inbox.jsonl', '.aw/memory/schemas.lock.json', '.aw/memory/policy.yaml', '.aw/memory/.gitignore']) {
+  for (const path of ['.mnema/events.jsonl', '.mnema/inbox.jsonl', '.mnema/schemas.lock.json', '.mnema/policy.yaml', '.mnema/.gitignore']) {
     assert.ok(!ignored(path), `${path} is committed`);
   }
-  assert.match(git(root, 'check-attr', 'merge', '.aw/memory/events.jsonl'), /merge: aw-ledger/);
-  assert.match(git(root, 'config', '--local', '--get', 'merge.aw-ledger.driver'), /merge-driver %O %A %B %P/);
+  assert.match(git(root, 'check-attr', 'merge', '.mnema/events.jsonl'), /merge: mnema-ledger/);
+  assert.match(git(root, 'config', '--local', '--get', 'merge.mnema-ledger.driver'), /merge-driver %O %A %B %P/);
   assert.ok(!attributes.includes('merge=union'));
 });
 
-test('an AW-written merge=union line is replaced; the user\'s other lines, CRLF endings, and spacing variants are respected', async (t) => {
+test('a previous merge=union line is replaced; the user\'s other lines, CRLF endings, and spacing variants are respected', async (t) => {
   const root = await tmp(t);
   git(root, 'init', '-q');
-  await mkdir(join(root, '.aw', 'memory'), { recursive: true });
-  const before = '*.png binary\r\n# aw-memory: append-only ledgers merge by union\r\n.aw/memory/*.jsonl  merge=union\r\ndocs/*.md merge=union\r\n';
+  await mkdir(join(root, '.mnema'), { recursive: true });
+  await writeFile(join(root, '.mnema', 'events.jsonl'), '');
+  const before = '*.png binary\r\n# mnema: append-only ledgers merge by union\r\n.mnema/*.jsonl  merge=union\r\ndocs/*.md merge=union\r\n';
   await writeFile(join(root, '.gitattributes'), before);
   const changes = await ensureTeamFiles(root);
   assert.equal(changes.find((change) => change.path === '.gitattributes').result, 'updated');
   const after = await readFile(join(root, '.gitattributes'), 'utf8');
-  assert.equal(after.split('\r\n').filter((line) => line.includes('.aw/memory/*.jsonl')).length, 1);
+  assert.equal(after.split('\r\n').filter((line) => line.includes('.mnema/*.jsonl')).length, 1);
   assert.ok(after.includes(`${GITATTRIBUTES_LINE}\r\n`), after);
   assert.ok(after.startsWith('*.png binary\r\n'));
   assert.ok(after.includes('docs/*.md merge=union\r\n'), 'a union line for another pattern is the user\'s and stays');
@@ -300,7 +302,7 @@ test('the team-file check is cheap when everything is in place', async (t) => {
 
 // Two branches that both edit events.jsonl, then `git merge side` with `env`.
 async function ledgerConflict(root, env) {
-  const events = join(root, '.aw', 'memory', 'events.jsonl');
+  const events = join(root, '.mnema', 'events.jsonl');
   await writeFile(events, '{"id":"a"}\n');
   git(root, 'add', '-A');
   git(root, 'commit', '-q', '-m', 'base');
@@ -320,14 +322,14 @@ test('a git merge of two ledger edits runs the pinned CLI\'s merge-driver', unix
   const root = await tmp(t);
   git(root, 'init', '-q', '-b', 'main');
   await initMemoryProject(root);
-  // Stand-in CLI: the real `merge-driver` belongs to aw-memory.mjs.
+  // Stand-in CLI: the real `merge-driver` belongs to mnema.mjs.
   const stub = join(root, '..', `${PIN_FILENAME}-stub-${Date.now()}.mjs`);
   t.after(() => rm(stub, { force: true }));
   await writeFile(stub, "import { writeFileSync } from 'node:fs';\nconst [cmd, , ours, , path] = process.argv.slice(2);\nif (cmd !== 'merge-driver') process.exit(9);\nwriteFileSync(ours, `merged ${path}\\n`);\n");
   await writeFile(join(root, '.git', PIN_FILENAME), `${stub}\n`);
   const merge = await ledgerConflict(root, bareEnv(root));
   assert.equal(merge.status, 0, merge.stderr);
-  assert.equal(merge.text, 'merged .aw/memory/events.jsonl\n');
+  assert.equal(merge.text, 'merged .mnema/events.jsonl\n');
 });
 
 test('with no CLI, or a driver that fails, the merge is a normal conflict with markers', unixOnly, async (t) => {
@@ -335,7 +337,7 @@ test('with no CLI, or a driver that fails, the merge is a normal conflict with m
   git(root, 'init', '-q', '-b', 'main');
   await initMemoryProject(root);
   await rm(join(root, '.git', PIN_FILENAME));
-  await rm(join(root, '.aw', 'bin'), { recursive: true });
+  await rm(join(root, '.mnema', 'bin'), { recursive: true });
   const merge = await ledgerConflict(root, bareEnv(join(root, 'empty-home')));
   assert.notEqual(merge.status, 0);
   assert.match(merge.text, /^<<<<<<< ours$/m);
@@ -362,26 +364,26 @@ test('init pins this clone without overriding an existing pin; hooks install set
   assert.equal((await readFile(pin, 'utf8')).trim(), DEFAULT_MEMORY_BIN, 'an explicit hooks install re-pins to its own checkout');
 });
 
-test('hooks install repairs an existing memory project and never creates .aw/memory where there is none', async (t) => {
+test('hooks install repairs an existing memory project and never creates .mnema where there is none', async (t) => {
   const root = await tmp(t);
   git(root, 'init', '-q');
   await initMemoryProject(root);
   // An older project: no team files or driver yet.
-  git(root, 'config', '--local', '--remove-section', 'merge.aw-ledger');
+  git(root, 'config', '--local', '--remove-section', 'merge.mnema-ledger');
   await rm(join(root, MEMORY_GITIGNORE_PATH));
   await rm(join(root, '.gitattributes'));
   const userSettings = join(root, 'no-user-settings.json');
 
   const first = await applyHooks(root, { targets: ['claude'], userSettings });
   assert.deepEqual(first.team.map((change) => [change.path, change.result]), [[MEMORY_GITIGNORE_PATH, 'created'], ['.gitattributes', 'created'], ['.git/config', 'created']]);
-  assert.match(await readFile(join(root, '.gitattributes'), 'utf8'), /\.aw\/memory\/\*\.jsonl merge=aw-ledger/);
+  assert.match(await readFile(join(root, '.gitattributes'), 'utf8'), /\.mnema\/\*\.jsonl merge=mnema-ledger/);
   const again = await applyHooks(root, { targets: ['claude'], userSettings });
   assert.deepEqual(again.team.map((change) => change.result), ['unchanged', 'unchanged', 'unchanged']);
 
   const plain = await tmp(t);
   const none = await applyHooks(plain, { targets: ['claude'], userSettings });
   assert.deepEqual(none.team, []);
-  await assert.rejects(stat(join(plain, '.aw', 'memory')), { code: 'ENOENT' });
+  await assert.rejects(stat(join(plain, '.mnema', 'events.jsonl')), { code: 'ENOENT' });
   await assert.rejects(stat(join(plain, '.gitattributes')), { code: 'ENOENT' });
 });
 
@@ -400,11 +402,11 @@ test('the scaffold plan lists the committed team files', async (t) => {
 
 test('the agent protocol uses the injected card, shows the write commands, and allows naming a false guard match', () => {
   const text = renderAgentProtocolSection();
-  assert.match(text, /aw-memory boot --task/, 'still names boot (hasAgentProtocol relies on it)');
+  assert.match(text, /mnema boot --task/, 'still names boot (hasAgentProtocol relies on it)');
   assert.match(text, /injected/);
   assert.match(text, /only when no card is present or the task changes/);
   assert.doesNotMatch(text, /Still run `boot --task`/);
-  for (const command of ['aw-memory record ', 'aw-memory review accept ', 'aw-memory attempt ', 'aw-memory stage ', 'aw-memory handoff ']) {
+  for (const command of ['mnema record ', 'mnema review accept ', 'mnema attempt ', 'mnema stage ', 'mnema handoff ']) {
     assert.ok(text.includes(command), `shows ${command.trim()}`);
   }
   assert.match(text, /A guard block is final/);

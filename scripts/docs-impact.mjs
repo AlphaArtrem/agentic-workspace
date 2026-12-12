@@ -276,7 +276,7 @@ function makeScriptSource(root) {
 function memoryCli(root, config, scriptSource) {
   const cli = config.memoryCli;
   if (!cli || !existsSync(join(root, cli))) return null;
-  const usage = execFileSync(process.execPath, [join(root, cli)], { cwd: root, encoding: 'utf8' });
+  const usage = execFileSync(process.execPath, [join(root, cli), '--help', '--all'], { cwd: root, encoding: 'utf8' });
   return { commands: parseMemoryUsage(usage), text: `${usage}\n${scriptSource(cli)}` };
 }
 

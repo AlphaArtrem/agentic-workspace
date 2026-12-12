@@ -1,3 +1,10 @@
+// AW-owned copy (restored from main when memory moved to packages/mnema).
+// scripts/lib/mnema-bridge.mjs makes Mnema import this file in place of its
+// own module of the same name, so hooks, git setup, the nightly schedule,
+// and the user config keep AW names: .aw/memory gates, scripts/aw-memory.mjs,
+// aw-ledger, aw-memory-bin, ~/.aw-memory, com.aw-memory.upkeep.*, and the
+// aw-memory keychain service. Keep its exports a superset of what Mnema
+// imports from the module it replaces (scripts/mnema-bridge.test.mjs checks).
 // Machine-level AI settings: the user config file, OpenAI-compatible endpoint
 // resolution, and API key lookup.
 //
@@ -24,7 +31,7 @@
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { findRedactionIssues } from './redaction.mjs';
+import { findRedactionIssues } from '../../../packages/mnema/lib/memory/redaction.mjs';
 
 export const USER_CONFIG_VERSION = 1;
 export const USER_CONFIG_DIR = '.aw-memory';

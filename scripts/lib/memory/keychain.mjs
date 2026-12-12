@@ -1,3 +1,10 @@
+// AW-owned copy (restored from main when memory moved to packages/mnema).
+// scripts/lib/mnema-bridge.mjs makes Mnema import this file in place of its
+// own module of the same name, so hooks, git setup, the nightly schedule,
+// and the user config keep AW names: .aw/memory gates, scripts/aw-memory.mjs,
+// aw-ledger, aw-memory-bin, ~/.aw-memory, com.aw-memory.upkeep.*, and the
+// aw-memory keychain service. Keep its exports a superset of what Mnema
+// imports from the module it replaces (scripts/mnema-bridge.test.mjs checks).
 // macOS login Keychain access for API keys, through the `security` tool.
 //
 // Items use service `aw-memory` and the environment variable name as the
