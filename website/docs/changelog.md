@@ -8,6 +8,14 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-12: Frontend rule: themed dropdowns, not native select popups
+
+A dark dashboard built with a native `<select>` showed a plain white list when opened. The browser and operating system draw that popup themselves, so `color-scheme` and option colours cannot fully restyle it (on macOS the open list stayed white). Agents now get a rule against it, and the design skill says how to build the replacement.
+
+- **Added:** frontend rule `frontend/themed-select-popups` (MUST): "In themed web UIs, use token listboxes, not native `<select>` popups." Claude Code, Cursor and Antigravity load it with the other frontend rules for frontend files; Codex has it in its global `AGENTS.md`, so it is there in every session. The statement is one short line because the Codex global `AGENTS.md` is near its 7,000-byte cap (6,993 bytes with this rule).
+- **Improved:** `platform-design:component-implementation-patterns` gains a guardrail with the full pattern: prefer the project's headless select primitive, keep the native control on touch or mobile layouts, and otherwise follow the WAI-ARIA select-only combobox (labelled trigger with `aria-expanded` and `aria-controls`, `role="listbox"` popup, `role="option"` items with `aria-selected` and a selection mark, arrow, Home/End, Enter/Space and type-ahead keys, close on Escape, Tab, selection or an outside click with focus back on the trigger).
+- **How to use:** nothing to run. After the usual pull and installer run, the rule appears in the frontend rules agents load for matching files, and the design skill carries the how-to.
+
 ## 2026-12-07: Antigravity gets full workspace parity for skills, rules, subagents, and hooks
 
 Google Antigravity (desktop app, `agy` CLI, IDE, and IDE extensions) previously saw workspace skills only inside this clone and lacked user-level instructions, path-scoped domain rules, custom subagent roles, project-memory hooks, and the orchestration routing nudge. Worse, `.agents/agents/*.md` held Claude Code frontmatter (`tools: Read, Grep...`, `model: haiku`), which Antigravity discovers at workspace priority ahead of `~/.gemini/config/agents/` and skips or hangs on because tool and model names differ. Both installers now wire Antigravity end to end while leaving Claude Code, Codex, and Cursor byte-identical. [PR #24](https://github.com/AlphaArtrem/agentic-workspace/pull/24)
