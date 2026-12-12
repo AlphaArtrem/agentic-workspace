@@ -48,3 +48,4 @@ Produce:
 - Do not expose implementation detail as public API without a stable product reason.
 - A shared component should not require consumers to know its internals to use it safely.
 - If every consuming team needs a special-case prop, the abstraction boundary is probably wrong.
+- In a themed UI, a select or dropdown is a custom listbox built from tokens, never the native `<select>` popup: the browser draws that list in its own colours, and CSS cannot reach it on every platform. Give it a trigger button with `aria-haspopup="listbox"` and `aria-expanded`, focusable `role="option"` items with `aria-selected`, a visible selection mark, hover and focus states, and close it on Escape, on selection, and on a click outside.

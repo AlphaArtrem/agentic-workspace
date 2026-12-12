@@ -54,6 +54,7 @@ MUST rules are required for merge or release readiness. SHOULD rules are the def
 - SHOULD: Keep user-facing strings out of component literals and ready for localization.
 - SHOULD: Keep server state, local UI state, and form state separated.
 - MUST: Sanitize rich or user-generated content before rendering.
+- MUST: Theme dropdowns as token-styled listboxes, not native `<select>` popups.
 - SHOULD: Verify changed screens across representative viewport and device sizes.
 
 ### Mobile

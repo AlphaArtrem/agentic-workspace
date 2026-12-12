@@ -201,6 +201,12 @@
       "statement": "Sanitize rich or user-generated content before rendering."
     },
     {
+      "id": "frontend/themed-select-popups",
+      "severity": "MUST",
+      "domains": ["frontend"],
+      "statement": "Theme dropdowns as token-styled listboxes, not native `<select>` popups."
+    },
+    {
       "id": "frontend/responsive-verification",
       "severity": "SHOULD",
       "domains": ["frontend", "mobile"],
