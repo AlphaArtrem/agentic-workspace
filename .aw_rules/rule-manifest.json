@@ -204,7 +204,7 @@
       "id": "frontend/themed-select-popups",
       "severity": "MUST",
       "domains": ["frontend"],
-      "statement": "Theme dropdowns as token-styled listboxes, not native `<select>` popups."
+      "statement": "In themed web UIs, use token listboxes, not native `<select>` popups."
     },
     {
       "id": "frontend/responsive-verification",
