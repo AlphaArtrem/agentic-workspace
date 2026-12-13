@@ -360,10 +360,11 @@ test('both installers back up instead of deleting, and both uninstallers mention
   }
 });
 
-test('unix installer and uninstaller call aw-skills against Claude and Antigravity user settings', unixOnly, async (t) => {
+test('unix installer and uninstaller call aw-skills against Claude, Codex, and Antigravity user settings', unixOnly, async (t) => {
   const { repo, home, run } = await createInstallSandbox(t);
   const log = join(repo, 'aw-skills-calls.log');
   const settings = join(home, '.claude', 'settings.json');
+  const codexHooks = join(home, '.codex', 'hooks.json');
   const geminiSkills = join(home, '.gemini', 'config', 'skills.json');
   const geminiHooks = join(home, '.gemini', 'config', 'hooks.json');
 
@@ -376,10 +377,16 @@ test('unix installer and uninstaller call aw-skills against Claude and Antigravi
     + `apply --user --target antigravity --settings ${geminiSkills}\n`
     + `hooks install --user --settings ${settings}\n`
     + `hooks install --user --target antigravity --settings ${geminiHooks}\n`
+    + `hooks install --user --health --target claude --settings ${settings}\n`
+    + `hooks install --user --health --target codex --settings ${codexHooks}\n`
+    + `hooks install --user --health --target antigravity --settings ${geminiHooks}\n`
     + `apply --user --remove --settings ${settings}\n`
     + `apply --user --remove --target antigravity --settings ${geminiSkills}\n`
     + `hooks uninstall --user --settings ${settings}\n`
-    + `hooks uninstall --user --target antigravity --settings ${geminiHooks}\n`,
+    + `hooks uninstall --user --target antigravity --settings ${geminiHooks}\n`
+    + `hooks uninstall --user --health --target claude --settings ${settings}\n`
+    + `hooks uninstall --user --health --target codex --settings ${codexHooks}\n`
+    + `hooks uninstall --user --health --target antigravity --settings ${geminiHooks}\n`,
   );
 });
 
@@ -493,7 +500,7 @@ test('windows installer and uninstaller call aw-model-split', async () => {
   assert.match(uninstall, /aw-model-split\.mjs'\)\s+'uninstall'\s+'--user'/);
 });
 
-test('windows installer and uninstaller call aw-skills apply', async () => {
+test('windows installer and uninstaller call aw-skills apply and hooks', async () => {
   const install = await readFile(join(repoRoot, 'scripts', 'install-aw-windows.ps1'), 'utf8');
   const uninstall = await readFile(join(repoRoot, 'scripts', 'uninstall-aw-windows.ps1'), 'utf8');
   assert.match(install, /aw-skills\.mjs'\s+'apply'\s+'--user'/);
@@ -504,6 +511,10 @@ test('windows installer and uninstaller call aw-skills apply', async () => {
   assert.match(uninstall, /aw-skills\.mjs'\)\s+'apply'\s+'--user'\s+'--remove'\s+'--target'\s+'antigravity'/);
   assert.match(install, /aw-skills\.mjs'\s+'hooks'\s+'install'\s+'--user'\s+'--target'\s+'antigravity'/);
   assert.match(uninstall, /aw-skills\.mjs'\)\s+'hooks'\s+'uninstall'\s+'--user'\s+'--target'\s+'antigravity'/);
+  for (const target of ['claude', 'codex', 'antigravity']) {
+    assert.match(install, new RegExp(`aw-skills\\.mjs'\\s+'hooks'\\s+'install'\\s+'--user'\\s+'--health'\\s+'--target'\\s+'${target}'`));
+    assert.match(uninstall, new RegExp(`aw-skills\\.mjs'\\)\\s+'hooks'\\s+'uninstall'\\s+'--user'\\s+'--health'\\s+'--target'\\s+'${target}'`));
+  }
 });
 
 test('unix installer runs the user-level hook install and writes ~/.agents/bin shims; uninstaller removes both', unixOnly, async (t) => {
@@ -664,4 +675,35 @@ test('both installers run git submodule update --init for packages/mnema before 
   const windows = await readFile(join(repoRoot, 'scripts', 'install-aw-windows.ps1'), 'utf8');
   assert.ok(unix.indexOf('git submodule update --init packages/mnema') < unix.indexOf('scripts/aw-memory.mjs hooks install'));
   assert.ok(windows.indexOf('git submodule update --init packages/mnema') < windows.indexOf("'scripts/aw-memory.mjs' 'hooks' 'install'"));
+});
+
+test('real aw-skills apply and hooks --health preserve aw-added-settings.json across install and clean uninstall', async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'aw-added-settings-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const claudeDir = join(root, '.claude');
+  const settingsPath = join(claudeDir, 'settings.json');
+  const addedPath = join(claudeDir, 'aw-added-settings.json');
+  await mkdir(claudeDir, { recursive: true });
+  await writeFile(settingsPath, `${JSON.stringify({ theme: 'dark' }, null, 2)}\n`);
+
+  const runSkills = (args) => spawnSync(process.execPath, [join(repoRoot, 'scripts', 'aw-skills.mjs'), ...args], {
+    encoding: 'utf8',
+    cwd: repoRoot,
+    env: { ...process.env, HOME: root, AW_HOME: root },
+  });
+
+  assert.equal(runSkills(['apply', '--user', '--settings', settingsPath]).status, 0);
+  assert.equal(runSkills(['hooks', 'install', '--user', '--health', '--target', 'claude', '--settings', settingsPath]).status, 0);
+  const both = JSON.parse(await readFile(addedPath, 'utf8'));
+  assert.ok(both.skillOverrides);
+  assert.ok(both.hooks['aw-health']);
+
+  assert.equal(runSkills(['apply', '--user', '--remove', '--settings', settingsPath]).status, 0);
+  const onlyHooks = JSON.parse(await readFile(addedPath, 'utf8'));
+  assert.equal(onlyHooks.skillOverrides, undefined);
+  assert.ok(onlyHooks.hooks['aw-health']);
+
+  assert.equal(runSkills(['hooks', 'uninstall', '--user', '--health', '--target', 'claude', '--settings', settingsPath]).status, 0);
+  await assert.rejects(readFile(addedPath, 'utf8'), { code: 'ENOENT' });
+  assert.deepEqual(JSON.parse(await readFile(settingsPath, 'utf8')), { theme: 'dark' });
 });

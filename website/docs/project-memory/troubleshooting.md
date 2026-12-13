@@ -41,7 +41,8 @@ The command ran outside a project with memory. Run it from the project root, pas
 
 ### Hooks do not fire
 
-1. `aw-memory hooks status`. A target shown as not installed needs `aw-memory hooks install --hooks <target>`. A CLI path that no longer exists (the workspace moved) makes every hook a silent no-op: reinstall, or set `AW_MEMORY_BIN` to the current `scripts/aw-memory.mjs`.
+1. Run `aw-skills doctor hooks` to check every configured hook file across Claude Code, Codex, and Antigravity for invalid JSON, unknown event names, missing scripts or interpreters, Python/Node version mismatches, and recent Claude `hook_non_blocking_error` counts. Pass `--fix-safe` to pin a newer interpreter or disable a broken AW-owned entry (user hooks such as `rtk` or custom scripts are never modified).
+2. `aw-memory hooks status`. A target shown as not installed needs `aw-memory hooks install --hooks <target>`. A CLI path that no longer exists (the workspace moved) makes every hook a silent no-op: reinstall, or set `AW_MEMORY_BIN` to the current `scripts/aw-memory.mjs`.
 2. Claude Code may ask you to approve new project hooks, and Codex runs project hooks only after you trust them in `/hooks`.
 3. `AW_MEMORY_HOOKS_DISABLED=1` in the harness environment turns every hook off.
 4. The hook commands need a POSIX shell and `node` on `PATH`. On Windows, run the harness from Git Bash or WSL.

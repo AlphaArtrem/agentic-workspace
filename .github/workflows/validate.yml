@@ -77,6 +77,9 @@ jobs:
       - name: Run model split tests
         run: node --test scripts/model-split.test.mjs
 
+      - name: Run hook health tests
+        run: node --test scripts/hook-health.test.mjs
+
       # sqlite3 and git are preinstalled on ubuntu-latest; the memory index and
       # git-based importers use them and fall back gracefully when absent.
       - name: Run project memory tests

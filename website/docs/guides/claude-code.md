@@ -40,6 +40,8 @@ For a task that turns out to need research, many files, or a large change, a sma
 2. Run `/memory`, or `/context` for what is loaded in the current session. `~/.claude/CLAUDE.md` is listed as the user instructions file.
 3. Ask a question. Answers end with a `---` separator and a **Summary**, the "Answer Shape" rule from the workspace instructions.
 
+4. Run `aw-skills doctor hooks` to verify all configured hooks, scripts, and interpreters are healthy. The installer also wires a cached `SessionStart` health check that reports broken hooks once per 24 hours via a user-only `systemMessage` (adding zero model tokens).
+
 If skills are missing, check the link with `ls -l ~/.claude/skills`; if it points at a folder that no longer exists, run the installer again from the clone.
 
 ## Sonnet runs the session, Opus advises

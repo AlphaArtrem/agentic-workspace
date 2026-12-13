@@ -264,6 +264,11 @@ MODEL_SETTINGS_JS
 node scripts/aw-skills.mjs hooks install --user --settings "${AW_HOME}/.claude/settings.json"
 node scripts/aw-skills.mjs hooks install --user --target antigravity --settings "${AW_GEMINI_CONFIG_DIR}/hooks.json"
 
+# Hook health doctor: daily cached SessionStart check that surfaces broken hooks once per 24h.
+node scripts/aw-skills.mjs hooks install --user --health --target claude --settings "${AW_HOME}/.claude/settings.json"
+node scripts/aw-skills.mjs hooks install --user --health --target codex --settings "${AW_CODEX_HOME}/hooks.json"
+node scripts/aw-skills.mjs hooks install --user --health --target antigravity --settings "${AW_GEMINI_CONFIG_DIR}/hooks.json"
+
 # Model split: Sonnet runs the main session (CLI default when no model is set), and in Sonnet
 # sessions a hook asks Opus first on review and decision prompts. Opus sessions are left alone.
 node scripts/aw-model-split.mjs install --user --settings "${AW_HOME}/.claude/settings.json"

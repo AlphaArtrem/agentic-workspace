@@ -46,6 +46,8 @@ Codex can also choose a skill on its own when your request matches the skill's `
    The summary mentions the workspace contract and the engineering rules from `~/.codex/AGENTS.md`.
 3. Answers end with a `---` separator and a **Summary**, the "Answer Shape" rule from the workspace instructions.
 
+4. Run `aw-skills doctor hooks` to check your `~/.codex/hooks.json` scripts and interpreters. The installer also adds a cached `SessionStart` health hook (reviewable in `/hooks`) that shows a user-only `systemMessage` at most once per 24 hours when a hook issue is detected, adding zero model tokens.
+
 If skills are missing, check the link with `ls -l ~/.agents/skills`; if it points at a folder that no longer exists, run the installer again from the clone.
 
 ## How it interacts with project files

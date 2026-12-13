@@ -1,0 +1,641 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import {
+  chmod, copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile,
+} from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { performance } from 'node:perf_hooks';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import {
+  ANTIGRAVITY_HEALTH_BUNDLE,
+  HEALTH_EVENT,
+  HEALTH_HOOK_PATH,
+  HEALTH_MARKER,
+  antigravityHealthCommand,
+  antigravityHealthHookInstalled,
+  codexHealthEntry,
+  codexHealthHookInstalled,
+  healthCommand,
+  healthHookInstalled,
+  isHealthHookCommand,
+  mergeAntigravityHealthHook,
+  mergeCodexHealthHook,
+  mergeHealthHook,
+  parseAddedSettingsDoc,
+  recordAddedHook,
+  removeAddedHook,
+  removeAntigravityHealthHook,
+  removeCodexHealthHook,
+  removeHealthHook,
+} from './lib/health-hook-install.mjs';
+import {
+  VALID_EVENTS,
+  applySafeFixes,
+  checkNodeVersionRequirement,
+  checkPythonVersionRequirement,
+  discoverHookConfigs,
+  formatHealthNotice,
+  formatHealthText,
+  isAwOwnedCommand,
+  parseHookCommand,
+  runHookHealth,
+  scanClaudeTranscriptErrors,
+} from './lib/hook-health.mjs';
+import { runHealthHookSessionStart } from './aw-health-hook.mjs';
+import { hookCommand } from './lib/memory/hook-install.mjs';
+
+const repo = fileURLToPath(new URL('..', import.meta.url));
+const fixturesDir = join(repo, 'scripts', 'fixtures', 'hook-health');
+const awSkillsCli = join(repo, 'scripts', 'aw-skills.mjs');
+const healthHookCli = join(repo, 'scripts', 'aw-health-hook.mjs');
+
+async function makeSandbox(t) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'aw-hook-health-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const home = join(root, 'home');
+  const project = join(root, 'project');
+  const bin = join(root, 'bin');
+  await mkdir(home, { recursive: true });
+  await mkdir(project, { recursive: true });
+  await mkdir(bin, { recursive: true });
+  return { root, home, project, bin };
+}
+
+async function writeStubExec(binDir, name, scriptBody) {
+  const file = join(binDir, name);
+  await writeFile(file, `#!/bin/sh\n${scriptBody}\n`, 'utf8');
+  await chmod(file, 0o755);
+  return file;
+}
+
+function runAwSkills(args, env = {}) {
+  return spawnSync(process.execPath, [awSkillsCli, ...args], {
+    encoding: 'utf8',
+    cwd: repo,
+    env: { ...process.env, ...env },
+  });
+}
+
+test('parseHookCommand resolves shell wrappers, variables, tilde, bare CLIs, and statusLine', () => {
+  const home = '/Users/alice';
+  const projectDir = '/Users/alice/work/repo';
+  const env = { HOME: home, CLAUDE_PROJECT_DIR: projectDir };
+
+  const awMem = parseHookCommand(
+    'b="${AW_MEMORY_BIN:-/opt/aw/scripts/aw-memory.mjs}"; [ -f "$b" ] || exit 0; exec node "$b" hook session-start',
+    { home, projectDir, env },
+  );
+  assert.equal(awMem.interpreter, 'node');
+  assert.equal(awMem.scriptPath, '/opt/aw/scripts/aw-memory.mjs');
+
+  const awHealth = parseHookCommand(
+    'f="${AW_HEALTH_HOOK:-/opt/aw/scripts/aw-health-hook.mjs}"; [ -f "$f" ] || exit 0; exec node "$f"',
+    { home, projectDir, env },
+  );
+  assert.equal(awHealth.interpreter, 'node');
+  assert.equal(awHealth.scriptPath, '/opt/aw/scripts/aw-health-hook.mjs');
+
+  const tildePy = parseHookCommand('python3 ~/hooks/check.py', { home, projectDir, env });
+  assert.equal(tildePy.interpreter, 'python3');
+  assert.equal(tildePy.scriptPath, '/Users/alice/hooks/check.py');
+
+  const projScript = parseHookCommand('bash "$CLAUDE_PROJECT_DIR/scripts/guard.sh"', { home, projectDir, env });
+  assert.equal(projScript.interpreter, 'bash');
+  assert.equal(projScript.scriptPath, '/Users/alice/work/repo/scripts/guard.sh');
+
+  const homeScript = parseHookCommand('sh $HOME/.claude/claude-vm-block.sh', { home, projectDir, env });
+  assert.equal(homeScript.interpreter, 'sh');
+  assert.equal(homeScript.scriptPath, '/Users/alice/.claude/claude-vm-block.sh');
+
+  const rtk = parseHookCommand('rtk hook claude', { home, projectDir, env });
+  assert.equal(rtk.interpreter, 'rtk');
+  assert.equal(rtk.scriptPath, null);
+
+  const statusLine = parseHookCommand('/Users/alice/.claude/statusline.py', { home, projectDir, env });
+  assert.equal(statusLine.scriptPath, '/Users/alice/.claude/statusline.py');
+});
+
+test('parseHookCommand handles Antigravity fallback braces, aw-memory set -- node wrapper, and $(git rev-parse --show-toplevel)', async (t) => {
+  const { home, project } = await makeSandbox(t);
+  const repoScripts = join(project, 'scripts');
+  await mkdir(repoScripts, { recursive: true });
+  await mkdir(join(project, '.claude'), { recursive: true });
+  await mkdir(join(project, '.agents'), { recursive: true });
+  await writeFile(join(repoScripts, 'docs-impact.mjs'), 'console.log("ok");\n');
+  await writeFile(join(repoScripts, 'aw-memory.mjs'), 'console.log("ok");\n');
+
+  // 1. Antigravity || { printf '{}\n'; exit 0; } fallback block must not yield interpreter '}'
+  const agCmd = antigravityHealthCommand(HEALTH_HOOK_PATH, { platform: 'darwin', runtime: process.execPath });
+  const parsedAg = parseHookCommand(agCmd, { home, projectDir: project });
+  assert.equal(parsedAg.interpreter, process.execPath);
+  assert.equal(parsedAg.scriptPath, HEALTH_HOOK_PATH);
+
+  // 2. aw-memory wrapper with `set -- node "$b"; exec "$@" hook ...` must not yield interpreter '$@'
+  const awMemCmd = `d="\${CLAUDE_PROJECT_DIR:-$PWD}"; if [ ! -d "$d/.aw/memory" ]; then r=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$d"); [ -d "$r/.aw/memory" ] || exit 0; fi; if [ -n "\${AW_MEMORY_BIN:-}" ] && [ -f "$AW_MEMORY_BIN" ]; then set -- node "$AW_MEMORY_BIN"; elif b="\${AW_MEMORY_BIN:-${join(repoScripts, 'aw-memory.mjs')}}"; [ -f "$b" ]; then set -- node "$b"; else exit 0; fi; exec "$@" hook session-start`;
+  const parsedMem = parseHookCommand(awMemCmd, { home, projectDir: project });
+  assert.equal(parsedMem.interpreter, 'node');
+  assert.equal(parsedMem.scriptPath, join(repoScripts, 'aw-memory.mjs'));
+
+  // 3a. $(git rev-parse --show-toplevel ...) in .claude/settings.json resolves to projectDir
+  const stopCmd = 'root="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0; f="$root/scripts/docs-impact.mjs"; [ -f "$f" ] || exit 0; node "$f" --hook stop || exit 0';
+  const parsedStop = parseHookCommand(stopCmd, { home, projectDir: project });
+  assert.equal(parsedStop.interpreter, 'node');
+  assert.equal(parsedStop.scriptPath, join(repoScripts, 'docs-impact.mjs'));
+
+  // 3b. Dynamic unexpanded $(...) must not report missing_script
+  const dynamicCmd = 'node "$(some-other-tool --path)/run.mjs"';
+  const parsedDynamic = parseHookCommand(dynamicCmd, { home, projectDir: project });
+  assert.equal(parsedDynamic.interpreter, 'node');
+  assert.equal(parsedDynamic.scriptPath, null);
+
+  // 3c. Antigravity project .agents/hooks.json resolves ../scripts/... relative to dirname(config.path)
+  await writeFile(join(project, '.claude', 'settings.json'), JSON.stringify({
+    hooks: {
+      SessionStart: [{ hooks: [{ type: 'command', command: awMemCmd }] }],
+      Stop: [{ hooks: [{ type: 'command', command: stopCmd }] }],
+    },
+  }));
+  await writeFile(join(project, '.agents', 'hooks.json'), JSON.stringify({
+    'docs-impact': {
+      Stop: [{ type: 'command', command: 'node "../scripts/docs-impact.mjs" --hook stop --antigravity || echo {}' }],
+    },
+  }));
+
+  const report = await runHookHealth({ home, projectDir: project });
+  assert.equal(report.healthy, true, `expected healthy report, got issues: ${JSON.stringify(report.issues)}`);
+});
+
+test('parseHookCommand handles inline env VAR=val prefixes and committed aw-memory project hooks (gate: false) without missing_script', async (t) => {
+  const { home, project } = await makeSandbox(t);
+  await mkdir(join(project, '.claude'), { recursive: true });
+  await writeFile(join(project, 'x.py'), 'print("ok")\n');
+  await writeFile(join(project, 'script.mjs'), 'console.log("ok");\n');
+
+  const inlinePy = parseHookCommand('PYTHONPATH=/lib python3 x.py', { home, projectDir: project });
+  assert.equal(inlinePy.interpreter, 'python3');
+  assert.equal(inlinePy.scriptPath, join(project, 'x.py'));
+
+  const inlineMulti = parseHookCommand('FOO=1 BAR="a b" exec node script.mjs', { home, projectDir: project });
+  assert.equal(inlineMulti.interpreter, 'node');
+  assert.equal(inlineMulti.scriptPath, join(project, 'script.mjs'));
+
+  // Real committed aw-memory project hook (gate: false) has `[ -f "$p" ]` and `exec "$@"`
+  const committedAwHook = hookCommand('session-start', undefined, { gate: false });
+  const parsedCommitted = parseHookCommand(committedAwHook, { home, projectDir: project });
+  assert.equal(parsedCommitted.interpreter, 'node');
+  assert.equal(parsedCommitted.scriptPath, null);
+
+  const settingsPath = join(project, '.claude', 'settings.json');
+  await writeFile(settingsPath, `${JSON.stringify({
+    hooks: {
+      SessionStart: [{ hooks: [{ type: 'command', command: committedAwHook }] }],
+    },
+  }, null, 2)}\n`);
+
+  const report = await runHookHealth({ home, projectDir: project });
+  assert.equal(report.healthy, true, `expected committed aw-memory project hook healthy, got: ${JSON.stringify(report.issues)}`);
+
+  const fixResult = await applySafeFixes(report, { home, projectDir: project });
+  assert.equal(fixResult.fixed.length, 0);
+  const after = JSON.parse(await readFile(settingsPath, 'utf8'));
+  assert.equal(after.hooks.SessionStart[0].hooks[0].command, committedAwHook);
+});
+
+test('codexHealthEntry emits PowerShell commandWindows with psQuote escaping', () => {
+  const entry = codexHealthEntry("C:\\Users\\O'Brien\\aw-health-hook.mjs", {
+    runtime: "C:\\Program Files\\O'Brien\\node.exe",
+  });
+  assert.equal(entry.timeout, 5);
+  assert.match(entry.command, /--codex \|\| exit 0 # AW_HEALTH_HOOK$/);
+  assert.match(
+    entry.commandWindows,
+    /^if \(\(Test-Path -LiteralPath 'C:\\Users\\O''Brien\\aw-health-hook\.mjs' -PathType Leaf\) -and \(Test-Path -LiteralPath 'C:\\Program Files\\O''Brien\\node\.exe' -PathType Leaf\)\) \{ & 'C:\\Program Files\\O''Brien\\node\.exe' 'C:\\Users\\O''Brien\\aw-health-hook\.mjs' --codex \}; exit 0 # AW_HEALTH_HOOK$/,
+  );
+});
+
+test('Claude fixture with python3 x.py (Path | None) + stub python3 3.9.18 flags interpreter_too_old', async (t) => {
+  const { home, project, bin } = await makeSandbox(t);
+  await writeStubExec(bin, 'python3', 'echo "Python 3.9.18"');
+  await writeStubExec(bin, 'rtk', 'exit 0');
+  await copyFile(join(fixturesDir, 'x.py'), join(project, 'x.py'));
+  await writeFile(join(project, 'claude-vm-block.sh'), '#!/bin/sh\nexit 0\n');
+  await writeFile(join(project, 'statusline.py'), '#!/usr/bin/env python3\nprint("ok")\n');
+  await mkdir(join(home, '.claude'), { recursive: true });
+  await copyFile(join(fixturesDir, 'claude-broken.json'), join(home, '.claude', 'settings.json'));
+
+  const report = await runHookHealth({
+    home,
+    projectDir: project,
+    env: { ...process.env, HOME: home, PATH: `${bin}:/usr/bin:/bin` },
+  });
+
+  assert.equal(report.healthy, false);
+  const pyIssue = report.issues.find((i) => i.code === 'interpreter_too_old');
+  assert.ok(pyIssue, `expected interpreter_too_old in ${JSON.stringify(report.issues)}`);
+  assert.equal(pyIssue.app, 'claude');
+  assert.equal(pyIssue.awOwned, false);
+  assert.match(pyIssue.message, /3\.9\.18/);
+  assert.equal(report.issues.some((i) => i.command.includes('rtk')), false);
+  assert.equal(report.issues.some((i) => i.command.includes('claude-vm-block.sh')), false);
+  assert.equal(report.issues.some((i) => i.command.includes('statusline.py')), false);
+});
+
+test('flags missing_script, invalid_event, and invalid_json', async (t) => {
+  const { home, project } = await makeSandbox(t);
+  await mkdir(join(home, '.claude'), { recursive: true });
+  await mkdir(join(home, '.codex'), { recursive: true });
+  await mkdir(join(home, '.gemini', 'config'), { recursive: true });
+
+  await writeFile(join(home, '.claude', 'settings.json'), JSON.stringify({
+    hooks: {
+      SessionStart: [{ hooks: [{ type: 'command', command: `node ${join(project, 'missing.mjs')}` }] }],
+      BogusClaudeEvent: [{ hooks: [{ type: 'command', command: 'echo hi' }] }],
+    },
+  }));
+  await writeFile(join(home, '.codex', 'hooks.json'), '{not-valid-json');
+  await writeFile(join(home, '.gemini', 'config', 'hooks.json'), JSON.stringify({
+    'custom-bundle': {
+      BogusAntigravityEvent: [{ type: 'command', command: 'echo {}' }],
+    },
+  }));
+
+  const report = await runHookHealth({ home, projectDir: project });
+  assert.equal(report.healthy, false);
+  const codes = new Set(report.issues.map((i) => i.code));
+  assert.equal(codes.has('missing_script'), true);
+  assert.equal(codes.has('invalid_event'), true);
+  assert.equal(codes.has('invalid_json'), true);
+});
+
+test('Copilot and OpenCode unverified configs are checked only when present without validating event names', async (t) => {
+  const { home, project } = await makeSandbox(t);
+  await mkdir(join(home, '.copilot', 'hooks'), { recursive: true });
+  await mkdir(join(home, '.config', 'opencode'), { recursive: true });
+
+  await writeFile(join(home, '.copilot', 'hooks', 'custom.json'), JSON.stringify({
+    AnyUnverifiedEventName: [{ command: `node ${join(project, 'nope.mjs')}` }],
+  }));
+  await writeFile(join(home, '.config', 'opencode', 'opencode.jsonc'), '{\n  // comment\n  "plugin": [],\n}\n');
+
+  const report = await runHookHealth({ home, projectDir: project });
+  assert.equal(report.issues.some((i) => i.app === 'copilot' && i.code === 'invalid_event'), false);
+  assert.equal(report.issues.some((i) => i.app === 'copilot' && i.code === 'missing_script'), true);
+  assert.equal(report.issues.some((i) => i.app === 'opencode'), false);
+
+  await writeFile(join(home, '.config', 'opencode', 'opencode.jsonc'), '{ broken jsonc');
+  const bad = await runHookHealth({ home, projectDir: project });
+  assert.equal(bad.issues.some((i) => i.app === 'opencode' && i.code === 'invalid_json'), true);
+});
+
+test('--fix-safe modifies ONLY AW-owned entries, pins newer interpreter, removes broken AW missing_script with backup, and leaves rtk/claude-vm-block/statusline untouched', async (t) => {
+  const { home, project, bin } = await makeSandbox(t);
+  await writeStubExec(bin, 'python3', 'echo "Python 3.9.18"');
+  await writeStubExec(bin, 'python3.12', 'echo "Python 3.12.4"');
+  const stubAwPy = join(project, 'aw-helper.py');
+  await copyFile(join(fixturesDir, 'x.py'), stubAwPy);
+
+  await mkdir(join(home, '.claude'), { recursive: true });
+  const settingsPath = join(home, '.claude', 'settings.json');
+  const addedPath = join(home, '.claude', 'aw-added-settings.json');
+
+  const brokenAwPython = `python3 "${stubAwPy}" # AW_HEALTH_HOOK`;
+  const missingAwNudge = `f="\${AW_SKILLS_NUDGE_HOOK:-${join(project, 'gone-nudge.mjs')}}"; [ -f "$f" ] || exit 0; exec node "$f"`;
+  const userPython = `python3 "${join(project, 'user-x.py')}"`;
+  const userRtk = 'rtk hook claude';
+  const userVm = `bash "${join(project, 'claude-vm-block.sh')}"`;
+  const userStatus = `${join(project, 'statusline.py')}`;
+
+  await copyFile(join(fixturesDir, 'x.py'), join(project, 'user-x.py'));
+
+  const initialSettings = {
+    statusLine: { type: 'command', command: userStatus },
+    hooks: {
+      SessionStart: [
+        {
+          hooks: [
+            { type: 'command', command: brokenAwPython },
+            { type: 'command', command: userPython },
+            { type: 'command', command: userRtk },
+          ],
+        },
+      ],
+      PostToolBatch: [
+        {
+          hooks: [{ type: 'command', command: missingAwNudge }],
+        },
+      ],
+      PreToolUse: [
+        {
+          matcher: 'Bash',
+          hooks: [{ type: 'command', command: userVm }],
+        },
+      ],
+    },
+  };
+  await writeFile(settingsPath, `${JSON.stringify(initialSettings, null, 2)}\n`);
+  await writeFile(addedPath, `${JSON.stringify({
+    skillOverrides: { 'claude-api': 'name-only' },
+    hooks: {
+      'aw-nudge': { event: 'PostToolBatch', marker: 'AW_SKILLS_NUDGE_HOOK', command: missingAwNudge },
+    },
+  }, null, 2)}\n`);
+
+  const env = { ...process.env, HOME: home, PATH: `${bin}:/usr/bin:/bin` };
+  const report = await runHookHealth({ home, projectDir: project, env });
+  const fixResult = await applySafeFixes(report, { home, projectDir: project, env });
+
+  assert.equal(fixResult.fixed.length >= 2, true);
+  assert.equal(fixResult.backups.length, 1);
+  const backups = (await readdir(join(home, '.claude'))).filter((n) => n.includes('.aw-backup-'));
+  assert.equal(backups.length, 1);
+
+  const after = JSON.parse(await readFile(settingsPath, 'utf8'));
+  // Non-AW entries are completely untouched
+  assert.equal(after.statusLine.command, userStatus);
+  assert.equal(after.hooks.PreToolUse[0].hooks[0].command, userVm);
+  const sessionCmds = after.hooks.SessionStart[0].hooks.map((h) => h.command);
+  assert.equal(sessionCmds.includes(userPython), true);
+  assert.equal(sessionCmds.includes(userRtk), true);
+  // AW Python entry pinned to python3.12
+  const fixedAwCmd = sessionCmds.find((c) => c.includes('AW_HEALTH_HOOK'));
+  assert.ok(fixedAwCmd, 'AW python hook still present');
+  assert.match(fixedAwCmd, /python3\.12/);
+  // Broken AW missing_script entry removed
+  assert.equal(after.hooks.PostToolBatch, undefined);
+  // aw-added-settings.json preserves skillOverrides and drops removed aw-nudge
+  const afterAdded = JSON.parse(await readFile(addedPath, 'utf8'));
+  assert.deepEqual(afterAdded.skillOverrides, { 'claude-api': 'name-only' });
+  assert.equal(afterAdded.hooks, undefined);
+});
+
+test('aw-health-hook.mjs fast path on healthy cache (<20ms), unhealthy once-per-24h user-only output, corrupt/unwritable fail-open', async (t) => {
+  const { root, home, project } = await makeSandbox(t);
+  const cachePath = join(root, 'cache', 'health.json');
+  await mkdir(dirname(cachePath), { recursive: true });
+  const now = Date.now();
+
+  // 1. Healthy warm cache (<24h): emits "" on Claude/Codex and "{}\n" on Antigravity, <20ms in-process
+  await writeFile(cachePath, JSON.stringify({ checkedAtMs: now - 1000, healthy: true, notice: '', lastNotifiedAtMs: null }));
+
+  const t0 = performance.now();
+  const warmClaude = await runHealthHookSessionStart({
+    argv: [],
+    env: { HOME: home, AW_HEALTH_CACHE_PATH: cachePath },
+    stdinText: JSON.stringify({ session_id: 's1', hook_event_name: 'SessionStart' }),
+    now,
+  });
+  const elapsedMs = performance.now() - t0;
+  assert.equal(warmClaude.exitCode, 0);
+  assert.equal(warmClaude.stdout, '');
+  assert.equal(elapsedMs < 20, true, `expected warm cache hit <20ms, got ${elapsedMs.toFixed(2)}ms`);
+
+  const warmAg = await runHealthHookSessionStart({
+    argv: ['--antigravity'],
+    env: { HOME: home, AW_HEALTH_CACHE_PATH: cachePath },
+    stdinText: JSON.stringify({ conversationId: 'c1', hookEventName: 'SessionStart' }),
+    now,
+  });
+  assert.equal(warmAg.exitCode, 0);
+  assert.equal(warmAg.stdout, '{}\n');
+
+  // 2. Unhealthy warm cache: emits user-only notice <=300 chars once per 24h
+  const notice = 'AW hook health: 1 issue(s) (missing_script). Run \'aw-skills doctor hooks\' to inspect or \'--fix-safe\'.';
+  await writeFile(cachePath, JSON.stringify({ checkedAtMs: now - 1000, healthy: false, notice, lastNotifiedAtMs: null }));
+
+  const unhealthyClaude = await runHealthHookSessionStart({
+    argv: [],
+    env: { HOME: home, AW_HEALTH_CACHE_PATH: cachePath },
+    stdinText: JSON.stringify({ session_id: 's1' }),
+    now,
+  });
+  assert.equal(unhealthyClaude.exitCode, 0);
+  const claudeOut = JSON.parse(unhealthyClaude.stdout);
+  assert.deepEqual(Object.keys(claudeOut), ['systemMessage']);
+  assert.equal(claudeOut.additionalContext, undefined);
+  assert.equal(claudeOut.hookSpecificOutput, undefined);
+  assert.equal(claudeOut.systemMessage.length <= 300, true);
+
+  // Second run same day emits ""
+  const secondSameDay = await runHealthHookSessionStart({
+    argv: [],
+    env: { HOME: home, AW_HEALTH_CACHE_PATH: cachePath },
+    stdinText: JSON.stringify({ session_id: 's1' }),
+    now: now + 60_000,
+  });
+  assert.equal(secondSameDay.exitCode, 0);
+  assert.equal(secondSameDay.stdout, '');
+
+  // Antigravity strict schema on unhealthy notification
+  await writeFile(cachePath, JSON.stringify({ checkedAtMs: now - 1000, healthy: false, notice, lastNotifiedAtMs: null }));
+  const unhealthyAg = await runHealthHookSessionStart({
+    argv: ['--antigravity'],
+    env: { HOME: home, AW_HEALTH_CACHE_PATH: cachePath },
+    stdinText: JSON.stringify({ conversationId: 'c1', hookEventName: 'SessionStart' }),
+    now,
+  });
+  assert.equal(unhealthyAg.exitCode, 0);
+  const agOut = JSON.parse(unhealthyAg.stdout);
+  assert.deepEqual(Object.keys(agOut), ['injectSteps']);
+  assert.equal(agOut.injectSteps.length, 1);
+  assert.deepEqual(Object.keys(agOut.injectSteps[0]), ['systemMessage']);
+  assert.deepEqual(Object.keys(agOut.injectSteps[0].systemMessage).sort(), ['metadata', 'systemMessage']);
+  assert.equal(agOut.injectSteps[0].systemMessage.systemMessage, '');
+  assert.deepEqual(Object.keys(agOut.injectSteps[0].systemMessage.metadata), ['user_markdown']);
+  assert.equal(agOut.injectSteps[0].systemMessage.metadata.user_markdown.length <= 300, true);
+
+  // Second Antigravity run same day emits "{}\n"
+  const agSecond = await runHealthHookSessionStart({
+    argv: ['--antigravity'],
+    env: { HOME: home, AW_HEALTH_CACHE_PATH: cachePath },
+    stdinText: JSON.stringify({ conversationId: 'c1', hookEventName: 'SessionStart' }),
+    now: now + 60_000,
+  });
+  assert.equal(agSecond.exitCode, 0);
+  assert.equal(agSecond.stdout, '{}\n');
+
+  // 3. Corrupt cache JSON + unwritable cache dir: fail-open, exits 0 with valid output
+  await writeFile(cachePath, '{corrupt json');
+  const blockedFile = join(root, 'not-a-dir');
+  await writeFile(blockedFile, 'file');
+  const unwritableCache = join(blockedFile, 'health.json');
+  const corruptRun = await runHealthHookSessionStart({
+    argv: [],
+    env: { HOME: home, AW_HEALTH_CACHE_PATH: unwritableCache },
+    stdinText: '{}',
+    now,
+    healthOptions: { home, projectDir: project },
+  });
+  assert.equal(corruptRun.exitCode, 0);
+  assert.equal(corruptRun.stdout, '');
+
+  const corruptAg = await runHealthHookSessionStart({
+    argv: ['--antigravity'],
+    env: { HOME: home, AW_HEALTH_CACHE_PATH: unwritableCache },
+    stdinText: '{}',
+    now,
+    healthOptions: { home, projectDir: project },
+  });
+  assert.equal(corruptAg.exitCode, 0);
+  assert.equal(corruptAg.stdout, '{}\n');
+
+  // CLI subprocess check with AW_HOOK_HEALTH=off (and AW_HEALTH_HOOK stays the path override, not an off switch)
+  const offCli = spawnSync(process.execPath, [healthHookCli, '--antigravity'], {
+    encoding: 'utf8',
+    input: '{}',
+    env: { ...process.env, HOME: home, AW_HOOK_HEALTH: 'off' },
+  });
+  assert.equal(offCli.status, 0);
+  assert.equal(offCli.stdout, '{}\n');
+
+  const pathVarNotOff = await runHealthHookSessionStart({
+    argv: [],
+    env: { HOME: home, AW_HEALTH_HOOK: 'off', AW_HEALTH_CACHE_PATH: join(root, 'off-check.json') },
+    stdinText: '{}',
+    now,
+    healthOptions: { home, projectDir: project },
+  });
+  assert.equal(pathVarNotOff.exitCode, 0);
+  // Ran health check and populated cache rather than short-circuiting on AW_HEALTH_HOOK=off
+  const populated = JSON.parse(await readFile(join(root, 'off-check.json'), 'utf8'));
+  assert.equal(populated.checkedAtMs, now);
+});
+
+test('aw-skills hooks install/uninstall/status --health across claude, codex, antigravity preserves aw-added-settings.json and user hooks', async (t) => {
+  const { home } = await makeSandbox(t);
+  const claudeSettings = join(home, '.claude', 'settings.json');
+  const codexHooks = join(home, '.codex', 'hooks.json');
+  const agHooks = join(home, '.gemini', 'config', 'hooks.json');
+
+  await mkdir(dirname(claudeSettings), { recursive: true });
+  await mkdir(dirname(codexHooks), { recursive: true });
+  await mkdir(dirname(agHooks), { recursive: true });
+
+  await writeFile(claudeSettings, JSON.stringify({
+    hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'echo user-claude' }] }] },
+  }));
+  await writeFile(codexHooks, JSON.stringify({
+    hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'echo user-codex' }] }] },
+  }));
+  await writeFile(agHooks, JSON.stringify({
+    'user-bundle': { SessionStart: [{ type: 'command', command: 'echo {}' }] },
+  }));
+
+  // First run apply --user to populate aw-added-settings.json skillOverrides
+  const applyRes = runAwSkills(['apply', '--user', '--settings', claudeSettings], { HOME: home, AW_HOME: home });
+  assert.equal(applyRes.status, 0, applyRes.stderr);
+  const addedClaudePath = join(dirname(claudeSettings), 'aw-added-settings.json');
+  const beforeHooks = JSON.parse(await readFile(addedClaudePath, 'utf8'));
+  assert.ok(beforeHooks.skillOverrides);
+
+  // Install --health on claude, codex, antigravity
+  for (const [target, settingsPath] of [['claude', claudeSettings], ['codex', codexHooks], ['antigravity', agHooks]]) {
+    const inst = runAwSkills(['hooks', 'install', '--user', '--health', '--target', target, '--settings', settingsPath], { HOME: home, AW_HOME: home });
+    assert.equal(inst.status, 0, inst.stderr);
+    const again = runAwSkills(['hooks', 'install', '--user', '--health', '--target', target, '--settings', settingsPath], { HOME: home, AW_HOME: home });
+    assert.equal(again.status, 0, again.stderr);
+    assert.match(again.stdout, /No change/);
+    const st = runAwSkills(['hooks', 'status', '--user', '--health', '--target', target, '--settings', settingsPath, '--json'], { HOME: home, AW_HOME: home });
+    assert.equal(st.status, 0, st.stderr);
+    assert.equal(JSON.parse(st.stdout).installed, true);
+  }
+
+  // Verify aw-added-settings.json has both skillOverrides and hooks['aw-health']
+  const afterHealthAdded = JSON.parse(await readFile(addedClaudePath, 'utf8'));
+  assert.deepEqual(afterHealthAdded.skillOverrides, beforeHooks.skillOverrides);
+  assert.equal(afterHealthAdded.hooks['aw-health'].marker, HEALTH_MARKER);
+
+  // Re-running apply and apply --remove must preserve hooks in aw-added-settings.json!
+  assert.equal(runAwSkills(['apply', '--user', '--settings', claudeSettings], { HOME: home, AW_HOME: home }).status, 0);
+  const afterApplyAgain = JSON.parse(await readFile(addedClaudePath, 'utf8'));
+  assert.equal(afterApplyAgain.hooks['aw-health'].marker, HEALTH_MARKER);
+
+  assert.equal(runAwSkills(['apply', '--user', '--remove', '--settings', claudeSettings], { HOME: home, AW_HOME: home }).status, 0);
+  const afterApplyRemove = JSON.parse(await readFile(addedClaudePath, 'utf8'));
+  assert.equal(afterApplyRemove.skillOverrides, undefined);
+  assert.equal(afterApplyRemove.hooks['aw-health'].marker, HEALTH_MARKER);
+
+  // Uninstall --health removes hooks from settings & cleans aw-added-settings.json while leaving user hooks untouched
+  for (const [target, settingsPath] of [['claude', claudeSettings], ['codex', codexHooks], ['antigravity', agHooks]]) {
+    const uninst = runAwSkills(['hooks', 'uninstall', '--user', '--health', '--target', target, '--settings', settingsPath], { HOME: home, AW_HOME: home });
+    assert.equal(uninst.status, 0, uninst.stderr);
+    const st = runAwSkills(['hooks', 'status', '--user', '--health', '--target', target, '--settings', settingsPath, '--json'], { HOME: home, AW_HOME: home });
+    assert.equal(JSON.parse(st.stdout).installed, false);
+  }
+
+  assert.deepEqual(JSON.parse(await readFile(claudeSettings, 'utf8')).hooks.SessionStart, [{ hooks: [{ type: 'command', command: 'echo user-claude' }] }]);
+  assert.deepEqual(JSON.parse(await readFile(codexHooks, 'utf8')).hooks.SessionStart, [{ hooks: [{ type: 'command', command: 'echo user-codex' }] }]);
+  assert.deepEqual(JSON.parse(await readFile(agHooks, 'utf8')), { 'user-bundle': { SessionStart: [{ type: 'command', command: 'echo {}' }] } });
+  await assert.rejects(readFile(addedClaudePath, 'utf8'), { code: 'ENOENT' });
+});
+
+test('Claude transcript scan aggregates hook_non_blocking_error counts without leaking prompt/stderr and separates retired vs configured hooks', async (t) => {
+  const { home } = await makeSandbox(t);
+  const projectsDir = join(home, '.claude', 'projects', 'demo');
+  await mkdir(projectsDir, { recursive: true });
+  await copyFile(join(fixturesDir, 'claude-transcript.jsonl'), join(projectsDir, 'sess1.jsonl'));
+
+  const configuredCommands = new Set(['python3 /tmp/active-hook.py']);
+  const errors = await scanClaudeTranscriptErrors({
+    claudeProjectsDir: join(home, '.claude', 'projects'),
+    configuredCommands,
+  });
+
+  const serialized = JSON.stringify(errors);
+  assert.equal(serialized.includes('SECRET_PROMPT_TEXT_MUST_NOT_LEAK'), false);
+  assert.equal(serialized.includes('SECRET_STDERR_MUST_NOT_LEAK'), false);
+  assert.equal(serialized.includes('RETIRED_STDERR_SECRET'), false);
+
+  const active = errors.find((e) => e.command.includes('active-hook.py'));
+  const retired = errors.find((e) => e.command.includes('context_guard.py'));
+  assert.ok(active);
+  assert.equal(active.count, 2);
+  assert.equal(active.configured, true);
+  assert.equal(active.active, true);
+  assert.equal(active.hookEvent, 'SessionStart');
+
+  assert.ok(retired);
+  assert.equal(retired.count, 1);
+  assert.equal(retired.configured, false);
+  assert.equal(retired.active, false);
+});
+
+test('aw-skills doctor hooks CLI outputs JSON and text reports and applies --fix-safe', async (t) => {
+  const { home, project, bin } = await makeSandbox(t);
+  await writeStubExec(bin, 'python3', 'echo "Python 3.9.18"');
+  await writeStubExec(bin, 'python3.12', 'echo "Python 3.12.4"');
+  const awScript = join(project, 'aw-script.py');
+  await copyFile(join(fixturesDir, 'x.py'), awScript);
+
+  await mkdir(join(home, '.claude'), { recursive: true });
+  await writeFile(join(home, '.claude', 'settings.json'), JSON.stringify({
+    hooks: {
+      SessionStart: [{ hooks: [{ type: 'command', command: `python3 "${awScript}" # AW_HEALTH_HOOK` }] }],
+    },
+  }));
+
+  const env = { HOME: home, AW_HOME: home, PATH: `${bin}:/usr/bin:/bin` };
+  const docJson = runAwSkills(['doctor', 'hooks', '--project', project, '--json'], env);
+  assert.equal(docJson.status, 0, docJson.stderr);
+  const before = JSON.parse(docJson.stdout);
+  assert.equal(before.healthy, false);
+  assert.equal(before.issues.some((i) => i.code === 'interpreter_too_old'), true);
+
+  const fixJson = runAwSkills(['doctor', 'hooks', '--project', project, '--fix-safe', '--json'], env);
+  assert.equal(fixJson.status, 0, fixJson.stderr);
+  const after = JSON.parse(fixJson.stdout);
+  assert.equal(after.healthy, true);
+  assert.equal(after.fixResult.fixed.length, 1);
+});
+
+test('parseHookCommand handles Windows .exe interpreters and guarded bare CLIs without false scripts', () => {
+  const winParsed = parseHookCommand('node.exe "C:\\aw\\scripts\\aw-health-hook.mjs" --codex', { home: '/h', projectDir: '/p' });
+  assert.equal(winParsed.interpreter, 'node.exe');
+  assert.equal(winParsed.scriptPath, 'C:\\aw\\scripts\\aw-health-hook.mjs');
+
+  const guardedBare = parseHookCommand('[ -f /tmp/flag ] && rtk hook claude', { home: '/h', projectDir: '/p' });
+  assert.equal(guardedBare.interpreter, 'rtk');
+  assert.equal(guardedBare.scriptPath, null);
+});
