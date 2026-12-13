@@ -26,6 +26,7 @@ Hook and background-run problems are logged, one line each, to `.aw/memory/cache
 | `docs drift` | no drift | drift | | error |
 | `project docs --check` | current | out of date | | error |
 | `close-session` | closed | `--strict` check failed | | error |
+| `handoff --check` | complete (all 5 fields present) | incomplete or missing | | error |
 | `upkeep` | any findings, and an overlapping run that skipped | | | memory is invalid |
 | everything else | success | | | error |
 
@@ -158,6 +159,12 @@ The SQLite search cache is optional. Without the `sqlite3` command, `aw-memory i
 ### The nightly job does not run
 
 `aw-memory schedule status` shows the installed entry, the CLI it calls, and the last run from `.aw/memory/cache/upkeep-last.json`. Each scheduled run also appends its start, output, and exit status to `.aw/memory/cache/schedule.log`; `upkeep skipped: node not found` there means neither the recorded node nor a `node` on the job's PATH exists (reinstall with `aw-memory schedule install` from a shell where `node` works). The job exits quietly when the CLI or the project's `.aw/memory/` is gone. A laptop that was off catches up at the next session start when `upkeep.catch_up_hours` is set. The real scheduler run has not been verified on a machine yet (see [Current Limitations](./index.md#current-limitations)); if it never runs, `aw-memory upkeep` by hand does the same work.
+
+### Context watchdog warnings, incomplete handoffs, or Antigravity `PreInvocation` turns
+
+- **Context watchdog warnings (`150K` / `200K`):** `UserPromptSubmit` (`PreInvocation` turn 0 in Antigravity) reads the trailing tail of `transcript_path` and emits a `<= 250`-character notice once at `150K` tokens (`context.watchdog.warn`) and once at `200K` (`context.watchdog.handoff`), even when `context.docs_access` is `off`. Adjust thresholds or set `"watchdog": { "enabled": false }` under `context` in `.aw/memory/policy.yaml` if needed.
+- **Incomplete handoffs:** `aw-memory handoff --check` verifies without writing that the latest handoff includes all five fields (`stage`, `open tasks`, `files touched`, `failing tests`, `next command`) and exits `2` when missing or incomplete. Write a full handoff with `aw-memory handoff --stdin` and re-run `aw-memory handoff --check` until it exits `0`.
+- **Antigravity `PreInvocation` turn-0 gating:** Antigravity fires `PreInvocation` before every model step in a turn (`invocationNum: 0, 1, 2, ...`). `user-prompt-submit` runs only when `invocationNum === 0` and returns `{}` immediately when `invocationNum` is `> 0` or omitted so docs-access detection and the watchdog do not fire mid-loop. Also, `composePromptContext` enforces a 3,000-character budget (reserving a 2,500-character slot for future thread catch-up).
 
 ### The guard blocks something you need to do
 

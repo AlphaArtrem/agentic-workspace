@@ -8,6 +8,15 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-13: Context-window watchdog (150K/200K), checked handoffs, and Antigravity PreInvocation turn-0 gating
+
+Long sessions that grow past the practical context window risk losing in-flight state to compaction or truncation before a handoff is written, while Antigravity's `PreInvocation` hook fires on every model step inside a turn. The `packages/mnema` submodule moves to `bf796ff` to add a tail-only `UserPromptSubmit` context watchdog (`150K` warn / `200K` handoff prompt / completeness check), a standalone `aw-memory handoff --check` command, and turn-0 gating for Antigravity `PreInvocation`.
+
+- **Added:** `aw-memory handoff --check` to verify without writing that the latest handoff includes all five required fields (`stage`, `open tasks`, `files touched`, `failing tests`, `next command`), exiting `0` when complete and `2` when missing or incomplete.
+- **Added:** `context.watchdog` policy settings (`watchdog.enabled: true`, `watchdog.warn: 150000`, `watchdog.handoff: 200000`) and tail-only transcript token reading (`Claude`, `Codex`, and Antigravity `PLANNER_RESPONSE`), emitting one-time `<= 250`-character notices within a 3,000-character `composePromptContext` budget even when `context.docs_access` is `off`.
+- **Improved:** `user-prompt-submit` gates Antigravity `PreInvocation` on `invocationNum === 0` (returning `{}` on `invocationNum > 0` mid-turn), covered by `scripts/mnema-shim.test.mjs` and documented in `website/docs/project-memory/hooks-and-guard.md`, `website/docs/project-memory/troubleshooting.md`, and `website/docs/reference/memory-config.md`.
+- **How to use:** nothing to run by hand; after pulling and running the installer, `UserPromptSubmit` (and Antigravity `PreInvocation` on turn 0) automatically watches transcript context growth, warns at `150K` tokens, prompts for a 5-field handoff at `200K`, and checks completeness afterward.
+
 ## 2026-12-13: Conditional RTK PreToolUse wiring across Antigravity and Codex
 
 Verbose shell command outputs bloat context across turns unless filtered before entering the transcript. When `rtk` is already installed on `PATH`, the workspace installers now wire fail-open `PreToolUse` command-rewrite hooks for Antigravity and Codex (and Claude only if no user `rtk` hook exists), while leaving existing user `rtk` hooks untouched and skipping a separate Claude `PostToolUse` `Bash` trimmer because `token-bench` showed `Bash` `tool_result` p95 at 9,259 chars (68,257 samples, well below the 20,000-char threshold).
