@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
-  chmod, copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile,
+  chmod, copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -47,7 +47,12 @@ import {
   scanClaudeTranscriptErrors,
 } from './lib/hook-health.mjs';
 import { runHealthHookSessionStart } from './aw-health-hook.mjs';
-import { hookCommand } from './lib/memory/hook-install.mjs';
+import { hookCommand, stableNodePath } from './lib/memory/hook-install.mjs';
+import {
+  NUDGE_HOOK_PATH,
+  antigravityNudgeCommand,
+  mergeAntigravityNudgeHook,
+} from './lib/skill-nudge-install.mjs';
 
 const repo = fileURLToPath(new URL('..', import.meta.url));
 const fixturesDir = join(repo, 'scripts', 'fixtures', 'hook-health');
@@ -1168,4 +1173,59 @@ test('runHealthHookSessionStart emits idle_claude_processes user-only notice onc
   });
   assert.equal(agNextDay.exitCode, 0);
   assert.match(JSON.parse(agNextDay.stdout).injectSteps[0].systemMessage.metadata.user_markdown, /idle_claude_processes/);
+});
+
+test('runHookHealth + applySafeFixes detects broken Cellar Node path in Antigravity aw-skill-nudge and rewrites both occurrences to stableNodePath', { skip: process.platform === 'win32' }, async (t) => {
+  const { home, project, bin } = await makeSandbox(t);
+  const stableDir = join(bin, 'stable-node');
+  await mkdir(stableDir, { recursive: true });
+  const stableNode = join(stableDir, 'node');
+  await symlink(process.execPath, stableNode);
+
+  const env = { ...process.env, HOME: home, PATH: `${stableDir}:/usr/bin:/bin` };
+  const expectedStable = stableNodePath({ env });
+  assert.equal(expectedStable, stableNode);
+
+  const geminiDir = join(home, '.gemini', 'config');
+  await mkdir(geminiDir, { recursive: true });
+  const hooksPath = join(geminiDir, 'hooks.json');
+  const brokenCellarNode = join(home, 'opt', 'homebrew', 'Cellar', 'node', '23.7.0', 'bin', 'node');
+  const brokenCmd = antigravityNudgeCommand(NUDGE_HOOK_PATH, {
+    platform: 'darwin',
+    runtime: brokenCellarNode,
+  });
+  assert.equal(brokenCmd.split(brokenCellarNode).length - 1, 2);
+
+  const seeded = mergeAntigravityNudgeHook(
+    { 'user-custom': { PostInvocation: [{ type: 'command', command: 'echo keep', timeout: 5 }] } },
+    brokenCmd,
+  );
+  await writeFile(hooksPath, `${JSON.stringify(seeded, null, 2)}\n`, 'utf8');
+
+  const report = await runHookHealth({ home, projectDir: project, env, psRunner: () => '' });
+  assert.equal(report.healthy, false);
+  const cellarIssues = report.issues.filter(
+    (issue) => issue.app === 'antigravity' && issue.code === 'missing_interpreter' && issue.details?.interpreter === brokenCellarNode,
+  );
+  assert.equal(cellarIssues.length, 2, `expected 2 missing_interpreter issues, got ${JSON.stringify(report.issues)}`);
+  assert.ok(cellarIssues.every((issue) => issue.awOwned === true));
+
+  const fixResult = await applySafeFixes(report, { home, projectDir: project, env });
+  assert.ok(fixResult.fixed.length >= 1, JSON.stringify(fixResult));
+  assert.equal(fixResult.backups.length, 1);
+
+  const after = JSON.parse(await readFile(hooksPath, 'utf8'));
+  assert.deepEqual(after['user-custom'], seeded['user-custom']);
+  const fixedCommands = [
+    after['aw-skill-nudge'].PostToolUse[0].hooks[0].command,
+    after['aw-skill-nudge'].PostInvocation[0].command,
+  ];
+  for (const cmd of fixedCommands) {
+    assert.doesNotMatch(cmd, /\/Cellar\/node\/23\.7\.0\/bin\/node/);
+    assert.equal(cmd.split(expectedStable).length - 1, 2, `expected 2 occurrences of ${expectedStable} in ${cmd}`);
+  }
+
+  const recheck = await runHookHealth({ home, projectDir: project, env, psRunner: () => '' });
+  assert.equal(recheck.healthy, true, JSON.stringify(recheck.issues));
+  assert.deepEqual(recheck.issues, []);
 });
