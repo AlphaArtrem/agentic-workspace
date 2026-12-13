@@ -103,7 +103,7 @@ Run by Claude Code (`PostToolBatch`) and Antigravity (`PostToolUse` + `PostInvoc
 
 Run by Claude Code, not by hand: the hook `aw-model-split install --user` adds.
 
-- **Does**: works out the session's model (the transcript, then the launching `claude` command's `--model`, then `ANTHROPIC_MODEL`, then the settings files). Only in an interactive Sonnet session (the CLI, desktop app or an IDE extension; never `claude -p` or the Agent SDK), it adds the routing guide at session start, and on a review or decision message runs Opus (the same `claude` binary that started the session, else `claude` on PATH; `-p --model opus` with only Read, Grep and Glob, the brief on stdin, $2 cap, 280-second limit) and adds its decision packet to the turn. Cancelling the message stops the Opus run.
+- **Does**: works out the session's model (the transcript, then the launching `claude` command's `--model`, then `ANTHROPIC_MODEL`, then the settings files). Only in an interactive Sonnet session (the CLI, desktop app or an IDE extension; never `claude -p` or the Agent SDK), it adds the routing guide on `SessionStart` when `source` is `startup`, `clear`, `compact`, or missing (skipping `resume`), and on a review or decision message runs Opus (the same `claude` binary that started the session, else `claude` on PATH; `-p --model opus` with only Read, Grep and Glob, the brief on stdin, $2 cap, 280-second limit) and adds its decision packet to the turn. Cancelling the message stops the Opus run.
 - **Reads**: the hook input on stdin and the session transcript. `AW_MODEL_SPLIT=off` silences it.
 - **Writes**: one line per advisor run to `~/.cache/aw-model-split/runs.jsonl` and errors to `hook.log` there (`AW_MODEL_SPLIT_STATE_DIR` overrides). Never exits non-zero; when the advisor fails, the message goes through without it.
 
@@ -182,7 +182,7 @@ Run by Claude Code, not by hand: the hook `aw-model-split install --user` adds.
 
 `node --test scripts/model-split.test.mjs`
 
-- **Does**: checks that the hook adds the guide and runs the advisor only in an interactive Sonnet session and only on decision messages; that it skips Opus, `claude -p`, the off switch and the advisor's own run; that it fails open when the advisor fails or hangs, leaving no process behind; and that install and uninstall keep every other hook and a model you set, against temporary settings files and a stub `claude`.
+- **Does**: checks that the hook adds the guide on `SessionStart` for `startup`, `clear`, `compact`, or missing `source` while skipping `resume`, and runs the advisor only in an interactive Sonnet session and only on decision messages; that it skips Opus, `claude -p`, the off switch and the advisor's own run; that it fails open on malformed stdin or when the advisor fails or hangs, leaving no process behind; and that install and uninstall keep every other hook and a model you set, against temporary settings files and a stub `claude`.
 - **When**: after changing `model-split-hook.mjs`, `scripts/lib/model-split.mjs`, or `aw-model-split.mjs`. CI runs it.
 
 ### `global-instructions.test.mjs`

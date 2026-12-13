@@ -223,7 +223,7 @@ async function main() {
   if (!isSonnet(model)) return;
 
   if (input.hook_event_name === 'SessionStart') {
-    emit('SessionStart', SONNET_GUIDE);
+    if (input.source !== 'resume') emit('SessionStart', SONNET_GUIDE);
     return;
   }
   if (input.hook_event_name !== 'UserPromptSubmit') return;

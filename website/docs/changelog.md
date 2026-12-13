@@ -8,6 +8,13 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-13: Skip model-split routing guide on resumed Claude Code sessions
+
+Resuming an interactive Sonnet session already keeps the initial `SONNET_GUIDE` in conversation history, so re-injecting it on `SessionStart` with `source: 'resume'` duplicated 1,593 characters of context unnecessarily. The model-split hook now skips emitting the guide on `resume` while still injecting it on `startup`, `clear`, `compact`, or missing `source`.
+
+- **Improved:** `scripts/model-split-hook.mjs` checks `input.source !== 'resume'` before emitting `SONNET_GUIDE` on `SessionStart`, preserving fail-open behavior on malformed stdin and all non-resume sources, with unit coverage in `scripts/model-split.test.mjs` and updated docs in `website/docs/guides/claude-code.md` and `website/docs/reference/scripts.md`.
+- **How to use:** nothing to run; after pulling and running the installer, resumed interactive Sonnet sessions no longer receive a duplicate routing guide.
+
 ## 2026-12-13: SessionStart resume delta, 4,000-character memory budget, and one-time advisory guard notice
 
 The `packages/mnema` submodule advances to `f38c73c` (Mnema PR #2) so resumed sessions avoid re-injecting unchanged memory cards, `SessionStart` memory context stays capped at 4,000 characters across all harnesses, and advisory `PreToolUse` warnings omit repeated cited-data notice boilerplate within a session.
