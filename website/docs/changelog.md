@@ -8,6 +8,14 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-13: Token optimization A/B harness and empirical verification (S9)
+
+Token-optimization hooks across memory startup, guard deduplication, model-split routing, health caching, RTK filtering, 50 MB tail reading, and subagent wrap-up needed end-to-end empirical verification without leaking prompt text, mutating live repositories, leaving orphaned processes, or invoking `claude -p`. The new `scripts/token-ab.mjs` harness provides isolated headless A/B evaluation (`run`) and deterministic S1–S8 slice verification (`compare`), confirming `-16.72%` total tokens (`-33.3%` command calls) with zero counter-intuitive regressions.
+
+- **Added:** `scripts/token-ab.mjs`, `scripts/fixtures/token-ab/tasks.json` (5 generic read-only tasks), and `scripts/token-ab.test.mjs` (11 tests), implementing `--driver stub|codex|agy`, hard policy rejection of `--driver claude` / `--judge claude` (exit code `2`), git-worktree output/runs-dir refusal, isolated scratch workdirs, `-pid` process-group teardown on pass/fail/timeout, seeded blind-judge scoring (`candidate-a`/`candidate-b`), `--max-budget-tokens` caps, and zero raw prompt or transcript output.
+- **Verified:** `codex exec` headless A/B (`n=5`, `856,989` vs `1,029,010` total tokens, `4/5` pass rate in both arms) and deterministic `compare` probes across S1–S8 (`passed: true`, `counterIntuitiveFindings: []`), recorded in `website/docs/project-memory/design/token-optimization-ab-report.md` and linked from `website/sidebars.js`, `website/docs/reference/scripts.md`, and `website/docs/guides/token-usage.md`.
+- **How to use:** nothing to run by hand; the workspace's installed hooks and limits are unchanged and verified by the suite, and contributors can inspect `website/docs/guides/token-usage.md` when re-running A/B or slice checks after future token changes.
+
 ## 2026-12-13: Subagent 80K wrap-up nudge in skill-nudge hook
 
 Subagents that keep exploring past `80,000` tokens risk hitting turn limits without leaving a checkpoint. `skill-nudge-hook.mjs` now checks subagent transcript context usage when `agent_id` is present and injects a one-time `<=200`-character wrap-up reminder at `80,000` tokens, while keeping main-session routing behavior untouched.

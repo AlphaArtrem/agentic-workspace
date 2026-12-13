@@ -207,6 +207,13 @@ Run by Claude Code, not by hand: the hook `aw-model-split install --user` adds.
 - **Does**: checks that the hook adds the guide on `SessionStart` for `startup`, `clear`, `compact`, or missing `source` while skipping `resume`, and runs the advisor only in an interactive Sonnet session and only on decision messages; that it skips Opus, `claude -p`, the off switch and the advisor's own run; that it fails open on malformed stdin or when the advisor fails or hangs, leaving no process behind; and that install and uninstall keep every other hook and a model you set, against temporary settings files and a stub `claude`.
 - **When**: after changing `model-split-hook.mjs`, `scripts/lib/model-split.mjs`, or `aw-model-split.mjs`. CI runs it.
 
+### `token-ab.test.mjs`
+
+`node --test scripts/token-ab.test.mjs`
+
+- **Checks** (11 tests): hard policy block rejecting `--driver claude` and `--judge claude` (exit code `2`, zero `claude -p` calls), git-worktree output/runs-dir refusal across `/tmp` symlinks, seeded blind-judge anonymization (`candidate-a`/`candidate-b`, seed-invariant unblinded winner), scratch isolation and cleanup unless `--keep-runs`, strict timeout and `-pid` process-group teardown killing child and grandchild on `pass`, `fail`, and `timeout`, zero raw prompt/output sentinel leakage, `--max-budget-tokens` cap, `codex`/`agy` argument and parser contracts (plus `appendTail` and malformed judge fallback), and S1–S8 deterministic slice checks plus synthetic counter-intuitive rejection (`passed: false`).
+- **When**: after changing `scripts/token-ab.mjs`, `scripts/fixtures/token-ab/tasks.json`, or token-optimization hooks.
+
 ### `global-instructions.test.mjs`
 
 `node --test scripts/global-instructions.test.mjs`
@@ -308,6 +315,16 @@ Measures `aw-memory import docs` on the fixture in `packages/mnema/test/fixtures
 - **When**: before and after token-optimization changes, or via the `token-bench` shim in `~/.agents/bin`.
 - **Reads**: `~/.claude/projects`, `~/.codex/sessions`, `~/.gemini` (`antigravity/brain`, `antigravity-cli/brain`, `antigravity-ide/brain`), and (only with `--app opencode`) numeric columns of `session_v2` in `~/.local/share/opencode/opencode.db`.
 - **Writes**: `~/.cache/aw-token-bench/latest.json` atomically unless `--no-write` is passed; refuses with exit code `1` if `--out` resolves inside a git working tree.
+
+### `token-ab.mjs`
+
+`node scripts/token-ab.mjs run [--tasks <file.json>] --driver <stub|codex|agy> [--repo <dir>] [--runs-dir <dir>] [--out <dir>] [--timeout-ms <ms>] [--max-budget-tokens <N>] [--judge <stub|codex|agy>] [--seed <N>] [--model <name>] [--stub-script <path>] [--keep-runs] [--json]`
+`node scripts/token-ab.mjs compare --baseline <file.json> [--ab-report <file.json>] [--out <dir>] [--repo <dir>] [--days <N>] [--claude-dir <dir>] [--codex-dir <dir>] [--antigravity-dir <dir>] [--gemini-dir <dir>] [--no-bench] [--json]`
+
+- **Does**: `run` executes hooks-on vs hooks-off tasks in isolated scratch copies with per-task timeouts, `-pid` process-group teardown, cumulative token budget caps, seeded blind-judge scoring (`candidate-a`/`candidate-b`), and zero raw prompt or message text in any output. `compare` runs S1–S8 deterministic slice probes alongside optional `token-bench` baseline/A/B comparison and checks for counter-intuitive regressions. Rejects `--driver claude` and `--judge claude` immediately with exit code `2` (zero `claude -p` calls by policy). See [Measure token usage](../guides/token-usage.md) and [Token Optimization A/B Report](../project-memory/design/token-optimization-ab-report.md).
+- **When**: when verifying token-optimization slices or running headless A/B evaluations.
+- **Reads**: `scripts/fixtures/token-ab/tasks.json` (or `--tasks`), `--baseline`, optional `--ab-report`, and isolated probe inputs.
+- **Writes**: `ab-report.json` (`run`) and `final-comparison.json` (`compare`) atomically in `--out` (default `~/.cache/aw-token-bench`); refuses with exit code `1` if `--out` or `--runs-dir` resolves inside a git working tree.
 
 ## Supporting files
 

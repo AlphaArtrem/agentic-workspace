@@ -83,6 +83,9 @@ jobs:
       - name: Run rtk wiring tests
         run: node --test scripts/rtk-wiring.test.mjs
 
+      - name: Run token benchmark and A/B tests
+        run: node --test scripts/token-bench.test.mjs scripts/token-ab.test.mjs scripts/mnema-bridge.test.mjs
+
       # sqlite3 and git are preinstalled on ubuntu-latest; the memory index and
       # git-based importers use them and fall back gracefully when absent.
       - name: Run project memory tests
