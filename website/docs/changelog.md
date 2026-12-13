@@ -8,6 +8,17 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-13: Bump Mnema engine and update AW bridge parity
+
+The `packages/mnema` submodule moves to `a5bc92f` (from Mnema PR #1), adding native Cursor integration, expanded Codex hook events, local AI provider support, and MCP launch helpers. AW's bridge modules (`scripts/lib/mnema-bridge.mjs` and the six `AW_OWNED_MODULES` under `scripts/lib/memory/`: `hook-install.mjs`, `schedule.mjs`, `ai-config.mjs`, `keychain.mjs`, `mcp-install.mjs`, and `setup-detect.mjs`) export every symbol Mnema imports while keeping all `.aw/memory/` and `aw-memory` names.
+
+- **Added:** `scripts/lib/memory/mcp-install.mjs` and `scripts/lib/memory/setup-detect.mjs` in `AW_OWNED_MODULES`, so `aw-memory setup` detects `.aw/memory/events.jsonl` and `mcpServers['aw-memory']` and writes MCP server entries (`aw-memory`), Copilot instructions, and `.aw-memory-backup` copies with zero `mnema` names.
+- **Added:** Cursor target parity in `scripts/lib/memory/hook-install.mjs` (`HOOK_TARGETS` includes `cursor`, `CURSOR_HOOKS_PATH`, `CURSOR_MCP_PATH`, `CURSOR_RULE_PATH` = `.cursor/rules/aw-memory.mdc`, `cursorProjectCommand`, `cursorUserSettingsPath`, `mergeCursorSettings`, `removeCursorSettings`, `applyCursorExtras` using the `'aw-memory'` server key, `DEFAULT_MCP_BIN`, `mcpLaunchCommand`, `stableNodePath`, and `isMnemaHookCommand = isAwHookCommand`).
+- **Added:** `updateUserConfig` (writing `~/.aw-memory/config.json` atomically with `.aw-memory-backup`), `agy-cli`, `lmstudio`, and `ollama` in `USER_AI_PROVIDERS`, and `ai.model` / `ai.agy_model` fields in `scripts/lib/memory/ai-config.mjs`.
+- **Improved:** `scripts/lib/memory/hook-install.mjs` updates Codex project and user hooks (`PreCompact`, `SubagentStart`, `fork` startup matcher, and `Read|Grep|Glob|exec_command|shell|local_shell` guarding) and adds `extraArgs` on `hookCommand`. `scripts/mnema-bridge.test.mjs` expands from 10 to 17 tests covering the import contract, `setup cursor --dry-run`, `setup --status`/`--yes` isolation, scratch-store `boot --lite`/`search`/`doctor`, broken checkouts, `updateUserConfig`, `stableNodePath`/`mcpLaunchCommand`, and Cursor helpers.
+- **Fixed:** broken-checkout handling in `scripts/lib/mnema-bridge.mjs`: `installModuleRedirect()` guards `realpathSync` in a `try/catch` and returns a boolean, so a checkout missing `packages/mnema/lib/memory` fails safely in `prepareMnema()` with the fix notice and hook-safe stdout instead of throwing.
+- **How to use:** nothing to run; after pulling and running the installer, `aw-memory` uses the bumped Mnema engine automatically while keeping `.aw/memory/` stores, hooks, schedules, and `~/.aw-memory/config.json` unchanged.
+
 ## 2026-12-12: Frontend rule: themed dropdowns, not native select popups
 
 A dark dashboard built with a native `<select>` showed a plain white list when opened. The browser and operating system draw that popup themselves, so `color-scheme` and option colours cannot fully restyle it (on macOS the open list stayed white). Agents now get a rule against it, and the design skill says how to build the replacement.

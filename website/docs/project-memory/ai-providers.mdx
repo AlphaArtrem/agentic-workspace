@@ -57,7 +57,7 @@ Order checked:
 
 | Role | With `auto`, the first available wins |
 | --- | --- |
-| AI reviewer | 1. an OpenAI-compatible endpoint you configured (with a key, or on loopback); 2. the Claude Code CLI, signed in; 3. the Codex CLI, signed in; 4. none (machine checks only) |
+| AI reviewer | 1. an OpenAI-compatible endpoint you configured (with a key, or on loopback); 2. the Claude Code CLI, signed in; 3. the Codex CLI, signed in; 4. a local LM Studio server with a chat model loaded; 5. a local Ollama server with a chat model; 6. none (machine checks only) |
 | Embeddings | 1. your OpenAI-compatible embeddings endpoint; 2. LM Studio at `http://127.0.0.1:1234/v1` with an embedding model (Qwen3-Embedding preferred, then nomic-embed-text); 3. Ollama with `nomic-embed-text`; 4. Voyage AI with `VOYAGE_API_KEY`; 5. the offline `local` provider |
 
 Under `auto`, a provider that memory has recorded as unavailable (see [When A Provider Runs Out](#when-a-provider-runs-out)) is skipped, and `ai status` says why: `claude-cli: skipped (unavailable until <time> (quota); ...)`. If every usable provider is unavailable, the first one is still chosen, so callers defer instead of deciding without a reviewer; it is never resolved to `none`. If a provider runs out in the middle of a run, the reviewer switches once, to the next available provider, and retries that request there. The new provider uses its own configured or default model, never the old one's. Run summaries then report `ai_providers` (in order) and `ai_switch`, and print `AI: codex-cli unavailable until <time>; continued on claude-cli`. A provider set in the project policy (`auto_review.ai.provider`) or pinned with `AW_MEMORY_AI_PROVIDER` or the user config `ai.provider` is never replaced: it defers and stops as before. `aw-memory ai status` shows the choice `auto` makes now, such as `auto → claude-cli (codex-cli unavailable until <time> (quota))`.
@@ -82,15 +82,22 @@ The model's answer is treated as untrusted. Anything other than exactly one JSON
 
 ## Use An API Instead
 
-Configure tier 1 in `~/.aw-memory/config.json`. It holds non-secret settings only; credential-looking fields are refused:
+Configure tier 1 and user-level defaults in `~/.aw-memory/config.json`. It holds non-secret settings only; credential-looking fields are refused:
 
 ```json
 {
   "version": 1,
-  "ai": { "endpoint": { "base_url": "https://api.anthropic.com/v1", "model": "claude-haiku-4-5", "escalation_model": "claude-opus-5" } },
+  "ai": {
+    "provider": "auto",
+    "codex_model": "gpt-5-codex",
+    "agy_model": "gemini-2.5-flash",
+    "endpoint": { "base_url": "https://api.anthropic.com/v1", "model": "claude-haiku-4-5", "escalation_model": "claude-opus-5" }
+  },
   "embeddings": { "endpoint": { "base_url": "https://api.openai.com/v1", "model": "text-embedding-3-small" } }
 }
 ```
+
+User config `ai.provider` accepts `auto`, `openai`, `anthropic`, `claude-cli`, `codex-cli`, `agy-cli`, `lmstudio`, `ollama`, or `none`. `ai.model` sets the default model for local servers (`lmstudio` and `ollama`), `ai.codex_model` pins the Codex CLI model, and `ai.agy_model` pins the Antigravity CLI model. `aw-memory setup` updates this file atomically through `updateUserConfig`, keeping a one-time `~/.aw-memory/config.json.aw-memory-backup` copy on the first edit.
 
 The example points the reviewer at Anthropic's OpenAI-compatible endpoint, which takes `ANTHROPIC_API_KEY`. DeepSeek (`https://api.deepseek.com/v1`, `DEEPSEEK_API_KEY`), OpenAI (`OPENAI_API_KEY`), OpenRouter (`OPENROUTER_API_KEY`), and a local LM Studio chat model (`http://127.0.0.1:1234/v1`, no key) work the same way.
 
@@ -143,10 +150,13 @@ Hooks inherit the harness environment. The nightly job does not read your shell 
 | Provider | Behaviour |
 | --- | --- |
 | `none` (default without the section) | Machine checks only; high-risk candidates escalate. |
-| `auto` | The first available of `openai`, `claude-cli`, `codex-cli`, then `none`. |
+| `auto` | The first available of `openai`, `claude-cli`, `codex-cli`, `lmstudio`, `ollama`, then `none`. |
 | `openai` | An OpenAI-compatible `POST <base_url>/chat/completions` endpoint (OpenAI, DeepSeek, Anthropic's OpenAI-compatible endpoint, OpenRouter, LM Studio, and similar), with the endpoint's model and escalation model, a per-call timeout, retries, and a response cap. |
 | `claude-cli` | `claude -p --output-format json` headless on the owner's login, in an empty temporary directory, with no tools, no MCP servers, hooks disabled, and `claude-haiku-4-5-20251001` / `claude-opus-5` (configurable). |
 | `codex-cli` | `codex exec --sandbox read-only` headless on the owner's login, in an empty temporary directory, reading the final message from `--output-last-message`. |
+| `agy-cli` | Antigravity CLI (`agy`) using `ai.agy_model` when named explicitly (never selected automatically by `auto`). |
+| `lmstudio` | Local LM Studio server (`http://127.0.0.1:1234/v1`) with a loaded chat model, no API key required. |
+| `ollama` | Local Ollama server with a loaded chat model, no API key required. |
 | `anthropic` (explicit only) | Messages API with `ANTHROPIC_API_KEY`, `claude-haiku-4-5-20251001` for low risk and `claude-opus-5` for high risk (both configurable), a per-call timeout, up to 2 retries on 408/409/429/5xx/529 and network errors, and a 64 KB response cap. |
 | `command` | Runs a local argv without a shell: JSON on stdin (`instructions`, `input`, and the structured `request`), one `{"verdict", "confidence", "reason"}` object on stdout. |
 
