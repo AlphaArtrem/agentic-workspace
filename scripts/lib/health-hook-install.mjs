@@ -191,6 +191,7 @@ export function parseAddedSettingsDoc(text, path) {
     !isPlainObject(parsed)
     || (parsed.skillOverrides !== undefined && !isPlainObject(parsed.skillOverrides))
     || (parsed.hooks !== undefined && !isPlainObject(parsed.hooks))
+    || (parsed.modelSettings !== undefined && !isPlainObject(parsed.modelSettings))
   ) {
     throw new Error(`${path} has an unexpected shape`);
   }

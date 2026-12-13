@@ -418,7 +418,7 @@ test('the agent protocol uses the injected card, shows the write commands, and a
 // Installer: modelSettings autoCompactWindow
 
 const MODEL_WINDOWS = {
-  'claude-opus-5-5': 400000, 'claude-sonnet-5-5': 400000, 'claude-fable-5-2': 400000, 'claude-haiku-5-5': 200000,
+  'claude-opus-5-5': 300000, 'claude-sonnet-5-5': 300000, 'claude-fable-5-2': 300000, 'claude-haiku-5-5': 200000,
 };
 
 // A disposable clone holding the real Unix installer with stub sync and CLI
@@ -462,7 +462,7 @@ test('unix installer keeps a user\'s own autoCompactWindow and other model keys'
   assert.equal(after.theme, 'dark');
   assert.deepEqual(after.modelSettings['claude-opus-5-5'], { autoCompactWindow: 123 });
   assert.deepEqual(after.modelSettings['claude-haiku-5-5'], { maxEffortLevel: 'high', autoCompactWindow: 200000 });
-  assert.deepEqual(after.modelSettings['claude-sonnet-5-5'], { autoCompactWindow: 400000 });
+  assert.deepEqual(after.modelSettings['claude-sonnet-5-5'], { autoCompactWindow: 300000 });
 });
 
 test('unix installer writes through a symlinked settings.json and keeps its mode', unixOnly, async (t) => {
@@ -478,7 +478,7 @@ test('unix installer writes through a symlinked settings.json and keeps its mode
   assert.ok((await lstat(settings)).isSymbolicLink(), 'settings.json is still a link');
   const after = JSON.parse(await readFile(real, 'utf8'));
   assert.equal(after.theme, 'dark');
-  assert.equal(after.modelSettings['claude-opus-5-5'].autoCompactWindow, 400000);
+  assert.equal(after.modelSettings['claude-opus-5-5'].autoCompactWindow, 300000);
   assert.equal((await stat(real)).mode & 0o777, 0o600);
 });
 
