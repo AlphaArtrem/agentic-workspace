@@ -29,7 +29,11 @@ async function memoryProject(t) {
   await mkdir(home);
   await execFile('git', ['init', '-q'], { cwd: dir });
   const env = { ...process.env, HOME: home, AW_MEMORY_DISCOVERY: 'off' };
-  for (const key of Object.keys(env)) if (/^(AW_MEMORY_BIN|MNEMA_|AW_USER_SETTINGS|AW_HOME)/.test(key)) delete env[key];
+  for (const key of Object.keys(env)) {
+    if (/^(AW_MEMORY_BIN|AW_MEMORY_STORE_DIR|AW_MEMORY_HOOKS_DISABLED|MNEMA_|AW_USER_SETTINGS|AW_HOME|CLAUDE_PROJECT_DIR|CLAUDE_SESSION_ID)/.test(key)) {
+      delete env[key];
+    }
+  }
   const run = (args, { input, cwd = dir, extraEnv = {} } = {}) => {
     const result = spawnSync(process.execPath, [CLI, ...args], { cwd, input, encoding: 'utf8', env: { ...env, ...extraEnv }, timeout: 60_000 });
     return result;
@@ -601,7 +605,11 @@ test('mnema-only repos pass USER_GATE, dynamically resolve .mnema, and emit aw-m
   await execFile('git', ['worktree', 'add', '-q', worktree], { cwd: dir });
 
   const cleanEnv = { ...process.env, HOME: home, AW_MEMORY_DISCOVERY: 'off' };
-  for (const key of Object.keys(cleanEnv)) if (/^(AW_MEMORY_BIN|MNEMA_|AW_USER_SETTINGS|AW_HOME)/.test(key)) delete cleanEnv[key];
+  for (const key of Object.keys(cleanEnv)) {
+    if (/^(AW_MEMORY_BIN|AW_MEMORY_STORE_DIR|AW_MEMORY_HOOKS_DISABLED|MNEMA_|AW_USER_SETTINGS|AW_HOME|CLAUDE_PROJECT_DIR|CLAUDE_SESSION_ID)/.test(key)) {
+      delete cleanEnv[key];
+    }
+  }
 
   // Seed a real .mnema store as a pre-AW Mnema repo would have.
   const initRes = spawnSync(process.execPath, [CLI, 'init'], {
@@ -816,4 +824,231 @@ test('installed Claude SessionStart hook omits matcher and removes legacy matche
   const updatedStart = updatedSettings.hooks.SessionStart.find((g) => g.hooks?.some((h) => h.command?.includes('hook session-start')));
   assert.ok(updatedStart);
   assert.equal(Object.hasOwn(updatedStart, 'matcher'), false);
+});
+
+test('linked worktree writes route to main .aw/memory with provenance and survive worktree removal', async (t) => {
+  const { dir, run } = await memoryProject(t);
+  const policyPath = join(dir, '.aw', 'memory', 'policy.yaml');
+  const rawLines = (await readFile(policyPath, 'utf8')).split('\n');
+  const comments = rawLines.filter((line) => line.startsWith('#'));
+  const policy = JSON.parse(rawLines.filter((line) => !line.startsWith('#')).join('\n'));
+  policy.auto_review = { ...(policy.auto_review ?? {}), trigger: [] };
+  policy.freshness = { ...(policy.freshness ?? {}), trigger: [] };
+  await writeFile(policyPath, `${[...comments, JSON.stringify(policy, null, 2)].join('\n')}\n`);
+
+  await execFile('git', ['config', 'user.email', 'test@example.com'], { cwd: dir });
+  await execFile('git', ['config', 'user.name', 'Test'], { cwd: dir });
+  await writeFile(join(dir, 'README.md'), 'main repo\n');
+  await execFile('git', ['add', 'README.md'], { cwd: dir });
+  await execFile('git', ['commit', '-q', '-m', 'init'], { cwd: dir });
+
+  const wt = join(dir, '.claude', 'worktrees', 'feat-c3');
+  await mkdir(join(dir, '.claude', 'worktrees'), { recursive: true });
+  await execFile('git', ['worktree', 'add', '-q', '-b', 'feat/c3-wt', wt], { cwd: dir });
+  t.after(async () => {
+    await execFile('git', ['worktree', 'remove', '--force', wt], { cwd: dir }).catch(() => {});
+  });
+
+  await mkdir(join(wt, 'src'), { recursive: true });
+  await writeFile(join(wt, 'src', 'feature.txt'), 'c3 feature\n');
+  await execFile('git', ['add', 'src/feature.txt'], { cwd: wt });
+  await execFile('git', ['commit', '-q', '-m', 'feature commit'], { cwd: wt });
+
+  const attemptRes = run(
+    ['attempt', 'c3 worktree attempt', '--thread', 'c3-wt', '--verdict', 'confirmed', '--result', '100% pass'],
+    { cwd: wt },
+  );
+  assert.equal(attemptRes.status, 0, attemptRes.stderr);
+
+  const recRes = run([
+    'record', 'decision',
+    '--subject', 'c3 worktree decision',
+    '--statement', 'Linked worktree decisions land in main store.',
+    '--evidence', 'file:src/feature.txt',
+    '--json',
+  ], { cwd: wt });
+  assert.equal(recRes.status, 0, recRes.stderr);
+  const recorded = JSON.parse(recRes.stdout);
+  assert.equal(recorded.origin_branch, 'feat/c3-wt');
+  assert.equal(recorded.origin_worktree, wt);
+
+  const transcript = join(wt, 'transcript.jsonl');
+  const failCall = (id) => [
+    JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'Bash', input: { command: 'npm run build' } }] } }),
+    JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, is_error: true, content: 'Exit code 1\nError: missing module' }] } }),
+  ];
+  await writeFile(transcript, `${[...failCall('c1'), ...failCall('c2')].join('\n')}\n`);
+  const stopRes = run(['hook', 'stop'], {
+    cwd: wt,
+    input: JSON.stringify({
+      session_id: 'aw-c3-stop',
+      transcript_path: transcript,
+      cwd: wt,
+      hook_event_name: 'Stop',
+      stop_hook_active: false,
+    }),
+    extraEnv: { AW_MEMORY_SCHEDULE: 'off' },
+  });
+  assert.equal(stopRes.status, 0, stopRes.stderr);
+
+  await execFile('git', ['worktree', 'remove', '--force', wt], { cwd: dir });
+
+  assert.deepEqual(await mnemaNamedPaths(dir), []);
+  const events = (await readFile(join(dir, '.aw', 'memory', 'events.jsonl'), 'utf8'))
+    .trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
+  const inbox = (await readFile(join(dir, '.aw', 'memory', 'inbox.jsonl'), 'utf8'))
+    .trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
+
+  assert.ok(events.some((r) => r.type === 'experiment' && r.origin_branch === 'feat/c3-wt' && r.origin_worktree === wt));
+  assert.ok(inbox.some((r) => r.id === recorded.id && r.origin_branch === 'feat/c3-wt' && r.origin_worktree === wt));
+  assert.ok(inbox.some((r) => r.tags?.includes('auto-capture') && r.origin_branch === 'feat/c3-wt' && r.origin_worktree === wt));
+});
+
+test('tracked .aw/memory copy in linked worktree is shadowed with one-time SessionStart notice', async (t) => {
+  const { dir, run } = await memoryProject(t);
+  await execFile('git', ['config', 'user.email', 'test@example.com'], { cwd: dir });
+  await execFile('git', ['config', 'user.name', 'Test'], { cwd: dir });
+  await writeFile(join(dir, 'README.md'), 'main repo\n');
+  await execFile('git', ['add', 'README.md'], { cwd: dir });
+  await execFile('git', ['commit', '-q', '-m', 'init'], { cwd: dir });
+
+  assert.equal(run(['stage', 'Main live stage only']).status, 0);
+
+  const wt = join(dir, '.claude', 'worktrees', 'shadow-aw');
+  await mkdir(join(dir, '.claude', 'worktrees'), { recursive: true });
+  await execFile('git', ['worktree', 'add', '-q', '-b', 'feat/shadow-aw', wt], { cwd: dir });
+  t.after(async () => {
+    await execFile('git', ['worktree', 'remove', '--force', wt], { cwd: dir }).catch(() => {});
+  });
+
+  assert.equal(run(['init', '--root', wt], { cwd: wt }).status, 0);
+  assert.equal(run(['stage', 'Stale worktree store stage', '--root', wt], { cwd: wt }).status, 0);
+  await execFile('git', ['add', '-f', '.aw/memory/events.jsonl'], { cwd: wt });
+  await execFile('git', ['commit', '-q', '-m', 'track worktree store'], { cwd: wt });
+  const wtSnapshotBefore = await readFile(join(wt, '.aw', 'memory', 'events.jsonl'), 'utf8');
+
+  const bootRes = run(['boot', '--lite'], { cwd: wt });
+  assert.equal(bootRes.status, 0, bootRes.stderr);
+  assert.match(bootRes.stdout, /Main live stage only/);
+  assert.doesNotMatch(bootRes.stdout, /Stale worktree store stage/);
+
+  const attRes = run(['attempt', 'shadow-write-check', '--thread', 'shadow', '--verdict', 'running'], { cwd: wt });
+  assert.equal(attRes.status, 0, attRes.stderr);
+  assert.equal(await readFile(join(wt, '.aw', 'memory', 'events.jsonl'), 'utf8'), wtSnapshotBefore);
+  assert.match(await readFile(join(dir, '.aw', 'memory', 'events.jsonl'), 'utf8'), /shadow-write-check/);
+
+  const firstStart = run(['hook', 'session-start'], {
+    cwd: wt,
+    input: JSON.stringify({ session_id: 'aw-shadow-s1', source: 'startup', cwd: wt }),
+  });
+  assert.equal(firstStart.status, 0, firstStart.stderr);
+  const firstCtx = JSON.parse(firstStart.stdout).hookSpecificOutput.additionalContext;
+  assert.match(firstCtx, /Main live stage only/);
+  assert.doesNotMatch(firstCtx, /Stale worktree store stage/);
+  assert.match(firstCtx, /Shadowed store in worktree .* is ignored; using main checkout store/);
+
+  const hookState = JSON.parse(await readFile(join(dir, '.aw', 'memory', 'cache', 'hook-state.json'), 'utf8'));
+  assert.equal(hookState.sessions['aw-shadow-s1']?.worktree_shadow_noticed, true);
+
+  const secondResume = run(['hook', 'session-start'], {
+    cwd: wt,
+    input: JSON.stringify({ session_id: 'aw-shadow-s1', source: 'resume', cwd: wt }),
+  });
+  assert.equal(secondResume.status, 0, secondResume.stderr);
+  const secondCtx = JSON.parse(secondResume.stdout).hookSpecificOutput.additionalContext;
+  assert.doesNotMatch(secondCtx, /Shadowed store in worktree/);
+
+  assert.deepEqual(await mnemaNamedPaths(dir), []);
+});
+
+test('resolveStoreDir in a linked worktree prefers main checkout store layout over tracked worktree .mnema', async (t) => {
+  const { dir, home, env } = await memoryProject(t);
+  await execFile('git', ['config', 'user.email', 'test@example.com'], { cwd: dir });
+  await execFile('git', ['config', 'user.name', 'Test'], { cwd: dir });
+  await writeFile(join(dir, 'README.md'), 'main repo\n');
+  await execFile('git', ['add', 'README.md'], { cwd: dir });
+  await execFile('git', ['commit', '-q', '-m', 'init'], { cwd: dir });
+
+  const wt = join(dir, '.claude', 'worktrees', 'tracked-mnema');
+  await mkdir(join(dir, '.claude', 'worktrees'), { recursive: true });
+  await execFile('git', ['worktree', 'add', '-q', '-b', 'feat/tracked-mnema', wt], { cwd: dir });
+  t.after(async () => {
+    await execFile('git', ['worktree', 'remove', '--force', wt], { cwd: dir }).catch(() => {});
+  });
+
+  await mkdir(join(wt, '.mnema'), { recursive: true });
+  await writeFile(join(wt, '.mnema', 'events.jsonl'), '');
+  await execFile('git', ['add', '-f', '.mnema/events.jsonl'], { cwd: wt });
+  await execFile('git', ['commit', '-q', '-m', 'track legacy mnema in worktree'], { cwd: wt });
+
+  assert.equal(resolveStoreDir({ cwd: wt, env }), '.aw/memory');
+  assert.equal(
+    resolveStoreDir({ argv: ['hook', 'session-start'], cwd: home, env: { ...env, CLAUDE_PROJECT_DIR: wt } }),
+    '.aw/memory',
+  );
+  // Explicit --root keeps the target worktree's own store layout without redirecting via main.
+  assert.equal(resolveStoreDir({ argv: ['boot', '--root', wt], cwd: home, env }), '.mnema');
+
+  // Empty main + stale worktree .mnema returns '.aw/memory' (never falling back to worktree .mnema).
+  const emptyBase = await realpath(await mkdtemp(join(tmpdir(), 'aw-empty-main-')));
+  t.after(() => rm(emptyBase, { recursive: true, force: true }));
+  const emptyMain = join(emptyBase, 'main');
+  const emptyWt = join(emptyBase, 'wt');
+  await mkdir(emptyMain);
+  await execFile('git', ['init', '-q'], { cwd: emptyMain });
+  await execFile('git', ['config', 'user.email', 'test@example.com'], { cwd: emptyMain });
+  await execFile('git', ['config', 'user.name', 'Test'], { cwd: emptyMain });
+  await writeFile(join(emptyMain, 'README.md'), 'empty main\n');
+  await execFile('git', ['add', 'README.md'], { cwd: emptyMain });
+  await execFile('git', ['commit', '-q', '-m', 'init'], { cwd: emptyMain });
+  await execFile('git', ['worktree', 'add', '-q', '-b', 'feat/empty-main', emptyWt], { cwd: emptyMain });
+  t.after(async () => {
+    await execFile('git', ['worktree', 'remove', '--force', emptyWt], { cwd: emptyMain }).catch(() => {});
+  });
+  await mkdir(join(emptyWt, '.mnema'), { recursive: true });
+  await writeFile(join(emptyWt, '.mnema', 'events.jsonl'), '');
+  assert.equal(resolveStoreDir({ cwd: emptyWt, env }), '.aw/memory');
+});
+
+test('unmerged branch B record shows [branch: B] (branch only) on aw-memory boot --lite and renders plain post-merge', async (t) => {
+  const { dir, run } = await memoryProject(t);
+  await execFile('git', ['config', 'user.email', 'test@example.com'], { cwd: dir });
+  await execFile('git', ['config', 'user.name', 'Test'], { cwd: dir });
+  await writeFile(join(dir, 'README.md'), 'main repo\n');
+  await execFile('git', ['add', 'README.md'], { cwd: dir });
+  await execFile('git', ['commit', '-q', '-m', 'init'], { cwd: dir });
+
+  const wt = join(dir, '.claude', 'worktrees', 'branch-b');
+  await mkdir(join(dir, '.claude', 'worktrees'), { recursive: true });
+  await execFile('git', ['worktree', 'add', '-q', '-b', 'feat/branch-b', wt], { cwd: dir });
+  t.after(async () => {
+    await execFile('git', ['worktree', 'remove', '--force', wt], { cwd: dir }).catch(() => {});
+  });
+
+  await mkdir(join(wt, 'src'), { recursive: true });
+  await writeFile(join(wt, 'src', 'only-on-b.txt'), 'branch b only\n');
+  await execFile('git', ['add', 'src/only-on-b.txt'], { cwd: wt });
+  await execFile('git', ['commit', '-q', '-m', 'branch b change'], { cwd: wt });
+
+  const rec = run([
+    'record', 'trap',
+    '--subject', 'branch-b trap',
+    '--statement', 'Branch B trap before merge.',
+    '--evidence', 'file:src/only-on-b.txt',
+    '--json',
+  ], { cwd: wt });
+  assert.equal(rec.status, 0, rec.stderr);
+  const recId = JSON.parse(rec.stdout).id;
+  assert.equal(run(['review', 'accept', recId, '--reviewer', 'agent'], { cwd: wt }).status, 0);
+
+  const bootBefore = run(['boot', '--lite'], { cwd: dir });
+  assert.equal(bootBefore.status, 0, bootBefore.stderr);
+  assert.match(bootBefore.stdout, /branch-b trap.*\[branch: feat\/branch-b\] \(branch only\)/);
+
+  await execFile('git', ['merge', '--no-ff', '-q', 'feat/branch-b', '-m', 'merge feat/branch-b'], { cwd: dir });
+
+  const bootAfter = run(['boot', '--lite'], { cwd: dir });
+  assert.equal(bootAfter.status, 0, bootAfter.stderr);
+  assert.match(bootAfter.stdout, /branch-b trap/);
+  assert.doesNotMatch(bootAfter.stdout, /\[branch: feat\/branch-b\] \(branch only\)/);
 });

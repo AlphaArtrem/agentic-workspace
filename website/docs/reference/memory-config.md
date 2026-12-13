@@ -34,6 +34,8 @@ Commit these so the team shares the memory:
 | `doc-coverage.json` | Which docs were imported as facts: each doc's content hash, fact ids, and how far AI extraction got, so the next run continues where one stopped. | `import docs`, `scaffold`, `upkeep` |
 | `reconcile-state.json` | What the live-state pass decided about each current-value fact, against a fingerprint of the text it was judged on, and the "current state" parts of the docs no accepted fact cites. Paths, headings, topics, line numbers, hashes, and verdict names only. | `reconcile`, `import docs`, `upkeep` |
 
+Records written from a linked git worktree carry optional `origin_branch` and `origin_worktree` string fields (preserving `project-memory.event.v1` compatibility) so evidence verification, freshness checks, and boot cards remain branch-aware (`[branch: <name>] (branch only)` while unmerged) even after the worktree is removed.
+
 Generated views, regenerated from the ledger. Commit them if you want them readable in the repository (the scheduled CI workflow commits all but the digest and report):
 
 | Path | What it is | Written by |
@@ -55,8 +57,8 @@ Local state in `cache/`. Never commit it: add `.aw/memory/cache/` (and `.aw/bin/
 | `cache/spool/` | Hook captures written while another process held the lock; the next lock holder drains them into the inbox. | hooks |
 | `cache/quarantine/` | Bytes that self-repair removed: a `.data` file and a `.json` report each. Never deleted automatically. | self-repair |
 | `cache/recovery.jsonl` | Log of every self-repair. | self-repair |
-| `cache/hook-state.json`, `hook-state.lock` | Per-session hook capture state and its lock. | hooks |
-| `cache/hook.log` | Hook errors and background-start notes, including hooks skipped in a linked worktree. | hooks |
+| `cache/hook-state.json`, `hook-state.lock` | Per-session hook capture state (including one-time shadowed-worktree notices) and its lock. | hooks |
+| `cache/hook.log` | Hook errors, background-start notes, shadowed worktree store notices, and hooks skipped in a submodule. | hooks |
 | `cache/schedule.log` | One start line, the output, and the exit status of each scheduled upkeep run (rotated past 256 KB). | the scheduled job |
 | `cache/validated-snapshot.json` | The fingerprint of the ledger files and validator version from the last clean load, its validity flags, and the dispute map; a matching load skips re-validation. Disposable. |
 | `cache/embeddings/<provider>.vec` and `<provider>.idx.json`, `embeddings/auto-provider.json`, `embeddings.lock` | Record and archive chunk vectors per provider (half-precision rows appended to `.vec`, older Float32 files read and converted by `embeddings warm`, keys and the archive map in the small index; an older `<provider>.json` cache is converted once on the next write or `embeddings warm`), the cached `auto` provider choice, and their lock. `embeddings warm` and upkeep delete another provider's cache that has not been touched for 14 days. | semantic search, `embeddings warm`, `upkeep` |
@@ -486,7 +488,7 @@ Precedence for the non-secret settings is environment, then this file, then the 
 
 ### Project memory
 
-Memory runs on the Mnema engine (`packages/mnema`). `scripts/aw-memory.mjs` copies every `AW_MEMORY_<NAME>` to `MNEMA_<NAME>`, `AW_HOME` to `MNEMA_HOME`, and `AW_USER_SETTINGS` to `MNEMA_USER_SETTINGS` (a `MNEMA_` value you set yourself wins), defaults `MNEMA_CLI_NAME` to `'aw-memory'`, and sets `MNEMA_STORE_DIR` dynamically via `resolveStoreDir` (preferring `.aw/memory` and falling back to `.mnema` when only `.mnema` exists up to the `.git` boundary, including linked worktrees and submodules) unless `AW_MEMORY_STORE_DIR` or `MNEMA_STORE_DIR` is explicitly set. It also sets `NODE_OPTIONS` to preload `scripts/lib/mnema-preload.mjs`, which Mnema's background runs inherit.
+Memory runs on the Mnema engine (`packages/mnema`). `scripts/aw-memory.mjs` copies every `AW_MEMORY_<NAME>` to `MNEMA_<NAME>`, `AW_HOME` to `MNEMA_HOME`, and `AW_USER_SETTINGS` to `MNEMA_USER_SETTINGS` (a `MNEMA_` value you set yourself wins), defaults `MNEMA_CLI_NAME` to `'aw-memory'`, and sets `MNEMA_STORE_DIR` dynamically via `resolveStoreDir` (checking the main checkout's store layout first for linked worktrees so a tracked or stale worktree copy never overrides main, preferring `.aw/memory` over `.mnema`, and falling back to the superproject for submodules) unless `AW_MEMORY_STORE_DIR` or `MNEMA_STORE_DIR` is explicitly set. It also sets `NODE_OPTIONS` to preload `scripts/lib/mnema-preload.mjs`, which Mnema's background runs inherit.
 
 | Variable | Effect |
 | --- | --- |
