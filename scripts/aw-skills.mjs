@@ -16,6 +16,31 @@ import { repoRoot } from './lib/paths.mjs';
 import { KNOWN_STACKS, loadRegisteredReferences, loadRegisteredSkills } from './lib/registry.mjs';
 import { buildSkillIndex, searchSkills } from './lib/skill-find.mjs';
 import {
+  HEALTH_EVENT,
+  HEALTH_MARKER,
+  antigravityHealthCommand,
+  antigravityHealthHookInstalled,
+  codexHealthEntry,
+  codexHealthHookInstalled,
+  healthCommand,
+  healthHookInstalled,
+  mergeAntigravityHealthHook,
+  mergeCodexHealthHook,
+  mergeHealthHook,
+  parseAddedSettingsDoc,
+  recordAddedHook,
+  removeAddedHook,
+  removeAntigravityHealthHook,
+  removeCodexHealthHook,
+  removeHealthHook,
+} from './lib/health-hook-install.mjs';
+import {
+  applySafeFixes,
+  formatHealthNotice,
+  formatHealthText,
+  runHookHealth,
+} from './lib/hook-health.mjs';
+import {
   antigravityNudgeCommand,
   antigravityNudgeHookInstalled,
   mergeAntigravityNudgeHook,
@@ -30,7 +55,6 @@ import {
   addBundledNameOnly,
   addedSettingsPath,
   buildSkillOverrides,
-  parseAddedSettings,
   removeBundledNameOnly,
   skillOverridesPath,
 } from './lib/skill-overrides.mjs';
@@ -41,23 +65,34 @@ const USAGE = `Usage:
   aw-skills find "<query>" [--limit N] [--type skill|reference] [--json]
   aw-skills use <stack...> [--project <dir>]
   aw-skills use --list | --clear [--project <dir>]
-  aw-skills hooks install|uninstall|status --user [--target claude|antigravity] [--settings <path>] [--dry-run] [--json]`;
+  aw-skills hooks install|uninstall|status --user [--health] [--target claude|codex|antigravity] [--settings <path>] [--dry-run] [--json]
+  aw-skills doctor hooks [--project <dir>] [--json] [--fix-safe]`;
 
-const TARGETS = new Set(['claude', 'antigravity']);
+function userHome(env = process.env) {
+  return env.AW_HOME || env.HOME || homedir();
+}
 
-function resolveTarget(rawTarget) {
+function resolveTarget(rawTarget, { allowCodex = false } = {}) {
   const target = rawTarget ?? 'claude';
-  if (!TARGETS.has(target)) {
-    throw new UsageError(`unknown target: ${target} (expected claude or antigravity)`);
+  const allowed = allowCodex ? ['claude', 'codex', 'antigravity'] : ['claude', 'antigravity'];
+  if (!allowed.includes(target)) {
+    throw new UsageError(`unknown target: ${target} (expected ${allowed.join(' or ')})`);
   }
   return target;
+}
+
+function codexConfigDir(env = process.env) {
+  const custom = typeof env.CODEX_HOME === 'string' && env.CODEX_HOME.trim() !== ''
+    ? resolve(process.cwd(), env.CODEX_HOME)
+    : null;
+  return custom ?? join(userHome(env), '.codex');
 }
 
 function antigravityConfigDir(env = process.env) {
   const custom = typeof env.GEMINI_CONFIG_DIR === 'string' && env.GEMINI_CONFIG_DIR.trim() !== ''
     ? resolve(process.cwd(), env.GEMINI_CONFIG_DIR)
     : null;
-  return custom ?? join(env.AW_HOME || env.HOME || homedir(), '.gemini', 'config');
+  return custom ?? join(userHome(env), '.gemini', 'config');
 }
 
 class UsageError extends Error {}
@@ -139,26 +174,26 @@ function mergeOverrides(settings, generated, remove) {
   return next;
 }
 
-// Reads the record of bundled-skill values AW added; missing means none. A
-// corrupt record must not abort the installer: it is moved aside with a warning
-// and reported as `corrupt`, so apply adds only names with no user entry and
-// remove deletes nothing (without the record, ownership is unknown).
-async function readAddedOverrides(path) {
+// Reads the aw-added-settings.json document; missing means empty. A corrupt
+// record must not abort the installer: it is moved aside with a warning and
+// reported as `corrupt`, so apply adds only names with no user entry and remove
+// deletes nothing (without the record, ownership is unknown).
+async function readAddedDoc(path) {
   let text;
   try {
     text = await readFile(path, 'utf8');
   } catch (error) {
-    if (error.code === 'ENOENT') return { added: {}, exists: false, corrupt: false };
+    if (error.code === 'ENOENT') return { doc: {}, exists: false, corrupt: false };
     throw new Error(`cannot read ${path}: ${error.message}`);
   }
   try {
-    return { added: parseAddedSettings(text, path), exists: true, corrupt: false };
+    return { doc: parseAddedSettingsDoc(text, path), exists: true, corrupt: false };
   } catch (error) {
     const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '');
     const aside = `${path}.corrupt-${stamp}`;
     await rename(path, aside);
     console.error(`aw-skills: warning: ${error.message}; moved it to ${aside}`);
-    return { added: {}, exists: false, corrupt: true };
+    return { doc: {}, exists: false, corrupt: true };
   }
 }
 
@@ -265,7 +300,7 @@ async function applyCommand(argv) {
     await applyAntigravitySkills(flags);
     return;
   }
-  const path = resolve(flags['--settings'] ?? join(homedir(), '.claude', 'settings.json'));
+  const path = resolve(flags['--settings'] ?? join(userHome(), '.claude', 'settings.json'));
   const remove = Boolean(flags['--remove']);
   const settings = await readSettings(path);
   const { skillOverrides } = settings;
@@ -273,14 +308,21 @@ async function applyCommand(argv) {
     throw new Error(`${path} has a skillOverrides that is not an object; leaving it untouched`);
   }
   const trackPath = addedSettingsPath(path);
-  const { added, exists, corrupt } = await readAddedOverrides(trackPath);
+  const { doc, exists, corrupt } = await readAddedDoc(trackPath);
+  const added = doc.skillOverrides ?? {};
   const generated = remove ? {} : await loadGeneratedOverrides();
   const { next, nextAdded } = corrupt && remove
     ? { next: mergeOverrides(settings, {}, true), nextAdded: null }
     : planApply(settings, generated, added, remove);
 
+  const nextDoc = { ...doc };
+  if (remove) delete nextDoc.skillOverrides;
+  else nextDoc.skillOverrides = nextAdded;
+
   const settingsChanged = JSON.stringify(next) !== JSON.stringify(settings);
-  const trackChanged = remove ? exists : JSON.stringify(nextAdded) !== JSON.stringify(added);
+  const trackChanged = remove
+    ? (exists && JSON.stringify(nextDoc) !== JSON.stringify(doc))
+    : JSON.stringify(nextDoc) !== JSON.stringify(doc);
   if (!settingsChanged && !trackChanged) {
     console.log(`No change: ${path}`);
     return;
@@ -293,15 +335,18 @@ async function applyCommand(argv) {
   // Settings first: if the record write fails, the worst case is a value AW
   // added that the uninstaller later leaves in place, never a user value lost.
   if (settingsChanged) await writeSettings(path, next, { backup: true });
-  if (remove) await rm(trackPath, { force: true });
-  else if (trackChanged) {
-    await mkdir(dirname(trackPath), { recursive: true });
-    await writeFile(trackPath, `${JSON.stringify({ skillOverrides: nextAdded }, null, 2)}\n`, 'utf8');
+  if (trackChanged) {
+    if (remove && Object.keys(nextDoc).length === 0) {
+      await rm(trackPath, { force: true });
+    } else {
+      await mkdir(dirname(trackPath), { recursive: true });
+      await writeFile(trackPath, `${JSON.stringify(nextDoc, null, 2)}\n`, 'utf8');
+    }
   }
   console.log(`Updated ${path} (${remove ? 'removed' : 'applied'} aw-* and bundled skillOverrides)`);
 }
 
-// Installs, removes, or reports the skill-nudge hook in the user settings.
+// Installs, removes, or reports AW hooks (skill-nudge or --health) in user settings.
 // Same safety as apply: invalid JSON is refused, an unchanged file is not
 // written, and a timestamped backup is taken before any change.
 async function hooksCommand(argv) {
@@ -309,12 +354,82 @@ async function hooksCommand(argv) {
   if (!['install', 'uninstall', 'status'].includes(action)) {
     throw new UsageError('hooks needs install, uninstall, or status');
   }
-  const { flags } = parseArgs(rest, ['--settings', '--target'], ['--user', '--dry-run', '--json']);
+  const { flags } = parseArgs(rest, ['--settings', '--target'], ['--user', '--dry-run', '--json', '--health']);
   if (!flags['--user']) throw new UsageError(`hooks ${action} needs --user`);
+
+  if (flags['--health']) {
+    const target = resolveTarget(flags['--target'], { allowCodex: true });
+    const defaultPath = target === 'antigravity'
+      ? join(antigravityConfigDir(), 'hooks.json')
+      : target === 'codex'
+        ? join(codexConfigDir(), 'hooks.json')
+        : join(userHome(), '.claude', 'settings.json');
+    const path = resolve(flags['--settings'] ?? defaultPath);
+    const settings = await readSettings(path);
+    const installed = target === 'antigravity'
+      ? antigravityHealthHookInstalled(settings)
+      : target === 'codex'
+        ? codexHealthHookInstalled(settings)
+        : healthHookInstalled(settings);
+
+    if (action === 'status') {
+      if (flags['--json']) console.log(JSON.stringify({ path, target, health: true, installed }, null, 2));
+      else console.log(`health hook (${target}) ${installed ? 'installed' : 'not installed'}: ${path}`);
+      return;
+    }
+
+    const install = action === 'install';
+    let entryCommand;
+    let next;
+    if (target === 'antigravity') {
+      entryCommand = antigravityHealthCommand();
+      next = install ? mergeAntigravityHealthHook(settings, entryCommand) : removeAntigravityHealthHook(settings);
+    } else if (target === 'codex') {
+      const entry = codexHealthEntry();
+      entryCommand = entry.command;
+      next = install ? mergeCodexHealthHook(settings, entry) : removeCodexHealthHook(settings);
+    } else {
+      entryCommand = healthCommand();
+      next = install ? mergeHealthHook(settings, entryCommand) : removeHealthHook(settings);
+    }
+
+    const trackPath = addedSettingsPath(path);
+    const { doc, exists } = await readAddedDoc(trackPath);
+    const nextDoc = install
+      ? recordAddedHook(doc, 'aw-health', { event: HEALTH_EVENT, marker: HEALTH_MARKER, command: entryCommand })
+      : removeAddedHook(doc, 'aw-health');
+
+    const settingsChanged = JSON.stringify(next) !== JSON.stringify(settings);
+    const trackChanged = install
+      ? JSON.stringify(nextDoc) !== JSON.stringify(doc)
+      : (exists && JSON.stringify(nextDoc) !== JSON.stringify(doc));
+
+    if (!settingsChanged && !trackChanged) {
+      console.log(`No change: ${path}`);
+      return;
+    }
+    const verb = install ? 'install' : 'remove';
+    if (flags['--dry-run']) {
+      console.log(`Would update ${path} (${verb} health hook)`);
+      return;
+    }
+    if (settingsChanged) await writeSettings(path, next, { backup: true });
+    if (trackChanged) {
+      if (!install && Object.keys(nextDoc).length === 0) {
+        await rm(trackPath, { force: true });
+      } else {
+        await mkdir(dirname(trackPath), { recursive: true });
+        await writeFile(trackPath, `${JSON.stringify(nextDoc, null, 2)}\n`, 'utf8');
+      }
+    }
+    console.log(`Updated ${path} (${install ? 'installed' : 'removed'} health hook)`);
+    return;
+  }
+
   const target = resolveTarget(flags['--target']);
   const defaultPath = target === 'antigravity'
     ? join(antigravityConfigDir(), 'hooks.json')
-    : join(homedir(), '.claude', 'settings.json');
+    : join(userHome(), '.claude', 'settings.json');
   const path = resolve(flags['--settings'] ?? defaultPath);
   const settings = await readSettings(path);
   const installed = target === 'antigravity'
@@ -341,6 +456,48 @@ async function hooksCommand(argv) {
   }
   await writeSettings(path, next, { backup: true });
   console.log(`Updated ${path} (${install ? 'installed' : 'removed'} skill-nudge hook)`);
+}
+
+async function refreshHealthCacheBestEffort(report, env = process.env) {
+  const cachePath = typeof env.AW_HEALTH_CACHE_PATH === 'string' && env.AW_HEALTH_CACHE_PATH.trim() !== ''
+    ? env.AW_HEALTH_CACHE_PATH
+    : join(userHome(env), '.cache', 'aw-skills', 'health.json');
+  try {
+    await mkdir(dirname(cachePath), { recursive: true });
+    const tmp = `${cachePath}.${process.pid}.tmp`;
+    const payload = {
+      checkedAtMs: Date.now(),
+      healthy: report.healthy,
+      notice: formatHealthNotice(report),
+      lastNotifiedAtMs: null,
+      issueCount: (report.issues?.length ?? 0) + (report.activeTranscriptErrors?.length ?? 0),
+    };
+    await writeFile(tmp, `${JSON.stringify(payload)}\n`, 'utf8');
+    await rename(tmp, cachePath);
+  } catch {
+    // Cache refresh is best-effort.
+  }
+}
+
+async function doctorCommand(argv) {
+  const [target, ...rest] = argv;
+  if (target !== 'hooks') {
+    throw new UsageError(target ? `unknown doctor target: ${target} (expected hooks)` : 'doctor needs hooks');
+  }
+  const { flags } = parseArgs(rest, ['--project'], ['--json', '--fix-safe']);
+  const projectDir = resolve(flags['--project'] ?? process.cwd());
+  let report = await runHookHealth({ projectDir, env: process.env });
+  let fixResult = null;
+  if (flags['--fix-safe']) {
+    fixResult = await applySafeFixes(report, { projectDir, env: process.env });
+    report = await runHookHealth({ projectDir, env: process.env });
+    await refreshHealthCacheBestEffort(report, process.env);
+  }
+  if (flags['--json']) {
+    console.log(JSON.stringify(fixResult ? { ...report, fixResult } : report, null, 2));
+    return;
+  }
+  console.log(formatHealthText(report, fixResult));
 }
 
 async function useCommand(argv) {
@@ -471,7 +628,14 @@ async function findCommand(argv) {
   console.log(hits.map((hit) => `${hit.name} — ${hit.description}\n${join(repoRoot, hit.path)}`).join('\n\n'));
 }
 
-const commands = { find: findCommand, report: reportCommand, apply: applyCommand, use: useCommand, hooks: hooksCommand };
+const commands = {
+  find: findCommand,
+  report: reportCommand,
+  apply: applyCommand,
+  use: useCommand,
+  hooks: hooksCommand,
+  doctor: doctorCommand,
+};
 
 function isDirectRun() {
   if (!process.argv[1]) return false;

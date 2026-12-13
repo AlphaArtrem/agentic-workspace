@@ -1,0 +1,1366 @@
+// Hook Health Doctor: read-only inspection across Claude Code, Codex,
+// Antigravity (plus best-effort Copilot/OpenCode JSON presence), bounded Claude
+// transcript error aggregation (never exposing prompt/stderr text), and safe
+// auto-fix strictly scoped to AW-owned entries.
+import { execFileSync } from 'node:child_process';
+import { accessSync, constants as fsConstants, realpathSync } from 'node:fs';
+import {
+  copyFile, mkdir, open, readdir, readFile, rename, rm, stat, writeFile,
+} from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import {
+  isHealthHookCommand,
+  parseAddedSettingsDoc,
+  removeAddedHook,
+} from './health-hook-install.mjs';
+import { hookCommandBin, isAwHookCommand, stableNodePath } from './memory/hook-install.mjs';
+import { MODEL_SPLIT_MARKER } from './model-split.mjs';
+import { isNudgeCommand } from './skill-nudge-install.mjs';
+import { addedSettingsPath } from './skill-overrides.mjs';
+
+export const VALID_EVENTS = Object.freeze({
+  claude: new Set([
+    'SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PostToolUseFailure',
+    'PostToolBatch', 'Notification', 'Stop', 'SubagentStart', 'SubagentStop', 'PreCompact',
+    'PostCompact', 'SessionEnd', 'PermissionRequest', 'Setup', 'TeammateIdle', 'TaskCompleted',
+    'ConfigChange', 'WorktreeCreate', 'WorktreeRemove', 'Elicitation', 'ElicitationResult',
+    'InstructionsLoaded', 'StopFailure',
+  ]),
+  codex: new Set([
+    'SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse',
+    'Stop', 'PreCompact', 'SubagentStart', 'SessionEnd', 'Notification',
+  ]),
+  antigravity: new Set([
+    'SessionStart', 'PreInvocation', 'PostInvocation', 'PreToolUse', 'PostToolUse', 'Stop',
+  ]),
+});
+
+const SHELL_BUILTINS = new Set([
+  'echo', 'printf', 'true', 'false', 'exit', ':', 'test', '[',
+  'command', 'read', 'export', 'unset', 'local', 'cd', 'set',
+  '{', '}', '(', ')', 'if', 'then', 'else', 'elif', 'fi', 'for', 'while', 'until', 'do', 'done', 'case', 'esac',
+]);
+const SHELL_LEADING_KEYWORDS = new Set(['if', 'elif', 'then', 'else', 'do', '{']);
+const KNOWN_INTERPRETERS = /^(?:node|nodejs|python|python3(?:\.\d+)?|bash|sh|zsh|dash|ruby|perl|deno|bun|uv)(?:\.exe)?$/i;
+const SCRIPT_EXT_RE = /\.(?:mjs|cjs|js|ts|mts|cts|py|sh|bash|zsh|rb|pl)$/i;
+
+const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+function resolveHome(options = {}) {
+  return options.home ?? options.env?.AW_HOME ?? options.env?.HOME ?? homedir();
+}
+
+function resolveEnvDir(raw, baseDir, fallback) {
+  if (typeof raw === 'string' && raw.trim() !== '') return resolve(baseDir, raw);
+  return fallback;
+}
+
+function stripJsonCommentsAndTrailingCommas(text) {
+  let out = '';
+  let inString = false;
+  let escaped = false;
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    const next = text[i + 1];
+    if (inString) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < text.length && text[i] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < text.length && !(text[i] === '*' && text[i + 1] === '/')) i += 1;
+      i += 2;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  // Remove trailing commas outside strings before `}` or `]`.
+  let cleaned = '';
+  inString = false;
+  escaped = false;
+  for (let j = 0; j < out.length; j += 1) {
+    const ch = out[j];
+    if (inString) {
+      cleaned += ch;
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      cleaned += ch;
+      continue;
+    }
+    if (ch === ',') {
+      let k = j + 1;
+      while (k < out.length && /\s/.test(out[k])) k += 1;
+      if (out[k] === '}' || out[k] === ']') continue;
+    }
+    cleaned += ch;
+  }
+  return cleaned;
+}
+
+async function readJsonFile(path, { jsonc = false } = {}) {
+  let text;
+  try {
+    text = await readFile(path, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return { exists: false };
+    return { exists: true, invalid: `cannot read file: ${error.message}` };
+  }
+  if (text.trim() === '') return { exists: true, invalid: 'empty JSON file' };
+  try {
+    const raw = jsonc ? stripJsonCommentsAndTrailingCommas(text) : text;
+    const value = JSON.parse(raw);
+    if (!isPlainObject(value)) return { exists: true, invalid: 'top-level value is not a JSON object' };
+    return { exists: true, value, rawText: text };
+  } catch (error) {
+    return { exists: true, invalid: `invalid JSON (${error.message})` };
+  }
+}
+
+async function readAddedHooksMap(settingsPath) {
+  const trackPath = addedSettingsPath(settingsPath);
+  try {
+    const text = await readFile(trackPath, 'utf8');
+    const doc = parseAddedSettingsDoc(text, trackPath);
+    return isPlainObject(doc.hooks) ? doc.hooks : {};
+  } catch {
+    return {};
+  }
+}
+
+export function isAwOwnedCommand(command, addedHooks = {}) {
+  if (typeof command !== 'string' || command.trim() === '') return false;
+  if (
+    isAwHookCommand(command)
+    || command.includes('AW_MEMORY_BIN')
+    || command.includes('AW_CODEX_USER_MEMORY_HOOK')
+    || command.includes('AW_ANTIGRAVITY_USER_MEMORY_HOOK')
+    || command.includes('AW_CURSOR_USER_MEMORY_HOOK')
+    || isNudgeCommand(command)
+    || command.includes(MODEL_SPLIT_MARKER)
+    || isHealthHookCommand(command)
+  ) {
+    return true;
+  }
+  if (isPlainObject(addedHooks)) {
+    for (const entry of Object.values(addedHooks)) {
+      if (!isPlainObject(entry)) continue;
+      if (entry.command === command) return true;
+      if (typeof entry.marker === 'string' && entry.marker && command.includes(entry.marker)) return true;
+    }
+  }
+  return false;
+}
+
+function unescapeDoubleQuoted(str) {
+  return str.replace(/\\([\\"$`}])/g, '$1');
+}
+
+function expandTokenVars(token, { home, projectDir, baseDir, env = {}, vars = {} }) {
+  let out = String(token ?? '');
+  const resolvedHome = env.AW_HOME || env.HOME || home || homedir();
+  const resolvedProj = env.CLAUDE_PROJECT_DIR || projectDir || '';
+
+  // Handle $(git ... rev-parse --show-toplevel ...)
+  out = out.replace(/\$\(\s*git\b[^)]*--show-toplevel[^)]*\)/g, () => resolvedProj || baseDir || process.cwd());
+
+  // Handle ${VAR:-fallback} iteratively
+  out = out.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*):-([^}]*)\}/g, (_, name, fallback) => {
+    if (name === 'CLAUDE_PROJECT_DIR' && resolvedProj) return resolvedProj;
+    if (env[name] !== undefined && env[name] !== '') return env[name];
+    if (vars[name] !== undefined && vars[name] !== '') return vars[name];
+    if (fallback === '$PWD') return baseDir || projectDir || process.cwd();
+    return unescapeDoubleQuoted(fallback);
+  });
+
+  // Handle ${VAR} and $VAR
+  out = out.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g, (match, braced, bare) => {
+    const name = braced ?? bare;
+    if (name === 'HOME' || name === 'AW_HOME') return resolvedHome;
+    if (name === 'CLAUDE_PROJECT_DIR') return resolvedProj || match;
+    if (name === 'PWD') return baseDir || projectDir || process.cwd();
+    if (env[name] !== undefined && env[name] !== '') return env[name];
+    if (vars[name] !== undefined && vars[name] !== '') return vars[name];
+    return match;
+  });
+
+  if (out === '~') return resolvedHome;
+  if (out.startsWith('~/')) return join(resolvedHome, out.slice(2));
+  return out;
+}
+
+function tokenizeSegment(segment) {
+  const tokens = [];
+  let current = '';
+  let quote = null;
+  let escaped = false;
+  let hasContent = false;
+  let parenDepth = 0;
+
+  for (let i = 0; i < segment.length; i += 1) {
+    const ch = segment[i];
+    if (escaped) {
+      current += ch;
+      escaped = false;
+      hasContent = true;
+      continue;
+    }
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      else current += ch;
+      hasContent = true;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '\\' && (segment[i + 1] === '"' || segment[i + 1] === '\\' || segment[i + 1] === '$' || segment[i + 1] === '`' || segment[i + 1] === '}')) {
+        escaped = true;
+        continue;
+      }
+      if (ch === '$' && segment[i + 1] === '(') parenDepth += 1;
+      else if (ch === ')' && parenDepth > 0) parenDepth -= 1;
+      if (ch === '"' && parenDepth === 0) quote = null;
+      else current += ch;
+      hasContent = true;
+      continue;
+    }
+    if (ch === '\\') {
+      escaped = true;
+      hasContent = true;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      hasContent = true;
+      continue;
+    }
+    if (ch === '(') parenDepth += 1;
+    else if (ch === ')' && parenDepth > 0) parenDepth -= 1;
+    if (parenDepth === 0) {
+      if (ch === '#') break; // comment outside quotes/subshells
+      if (/\s/.test(ch)) {
+        if (hasContent) {
+          tokens.push(current);
+          current = '';
+          hasContent = false;
+        }
+        continue;
+      }
+    }
+    current += ch;
+    hasContent = true;
+  }
+  if (hasContent) tokens.push(current);
+  return tokens;
+}
+
+function splitShellSegments(command) {
+  const segments = [];
+  let current = '';
+  let prevOp = null;
+  let quote = null;
+  let escaped = false;
+  let parenDepth = 0;
+
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i];
+    const next = command[i + 1];
+    if (escaped) {
+      current += ch;
+      escaped = false;
+      continue;
+    }
+    if (quote === "'") {
+      current += ch;
+      if (ch === "'") quote = null;
+      continue;
+    }
+    if (quote === '"') {
+      current += ch;
+      if (ch === '\\') escaped = true;
+      else if (ch === '"') quote = null;
+      continue;
+    }
+    if (ch === '\\') {
+      current += ch;
+      escaped = true;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === '(') {
+      parenDepth += 1;
+      current += ch;
+      continue;
+    }
+    if (ch === ')' && parenDepth > 0) {
+      parenDepth -= 1;
+      current += ch;
+      continue;
+    }
+    if (parenDepth === 0) {
+      if (ch === '#') break;
+      if (ch === ';') {
+        if (current.trim()) segments.push({ op: prevOp, text: current.trim() });
+        current = '';
+        prevOp = ';';
+        continue;
+      }
+      if ((ch === '&' && next === '&') || (ch === '|' && next === '|')) {
+        if (current.trim()) segments.push({ op: prevOp, text: current.trim() });
+        current = '';
+        prevOp = ch + next;
+        i += 1;
+        continue;
+      }
+    }
+    current += ch;
+  }
+  if (current.trim()) segments.push({ op: prevOp, text: current.trim() });
+  return segments;
+}
+
+function resolveMaybeRelative(p, baseDir) {
+  if (!p) return null;
+  if (/\$(?:\(|\{|[A-Za-z_])|`/.test(p)) return null;
+  if (/^[A-Za-z]:[\\/]/.test(p) || isAbsolute(p)) return p;
+  return resolve(baseDir, p);
+}
+
+function looksLikePath(token) {
+  return token.includes('/') || token.includes('\\') || token.startsWith('~') || SCRIPT_EXT_RE.test(token);
+}
+
+function isInterpreterToken(token) {
+  const base = basename(token);
+  return KNOWN_INTERPRETERS.test(base);
+}
+
+export function parseHookCommand(command, { home = homedir(), projectDir = process.cwd(), baseDir, env = {} } = {}) {
+  const rawCommand = String(command ?? '');
+  const resolvedProjectDir = projectDir || process.cwd();
+  const resolvedBaseDir = baseDir || resolvedProjectDir;
+  const context = { home, projectDir: resolvedProjectDir, baseDir: resolvedBaseDir, env, vars: {} };
+
+  // Fast check for Windows `if exist "<runtime>" (if exist "<script>" ...)`
+  const winIfExist = rawCommand.match(/^if exist\s+"([^"]+)"\s+\(if exist\s+"([^"]+)"/i);
+  if (winIfExist) {
+    return {
+      interpreter: expandTokenVars(winIfExist[1], context),
+      scriptPath: expandTokenVars(winIfExist[2], context),
+      rawCommand,
+    };
+  }
+
+  // Fast check for inline `node -e "..."` / `node --eval` / `python3 -c`
+  const inlineMatch = rawCommand.match(/^(?:'([^']+)'|"([^"]+)"|(\S+))\s+(-e|--eval|-c)\s+/);
+  if (inlineMatch) {
+    const interp = expandTokenVars(inlineMatch[1] ?? inlineMatch[2] ?? inlineMatch[3], context);
+    if (isInterpreterToken(interp)) {
+      return { interpreter: interp, scriptPath: null, rawCommand };
+    }
+  }
+
+  const segments = splitShellSegments(rawCommand);
+  let testScriptFallback = null;
+  let setInterpreter = null;
+  let setScriptPath = null;
+  let chosen = null;
+
+  for (const { op, text: seg } of segments) {
+    // Do not let a `||` fallback error handler overwrite an already-chosen primary command.
+    if (op === '||' && chosen !== null) continue;
+
+    let tokens = tokenizeSegment(seg);
+    while (tokens.length > 0 && SHELL_LEADING_KEYWORDS.has(tokens[0])) {
+      tokens = tokens.slice(1);
+    }
+    while (tokens.length > 0 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0])) {
+      const eq = tokens[0].indexOf('=');
+      const name = tokens[0].slice(0, eq);
+      const val = tokens[0].slice(eq + 1);
+      context.vars[name] = expandTokenVars(val, context);
+      tokens = tokens.slice(1);
+    }
+    if (tokens.length === 0) continue;
+
+    // `set -- <interpreter> [script]` used by aw-memory hook wrappers before `exec "$@"`
+    if (tokens[0] === 'set' && tokens[1] === '--' && tokens[2]) {
+      const cand = expandTokenVars(tokens[2], context);
+      if (isInterpreterToken(cand)) {
+        setInterpreter = cand;
+        if (tokens[3]) {
+          const candScript = expandTokenVars(tokens[3], context);
+          if (looksLikePath(candScript)) setScriptPath = resolveMaybeRelative(candScript, resolvedBaseDir);
+        }
+      }
+      continue;
+    }
+
+    // Shell test guard `[ -f X ]` or `[ -x X ]`
+    if (tokens[0] === '[' || tokens[0] === 'test') {
+      if (tokens[1] === '-f' && tokens[2]) {
+        const cand = resolveMaybeRelative(expandTokenVars(tokens[2], context), resolvedBaseDir);
+        if (cand) testScriptFallback = cand;
+      }
+      continue;
+    }
+
+    let cleanTokens = tokens[0] === 'exec' ? tokens.slice(1) : tokens;
+    while (cleanTokens.length > 0 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(cleanTokens[0])) {
+      const eq = cleanTokens[0].indexOf('=');
+      context.vars[cleanTokens[0].slice(0, eq)] = expandTokenVars(cleanTokens[0].slice(eq + 1), context);
+      cleanTokens = cleanTokens.slice(1);
+    }
+    if (cleanTokens.length === 0) continue;
+    const headRaw = cleanTokens[0];
+    const headBase = basename(headRaw);
+    if (SHELL_BUILTINS.has(headRaw) || SHELL_BUILTINS.has(headBase)) {
+      continue;
+    }
+
+    const expanded = cleanTokens.map((t) => expandTokenVars(t, context));
+    const head = expanded[0];
+
+    // Never treat unexpanded positional/shell variables like `$@` as a binary path.
+    if (!head || head.startsWith('$')) {
+      if (setInterpreter) {
+        chosen = { interpreter: setInterpreter, scriptPath: setScriptPath };
+      }
+      continue;
+    }
+
+    if (isInterpreterToken(head)) {
+      let scriptPath = null;
+      for (let i = 1; i < expanded.length; i += 1) {
+        const arg = expanded[i];
+        if (arg === '-e' || arg === '--eval' || arg === '-c') {
+          scriptPath = null;
+          break;
+        }
+        if (arg.startsWith('-')) continue;
+        if (looksLikePath(arg)) {
+          scriptPath = resolveMaybeRelative(arg, resolvedBaseDir);
+          break;
+        }
+      }
+      chosen = { interpreter: head, scriptPath };
+      if (tokens[0] === 'exec') break;
+    } else if (looksLikePath(head)) {
+      chosen = { interpreter: null, scriptPath: resolveMaybeRelative(head, resolvedBaseDir) };
+    } else {
+      chosen = { interpreter: head, scriptPath: null };
+    }
+  }
+
+  // Prefer hookCommandBin when aw-memory wrapper used complex shell branching
+  const awBin = hookCommandBin(rawCommand);
+  if (awBin) {
+    const resolvedAwBin = resolveMaybeRelative(expandTokenVars(awBin, context), resolvedBaseDir);
+    return {
+      interpreter: setInterpreter ?? chosen?.interpreter ?? 'node',
+      scriptPath: resolvedAwBin,
+      rawCommand,
+    };
+  }
+
+  return {
+    interpreter: chosen?.interpreter ?? setInterpreter ?? null,
+    scriptPath: chosen?.scriptPath ?? setScriptPath ?? (!chosen || isInterpreterToken(chosen.interpreter ?? '') ? testScriptFallback : null),
+    rawCommand,
+  };
+}
+
+export function checkPythonVersionRequirement(scriptPath, sourceText = null) {
+  if (!scriptPath || !scriptPath.endsWith('.py')) return null;
+  let text = sourceText;
+  if (text === null) {
+    try {
+      // Synchronous read is avoided in async flows; callers pass sourceText when already read,
+      // but keep a safe fallback if called directly in unit tests.
+      return null;
+    } catch {
+      return null;
+    }
+  }
+  const hasFutureAnnotations = /^\s*from\s+__future__\s+import\s+annotations\b/m.test(text);
+  const lines = text.split('\n').filter((line) => !/^\s*#/.test(line)).join('\n');
+
+  const runtimeUnion = /\b(?:isinstance|issubclass)\s*\([^)]*\|[^)]*\)/.test(lines);
+  if (runtimeUnion) {
+    return { minVersion: '3.10.0', reason: 'PEP 604 runtime union type check requires Python >= 3.10' };
+  }
+
+  if (!hasFutureAnnotations) {
+    const returnUnion = /->\s*[^#\n:]*\b[A-Za-z_][\w.\[\], ]*\s*\|\s*[A-Za-z_][\w.\[\], ]*/.test(lines);
+    const paramOrVarUnion = /:\s*(?:None|str|int|float|bool|bytes|list|dict|set|tuple|[A-Z]\w*)(?:\[[^\]]*\])?\s*\|\s*(?:None|str|int|float|bool|bytes|list|dict|set|tuple|[A-Z]\w*)/.test(lines)
+      || /:\s*[A-Za-z_][\w.\[\], ]*\|\s*None\b/.test(lines)
+      || /:\s*None\s*\|\s*[A-Za-z_][\w.\[\], ]*/.test(lines);
+    if (returnUnion || paramOrVarUnion) {
+      return { minVersion: '3.10.0', reason: 'PEP 604 union type annotation requires Python >= 3.10' };
+    }
+  }
+  return null;
+}
+
+export function checkNodeVersionRequirement(scriptPath, command = '', sourceText = null) {
+  const target = `${scriptPath ?? ''} ${command ?? ''}`;
+  if (/(?:aw-memory|mnema)/i.test(target)) {
+    return { minVersion: '22.5.0', reason: 'aw-memory uses node:sqlite (requires Node >= 22.5.0)' };
+  }
+  if (typeof sourceText === 'string' && /['"]node:sqlite['"]/.test(sourceText)) {
+    return { minVersion: '22.5.0', reason: 'node:sqlite requires Node >= 22.5.0' };
+  }
+  return null;
+}
+
+function parseSemver(raw) {
+  const m = String(raw ?? '').match(/(\d+)\.(\d+)(?:\.(\d+))?/);
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2]), Number(m[3] ?? 0)];
+}
+
+function compareSemver(a, b) {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+  if (!pa || !pb) return 0;
+  for (let i = 0; i < 3; i += 1) {
+    if (pa[i] !== pb[i]) return pa[i] - pb[i];
+  }
+  return 0;
+}
+
+function resolveExecutableOnPath(cmd, pathEnv = process.env.PATH ?? '') {
+  if (!cmd) return null;
+  if (cmd.includes('/') || cmd.includes('\\') || /^[A-Za-z]:[\\/]/.test(cmd)) {
+    try {
+      accessSync(cmd, process.platform === 'win32' ? fsConstants.F_OK : fsConstants.X_OK);
+      return cmd;
+    } catch {
+      return null;
+    }
+  }
+  const exts = process.platform === 'win32' ? ['', '.exe', '.cmd', '.bat'] : [''];
+  for (const dir of String(pathEnv).split(process.platform === 'win32' ? ';' : ':')) {
+    if (!dir) continue;
+    for (const ext of exts) {
+      const candidate = join(dir, `${cmd}${ext}`);
+      try {
+        accessSync(candidate, process.platform === 'win32' ? fsConstants.F_OK : fsConstants.X_OK);
+        return candidate;
+      } catch {
+        // continue searching PATH
+      }
+    }
+  }
+  return null;
+}
+
+function getInterpreterVersion(resolvedBin, cache) {
+  if (!resolvedBin) return null;
+  if (cache.has(resolvedBin)) return cache.get(resolvedBin);
+
+  let selfReal = null;
+  let binReal = null;
+  try {
+    selfReal = realpathSync(process.execPath);
+    binReal = realpathSync(resolvedBin);
+  } catch {
+    // ignore realpath failures
+  }
+  if (selfReal && binReal && selfReal === binReal) {
+    const v = process.version.replace(/^v/, '');
+    cache.set(resolvedBin, v);
+    return v;
+  }
+
+  let version = null;
+  try {
+    const out = execFileSync(resolvedBin, ['--version'], {
+      encoding: 'utf8',
+      timeout: 1500,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const parsed = parseSemver(out);
+    if (parsed) version = parsed.join('.');
+  } catch {
+    version = null;
+  }
+  cache.set(resolvedBin, version);
+  return version;
+}
+
+async function listJsonFilesIfExists(dir) {
+  try {
+    const entries = await readdir(dir, { withFileTypes: true });
+    return entries
+      .filter((e) => e.isFile() && e.name.endsWith('.json') && !e.name.includes('.aw-backup-'))
+      .map((e) => join(dir, e.name))
+      .sort();
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return [];
+    throw error;
+  }
+}
+
+async function findClaudeProjectSettings(projectDir) {
+  if (!projectDir) return [];
+  const dir = join(projectDir, '.claude');
+  try {
+    const entries = await readdir(dir, { withFileTypes: true });
+    return entries
+      .filter((e) => (
+        e.isFile()
+        && /^settings(?:\.[^.]+)?\.json$/.test(e.name)
+        && !e.name.includes('.aw-backup-')
+        && !e.name.includes('.corrupt-')
+      ))
+      .map((e) => join(dir, e.name))
+      .sort();
+  } catch {
+    return [];
+  }
+}
+
+function collectGroupEntries(groups, eventName, bundleName = null) {
+  const entries = [];
+  if (!Array.isArray(groups)) return entries;
+  for (const group of groups) {
+    if (!isPlainObject(group)) continue;
+    if (typeof group.command === 'string') {
+      entries.push({ event: eventName, bundle: bundleName, command: group.command });
+    }
+    if (Array.isArray(group.hooks)) {
+      for (const hook of group.hooks) {
+        if (isPlainObject(hook) && typeof hook.command === 'string') {
+          entries.push({ event: eventName, bundle: bundleName, command: hook.command });
+        }
+      }
+    }
+  }
+  return entries;
+}
+
+export async function discoverHookConfigs({
+  home,
+  env = process.env,
+  projectDir,
+  claudeSettingsPath,
+  codexHooksPath,
+  antigravityHooksPath,
+  copilotDir,
+  opencodeDir,
+} = {}) {
+  const resolvedHome = resolveHome({ home, env });
+  const baseDir = projectDir ? resolve(projectDir) : process.cwd();
+  const codexHome = resolveEnvDir(env.CODEX_HOME, process.cwd(), join(resolvedHome, '.codex'));
+  const geminiDir = resolveEnvDir(env.GEMINI_CONFIG_DIR, process.cwd(), join(resolvedHome, '.gemini', 'config'));
+
+  const targets = [
+    { app: 'claude', scope: 'user', path: claudeSettingsPath ?? join(resolvedHome, '.claude', 'settings.json'), validateEvents: true },
+    { app: 'codex', scope: 'user', path: codexHooksPath ?? join(codexHome, 'hooks.json'), validateEvents: true },
+    { app: 'antigravity', scope: 'user', path: antigravityHooksPath ?? join(geminiDir, 'hooks.json'), validateEvents: true },
+  ];
+
+  if (projectDir) {
+    for (const p of await findClaudeProjectSettings(baseDir)) {
+      targets.push({ app: 'claude', scope: 'project', path: p, validateEvents: true });
+    }
+    targets.push({ app: 'codex', scope: 'project', path: join(baseDir, '.codex', 'hooks.json'), validateEvents: true });
+    targets.push({ app: 'antigravity', scope: 'project', path: join(baseDir, '.agents', 'hooks.json'), validateEvents: true });
+  }
+
+  for (const p of await listJsonFilesIfExists(copilotDir ?? join(resolvedHome, '.copilot', 'hooks'))) {
+    targets.push({ app: 'copilot', scope: 'user', path: p, validateEvents: false });
+  }
+  if (projectDir) {
+    for (const p of await listJsonFilesIfExists(join(baseDir, '.github', 'hooks'))) {
+      targets.push({ app: 'copilot', scope: 'project', path: p, validateEvents: false });
+    }
+  }
+
+  const ocUserDir = opencodeDir ?? join(resolvedHome, '.config', 'opencode');
+  for (const name of ['opencode.json', 'opencode.jsonc']) {
+    targets.push({ app: 'opencode', scope: 'user', path: join(ocUserDir, name), validateEvents: false, jsonc: name.endsWith('.jsonc'), presenceOnly: true });
+    if (projectDir) {
+      targets.push({ app: 'opencode', scope: 'project', path: join(baseDir, name), validateEvents: false, jsonc: name.endsWith('.jsonc'), presenceOnly: true });
+    }
+  }
+
+  const seenPaths = new Set();
+  const configs = [];
+
+  for (const target of targets) {
+    const resolvedPath = resolve(target.path);
+    if (seenPaths.has(resolvedPath)) continue;
+    seenPaths.add(resolvedPath);
+
+    const parsed = await readJsonFile(resolvedPath, { jsonc: Boolean(target.jsonc) });
+    if (!parsed.exists) continue;
+
+    if (parsed.invalid) {
+      configs.push({
+        app: target.app,
+        scope: target.scope,
+        path: resolvedPath,
+        valid: false,
+        error: parsed.invalid,
+        validateEvents: target.validateEvents,
+        events: [],
+        entries: [],
+      });
+      continue;
+    }
+
+    const doc = parsed.value;
+    const addedHooks = await readAddedHooksMap(resolvedPath);
+    const entries = [];
+    const events = [];
+
+    if (!target.presenceOnly) {
+      if (target.app === 'antigravity') {
+        for (const [topKey, topVal] of Object.entries(doc)) {
+          if (!isPlainObject(topVal)) continue;
+          const bundleName = topKey === 'hooks' ? null : topKey;
+          for (const [eventName, groups] of Object.entries(topVal)) {
+            events.push(eventName);
+            entries.push(...collectGroupEntries(groups, eventName, bundleName));
+          }
+        }
+      } else if (target.app === 'copilot') {
+        if (isPlainObject(doc.hooks)) {
+          for (const [eventName, groups] of Object.entries(doc.hooks)) {
+            events.push(eventName);
+            entries.push(...collectGroupEntries(groups, eventName, null));
+          }
+        }
+        for (const [topKey, topVal] of Object.entries(doc)) {
+          if (Array.isArray(topVal)) {
+            events.push(topKey);
+            entries.push(...collectGroupEntries(topVal, topKey, null));
+          }
+        }
+      } else {
+        if (isPlainObject(doc.hooks)) {
+          for (const [eventName, groups] of Object.entries(doc.hooks)) {
+            events.push(eventName);
+            entries.push(...collectGroupEntries(groups, eventName, null));
+          }
+        }
+        if (target.app === 'claude' && isPlainObject(doc.statusLine) && typeof doc.statusLine.command === 'string') {
+          entries.push({ event: 'statusLine', bundle: null, command: doc.statusLine.command, statusLine: true });
+        }
+      }
+    }
+
+    configs.push({
+      app: target.app,
+      scope: target.scope,
+      path: resolvedPath,
+      valid: true,
+      validateEvents: target.validateEvents,
+      events,
+      entries: entries.map((e) => ({
+        ...e,
+        awOwned: e.statusLine ? false : isAwOwnedCommand(e.command, addedHooks),
+      })),
+    });
+  }
+
+  return configs;
+}
+
+function normalizeCommandForMatch(command) {
+  return String(command ?? '').trim().replace(/\s+/g, ' ');
+}
+
+function matchesConfiguredCommand(command, configuredCommands) {
+  if (!command || configuredCommands.size === 0) return false;
+  const norm = normalizeCommandForMatch(command);
+  if (configuredCommands.has(command) || configuredCommands.has(norm)) return true;
+  for (const cfg of configuredCommands) {
+    if (normalizeCommandForMatch(cfg) === norm) return true;
+  }
+  return false;
+}
+
+async function collectJsonlFiles(dir, depth = 0, out = []) {
+  if (depth > 3) return out;
+  let entries;
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const entry of entries) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      await collectJsonlFiles(full, depth + 1, out);
+    } else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
+      try {
+        const st = await stat(full);
+        out.push({ path: full, mtimeMs: st.mtimeMs, size: st.size });
+      } catch {
+        // ignore vanished file
+      }
+    }
+  }
+  return out;
+}
+
+async function readTailUtf8(filePath, size, maxBytes) {
+  const offset = Math.max(0, size - maxBytes);
+  const length = size - offset;
+  if (length <= 0) return '';
+  const fh = await open(filePath, 'r');
+  try {
+    const buf = Buffer.allocUnsafe(length);
+    const { bytesRead } = await fh.read(buf, 0, length, offset);
+    let text = buf.subarray(0, bytesRead).toString('utf8');
+    if (offset > 0) {
+      const nl = text.indexOf('\n');
+      text = nl === -1 ? '' : text.slice(nl + 1);
+    }
+    return text;
+  } finally {
+    await fh.close();
+  }
+}
+
+export async function scanClaudeTranscriptErrors({
+  claudeProjectsDir,
+  maxFiles = 20,
+  maxBytesPerFile = 262144,
+  timeBudgetMs = 1000,
+  configuredCommands = new Set(),
+} = {}) {
+  if (!claudeProjectsDir) return [];
+  const startMs = Date.now();
+  const files = await collectJsonlFiles(claudeProjectsDir);
+  if (files.length === 0) return [];
+
+  files.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  const recent = files.slice(0, maxFiles);
+  const counts = new Map();
+
+  for (const file of recent) {
+    if (Date.now() - startMs >= timeBudgetMs) break;
+    let tail;
+    try {
+      tail = await readTailUtf8(file.path, file.size, maxBytesPerFile);
+    } catch {
+      continue;
+    }
+    for (const line of tail.split('\n')) {
+      if (!line.includes('hook_non_blocking_error')) continue;
+      let obj;
+      try {
+        obj = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      const src = obj?.attachment?.type === 'hook_non_blocking_error'
+        ? obj.attachment
+        : (obj?.data?.type === 'hook_non_blocking_error' ? obj.data : obj);
+      const isHookErr = obj?.subtype === 'hook_non_blocking_error'
+        || obj?.type === 'hook_non_blocking_error'
+        || src?.type === 'hook_non_blocking_error';
+      if (!isHookErr) continue;
+
+      const command = String(src.command ?? src.hookCommand ?? src.hook_command ?? '').trim();
+      const hookEvent = String(
+        src.hookEvent
+        ?? src.hook_event_name
+        ?? (typeof src.hookName === 'string' ? src.hookName.split(':')[0] : '')
+        ?? '',
+      ).trim();
+
+      if (!command && !hookEvent) continue;
+      const key = `${hookEvent}\0${command}`;
+      const existing = counts.get(key);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        const configured = matchesConfiguredCommand(command, configuredCommands);
+        counts.set(key, {
+          command,
+          hookEvent,
+          count: 1,
+          configured,
+          active: configured,
+        });
+      }
+    }
+  }
+
+  return Array.from(counts.values()).sort((a, b) => b.count - a.count || a.command.localeCompare(b.command));
+}
+
+async function fileExistsRegular(path) {
+  try {
+    const st = await stat(path);
+    return st.isFile();
+  } catch {
+    return false;
+  }
+}
+
+export async function runHookHealth(options = {}) {
+  const home = resolveHome(options);
+  const env = options.env ?? process.env;
+  const projectDir = options.projectDir ? resolve(options.projectDir) : process.cwd();
+  const timeBudgetMs = options.timeBudgetMs ?? 2000;
+  const startMs = Date.now();
+
+  const configs = await discoverHookConfigs({ ...options, home, env, projectDir });
+  const issues = [];
+  const configuredCommands = new Set();
+  const versionCache = new Map();
+  const pathEnv = env.PATH ?? process.env.PATH ?? '';
+
+  for (const cfg of configs) {
+    if (!cfg.valid) {
+      issues.push({
+        code: 'invalid_json',
+        severity: 'error',
+        app: cfg.app,
+        path: cfg.path,
+        event: null,
+        command: '',
+        awOwned: false,
+        message: `${cfg.app} config ${cfg.path} is invalid JSON: ${cfg.error}`,
+        details: { error: cfg.error },
+      });
+      continue;
+    }
+
+    if (cfg.validateEvents && VALID_EVENTS[cfg.app]) {
+      for (const eventName of cfg.events) {
+        if (!VALID_EVENTS[cfg.app].has(eventName)) {
+          issues.push({
+            code: 'invalid_event',
+            severity: 'error',
+            app: cfg.app,
+            path: cfg.path,
+            event: eventName,
+            command: '',
+            awOwned: false,
+            message: `${cfg.app} hook uses unknown event "${eventName}" in ${cfg.path}`,
+            details: { event: eventName },
+          });
+        }
+      }
+    }
+
+    for (const entry of cfg.entries) {
+      if (cfg.app === 'claude' && !entry.statusLine) configuredCommands.add(entry.command);
+      const entryBaseDir = (cfg.app === 'antigravity' && cfg.scope === 'project')
+        ? dirname(cfg.path)
+        : projectDir;
+      const parsed = parseHookCommand(entry.command, { home, projectDir, baseDir: entryBaseDir, env });
+      let scriptExists = false;
+      let scriptSource = null;
+
+      if (parsed.scriptPath) {
+        scriptExists = await fileExistsRegular(parsed.scriptPath);
+        if (!scriptExists) {
+          issues.push({
+            code: 'missing_script',
+            severity: 'error',
+            app: cfg.app,
+            path: cfg.path,
+            event: entry.event,
+            command: entry.command,
+            awOwned: entry.awOwned,
+            message: `Missing hook script "${parsed.scriptPath}" for ${cfg.app} ${entry.event}`,
+            details: { scriptPath: parsed.scriptPath, interpreter: parsed.interpreter },
+          });
+          continue;
+        }
+        try {
+          scriptSource = await readFile(parsed.scriptPath, 'utf8');
+        } catch {
+          scriptSource = null;
+        }
+      }
+
+      if (parsed.interpreter) {
+        const resolvedBin = resolveExecutableOnPath(parsed.interpreter, pathEnv);
+        if (!resolvedBin) {
+          issues.push({
+            code: 'missing_interpreter',
+            severity: 'error',
+            app: cfg.app,
+            path: cfg.path,
+            event: entry.event,
+            command: entry.command,
+            awOwned: entry.awOwned,
+            message: `Missing interpreter/command "${parsed.interpreter}" for ${cfg.app} ${entry.event}`,
+            details: { interpreter: parsed.interpreter, scriptPath: parsed.scriptPath },
+          });
+          continue;
+        }
+
+        const interpBase = basename(parsed.interpreter).toLowerCase().replace(/\.exe$/, '');
+        if (interpBase.startsWith('python')) {
+          const req = checkPythonVersionRequirement(parsed.scriptPath, scriptSource);
+          if (req) {
+            const actual = getInterpreterVersion(resolvedBin, versionCache);
+            if (actual && compareSemver(actual, req.minVersion) < 0) {
+              issues.push({
+                code: 'interpreter_too_old',
+                severity: 'error',
+                app: cfg.app,
+                path: cfg.path,
+                event: entry.event,
+                command: entry.command,
+                awOwned: entry.awOwned,
+                message: `Python ${actual} at "${resolvedBin}" is older than required ${req.minVersion} for ${parsed.scriptPath}`,
+                details: {
+                  runtime: 'python',
+                  interpreter: parsed.interpreter,
+                  resolvedBin,
+                  actualVersion: actual,
+                  minVersion: req.minVersion,
+                  reason: req.reason,
+                  scriptPath: parsed.scriptPath,
+                },
+              });
+            }
+          }
+        } else if (interpBase === 'node' || interpBase === 'nodejs') {
+          const req = checkNodeVersionRequirement(parsed.scriptPath, entry.command, scriptSource);
+          if (req) {
+            const actual = getInterpreterVersion(resolvedBin, versionCache);
+            if (actual && compareSemver(actual, req.minVersion) < 0) {
+              issues.push({
+                code: 'interpreter_too_old',
+                severity: 'error',
+                app: cfg.app,
+                path: cfg.path,
+                event: entry.event,
+                command: entry.command,
+                awOwned: entry.awOwned,
+                message: `Node ${actual} at "${resolvedBin}" is older than required ${req.minVersion} for ${parsed.scriptPath ?? entry.command}`,
+                details: {
+                  runtime: 'node',
+                  interpreter: parsed.interpreter,
+                  resolvedBin,
+                  actualVersion: actual,
+                  minVersion: req.minVersion,
+                  reason: req.reason,
+                  scriptPath: parsed.scriptPath,
+                },
+              });
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const remainingBudget = Math.max(100, timeBudgetMs - (Date.now() - startMs));
+  const claudeProjectsDir = options.claudeProjectsDir ?? join(home, '.claude', 'projects');
+  const transcriptErrors = await scanClaudeTranscriptErrors({
+    claudeProjectsDir,
+    timeBudgetMs: Math.min(1000, remainingBudget),
+    configuredCommands,
+  });
+  const activeTranscriptErrors = transcriptErrors.filter((item) => item.active);
+  const healthy = issues.length === 0 && activeTranscriptErrors.length === 0;
+
+  return {
+    healthy,
+    checkedAt: new Date().toISOString(),
+    summary: {
+      configsChecked: configs.length,
+      issueCount: issues.length,
+      transcriptErrorCount: transcriptErrors.length,
+      activeTranscriptErrorCount: activeTranscriptErrors.length,
+    },
+    configs,
+    issues,
+    transcriptErrors,
+    activeTranscriptErrors,
+  };
+}
+
+function findCandidateInterpreter(runtime, minVersion, { env = process.env } = {}) {
+  const pathEnv = env.PATH ?? process.env.PATH ?? '';
+  const versionCache = new Map();
+  const candidates = runtime === 'python'
+    ? ['python3.13', 'python3.12', 'python3.11', 'python3.10', 'python3']
+    : [...new Set([stableNodePath({ env }), 'node', '/opt/homebrew/bin/node', '/usr/local/bin/node', process.execPath].filter(Boolean))];
+
+  for (const cand of candidates) {
+    const resolved = resolveExecutableOnPath(cand, pathEnv);
+    if (!resolved) continue;
+    const version = getInterpreterVersion(resolved, versionCache);
+    if (version && compareSemver(version, minVersion) >= 0) {
+      return { candidate: cand, resolved, version };
+    }
+  }
+  return null;
+}
+
+function rewriteInterpreterInCommand(command, oldInterpreter, newInterpreter) {
+  const escapedOld = oldInterpreter.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const quoted = newInterpreter.includes(' ') ? `"${newInterpreter}"` : newInterpreter;
+  // Replace `set -- <old>` (used by aw-memory wrappers), quoted `<old>`, `exec <old>`, or leading `<old>`.
+  let updated = command.replace(new RegExp(`\\bset\\s+--\\s+${escapedOld}\\b`, 'g'), `set -- ${quoted}`);
+  if (updated !== command) return updated;
+  updated = command.replace(new RegExp(`(['"])${escapedOld}\\1`, 'g'), quoted);
+  if (updated !== command) return updated;
+  updated = command.replace(new RegExp(`\\bexec\\s+${escapedOld}\\b`), `exec ${quoted}`);
+  if (updated !== command) return updated;
+  return command.replace(new RegExp(`(^|[;&|]\\s*)${escapedOld}(?=\\s|$)`), `$1${quoted}`);
+}
+
+function mutateConfigCommand(doc, app, oldCommand, newCommandOrNull) {
+  let changed = false;
+  const updateList = (groups) => {
+    if (!Array.isArray(groups)) return groups;
+    const nextGroups = [];
+    for (const group of groups) {
+      if (!isPlainObject(group)) {
+        nextGroups.push(group);
+        continue;
+      }
+      if (typeof group.command === 'string') {
+        if (group.command === oldCommand) {
+          changed = true;
+          if (newCommandOrNull !== null) nextGroups.push({ ...group, command: newCommandOrNull });
+          continue;
+        }
+        nextGroups.push(group);
+        continue;
+      }
+      if (Array.isArray(group.hooks)) {
+        const nextHooks = [];
+        for (const hook of group.hooks) {
+          if (isPlainObject(hook) && hook.command === oldCommand) {
+            changed = true;
+            if (newCommandOrNull !== null) nextHooks.push({ ...hook, command: newCommandOrNull });
+          } else {
+            nextHooks.push(hook);
+          }
+        }
+        if (nextHooks.length > 0) nextGroups.push({ ...group, hooks: nextHooks });
+        continue;
+      }
+      nextGroups.push(group);
+    }
+    return nextGroups;
+  };
+
+  if (app === 'antigravity') {
+    for (const [topKey, topVal] of Object.entries(doc)) {
+      if (!isPlainObject(topVal)) continue;
+      for (const [ev, groups] of Object.entries(topVal)) {
+        const nextGroups = updateList(groups);
+        if (nextGroups.length > 0) topVal[ev] = nextGroups;
+        else delete topVal[ev];
+      }
+      if (Object.keys(topVal).length === 0) delete doc[topKey];
+    }
+  } else if (isPlainObject(doc.hooks)) {
+    for (const [ev, groups] of Object.entries(doc.hooks)) {
+      const nextGroups = updateList(groups);
+      if (nextGroups.length > 0) doc.hooks[ev] = nextGroups;
+      else delete doc.hooks[ev];
+    }
+    if (Object.keys(doc.hooks).length === 0) delete doc.hooks;
+  }
+
+  return changed;
+}
+
+async function atomicWriteJsonWithBackup(filePath, obj, stamp) {
+  const backupPath = `${filePath}.aw-backup-${stamp}`;
+  await copyFile(filePath, backupPath);
+  const tmpPath = `${filePath}.aw-tmp-${process.pid}`;
+  await writeFile(tmpPath, `${JSON.stringify(obj, null, 2)}\n`, 'utf8');
+  await rename(tmpPath, filePath);
+  return backupPath;
+}
+
+async function cleanAddedSettingsForRemovedCommand(configPath, removedCommand) {
+  const trackPath = addedSettingsPath(configPath);
+  let text;
+  try {
+    text = await readFile(trackPath, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return;
+    throw error;
+  }
+  let doc;
+  try {
+    doc = parseAddedSettingsDoc(text, trackPath);
+  } catch {
+    return;
+  }
+  if (!isPlainObject(doc.hooks)) return;
+  let nextDoc = doc;
+  let modified = false;
+  for (const [key, entry] of Object.entries(doc.hooks)) {
+    if (isPlainObject(entry) && (entry.command === removedCommand || (entry.marker && removedCommand.includes(entry.marker)))) {
+      nextDoc = removeAddedHook(nextDoc, key);
+      modified = true;
+    }
+  }
+  if (!modified) return;
+  if (Object.keys(nextDoc).length === 0) {
+    await rm(trackPath, { force: true });
+  } else {
+    const tmpPath = `${trackPath}.aw-tmp-${process.pid}`;
+    await writeFile(tmpPath, `${JSON.stringify(nextDoc, null, 2)}\n`, 'utf8');
+    await rename(tmpPath, trackPath);
+  }
+}
+
+export async function applySafeFixes(report, options = {}) {
+  const fixed = [];
+  const skipped = [];
+  const backups = [];
+  const env = options.env ?? process.env;
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '');
+
+  const issuesByPath = new Map();
+  for (const issue of report.issues) {
+    if (!issue.awOwned) {
+      skipped.push({ issue, reason: 'not AW-owned' });
+      continue;
+    }
+    if (!['interpreter_too_old', 'missing_interpreter', 'missing_script'].includes(issue.code)) {
+      skipped.push({ issue, reason: `no safe auto-fix for ${issue.code}` });
+      continue;
+    }
+    const list = issuesByPath.get(issue.path) ?? [];
+    list.push(issue);
+    issuesByPath.set(issue.path, list);
+  }
+
+  for (const [filePath, fileIssues] of issuesByPath.entries()) {
+    const parsed = await readJsonFile(filePath);
+    if (!parsed.exists || parsed.invalid) {
+      for (const issue of fileIssues) skipped.push({ issue, reason: 'config unreadable or invalid JSON' });
+      continue;
+    }
+    const doc = structuredClone(parsed.value);
+    let fileChanged = false;
+    const removedCommands = [];
+
+    for (const issue of fileIssues) {
+      if (issue.code === 'missing_script') {
+        if (mutateConfigCommand(doc, issue.app, issue.command, null)) {
+          fileChanged = true;
+          removedCommands.push(issue.command);
+          fixed.push({ code: issue.code, path: filePath, action: 'removed_broken_aw_hook', command: issue.command });
+        } else {
+          skipped.push({ issue, reason: 'entry not found in config' });
+        }
+        continue;
+      }
+
+      const runtime = issue.details?.runtime
+        ?? (String(issue.details?.interpreter ?? '').toLowerCase().startsWith('python') ? 'python' : 'node');
+      const minVersion = issue.details?.minVersion ?? (runtime === 'python' ? '3.10.0' : '22.5.0');
+      const found = findCandidateInterpreter(runtime, minVersion, { env });
+      if (!found) {
+        skipped.push({ issue, reason: `no ${runtime} >= ${minVersion} found on PATH` });
+        continue;
+      }
+      const nextCommand = rewriteInterpreterInCommand(issue.command, issue.details.interpreter, found.resolved);
+      if (nextCommand !== issue.command && mutateConfigCommand(doc, issue.app, issue.command, nextCommand)) {
+        fileChanged = true;
+        fixed.push({
+          code: issue.code,
+          path: filePath,
+          action: 'pinned_interpreter',
+          interpreter: found.resolved,
+          version: found.version,
+        });
+      } else {
+        skipped.push({ issue, reason: 'could not rewrite interpreter in command' });
+      }
+    }
+
+    if (fileChanged) {
+      const backupPath = await atomicWriteJsonWithBackup(filePath, doc, stamp);
+      backups.push(backupPath);
+      for (const cmd of removedCommands) {
+        await cleanAddedSettingsForRemovedCommand(filePath, cmd);
+      }
+    }
+  }
+
+  return { fixed, skipped, backups };
+}
+
+export function formatHealthNotice(report) {
+  if (!report || report.healthy) return '';
+  const issueCount = (report.issues?.length ?? 0) + (report.activeTranscriptErrors?.length ?? 0);
+  const codes = [...new Set([
+    ...(report.issues ?? []).map((i) => i.code),
+    ...((report.activeTranscriptErrors?.length ?? 0) > 0 ? ['transcript_errors'] : []),
+  ])];
+  const suffix = "). Run 'aw-skills doctor hooks' to inspect or '--fix-safe'.";
+  const prefix = `AW hook health: ${issueCount} issue(s) (`;
+  const maxCodesLen = Math.max(0, 300 - prefix.length - suffix.length);
+  let codeStr = codes.join(', ');
+  if (codeStr.length > maxCodesLen) {
+    codeStr = `${codeStr.slice(0, Math.max(0, maxCodesLen - 3))}...`;
+  }
+  const msg = `${prefix}${codeStr}${suffix}`;
+  return msg.replace(/\s+/g, ' ').slice(0, 300);
+}
+
+export function formatHealthText(report, fixResult = null) {
+  const lines = [];
+  lines.push(`Hook health: ${report.healthy ? 'healthy' : 'unhealthy'} (checked ${report.summary.configsChecked} config(s))`);
+  if (report.issues.length > 0) {
+    lines.push(`Issues (${report.issues.length}):`);
+    for (const issue of report.issues) {
+      const owner = issue.awOwned ? 'AW' : 'user';
+      lines.push(`  - [${issue.code}] (${issue.app}, ${owner}) ${issue.message}`);
+    }
+  }
+  if (report.transcriptErrors.length > 0) {
+    lines.push(`Claude transcript hook errors (${report.transcriptErrors.length}):`);
+    for (const err of report.transcriptErrors) {
+      const state = err.configured ? 'configured' : 'retired';
+      lines.push(`  - ${err.hookEvent || 'unknown'} x${err.count} (${state}): ${err.command}`);
+    }
+  }
+  if (fixResult) {
+    lines.push(`Safe fixes applied: ${fixResult.fixed.length}, skipped: ${fixResult.skipped.length}`);
+    for (const f of fixResult.fixed) {
+      lines.push(`  - fixed (${f.action}) in ${f.path}`);
+    }
+  }
+  return lines.join('\n');
+}

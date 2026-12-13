@@ -308,6 +308,13 @@ console.log(`modelSettings autoCompactWindow added for ${added.join(', ')}`);
   if ($LASTEXITCODE -ne 0) { throw 'aw-skills hooks install failed' }
   & node 'scripts/aw-skills.mjs' 'hooks' 'install' '--user' '--target' 'antigravity' '--settings' (Join-Path $awGeminiConfigDir 'hooks.json')
   if ($LASTEXITCODE -ne 0) { throw 'aw-skills Antigravity hooks install failed' }
+  # Hook health doctor: daily cached SessionStart check that surfaces broken hooks once per 24h.
+  & node 'scripts/aw-skills.mjs' 'hooks' 'install' '--user' '--health' '--target' 'claude' '--settings' (Join-Path $awHome '.claude/settings.json')
+  if ($LASTEXITCODE -ne 0) { throw 'aw-skills Claude health hook install failed' }
+  & node 'scripts/aw-skills.mjs' 'hooks' 'install' '--user' '--health' '--target' 'codex' '--settings' (Join-Path $awCodexHome 'hooks.json')
+  if ($LASTEXITCODE -ne 0) { throw 'aw-skills Codex health hook install failed' }
+  & node 'scripts/aw-skills.mjs' 'hooks' 'install' '--user' '--health' '--target' 'antigravity' '--settings' (Join-Path $awGeminiConfigDir 'hooks.json')
+  if ($LASTEXITCODE -ne 0) { throw 'aw-skills Antigravity health hook install failed' }
   # Model split: Sonnet main session (CLI default when no model is set); in Sonnet sessions a hook
   # asks Opus first on review and decision prompts. Opus sessions are left alone.
   & node 'scripts/aw-model-split.mjs' 'install' '--user' '--settings' (Join-Path $awHome '.claude/settings.json')

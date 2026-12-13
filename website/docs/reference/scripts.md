@@ -23,9 +23,9 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install-aw-windows.ps1
 - **Does**: requires `node`, runs `sync-rules`, `sync-instructions`, and `sync-skills`, links the shared assets, Claude subagents, and Antigravity instructions/rules/subagents, and copies Codex role files into the Codex home `agents/` directory. It prints the installed paths and instructions for registering the optional memory MCP server.
 - **When**: first setup, and after pulling changes to skills or instructions. See [Install](../getting-started/install.mdx).
 - **Reads**: the canonical sources, `AW_HOME` (default `$HOME`, or `%USERPROFILE%` on Windows), `CODEX_HOME` (default `.codex/` under `AW_HOME`), and `GEMINI_CONFIG_DIR` (default `.gemini/config` under `AW_HOME`).
-- **Also**: runs `aw-skills.mjs apply --user` to merge the skill listing overrides into `~/.claude/settings.json` (backed up first) and `--target antigravity` to register `.agents/skills` in `~/.gemini/config/skills.json`, runs `aw-memory.mjs hooks install --user` across `claude`, `codex`, and `antigravity`, runs `aw-skills.mjs hooks install --user` across `claude` and `antigravity` to add the routing nudge hook, runs `aw-model-split.mjs install --user` to add the Sonnet-main and Opus-advisor hooks (and `"model": "sonnet"` when no model is set), and writes `aw-memory`, `aw-skills`, and `token-bench` wrappers to `~/.agents/bin` (it prints a PATH line if needed and never edits shell profiles). The uninstallers undo these.
+- **Also**: runs `aw-skills.mjs apply --user` to merge the skill listing overrides into `~/.claude/settings.json` (backed up first) and `--target antigravity` to register `.agents/skills` in `~/.gemini/config/skills.json`, runs `aw-memory.mjs hooks install --user` across `claude`, `codex`, and `antigravity`, runs `aw-skills.mjs hooks install --user` across `claude` and `antigravity` to add the routing nudge hook, runs `aw-skills.mjs hooks install --user --target <claude|codex|antigravity> --health` to add the cached `SessionStart` hook-health check, runs `aw-model-split.mjs install --user` to add the Sonnet-main and Opus-advisor hooks (and `"model": "sonnet"` when no model is set), and writes `aw-memory`, `aw-skills`, and `token-bench` wrappers to `~/.agents/bin` (it prints a PATH line if needed and never edits shell profiles). The uninstallers undo these.
 - **Writes**: the generated instruction files and mirror, links to shared assets and Claude/Antigravity customizations, and regular Codex role files. A re-run leaves links to the clone unchanged at paths that still use links and updates copies with the generated role header. The installer moves custom files it needs to replace to `<path>.aw-backup-<UTC timestamp>` and reports the backup.
-- **Codex and Antigravity hooks**: the installers add user-level AW memory hooks to `$CODEX_HOME/hooks.json` and `$GEMINI_CONFIG_DIR/hooks.json` (plus `"aw-skill-nudge"` in Antigravity). The uninstallers remove those AW entries.
+- **Codex and Antigravity hooks**: the installers add user-level AW memory and health hooks to `$CODEX_HOME/hooks.json` and `$GEMINI_CONFIG_DIR/hooks.json` (plus `"aw-skill-nudge"` and `"aw-health"` in Antigravity). The uninstallers remove those AW entries.
 
 ### `uninstall-aw-unix.sh` and `uninstall-aw-windows.ps1`
 
@@ -75,12 +75,20 @@ Each generator is deterministic: running it twice produces the same bytes. See [
 
 ### `aw-skills.mjs`
 
-`node scripts/aw-skills.mjs report | apply --user [--target claude|antigravity] | hooks install|uninstall|status --user [--target claude|antigravity] | find "<query>" | use <stack...>`
+`node scripts/aw-skills.mjs report | apply --user [--target claude|antigravity] | hooks install|uninstall|status --user [--target claude|codex|antigravity] [--health] | doctor hooks [--project <dir>] [--json] [--fix-safe] | find "<query>" | use <stack...>`
 
-- **Does**: `report` estimates the Claude Code skill-listing size, `apply --user [--target claude|antigravity] [--remove]` merges or removes the generated `aw-*` `skillOverrides` in `~/.claude/settings.json` (default `claude`) or registers/removes `.agents/skills` in `~/.gemini/config/skills.json` (`antigravity`), `hooks install|uninstall|status --user [--target claude|antigravity]` manages the routing nudge hook in `~/.claude/settings.json` or `~/.gemini/config/hooks.json`, `find` searches skills and references by keyword (top 3 by default), `use` enables stacks for one project. Details in [Skill tiers](../concepts/skills-and-naming.md#skill-tiers).
-- **When**: run by the installers and uninstallers; run `report` to see the saving and `use` when a project needs a stack in full.
-- **Reads**: `.agents/skill-overrides.json`, the registry, and the Claude or Antigravity config files.
-- **Writes**: only the settings or manifest file you point it at (default `~/.claude/settings.json`, or `~/.gemini/config/{skills,hooks}.json` for `--target antigravity`) or the project's `.claude/settings.local.json`.
+- **Does**: `report` estimates the Claude Code skill-listing size, `apply --user [--target claude|antigravity] [--remove]` merges or removes the generated `aw-*` `skillOverrides` in `~/.claude/settings.json` (default `claude`) or registers/removes `.agents/skills` in `~/.gemini/config/skills.json` (`antigravity`), `hooks install|uninstall|status --user` manages either the routing nudge hook (`claude` or `antigravity`) or, with `--health`, the `SessionStart` hook-health check (`claude`, `codex`, or `antigravity`), `doctor hooks` inspects configured hook files across Claude Code, Codex, Antigravity (plus Copilot and OpenCode presence/JSON if found) and recent Claude transcript `hook_non_blocking_error` counts (`--fix-safe` repairs or removes only broken AW-owned entries), `find` searches skills and references by keyword (top 3 by default), and `use` enables stacks for one project. Details in [Skill tiers](../concepts/skills-and-naming.md#skill-tiers).
+- **When**: run by the installers and uninstallers; run `report` to see the saving, `doctor hooks` to check hook health, and `use` when a project needs a stack in full.
+- **Reads**: `.agents/skill-overrides.json`, the registry, and the Claude, Codex, Antigravity, Copilot, or OpenCode config files.
+- **Writes**: only the settings or manifest file you point it at (default `~/.claude/settings.json`, `$CODEX_HOME/hooks.json` for `--target codex --health`, or `~/.gemini/config/{skills,hooks}.json` for `--target antigravity`), the sibling `aw-added-settings.json` tracking AW-owned entries, or the project's `.claude/settings.local.json`.
+
+### `aw-health-hook.mjs`
+
+Run by Claude Code, Codex (`--codex`), and Antigravity (`--antigravity`) on `SessionStart`, not by hand: the hook that `aw-skills hooks install --user --health` adds.
+
+- **Does**: reads `~/.cache/aw-skills/health.json` (`AW_HEALTH_CACHE_PATH` overrides). When the cache is under 24 hours old and healthy, exits 0 immediately with empty stdout (`{}` on Antigravity) and zero model tokens. When missing or stale, runs `hook-health.mjs` (2-second budget) and updates the cache; when unhealthy, emits a user-only notice (at most 300 characters, once per 24 hours) via `systemMessage` on Claude/Codex or `injectSteps[].systemMessage` with empty `systemMessage` and `metadata.user_markdown` on Antigravity so the model pays zero tokens.
+- **Reads**: `~/.cache/aw-skills/health.json` and, on cache refresh, local hook configs and recent Claude transcripts. `AW_HOOK_HEALTH=off` silences it.
+- **Writes**: `~/.cache/aw-skills/health.json` (best-effort, fail-open). Never exits non-zero.
 
 ### `skill-nudge-hook.mjs`
 
@@ -177,6 +185,13 @@ Run by Claude Code, not by hand: the hook `aw-model-split install --user` adds.
 
 - **Does**: checks the nudge thresholds, once-per-prompt firing, the skill-loaded and subagent exclusions, the off switch, the hook's output shape and silent failure; and that installing and removing the hook keeps every other hook, including the aw-memory ones, against temporary settings files.
 - **When**: after changing `skill-nudge-hook.mjs`, `scripts/lib/skill-nudge*.mjs`, or the `hooks` command in `aw-skills.mjs`. CI runs both.
+
+### `hook-health.test.mjs`
+
+`node --test scripts/hook-health.test.mjs`
+
+- **Checks**: static validation across Claude, Codex, Antigravity, Copilot, and OpenCode hook configs (`missing_script`, `missing_interpreter`, `interpreter_too_old` for Python PEP 604 and Node `>= 22.5`, `invalid_event`, `invalid_json`), bounded Claude transcript `hook_non_blocking_error` aggregation, `--fix-safe` touching only AW-owned entries while leaving user hooks (`rtk`, `statusline.py`, custom scripts) untouched, `aw-health-hook.mjs` zero-token user-only notices once per 24 hours, corrupt/unwritable cache fail-open handling, and `aw-skills hooks --health` tracking in `aw-added-settings.json`.
+- **When**: after changing `aw-health-hook.mjs`, `scripts/lib/hook-health.mjs`, `scripts/lib/health-hook-install.mjs`, or `doctor hooks` / `hooks --health` in `aw-skills.mjs`. CI runs it.
 
 ### `model-split.test.mjs`
 

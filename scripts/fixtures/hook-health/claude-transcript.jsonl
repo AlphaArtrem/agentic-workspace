@@ -1,0 +1,4 @@
+{"type":"user","message":{"role":"user","content":"SECRET_PROMPT_TEXT_MUST_NOT_LEAK"}}
+{"type":"system","subtype":"hook_non_blocking_error","hookEvent":"SessionStart","command":"python3 /tmp/active-hook.py","stderr":"SECRET_STDERR_MUST_NOT_LEAK"}
+{"type":"system","subtype":"hook_non_blocking_error","hookEvent":"SessionStart","command":"python3 /tmp/active-hook.py","stderr":"ANOTHER_SECRET_STDERR"}
+{"type":"attachment","attachment":{"type":"hook_non_blocking_error","hookName":"PreToolUse:Bash","command":"python3 /tmp/retired/context_guard.py","stderr":"RETIRED_STDERR_SECRET"}}
