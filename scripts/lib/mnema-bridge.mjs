@@ -100,7 +100,16 @@ function resolveGitBoundaryRoot(dir) {
 // submodules. Never creates `.mnema`.
 export function resolveStoreDir({ argv = [], env = process.env, cwd = process.cwd() } = {}) {
   const rootArg = parseRootArg(argv);
-  const useClaudeProjectDir = argv[0] === 'hook' && !argv.includes('--codex-user');
+  const isUntrustedUserHook = argv[0] === 'hook' && (
+    argv.includes('--codex-user')
+    || argv.includes('--antigravity-user')
+    || argv.includes('--cursor-user')
+  );
+  // Untrusted user-level hooks resolve their target from stdin (`input.cwd`)
+  // inside Mnema rather than `process.cwd()` or `CLAUDE_PROJECT_DIR`, so avoid
+  // locking `MNEMA_STORE_DIR` to `.mnema` from an unrelated launch `cwd`.
+  if (!rootArg && isUntrustedUserHook) return STORE_DIR;
+  const useClaudeProjectDir = argv[0] === 'hook' && !isUntrustedUserHook;
   const rawStart = rootArg ?? (
     useClaudeProjectDir && typeof env.CLAUDE_PROJECT_DIR === 'string' && env.CLAUDE_PROJECT_DIR.trim() !== ''
       ? env.CLAUDE_PROJECT_DIR.trim()

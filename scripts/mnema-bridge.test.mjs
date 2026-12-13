@@ -99,16 +99,19 @@ test('AW-owned modules export every name Mnema imports from the module they repl
     'DEFAULT_MCP_BIN', 'mcpLaunchCommand', 'cursorUserSettingsPath', 'stableNodePath',
     'mergeCursorSettings', 'removeCursorSettings', 'applyCursorExtras', 'cursorProjectCommand',
     'CURSOR_HOOKS_PATH', 'CURSOR_MCP_PATH', 'CURSOR_RULE_PATH', 'isMnemaHookCommand',
-    'ensureProjectSetup', 'ensureTeamFiles',
+    'ensureProjectSetup', 'ensureTeamFiles', 'USER_GATE', 'SESSION_START_USER_GATE',
   ]) {
     assert.ok(symbol in hookInstall, `scripts/lib/memory/hook-install.mjs must export ${symbol}`);
   }
+  assert.match(hookInstall.SESSION_START_USER_GATE, /AW_MEMORY_AUTO_INIT_ALLOW_TMP/);
+  assert.doesNotMatch(hookInstall.SESSION_START_USER_GATE, /__mnema_no_home__|MNEMA_AUTO_INIT_ALLOW_TMP/);
   assert.ok(hookInstall.HOOK_TARGETS.includes('cursor'), 'HOOK_TARGETS must include cursor');
 
   const aiConfig = await import('./lib/memory/ai-config.mjs');
-  for (const symbol of ['updateUserConfig', 'USER_PROJECTS_FILENAME', 'projectsRegistryPath', 'machineContext']) {
+  for (const symbol of ['updateUserConfig', 'USER_PROJECTS_FILENAME', 'USER_NON_GIT_CHOICES_FILENAME', 'nonGitChoicesPath', 'projectsRegistryPath', 'machineContext']) {
     assert.ok(symbol in aiConfig, `scripts/lib/memory/ai-config.mjs must export ${symbol}`);
   }
+  assert.equal(aiConfig.USER_NON_GIT_CHOICES_FILENAME, 'non-git-choices.json');
   for (const provider of ['agy-cli', 'lmstudio', 'ollama']) {
     assert.ok(aiConfig.USER_AI_PROVIDERS.includes(provider), `USER_AI_PROVIDERS must include ${provider}`);
   }
@@ -654,10 +657,13 @@ test('mnema-only repos pass USER_GATE, dynamically resolve .mnema, and emit aw-m
   assert.equal(resolveStoreDir({ argv: ['boot', '--root', '../repo'], cwd: home, env: cleanEnv }), '.mnema');
   assert.equal(resolveStoreDir({ cwd: worktree, env: cleanEnv }), '.mnema');
 
-  // CLAUDE_PROJECT_DIR is honored only for non-codex-user hook calls.
+  // CLAUDE_PROJECT_DIR is honored only for non-untrusted hook calls; untrusted user hooks ignore cwd too.
   assert.equal(resolveStoreDir({ argv: ['hook', 'session-start'], cwd: home, env: { ...cleanEnv, CLAUDE_PROJECT_DIR: dir } }), '.mnema');
   assert.equal(resolveStoreDir({ argv: ['boot', '--lite'], cwd: home, env: { ...cleanEnv, CLAUDE_PROJECT_DIR: dir } }), '.aw/memory');
   assert.equal(resolveStoreDir({ argv: ['hook', 'session-start', '--codex-user'], cwd: home, env: { ...cleanEnv, CLAUDE_PROJECT_DIR: dir } }), '.aw/memory');
+  for (const flag of ['--codex-user', '--antigravity-user', '--cursor-user']) {
+    assert.equal(resolveStoreDir({ argv: ['hook', 'session-start', flag], cwd: dir, env: cleanEnv }), '.aw/memory');
+  }
 
   // Outside-git boundary stops before env.HOME.
   const outsideDir = join(home, 'nested');
@@ -1680,4 +1686,58 @@ test('gemini-cli is retired from MCP_CLIENTS, APP_IDS, mcpConfigPath, and setup 
   const output = `${setupRes.stderr}\n${setupRes.stdout}`;
   assert.match(output, /gemini-cli/i);
   assert.match(output, /antigravity/i);
+});
+
+test('bridge exposes nonGitChoicesPath under ~/.aw-memory and aw-memory status / bootstrap-repo', async (t) => {
+  const { home, run } = await memoryProject(t);
+  const { USER_NON_GIT_CHOICES_FILENAME, machineContext, nonGitChoicesPath } = await import('./lib/memory/ai-config.mjs');
+  const awHome = join(home, 'aw-home');
+  const plainDir = join(home, 'plain-dir');
+  await mkdir(awHome, { recursive: true });
+  await mkdir(plainDir, { recursive: true });
+
+  const ctx = machineContext({ env: { HOME: home, AW_HOME: awHome } });
+  assert.equal(nonGitChoicesPath(ctx), join(awHome, '.aw-memory', USER_NON_GIT_CHOICES_FILENAME));
+
+  const extraEnv = { AW_HOME: awHome, AW_MEMORY_AUTO_INIT_ALLOW_TMP: '1' };
+  const stRes = run(['status', '--root', plainDir, '--json'], { cwd: plainDir, extraEnv });
+  assert.equal(stRes.status, 0, stRes.stderr);
+  const st = JSON.parse(stRes.stdout);
+  assert.equal(st.status, 'non-git');
+  assert.equal(st.initialized, false);
+
+  const bsRes = run(['bootstrap-repo', '--path', plainDir, '--name', 'bridge-demo', '--json'], { cwd: home, extraEnv });
+  assert.equal(bsRes.status, 0, bsRes.stderr);
+  const bs = JSON.parse(bsRes.stdout);
+  assert.equal(bs.action, 'bootstrapped');
+  assert.equal(bs.store_dir, '.aw/memory');
+  assert.equal(bs.git, true);
+  assert.deepEqual(await mnemaNamedPaths(plainDir), []);
+
+  // ensureTeamFiles honors env.MNEMA_STORE_DIR / env.AW_MEMORY_STORE_DIR when writing team files.
+  const { ensureTeamFiles } = await import('./lib/memory/hook-install.mjs');
+  const dualRepo = join(home, 'dual-repo');
+  await mkdir(join(dualRepo, '.aw', 'memory'), { recursive: true });
+  await mkdir(join(dualRepo, '.mnema'), { recursive: true });
+  await execFile('git', ['init', '-q'], { cwd: dualRepo });
+  const envTeam = await ensureTeamFiles(dualRepo, { env: { MNEMA_STORE_DIR: '.mnema' } });
+  assert.ok(envTeam.some((c) => c.path === '.mnema/.gitignore' && c.result === 'created'));
+  assert.match(await readFile(join(dualRepo, '.gitattributes'), 'utf8'), /^\.mnema\/\*\.jsonl merge=aw-ledger$/m);
+
+  // Untrusted user hook launched from a .mnema-only cwd still auto-initializes .aw/memory in input.cwd.
+  const mnemaCwd = join(home, 'mnema-cwd');
+  await mkdir(join(mnemaCwd, '.mnema'), { recursive: true });
+  await writeFile(join(mnemaCwd, '.mnema', 'events.jsonl'), '', 'utf8');
+  await execFile('git', ['init', '-q'], { cwd: mnemaCwd });
+  const freshAwRepo = join(home, 'fresh-aw-repo');
+  await mkdir(freshAwRepo, { recursive: true });
+  await execFile('git', ['init', '-q'], { cwd: freshAwRepo });
+  const crossCwdHook = run(['hook', 'session-start', '--antigravity-user'], {
+    cwd: mnemaCwd,
+    extraEnv,
+    input: JSON.stringify({ conversationId: 'c-cross', hookEventName: 'SessionStart', cwd: freshAwRepo }),
+  });
+  assert.equal(crossCwdHook.status, 0, crossCwdHook.stderr);
+  await readFile(join(freshAwRepo, '.aw', 'memory', 'events.jsonl'), 'utf8');
+  assert.deepEqual(await mnemaNamedPaths(freshAwRepo), []);
 });

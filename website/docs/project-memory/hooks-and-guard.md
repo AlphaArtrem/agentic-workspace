@@ -31,7 +31,7 @@ The scaffold writes project hooks under the repository. User-level hook setup be
 
 ## User-Level Hooks
 
-The installer puts the Claude Code hooks in `~/.claude/settings.json` once, so every project gets them (even a session started in a subfolder). Each command begins with a shell check that exits at once unless the session's git root has `.aw/memory` or `.mnema`, so projects without memory never start `node`. To do it by hand:
+The installer puts the Claude Code hooks in `~/.claude/settings.json` once, so every project gets them (even a session started in a subfolder). Each non-startup command begins with `USER_GATE`, which exits at once unless the session's git root has `.aw/memory` or `.mnema`, so projects without memory never start `node`. `SessionStart` uses `SESSION_START_USER_GATE`, which fast-exits `0` in excluded paths (`$HOME`, `~/.cache`, `~/.npm`, `~/.cargo`, `node_modules`, `*.utm` bundles, off-limits VM paths, system directories, and temp roots unless `AW_MEMORY_AUTO_INIT_ALLOW_TMP=1`) and lets eligible uninitialized folders run auto-init. To do it by hand:
 
 ```bash
 aw-memory hooks install --user [--settings <path>]    # default ~/.claude/settings.json
@@ -40,9 +40,15 @@ aw-memory hooks uninstall --user [--settings <path>]
 
 A backup `settings.json.aw-backup-<timestamp>` is written before any change, other settings and hooks are kept, and a re-run changes nothing.
 
-Each user-level command starts with a cheap shell check, so node runs only in projects that have memory: the session's directory, git toplevel, or (in a linked worktree) main checkout has `.aw/memory` or `.mnema` (preferring `.aw/memory` when both exist). `.aw/` is untracked, so worktree sessions (subagents, desktop-app sessions) rely on the main-checkout routing; they read and write the main checkout's memory with `origin_branch` and `origin_worktree` provenance, and still get the summariser instructions before compaction. The installer refreshes the check on every update, so a changed check needs nothing from you.
+Each user-level command starts with a cheap shell gate: non-startup hooks (`USER_GATE`) run `node` only in projects that already have `.aw/memory` or `.mnema` (at the session's directory, git toplevel, or main checkout for linked worktrees), while `SessionStart` (`SESSION_START_USER_GATE`) also passes eligible uninitialized directories outside excluded and temp paths (set `AW_MEMORY_AUTO_INIT_ALLOW_TMP=1` to allow temp subdirectories in tests). The installer refreshes the check on every update, so a changed check needs nothing from you.
 
-Memory starts itself: the first `aw-memory stage` or `aw-memory handoff` in a git project creates `.aw/memory/` at the project's main checkout, never in a subfolder or a linked worktree. The CLI and the hooks share one resolver (and the AW bridge checks the main checkout's store layout first for linked worktrees). Without `--root`, it picks the memory like this:
+Memory starts automatically in eligible repositories and stays explicit outside Git:
+
+- **Git repositories auto-initialize on `SessionStart` (and `aw-memory status`, `mnema_boot`, `mnema_status`):** when an uninitialized, non-excluded Git repository starts a session, `aw-memory` creates `.aw/memory/` at the main checkout (never in a subfolder, linked worktree, bare repo, or symlinked `.git`), writes team files, pin, and shim for trusted sessions, and registers the repo in `~/.aw-memory/projects.json` (honoring `AW_HOME` and `AW_MEMORY_DISCOVERY`).
+- **Legacy `.mnema/` respect:** a repository with `.mnema/events.jsonl` or `.mnema/policy.yaml` keeps using `.mnema/` and never creates `.aw/memory/`.
+- **Non-git folders prompt once via `bootstrap-repo`:** outside Git (and outside excluded paths), `SessionStart` emits a concise (`<= 450`-character) directive asking whether to run `aw-memory bootstrap-repo --name "<name>"` (runs `git init -b main`, creates `.aw/memory/`, team files, and registers the project; or MCP `mnema_bootstrap_repo`) or `aw-memory bootstrap-repo --decline` (records the decline in `~/.aw-memory/non-git-choices.json` so future `SessionStart` hooks stay silent).
+
+Manual `aw-memory stage` or `aw-memory handoff` in a git project also creates `.aw/memory/` at the project's main checkout on first write, never in a subfolder or a linked worktree. The CLI and the hooks share one resolver (and the AW bridge checks the main checkout's store layout first for linked worktrees). Without `--root`, it picks the memory like this:
 
 - A store is `.aw/memory` holding `events.jsonl` or `policy.yaml`; a folder with only a cache does not count.
 - The nearest store wins, searching from the current folder up to the git toplevel. If the toplevel also has memory, one line on stderr says so: `aw-memory: using nested store <path>; the toplevel <top> also has memory`.
@@ -298,7 +304,7 @@ Only switch to `block-capable` after the guard has run in warn-only mode long en
 
 ## Session Close
 
-The Stop hook captures what it can find in the transcript: failed commands and new scripts. Decisions and lessons that live only in the conversation need an explicit session close from the agent or from you. `aw_session_close` (MCP) and `aw-memory close-session` take the same fields. The MCP names use snake_case. The CLI flags are singular and repeatable.
+The Stop hook captures what it can find in the transcript: failed commands and new scripts. Decisions and lessons that live only in the conversation need an explicit session close from the agent or from you. `mnema_session_close` (MCP) and `aw-memory close-session` take the same fields. The MCP names use snake_case. The CLI flags are singular and repeatable.
 
 | MCP field | CLI flag | Becomes |
 | --- | --- | --- |
