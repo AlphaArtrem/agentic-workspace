@@ -2,7 +2,7 @@
 // git setup, the schedule, and the user config on AW's names (gaps 1 and 3),
 // and turns a missing submodule into one clear fix line (gap 2).
 import { execFile as execFileCallback, spawnSync } from 'node:child_process';
-import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { promisify } from 'node:util';
@@ -10,7 +10,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fromRepoRoot } from './lib/paths.mjs';
 import {
-  AW_OWNED_MODULES, awOwnedUrl, hookSafeStdout, mapEnvironment, submoduleFixCommand, withPreload,
+  AW_OWNED_MODULES, awOwnedUrl, hookSafeStdout, installModuleRedirect, mapEnvironment, prepareMnema,
+  submoduleFixCommand, withPreload,
 } from './lib/mnema-bridge.mjs';
 
 const execFile = promisify(execFileCallback);
@@ -72,9 +73,10 @@ test('AW-owned modules export every name Mnema imports from the module they repl
       if (entry.isDirectory()) await scan(path);
       else if (entry.name.endsWith('.mjs')) {
         const text = await readFile(path, 'utf8');
-        for (const match of text.matchAll(/import\s*\{([^}]+)\}\s*from\s*'[^']*\/([a-z-]+)\.mjs'/g)) {
+        for (const match of text.matchAll(/import\s*\{([^}]+)\}\s*from\s*['"][^'"]*\/([a-z-]+)\.mjs['"]/g)) {
           if (!imported.has(match[2])) continue;
-          for (const name of match[1].split(',').map((item) => item.trim().split(/\s+as\s+/)[0]).filter(Boolean)) imported.get(match[2]).add(name);
+          const cleaned = match[1].replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '');
+          for (const name of cleaned.split(',').map((item) => item.trim().split(/\s+as\s+/)[0]).filter(Boolean)) imported.get(match[2]).add(name);
         }
       }
     }
@@ -85,6 +87,22 @@ test('AW-owned modules export every name Mnema imports from the module they repl
     const exports = await import(fromRepoRoot('scripts', 'lib', 'memory', `${name}.mjs`));
     const missing = [...names].filter((item) => !(item in exports));
     assert.deepEqual(missing, [], `scripts/lib/memory/${name}.mjs lacks exports Mnema imports`);
+  }
+
+  const hookInstall = await import('./lib/memory/hook-install.mjs');
+  for (const symbol of [
+    'DEFAULT_MCP_BIN', 'mcpLaunchCommand', 'cursorUserSettingsPath', 'stableNodePath',
+    'mergeCursorSettings', 'removeCursorSettings', 'applyCursorExtras', 'cursorProjectCommand',
+    'CURSOR_HOOKS_PATH', 'CURSOR_MCP_PATH', 'CURSOR_RULE_PATH', 'isMnemaHookCommand',
+  ]) {
+    assert.ok(symbol in hookInstall, `scripts/lib/memory/hook-install.mjs must export ${symbol}`);
+  }
+  assert.ok(hookInstall.HOOK_TARGETS.includes('cursor'), 'HOOK_TARGETS must include cursor');
+
+  const aiConfig = await import('./lib/memory/ai-config.mjs');
+  assert.ok('updateUserConfig' in aiConfig, 'scripts/lib/memory/ai-config.mjs must export updateUserConfig');
+  for (const provider of ['agy-cli', 'lmstudio', 'ollama']) {
+    assert.ok(aiConfig.USER_AI_PROVIDERS.includes(provider), `USER_AI_PROVIDERS must include ${provider}`);
   }
 });
 
@@ -171,7 +189,7 @@ test('user-level install keeps other hooks and updates AW memory hooks in place'
   assert.equal(sessionStart.filter((command) => command === foreign.command).length, 1);
   assert.equal(sessionStart.filter((command) => command.includes('hook session-start')).length, 1);
   for (const command of Object.values(settings.hooks).flat().flatMap((entry) => entry.hooks.map((hook) => hook.command))) {
-    assert.doesNotMatch(command, /mnema/i);
+    assert.doesNotMatch(command.replaceAll(CLI, '<CLI>'), /mnema/i);
   }
 });
 
@@ -249,4 +267,263 @@ test('hook-safe stdout is empty for non-hook calls and other harness events', ()
   assert.equal(hookSafeStdout(['boot'], 'n'), '');
   assert.equal(hookSafeStdout(['hook', 'stop'], 'n'), '');
   assert.equal(hookSafeStdout(['hook', 'stop', '--antigravity-user'], 'n'), '{}\n');
+  assert.equal(hookSafeStdout(['hook', 'pre-tool-use', '--cursor'], 'n'), '{"permission":"allow"}\n');
+  assert.equal(hookSafeStdout(['hook', 'stop', '--cursor-user'], 'n'), '{}\n');
+  assert.equal(hookSafeStdout(['hook', 'session-start', '--cursor'], 'n'), '{}\n');
+});
+
+test('setup cursor --dry-run plans AW Cursor hooks and rule without creating .mnema', async (t) => {
+  const { dir, run } = await memoryProject(t);
+  const setup = run(['setup', 'cursor', '--dry-run']);
+  assert.equal(setup.status, 0, setup.stderr);
+  assert.match(setup.stdout, /\.cursor\/hooks\.json/);
+  assert.match(setup.stdout, /\.cursor\/rules\/aw-memory\.mdc/);
+  assert.doesNotMatch(setup.stdout, /\.mnema|mnema-bin|mnema\.mdc/i);
+  await assert.rejects(readdir(join(dir, '.cursor')), { code: 'ENOENT' }, 'dry-run writes no .cursor directory');
+  assert.deepEqual(await mnemaNamedPaths(dir), []);
+});
+
+test('boot --lite, search, and doctor work on a populated scratch .aw/memory store without creating .mnema', async (t) => {
+  const { dir, run } = await memoryProject(t);
+  await writeFile(join(dir, 'README.md'), 'AW memory bridge test fixture line\n');
+  assert.equal(run(['stage', 'P0b bridge parity verified']).status, 0);
+  const recorded = run([
+    'record', 'trap',
+    '--subject', 'Bridge test trap',
+    '--statement', 'Always check .aw/memory store layout.',
+    '--evidence', 'file:README.md',
+    '--quote', 'AW memory bridge test fixture line',
+    '--json',
+  ]);
+  assert.equal(recorded.status, 0, recorded.stderr);
+  const recordId = JSON.parse(recorded.stdout).id;
+  const accepted = run(['review', 'accept', recordId, '--reviewer', 'agent']);
+  assert.equal(accepted.status, 0, accepted.stderr);
+
+  const boot = run(['boot', '--lite']);
+  assert.equal(boot.status, 0, boot.stderr);
+  assert.match(boot.stdout, /P0b bridge parity verified/);
+  assert.match(boot.stdout, /Bridge test trap/);
+
+  const search = run(['search', 'Bridge test trap']);
+  assert.equal(search.status, 0, search.stderr);
+  assert.match(search.stdout, /Bridge test trap/);
+
+  const doctor = run(['doctor', '--json']);
+  assert.equal(doctor.status, 0, doctor.stderr);
+  const report = JSON.parse(doctor.stdout);
+  assert.deepEqual(report.conflicts, []);
+  assert.deepEqual(report.candidates, []);
+  assert.ok(Array.isArray(report.stale));
+  assert.deepEqual(await mnemaNamedPaths(dir), []);
+});
+
+test('broken checkout without packages/mnema/lib/memory fails safely and installModuleRedirect returns boolean', async (t) => {
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'aw-broken-mnema-')));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  await mkdir(join(base, 'scripts', 'lib'), { recursive: true });
+  await mkdir(join(base, 'packages', 'mnema', 'bin'), { recursive: true });
+  for (const file of ['aw-memory.mjs', 'aw-memory-mcp.mjs', 'lib/mnema-bridge.mjs', 'lib/mnema-preload.mjs']) {
+    await cp(fromRepoRoot('scripts', file), join(base, 'scripts', file));
+  }
+  await writeFile(join(base, 'packages', 'mnema', 'bin', 'mnema.mjs'), 'throw new Error("should not run");\n');
+  await writeFile(join(base, 'packages', 'mnema', 'bin', 'mnema-mcp.mjs'), 'throw new Error("should not run");\n');
+
+  const fix = submoduleFixCommand(base);
+  const run = (script, args) => spawnSync(process.execPath, [join(base, 'scripts', script), ...args], { cwd: base, encoding: 'utf8', input: '{}' });
+
+  const direct = run('aw-memory.mjs', ['boot']);
+  assert.equal(direct.status, 1);
+  assert.equal(direct.stdout, '');
+  assert.equal(direct.stderr, `aw-memory: packages/mnema is missing; run: ${fix}\n`);
+
+  const hook = run('aw-memory.mjs', ['hook', 'session-start']);
+  assert.equal(hook.status, 0);
+  assert.equal(hook.stderr, `aw-memory: packages/mnema is missing; run: ${fix}\n`);
+  const payload = JSON.parse(hook.stdout);
+  assert.equal(payload.hookSpecificOutput.hookEventName, 'SessionStart');
+  assert.ok(payload.hookSpecificOutput.additionalContext.includes(fix));
+
+  const mcp = run('aw-memory-mcp.mjs', []);
+  assert.equal(mcp.status, 1);
+  assert.equal(mcp.stdout, '');
+  assert.match(mcp.stderr, /submodule update --init packages\/mnema/);
+
+  const unitScript = `
+    import assert from 'node:assert/strict';
+    import { installModuleRedirect, prepareMnema } from ${JSON.stringify(join(base, 'scripts', 'lib', 'mnema-bridge.mjs'))};
+    assert.equal(installModuleRedirect(), false);
+    assert.equal(prepareMnema('mnema.mjs', { argv: ['boot'] }), false);
+    assert.equal(process.exitCode, 1);
+    assert.equal(prepareMnema('mnema.mjs', { argv: ['hook', 'session-start'] }), false);
+    assert.equal(process.exitCode, 0);
+  `;
+  const unit = spawnSync(process.execPath, ['--input-type=module', '-e', unitScript], { cwd: base, encoding: 'utf8' });
+  assert.equal(unit.status, 0, unit.stderr);
+
+  assert.equal(installModuleRedirect(), true);
+  assert.equal(typeof prepareMnema, 'function');
+});
+
+test('updateUserConfig writes ~/.aw-memory/config.json with .aw-memory-backup and supports agy-cli, lmstudio, ollama', async (t) => {
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'aw-ai-config-')));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const { machineContext, updateUserConfig, USER_AI_PROVIDERS } = await import('./lib/memory/ai-config.mjs');
+  assert.equal(typeof updateUserConfig, 'function');
+  for (const p of ['agy-cli', 'lmstudio', 'ollama']) assert.ok(USER_AI_PROVIDERS.includes(p));
+
+  const ctx = machineContext({ env: { HOME: base }, home: base, systemDirs: [] });
+  const first = await updateUserConfig({ ai: { provider: 'agy-cli', model: 'gemini-2.5-pro', agy_model: 'gemini-2.5-flash' } }, ctx);
+  assert.equal(first.changed, true);
+  assert.equal(first.path, join(base, '.aw-memory', 'config.json'));
+  assert.equal(first.config.ai.provider, 'agy-cli');
+  assert.equal(first.config.ai.agy_model, 'gemini-2.5-flash');
+
+  const second = await updateUserConfig({ ai: { provider: 'ollama' } }, ctx);
+  assert.equal(second.changed, true);
+  assert.equal(second.config.ai.provider, 'ollama');
+  const backup = JSON.parse(await readFile(`${first.path}.aw-memory-backup`, 'utf8'));
+  assert.equal(backup.ai.provider, 'agy-cli');
+
+  const same = await updateUserConfig({ ai: { provider: 'ollama' } }, ctx);
+  assert.equal(same.changed, false);
+
+  await assert.rejects(() => updateUserConfig({ ai: { api_key: 'sk-secret' } }, ctx), /credential|cannot be set/);
+  assert.deepEqual(await mnemaNamedPaths(base), []);
+});
+
+test('stableNodePath and mcpLaunchCommand resolve node and scripts/aw-memory-mcp.mjs cleanly', async (t) => {
+  const { DEFAULT_MCP_BIN, mcpLaunchCommand, stableNodePath } = await import('./lib/memory/hook-install.mjs');
+  assert.equal(typeof stableNodePath, 'function');
+  assert.equal(typeof mcpLaunchCommand, 'function');
+  assert.match(DEFAULT_MCP_BIN, /scripts[/\\]aw-memory-mcp\.mjs$/);
+
+  assert.equal(stableNodePath({ platform: 'win32', execPath: 'C:\\Program Files\\nodejs\\node.exe' }), 'C:\\Program Files\\nodejs\\node.exe');
+  if (process.platform !== 'win32') {
+    const binDir = await realpath(await mkdtemp(join(tmpdir(), 'aw-stable-node-')));
+    t.after(() => rm(binDir, { recursive: true, force: true }));
+    const linkPath = join(binDir, 'node');
+    await symlink(process.execPath, linkPath);
+    assert.equal(stableNodePath({ env: { PATH: binDir }, platform: process.platform, execPath: process.execPath }), linkPath);
+    assert.equal(stableNodePath({ env: { PATH: '' }, platform: process.platform, execPath: process.execPath }), process.execPath);
+  }
+
+  const projectLaunch = mcpLaunchCommand({ root: '/tmp/proj', platform: 'linux', nodePath: '/usr/bin/node' });
+  assert.deepEqual(projectLaunch, { command: '/usr/bin/node', args: [DEFAULT_MCP_BIN, '--root', '/tmp/proj'] });
+  const userLaunch = mcpLaunchCommand({ root: '/tmp/proj', scope: 'user', platform: 'linux', nodePath: '/usr/bin/node' });
+  assert.deepEqual(userLaunch, { command: '/usr/bin/node', args: [DEFAULT_MCP_BIN] });
+  const globalLaunch = mcpLaunchCommand({ mcpBin: '/usr/local/lib/node_modules/aw-memory/bin/aw-memory-mcp.mjs', root: '/tmp/proj', platform: 'linux', nodePath: '/usr/bin/node' });
+  assert.deepEqual(globalLaunch, { command: 'aw-memory-mcp', args: ['--root', '/tmp/proj'] });
+});
+
+test('Cursor helpers merge/remove hooks and applyCursorExtras writes AW MCP & rule with no .mnema', async (t) => {
+  const { dir, home } = await memoryProject(t);
+  const {
+    applyCursorExtras, CURSOR_RULE_PATH, cursorUserSettingsPath, DEFAULT_MCP_BIN,
+    mergeCursorSettings, removeCursorSettings, USER_GATE,
+  } = await import('./lib/memory/hook-install.mjs');
+
+  assert.match(USER_GATE, /\.aw\/memory/);
+  assert.doesNotMatch(USER_GATE, /\.mnema/);
+  assert.equal(cursorUserSettingsPath({ HOME: home }), join(home, '.cursor', 'hooks.json'));
+
+  const foreign = { command: 'echo keep-me', timeout: 5 };
+  const merged = mergeCursorSettings(
+    { version: 1, hooks: { stop: [foreign] } },
+    (event, timeout) => ({ command: `AW_MEMORY_BIN=/x hook ${event} --cursor`, timeout }),
+  );
+  assert.equal(merged.hooks.sessionStart.length, 1);
+  assert.equal(merged.hooks.beforeShellExecution.length, 1);
+  assert.equal(merged.hooks.preCompact.length, 1);
+  assert.equal(merged.hooks.stop.length, 2);
+  const removed = removeCursorSettings(merged);
+  assert.deepEqual(removed.hooks.stop, [foreign]);
+  assert.equal(removed.hooks.sessionStart, undefined);
+
+  const install = await applyCursorExtras(dir, { action: 'install', mcp: true, rules: true, env: { HOME: home } });
+  assert.equal(install.find((c) => c.target === 'cursor-mcp').result, 'created');
+  assert.equal(install.find((c) => c.target === 'cursor-rule').result, 'created');
+
+  const mcp = JSON.parse(await readFile(join(dir, '.cursor', 'mcp.json'), 'utf8'));
+  assert.ok(Object.hasOwn(mcp.mcpServers, 'aw-memory'));
+  assert.equal(Object.hasOwn(mcp.mcpServers, 'mnema'), false);
+  assert.deepEqual(mcp.mcpServers['aw-memory'].args, [DEFAULT_MCP_BIN, '--root', dir]);
+
+  const rule = await readFile(join(dir, CURSOR_RULE_PATH), 'utf8');
+  assert.match(rule, /aw-memory/);
+  assert.doesNotMatch(rule, /mnema/i);
+
+  const again = await applyCursorExtras(dir, { action: 'install', mcp: true, rules: true, env: { HOME: home } });
+  assert.ok(again.every((c) => c.result === 'unchanged'));
+
+  const uninstall = await applyCursorExtras(dir, { action: 'uninstall', mcp: true, rules: true, env: { HOME: home } });
+  assert.equal(uninstall.find((c) => c.target === 'cursor-mcp').result, 'removed');
+  assert.equal(uninstall.find((c) => c.target === 'cursor-rule').result, 'removed');
+
+  // User-level Cursor MCP backs up an existing ~/.cursor/mcp.json once before overwriting.
+  const userMcpPath = join(home, '.cursor', 'mcp.json');
+  const originalUserMcp = '{"mcpServers":{"other":{"command":"x"}}}\n';
+  await mkdir(join(home, '.cursor'), { recursive: true });
+  await writeFile(userMcpPath, originalUserMcp);
+  const userInstall = await applyCursorExtras(dir, { action: 'install', user: true, mcp: true, rules: false, env: { HOME: home } });
+  assert.equal(userInstall.find((c) => c.target === 'cursor-mcp').result, 'updated');
+  assert.equal(await readFile(`${userMcpPath}.aw-memory-backup`, 'utf8'), originalUserMcp);
+  const updatedUserMcp = JSON.parse(await readFile(userMcpPath, 'utf8'));
+  assert.ok(Object.hasOwn(updatedUserMcp.mcpServers, 'other'));
+  assert.equal(updatedUserMcp.mcpServers['aw-memory'].args.at(-1), '${workspaceFolder}');
+  assert.deepEqual(await mnemaNamedPaths(dir), []);
+  assert.deepEqual(await mnemaNamedPaths(home), []);
+});
+
+test('setup --status --json, setup --yes --dry-run, and mcp-install keep AW store and server names', async (t) => {
+  const { dir, home, run } = await memoryProject(t);
+  const { applyCopilotInstructions, applyMcp, genericMcpSnippet } = await import('./lib/memory/mcp-install.mjs');
+  const { detectEnvironment } = await import('./lib/memory/setup-detect.mjs');
+
+  // Install Cursor and Claude Code MCP entries using aw-memory server keys.
+  const claudeMcp = await applyMcp(dir, { action: 'install', clients: ['claude-code'], scope: 'project', home });
+  assert.equal(claudeMcp.changes[0].result, 'created');
+  const cursorDir = join(dir, '.cursor');
+  await mkdir(cursorDir, { recursive: true });
+  await writeFile(join(cursorDir, 'mcp.json'), JSON.stringify({ mcpServers: { 'aw-memory': { command: 'node', args: [] } } }));
+
+  const detected = await detectEnvironment({ root: dir, home, env: { HOME: home, PATH: '' }, probeNetwork: false });
+  assert.equal(detected.existing.store, true);
+  assert.equal(detected.existing.mcp['claude-code'].project, true);
+  assert.equal(detected.existing.mcp.cursor.project, true);
+
+  const status = run(['setup', '--status', '--json']);
+  assert.equal(status.status, 0, status.stderr);
+  const statusJson = JSON.parse(status.stdout);
+  assert.equal(statusJson.current.store, true);
+  assert.equal(statusJson.current.mcp['claude-code'].project, true);
+  assert.equal(statusJson.current.mcp.cursor.project, true);
+
+  const dry = run(['setup', '--yes', '--dry-run', '--apps', 'claude-code,vscode']);
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.doesNotMatch(dry.stdout, /configured the mnema server|\.mnema/i);
+
+  // User-level MCP backup uses .aw-memory-backup and keeps sibling entries.
+  const codexHome = join(home, '.codex');
+  await mkdir(codexHome, { recursive: true });
+  const codexToml = join(codexHome, 'config.toml');
+  const originalToml = 'model = "gpt-5"\n';
+  await writeFile(codexToml, originalToml);
+  const codexRes = await applyMcp(dir, { action: 'install', clients: ['codex'], scope: 'user', env: { HOME: home, CODEX_HOME: codexHome }, home });
+  assert.equal(codexRes.changes[0].result, 'updated');
+  assert.equal(await readFile(`${codexToml}.aw-memory-backup`, 'utf8'), originalToml);
+  assert.match(await readFile(codexToml, 'utf8'), /\[mcp_servers\.aw-memory\]/);
+
+  const copilot = await applyCopilotInstructions(dir, { action: 'install' });
+  assert.equal(copilot.changes[0].result, 'created');
+  const copilotText = await readFile(join(dir, '.github', 'copilot-instructions.md'), 'utf8');
+  assert.match(copilotText, /aw-memory boot/);
+  assert.doesNotMatch(copilotText, /mnema/i);
+
+  const snippet = JSON.parse(genericMcpSnippet({ root: dir }));
+  assert.ok(Object.hasOwn(snippet.mcpServers, 'aw-memory'));
+  assert.equal(Object.hasOwn(snippet.mcpServers, 'mnema'), false);
+
+  assert.deepEqual(await mnemaNamedPaths(dir), []);
+  assert.deepEqual(await mnemaNamedPaths(home), []);
 });

@@ -31,7 +31,9 @@ export const MNEMA_CLI = join(MNEMA_DIR, 'bin', 'mnema.mjs');
 const AW_MODULE_DIR = join(AW_ROOT, 'scripts', 'lib', 'memory');
 
 // The Mnema modules AW replaces with its own copy of the same name.
-export const AW_OWNED_MODULES = Object.freeze(['hook-install', 'schedule', 'ai-config', 'keychain']);
+export const AW_OWNED_MODULES = Object.freeze([
+  'hook-install', 'schedule', 'ai-config', 'keychain', 'mcp-install', 'setup-detect',
+]);
 
 export const STORE_DIR = '.aw/memory';
 
@@ -64,6 +66,9 @@ export function hookSafeStdout(argv, notice) {
   if (argv.includes('--antigravity-user') || argv.includes('--antigravity')) {
     return event === 'pre-tool-use' ? '{"decision":"allow"}\n' : '{}\n';
   }
+  if (argv.includes('--cursor-user') || argv.includes('--cursor')) {
+    return event === 'pre-tool-use' ? '{"permission":"allow"}\n' : '{}\n';
+  }
   if (event !== 'session-start') return '';
   return `${JSON.stringify({ systemMessage: notice, hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: notice } })}\n`;
 }
@@ -89,10 +94,17 @@ export function withPreload(nodeOptions = '') {
 
 // Idempotent: the preload and prepareMnema may both call it in one process.
 export function installModuleRedirect() {
-  if (redirectInstalled || !existsSync(MNEMA_CLI)) return;
+  if (redirectInstalled) return true;
+  if (!existsSync(MNEMA_CLI)) return false;
+  let mnemaModuleDirReal;
+  try {
+    // Resolved URLs use the real path (symlinks followed), so compare against it.
+    mnemaModuleDirReal = realpathSync(join(MNEMA_DIR, 'lib', 'memory'));
+  } catch {
+    return false;
+  }
   redirectInstalled = true;
-  // Resolved URLs use the real path (symlinks followed), so compare against it.
-  const mnemaModuleDirUrl = `${pathToFileURL(realpathSync(join(MNEMA_DIR, 'lib', 'memory'))).href}/`;
+  const mnemaModuleDirUrl = `${pathToFileURL(mnemaModuleDirReal).href}/`;
   if (typeof nodeModule.registerHooks === 'function') {
     nodeModule.registerHooks({
       resolve(specifier, context, nextResolve) {
@@ -101,7 +113,7 @@ export function installModuleRedirect() {
         return replacement ? { ...result, url: replacement } : result;
       },
     });
-    return;
+    return true;
   }
   // Node before 22.15 has only the off-thread loader API.
   const loader = [
@@ -116,16 +128,17 @@ export function installModuleRedirect() {
     '}',
   ].join('\n');
   nodeModule.register(`data:text/javascript,${encodeURIComponent(loader)}`);
+  return true;
 }
 
 // Prepares this process to run one of Mnema's entry points (`mnema.mjs` or
 // `mnema-mcp.mjs`). Returns true when the caller should import it; false when
-// the submodule is missing, after printing the fix and setting the exit code.
+// the submodule is missing or broken, after printing the fix and setting the exit code.
 // The shims import the entry themselves, with a literal path, so tools that
 // follow a script's imports (docs-impact --references) still reach Mnema.
 export function prepareMnema(entry, { argv = process.argv.slice(2) } = {}) {
   mapEnvironment(process.env);
-  if (!existsSync(MNEMA_CLI) || !existsSync(join(MNEMA_DIR, 'bin', entry))) {
+  if (!existsSync(MNEMA_CLI) || !existsSync(join(MNEMA_DIR, 'bin', entry)) || !installModuleRedirect()) {
     const fix = submoduleFixCommand();
     const notice = `AW memory is off: the Mnema submodule (packages/mnema) is missing. Run: ${fix}`;
     process.stderr.write(`aw-memory: packages/mnema is missing; run: ${fix}\n`);
@@ -134,7 +147,6 @@ export function prepareMnema(entry, { argv = process.argv.slice(2) } = {}) {
     process.exitCode = argv[0] === 'hook' ? 0 : 1;
     return false;
   }
-  installModuleRedirect();
   process.env.NODE_OPTIONS = withPreload(process.env.NODE_OPTIONS);
   return true;
 }

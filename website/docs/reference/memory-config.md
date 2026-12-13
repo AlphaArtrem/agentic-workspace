@@ -127,7 +127,7 @@ Check a policy with `aw-memory validate` (or `aw-memory doctor`). Diagnostics na
 }
 ```
 
-So a scaffolded project gets semantic search with the best embeddings provider available, auto-review from hooks with the machine's AI reviewer, freshness checks after each commit, upkeep catch-up at session start, and a note when an agent reads a doc the user did not ask for (`context.human_docs` also lists any root handoff, tracker, or traps file the scaffold found). A project set up with `init` alone has all of those off until it adds the sections.
+So a scaffolded project gets semantic search with the best embeddings provider available, auto-review from hooks with the machine's AI reviewer, freshness checks after each commit, upkeep catch-up at session start, and a note when an agent reads a doc the user did not ask for (`context.human_docs` also lists any root handoff, tracker, or traps file the scaffold found). Under the default policy, embeddings (`auto`) and `auto_review` (`session-end`, `post-commit`, AI provider `auto`) are already on, while freshness triggers, upkeep catch-up, and `context.docs_access` start off until configured.
 
 ## Top-level keys
 
@@ -211,8 +211,8 @@ The semantic ranking adapter. Its provider also serves `semantic`.
 
 | Key | Type | Default | Validation and meaning |
 | --- | --- | --- | --- |
-| `enabled` | boolean | `false` | Turns on semantic ranking (and, with `semantic`, meaning-based judgement). |
-| `provider` | string | `local` | `auto`, `local` (built in, offline), `command`, `openai`, `lmstudio`, `ollama`, or `voyage`. `auto` picks the owner's endpoint, then LM Studio, then Ollama, then Voyage, then `local`. |
+| `enabled` | boolean | `true` | Turns on semantic ranking (and, with `semantic`, meaning-based judgement). |
+| `provider` | string | `auto` | `auto`, `local` (built in, offline), `command`, `openai`, `lmstudio`, `ollama`, or `voyage`. `auto` picks the owner's endpoint, then LM Studio, then Ollama, then Voyage, then `local`. |
 | `command` | argv or null | `null` | Required when `provider` is `command` and allowed only then. 1 to 20 single-line strings of at most 300 characters, run without a shell. |
 | `model` | string or null | `null` | Single line, at most 200 characters. Not allowed with `auto` or `local`. Required with `base_url` for `openai`. Changing it invalidates the vector cache. |
 | `base_url` | string or null | `null` | Only for `openai` and `lmstudio`. An http(s) URL of at most 500 characters with no credentials, query, or fragment. |
@@ -300,11 +300,11 @@ Shared memory and federated search. Everything is off by default.
 
 ## `auto_review`
 
-The automatic reviewer (`aw-memory review auto`) and the hooks that start it. Without the section hooks never start it and no AI reviewer is called; a manual `review auto` still runs the machine stages.
+The automatic reviewer (`aw-memory review auto`) and the hooks that start it. Setting `trigger` to `[]` disables hook-started runs and setting `auto_review.ai.provider` to `none` disables AI review; a manual `review auto` still runs the machine stages.
 
 | Key | Type | Default | Validation and meaning |
 | --- | --- | --- | --- |
-| `trigger` | string[] | `[]` | Hook events that start a background run: `session-end` (Stop and SessionEnd) and `post-commit`. No duplicates. |
+| `trigger` | string[] | `["session-end", "post-commit"]` | Hook events that start a background run: `session-end` (Stop and SessionEnd) and `post-commit`. No duplicates. |
 | `low_risk_types` | string[] | `["script", "workflow", "result", "experiment", "failure"]` | Types that may be accepted on machine verification alone. Any record type except `decision`, `invariant`, `operator_action`, and `supersession`, which are always high risk. |
 | `low_risk_commit_artifacts` | boolean | `true` | Treat commit artifacts from the git importer as low risk once their commit evidence is machine-verified. |
 | `min_confidence` | number | `0.8` | Confidence the semantic near-duplicate check needs to merge a candidate, and the fallback floor elsewhere, 0.5 to 1. |
@@ -345,7 +345,7 @@ The optional AI reviewer, also used by the freshness recheck and semantic confir
 
 | Key | Type | Default | Validation and meaning |
 | --- | --- | --- | --- |
-| `provider` | string | `none` | `none`, `auto`, `openai`, `claude-cli`, `codex-cli`, `anthropic`, or `command`. `none` in the policy is final; with `auto` the owner may pin a provider. |
+| `provider` | string | `auto` | `none`, `auto`, `openai`, `claude-cli`, `codex-cli`, `anthropic`, or `command`. `none` in the policy is final; with `auto` the owner may pin a provider. |
 | `model` | string | `claude-haiku-4-5-20251001` | Model for low-risk items with `claude-cli` and `anthropic`. Letters, digits, and `. _ : @ / -`, at most 200 characters. |
 | `escalation_model` | string | `claude-opus-5` | Model for high-risk items and confirmations with `claude-cli` and `anthropic`. Same pattern. |
 | `endpoint` | object or null | `null` | An OpenAI-compatible chat endpoint `{"base_url", "model", "escalation_model"}`. `base_url` and `model` are required together; credential-like field names are refused. A project-named endpoint only gets its provider's well-known key. |
@@ -460,9 +460,11 @@ Optional, per machine owner, non-secret. It is JSON (not JSON-with-comments), at
 | Key | Type | Validation and meaning |
 | --- | --- | --- |
 | `version` | integer | Required. Must be `1`. |
-| `provider` | string | Pins the reviewer when the project policy says `auto`: `auto`, `openai`, `anthropic`, `claude-cli`, `codex-cli`, or `none`. |
+| `provider` | string | Pins the reviewer when the project policy says `auto`: `auto`, `openai`, `anthropic`, `claude-cli`, `codex-cli`, `agy-cli`, `lmstudio`, `ollama`, or `none`. |
 | `endpoint` | object | `{"base_url", "model", "escalation_model"}` of an OpenAI-compatible chat endpoint. An endpoint set here (or in the environment) may receive `AW_MEMORY_AI_API_KEY`. |
+| `model` | string | Default model id for `lmstudio` or `ollama` in `ai.provider`. |
 | `codex_model` | string | Model passed to the Codex CLI reviewer. |
+| `agy_model` | string | Model passed to the Antigravity CLI (`agy`) reviewer. |
 | `embeddings.provider` | string | Pins the embeddings provider when the policy says `auto`: `auto`, `openai`, `lmstudio`, `ollama`, `voyage`, or `local`. |
 | `embeddings.endpoint` | object | `{"base_url", "model"}` of an OpenAI-compatible embeddings endpoint. |
 

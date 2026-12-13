@@ -57,19 +57,24 @@
 // store.mjs calls on every write), `hooks install`, and SessionStart add them
 // idempotently, so existing projects pick them up with no manual step.
 import { execFile as execFileCallback } from 'node:child_process';
+import { accessSync, constants as fsConstants, realpathSync } from 'node:fs';
 import { chmod, copyFile, lstat, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, relative, resolve, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { atomicWriteFile } from '../../../packages/mnema/lib/memory/atomic-file.mjs';
+import { resolveFor } from '../../../packages/mnema/lib/memory/platform-path.mjs';
 import { promisify } from 'node:util';
 
 const execFile = promisify(execFileCallback);
 
-export const HOOK_TARGETS = Object.freeze(['claude', 'codex', 'antigravity', 'git', 'pre-commit']);
+export const HOOK_TARGETS = Object.freeze(['claude', 'codex', 'cursor', 'antigravity', 'git', 'pre-commit']);
 export const DEFAULT_HOOK_TARGETS = Object.freeze(['claude', 'git']);
 export const CLAUDE_SETTINGS_PATH = '.claude/settings.json';
 export const CODEX_HOOKS_PATH = '.codex/hooks.json';
+export const CURSOR_HOOKS_PATH = '.cursor/hooks.json';
+export const CURSOR_MCP_PATH = '.cursor/mcp.json';
+export const CURSOR_RULE_PATH = '.cursor/rules/aw-memory.mdc';
 export const ANTIGRAVITY_HOOKS_PATH = '.agents/hooks.json';
 export const ANTIGRAVITY_HOOK_BUNDLE = 'aw-memory';
 export const CHAINED_SUFFIX = '.aw-chained';
@@ -78,9 +83,11 @@ export const SHIM_PATH = '.aw/bin/aw-memory';
 const SHIM_MARKER = '# aw-memory command shim';
 const CODEX_USER_HOOK_MARKER = '# AW_CODEX_USER_MEMORY_HOOK';
 const ANTIGRAVITY_USER_HOOK_MARKER = 'AW_ANTIGRAVITY_USER_MEMORY_HOOK';
+const CURSOR_USER_HOOK_MARKER = '# AW_CURSOR_USER_MEMORY_HOOK';
 
-// Default CLI path: this workspace's scripts/aw-memory.mjs.
+// Default CLI paths: this workspace's scripts/aw-memory.mjs and scripts/aw-memory-mcp.mjs.
 export const DEFAULT_MEMORY_BIN = fileURLToPath(new URL('../../aw-memory.mjs', import.meta.url));
+export const DEFAULT_MCP_BIN = fileURLToPath(new URL('../../aw-memory-mcp.mjs', import.meta.url));
 
 // Harness hook entries: event, matcher (null for none), hook event, timeout (s).
 const CLAUDE_ENTRIES = Object.freeze([
@@ -93,16 +100,19 @@ const CLAUDE_ENTRIES = Object.freeze([
   ['SubagentStart', null, 'subagent-start', 10],
 ]);
 const CODEX_ENTRIES = Object.freeze([
-  ['SessionStart', 'startup|resume|clear|compact', 'session-start', 10],
-  ['UserPromptSubmit', null, 'user-prompt-submit', 10],
-  ['PreToolUse', 'Bash|apply_patch|Edit|Write', 'pre-tool-use', 10],
-  ['Stop', null, 'stop', 30],
-]);
-const CODEX_USER_ENTRIES = Object.freeze([
   ['SessionStart', 'startup|resume|clear|compact|fork', 'session-start', 10],
-  ...CODEX_ENTRIES.slice(1),
+  ['UserPromptSubmit', null, 'user-prompt-submit', 10],
+  ['PreToolUse', 'Bash|apply_patch|Edit|Write|Read|Grep|Glob|exec_command|shell|local_shell', 'pre-tool-use', 10],
+  ['Stop', null, 'stop', 30],
   ['PreCompact', 'manual|auto', 'pre-compact', 30],
   ['SubagentStart', null, 'subagent-start', 10],
+]);
+const CODEX_USER_ENTRIES = CODEX_ENTRIES;
+const CURSOR_ENTRIES = Object.freeze([
+  ['sessionStart', 'session-start', 10],
+  ['beforeShellExecution', 'pre-tool-use', 10],
+  ['preCompact', 'pre-compact', 30],
+  ['stop', 'stop', 30],
 ]);
 const ANTIGRAVITY_ENTRIES = Object.freeze([
   ['SessionStart', null, 'session-start', 10],
@@ -189,7 +199,7 @@ function resolveChain({ fallback = null, missing = 'exit 0' } = {}) {
 // (`gate: false`) are committed, so they name no path on this machine;
 // user-level commands (`gate: true`) end the chain at `bin`, baked in at
 // install time.
-export function hookCommand(event, bin = DEFAULT_MEMORY_BIN, { gate = false } = {}) {
+export function hookCommand(event, bin = DEFAULT_MEMORY_BIN, { gate = false, extraArgs = '' } = {}) {
   const fallback = gate ? `elif b="${escapeInQuotes(bin)}"; [ -f "$b" ]; then set -- node "$b"` : null;
   // The user gate already proved memory exists; a project command checks.
   let missing = 'exit 0';
@@ -198,7 +208,7 @@ export function hookCommand(event, bin = DEFAULT_MEMORY_BIN, { gate = false } = 
     missing = `${hasMemory}printf '%s\\n' '${missingCliJson()}'; exit 0`;
   }
   const dir = gate ? '$d' : PROJECT_DIR;
-  return `${gate ? `${USER_GATE}; ` : ''}${gitDirLookup(dir)}; ${resolveChain({ fallback, missing })}; exec "$@" hook ${event}`;
+  return `${gate ? `${USER_GATE}; ` : ''}${gitDirLookup(dir)}; ${resolveChain({ fallback, missing })}; exec "$@" hook ${event}${extraArgs}`;
 }
 
 // User-level hooks run for every project, so a cheap shell gate comes first:
@@ -218,6 +228,10 @@ function codexUserSettingsPath() {
   return join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'hooks.json');
 }
 
+export function cursorUserSettingsPath(env = process.env) {
+  return env.CURSOR_HOOKS_PATH || join(env.HOME || env.USERPROFILE || homedir(), '.cursor', 'hooks.json');
+}
+
 export function antigravityUserSettingsPath(env = process.env) {
   const custom = typeof env.GEMINI_CONFIG_DIR === 'string' && env.GEMINI_CONFIG_DIR.trim() !== ''
     ? resolve(process.cwd(), env.GEMINI_CONFIG_DIR)
@@ -229,6 +243,8 @@ export function antigravityUserSettingsPath(env = process.env) {
 export function isAwHookCommand(command) {
   return typeof command === 'string' && command.includes('AW_MEMORY_BIN') && /\bhook [a-z-]+\b/.test(command);
 }
+
+export const isMnemaHookCommand = isAwHookCommand;
 
 // The path a hook command falls back to, or null when it is not ours.
 export function hookCommandBin(command) {
@@ -333,7 +349,7 @@ function renderJson(value) {
   return `${JSON.stringify(value, null, 2)}\n`;
 }
 
-async function applyJsonTarget(root, target, relativePath, entries, { action, bin, dryRun }) {
+async function applyJsonTarget(root, target, relativePath, entries, { action, bin, dryRun, buildEntry = hookEntry }) {
   const path = join(root, relativePath);
   const current = await readJsonObject(path);
   if (current.invalid) {
@@ -343,7 +359,7 @@ async function applyJsonTarget(root, target, relativePath, entries, { action, bi
 
   let next;
   try {
-    next = action === 'install' ? mergeHookSettings(current.value, entries, bin) : removeHookSettings(current.value);
+    next = action === 'install' ? mergeHookSettings(current.value, entries, bin, { buildEntry }) : removeHookSettings(current.value);
   } catch (error) {
     return { target, path: relativePath, result: 'skipped', reason: `${error.message}; fix it or add the hooks by hand` };
   }
@@ -378,8 +394,29 @@ export async function userHooksInstalled(settingsPath = userSettingsPath()) {
 const shQuote = (path) => `'${path.replaceAll("'", `'"'"'`)}'`;
 const psQuote = (path) => `'${path.replaceAll("'", "''")}'`;
 
-function codexUserHookEntry(event, timeout, bin) {
-  const runtime = process.execPath;
+function codexProjectHookEntry(event, timeout, bin) {
+  const missingWin = event === 'session-start'
+    ? `if (Test-Path -LiteralPath (Join-Path (Join-Path $d '.aw') 'memory') -PathType Container) { Write-Output '${missingCliJson().replaceAll("'", "''")}' }; exit 0`
+    : 'exit 0';
+  const commandWindows = [
+    `$d = if ($env:CLAUDE_PROJECT_DIR) { $env:CLAUDE_PROJECT_DIR } else { $PWD.Path }`,
+    `$g = if (Test-Path -LiteralPath (Join-Path $d '.git') -PathType Container) { Join-Path $d '.git' } else { (git -C $d rev-parse --path-format=absolute --git-common-dir 2>$null | Select-Object -First 1) }`,
+    `$cmd = $null; $a = @()`,
+    `if ($env:AW_MEMORY_BIN -and (Test-Path -LiteralPath $env:AW_MEMORY_BIN -PathType Leaf)) { $cmd = 'node'; $a = @($env:AW_MEMORY_BIN) }`,
+    `elseif ($g -and (Test-Path -LiteralPath (Join-Path $g '${PIN_FILENAME}') -PathType Leaf)) { $p = (Get-Content -LiteralPath (Join-Path $g '${PIN_FILENAME}') -TotalCount 1).Trim(); if ($p -and (Test-Path -LiteralPath $p -PathType Leaf)) { $cmd = 'node'; $a = @($p) } }`,
+    `if (-not $cmd) { $found = Get-Command aw-memory -ErrorAction SilentlyContinue | Select-Object -First 1; if ($found) { $cmd = $found.Source } }`,
+    `if (-not $cmd) { $h = if ($env:HOME) { $env:HOME } elseif ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }; foreach ($n in @('aw-memory.cmd','aw-memory')) { $c = Join-Path (Join-Path (Join-Path $h '.agents') 'bin') $n; if (Test-Path -LiteralPath $c -PathType Leaf) { $cmd = $c; break } } }`,
+    `if ($cmd) { & $cmd @a hook ${event}; exit $LASTEXITCODE } else { ${missingWin} }`,
+  ].join('; ');
+  return {
+    type: 'command',
+    command: hookCommand(event, bin),
+    commandWindows,
+    timeout,
+  };
+}
+
+function codexUserHookEntry(event, timeout, bin, { runtime = stableNodePath() } = {}) {
   const unixBin = shQuote(bin);
   const unixRuntime = shQuote(runtime);
   const windowsBin = psQuote(bin);
@@ -435,7 +472,7 @@ function antigravityProjectCommand(event) {
   return `node -e "${script}" || ${antigravityShellFallback(event)}`;
 }
 
-function antigravityUserHookEntry(event, timeout, bin, { platform = process.platform, runtime = process.execPath } = {}) {
+function antigravityUserHookEntry(event, timeout, bin, { platform = process.platform, runtime = stableNodePath({ platform }) } = {}) {
   const fallback = antigravityFallbackJson(event);
   const resolvedBin = /^[A-Za-z]:[\\/]/.test(String(bin)) ? String(bin) : resolve(String(bin));
   if (platform === 'win32') {
@@ -547,20 +584,323 @@ async function antigravityTargetStatus(root) {
   };
 }
 
+function cursorFallbackJson(event) {
+  if (event === 'pre-tool-use') return '{"permission":"allow"}';
+  return '{}';
+}
+
+export function cursorProjectCommand(event, { platform = process.platform } = {}) {
+  if (platform === 'win32') {
+    const fb = cursorFallbackJson(event);
+    const script = [
+      "const fs=require('node:fs'),cp=require('node:child_process'),p=require('node:path'),os=require('node:os')",
+      `const ev='${event}',nl=String.fromCharCode(10),fb=ev==='pre-tool-use'?JSON.stringify({permission:'allow'}):'{}'`,
+      "const isWin=process.platform==='win32'",
+      "const isFile=(f)=>{try{return Boolean(f)&&fs.statSync(f).isFile()}catch{return false}}",
+      "const isExec=(f)=>{try{if(isFile(f)===false)return false;if(isWin===false)fs.accessSync(f,fs.constants.X_OK);return true}catch{return false}}",
+      "let cmd=null,args=[]",
+      "const envBin=process.env.AW_MEMORY_BIN",
+      "if(isFile(envBin)){cmd=process.execPath;args=[envBin]}",
+      "if(cmd===null){let g=isFile('.git')?null:(fs.existsSync('.git')?'.git':null);if(g===null){const r=cp.spawnSync('git',['rev-parse','--path-format=absolute','--git-common-dir'],{encoding:'utf8'});if(r.status===0)g=r.stdout.trim()}if(g&&isFile(p.join(g,'aw-memory-bin'))){const pin=fs.readFileSync(p.join(g,'aw-memory-bin'),'utf8').split(nl)[0].trim();if(isFile(pin)){cmd=process.execPath;args=[pin]}}}",
+      "const names=isWin?['aw-memory.cmd','aw-memory']:['aw-memory']",
+      "if(cmd===null){for(const d of String(process.env.PATH||'').split(p.delimiter)){if(d){for(const n of names){const c=p.join(d,n);if(isExec(c)){cmd=c;break}}}if(cmd)break}}",
+      "if(cmd===null){const h=process.env.HOME||process.env.USERPROFILE||os.homedir();for(const n of names){const c=p.join(h,'.agents','bin',n);if(isExec(c)){cmd=c;break}}}",
+      "if(cmd===null){process.stdout.write(fb+nl);process.exit(0)}",
+      `const run=cp.spawnSync(cmd,args.concat('hook ${event} --cursor'.split(' ')),{stdio:['inherit','pipe','inherit'],encoding:'utf8',shell:isWin&&cmd.toLowerCase().endsWith('.cmd')})`,
+      "process.stdout.write((run.status===0&&run.stdout&&run.stdout.trim())?run.stdout:(fb+nl))",
+    ].join(';');
+    if (/["\\$`%!\r\n]/.test(script)) {
+      throw new Error('cursorProjectCommand script contains shell-unsafe characters');
+    }
+    return `node -e "${script}" || echo ${fb}`;
+  }
+  const dir = PROJECT_DIR;
+  const fallback = `printf '%s\\n' '${cursorFallbackJson(event)}'; exit 0`;
+  return `${gitDirLookup(dir)}; ${resolveChain({ missing: fallback })}; exec "$@" hook ${event} --cursor`;
+}
+
+function cursorUserHookEntry(event, timeout, bin, { platform = process.platform, runtime = stableNodePath({ platform }) } = {}) {
+  const resolvedBin = /^[A-Za-z]:[\\/]/.test(String(bin)) ? String(bin) : resolve(String(bin));
+  const fallback = cursorFallbackJson(event);
+  if (platform === 'win32') {
+    const winRuntime = String(runtime).replace(/["%]/g, '');
+    const winBin = resolvedBin.replace(/["%]/g, '');
+    return {
+      command: `if exist "${winRuntime}" (if exist "${winBin}" ("${winRuntime}" "${winBin}" hook ${event} --cursor-user || echo ${fallback}) else echo ${fallback}) else (echo ${fallback}) & rem AW_CURSOR_USER_MEMORY_HOOK`,
+      timeout,
+    };
+  }
+  const unixBin = shQuote(resolvedBin);
+  const unixRuntime = shQuote(runtime);
+  return {
+    command: `[ -f ${unixBin} ] && [ -x ${unixRuntime} ] || { printf '%s\\n' '${fallback}'; exit 0; }; ${unixRuntime} ${unixBin} hook ${event} --cursor-user || { printf '%s\\n' '${fallback}'; exit 0; } ${CURSOR_USER_HOOK_MARKER}`,
+    timeout,
+  };
+}
+
+function isCursorHookCommand(command) {
+  return typeof command === 'string' && (isAwHookCommand(command) || command.includes('AW_CURSOR_USER_MEMORY_HOOK'));
+}
+
+export function mergeCursorSettings(settings, buildEntry) {
+  const next = structuredClone(settings);
+  if (next.version === undefined) next.version = 1;
+  if (next.hooks === undefined) next.hooks = {};
+  if (next.hooks === null || typeof next.hooks !== 'object' || Array.isArray(next.hooks)) {
+    throw new TypeError('"hooks" is not an object');
+  }
+  for (const [eventName, event, timeout] of CURSOR_ENTRIES) {
+    const existing = next.hooks[eventName];
+    if (existing !== undefined && !Array.isArray(existing)) {
+      throw new TypeError(`"hooks.${eventName}" is not an array`);
+    }
+    const list = Array.isArray(existing) ? existing : [];
+    const wanted = buildEntry(event, timeout);
+    const ownsEvent = (hook) => isCursorHookCommand(hook?.command) && hook.command.includes(`hook ${event}`);
+    if (list.some(ownsEvent)) {
+      next.hooks[eventName] = list.map((hook) => (ownsEvent(hook) ? { ...hook, ...wanted } : hook));
+    } else {
+      next.hooks[eventName] = [...list, wanted];
+    }
+  }
+  return next;
+}
+
+export function removeCursorSettings(settings) {
+  const next = structuredClone(settings);
+  if (!next.hooks || typeof next.hooks !== 'object' || Array.isArray(next.hooks)) return next;
+  for (const [eventName, list] of Object.entries(next.hooks)) {
+    if (!Array.isArray(list)) continue;
+    const kept = list.filter((hook) => !isCursorHookCommand(hook?.command));
+    if (kept.length === 0) delete next.hooks[eventName];
+    else next.hooks[eventName] = kept;
+  }
+  if (Object.keys(next.hooks).length === 0) delete next.hooks;
+  return next;
+}
+
+async function applyCursorTarget(root, { action, dryRun, platform = process.platform }) {
+  const path = join(root, CURSOR_HOOKS_PATH);
+  const current = await readJsonObject(path);
+  if (current.invalid) {
+    return { target: 'cursor', path: CURSOR_HOOKS_PATH, result: 'skipped', reason: `${current.invalid}; fix it or add the hooks by hand` };
+  }
+  if (action === 'uninstall' && !current.exists) {
+    return { target: 'cursor', path: CURSOR_HOOKS_PATH, result: 'unchanged', reason: 'not installed' };
+  }
+  let next;
+  try {
+    next = action === 'install'
+      ? mergeCursorSettings(current.value, (event, timeout) => ({ command: cursorProjectCommand(event, { platform }), timeout }))
+      : removeCursorSettings(current.value);
+  } catch (error) {
+    return { target: 'cursor', path: CURSOR_HOOKS_PATH, result: 'skipped', reason: `${error.message}; fix it or add the hooks by hand` };
+  }
+  if (JSON.stringify(next) === JSON.stringify(current.value)) {
+    return { target: 'cursor', path: CURSOR_HOOKS_PATH, result: 'unchanged', reason: action === 'install' ? 'hooks already installed' : 'no aw-memory hooks' };
+  }
+  const result = action === 'install' ? (current.exists ? 'updated' : 'created') : 'removed';
+  if (!dryRun) {
+    if (action === 'uninstall' && Object.keys(next).every((key) => key === 'version') && !next.hooks) {
+      await rm(path, { force: true });
+    } else {
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, renderJson(next), 'utf8');
+    }
+  }
+  const events = CURSOR_ENTRIES.map(([eventName]) => eventName).join(', ');
+  return {
+    target: 'cursor',
+    path: CURSOR_HOOKS_PATH,
+    result,
+    reason: action === 'install' ? `aw-memory hooks for ${events}; other settings and hooks kept` : 'aw-memory hooks removed; other settings and hooks kept',
+  };
+}
+
+async function cursorTargetStatus(root) {
+  const current = await readJsonObject(join(root, CURSOR_HOOKS_PATH));
+  if (current.invalid) return { target: 'cursor', path: CURSOR_HOOKS_PATH, installed: false, detail: current.invalid, bins: [] };
+  const hooks = current.value.hooks && typeof current.value.hooks === 'object' && !Array.isArray(current.value.hooks) ? current.value.hooks : {};
+  const events = [];
+  const bins = new Set();
+  for (const [eventName, event] of CURSOR_ENTRIES) {
+    const list = Array.isArray(hooks[eventName]) ? hooks[eventName] : [];
+    const ours = list.find((hook) => isCursorHookCommand(hook?.command) && hook.command.includes(`hook ${event}`));
+    if (ours) {
+      events.push(eventName);
+      bins.add(hookCommandBin(ours.command));
+    }
+  }
+  return {
+    target: 'cursor',
+    path: CURSOR_HOOKS_PATH,
+    installed: events.length === CURSOR_ENTRIES.length,
+    events,
+    missing: CURSOR_ENTRIES.map(([eventName]) => eventName).filter((name) => !events.includes(name)),
+    bins: [...bins].filter(Boolean),
+  };
+}
+
+const CURSOR_RULE_HEADING = '## Project Memory (AW Memory)';
+const CURSOR_RULE_CONTENT = [
+  '---',
+  'description: Use AW project memory before reading docs; record experiments, traps, decisions, stage, and handoff.',
+  'alwaysApply: true',
+  '---',
+  '',
+  CURSOR_RULE_HEADING,
+  '',
+  '- Check project memory first (`aw-memory search "<topic>"`, CLI first; the `aw-memory` MCP tools too when connected) and verify cited files in code. Code beats memory and docs.',
+  '- Read project docs only when the user asks or when editing them.',
+  '- Record tested ideas the same turn with `aw-memory attempt "<idea>" --thread <name> --verdict confirmed|disproved|running|inconclusive --result "<numbers>"`.',
+  '- Update `aw-memory stage "..."` when the project stage changes and `aw-memory handoff --stdin` before ending unfinished work.',
+  '',
+].join('\n');
+
+// The node a dev-checkout MCP entry runs. process.execPath is the resolved
+// binary, which for Homebrew is a versioned Cellar path that `brew upgrade`
+// and `brew cleanup` delete. When a `node` on PATH is the same binary, its
+// stable link (e.g. /opt/homebrew/bin/node) is used instead; anything else
+// keeps process.execPath. Windows entries pick their node elsewhere.
+export function stableNodePath({ env = process.env, platform = process.platform, execPath = process.execPath } = {}) {
+  if (platform === 'win32') return execPath;
+  let target;
+  try {
+    target = realpathSync(execPath);
+  } catch {
+    return execPath;
+  }
+  for (const dir of String(env.PATH ?? '').split(':')) {
+    if (!dir || !isAbsolute(dir)) continue;
+    const candidate = join(dir, 'node');
+    try {
+      accessSync(candidate, fsConstants.X_OK);
+      if (realpathSync(candidate) === target) return candidate;
+    } catch {
+      // Not there, not executable, or a broken link: try the next PATH entry.
+    }
+  }
+  return execPath;
+}
+
+// The `{ command, args }` an MCP client runs to start the aw-memory MCP server.
+export function mcpLaunchCommand({ mcpBin = DEFAULT_MCP_BIN, root, scope = 'project', platform = process.platform, env = process.env, nodePath = stableNodePath({ env, platform }) } = {}) {
+  const resolvedMcp = resolveFor(platform, mcpBin);
+  const rootArgs = scope === 'user' || !root ? [] : ['--root', resolveFor(platform, root)];
+  const onWindows = platform === 'win32';
+  // Windows never goes through a shell (cmd would re-read `&` and `%` in the
+  // project path): node.exe runs the script directly, and npx is npm's own
+  // npx-cli.js next to node.
+  if (resolvedMcp.includes('_npx')) {
+    const npxArgs = ['-y', '--package=aw-memory', 'aw-memory-mcp', ...rootArgs];
+    if (!onWindows) return { command: 'npx', args: npxArgs };
+    return { command: nodePath, args: [win32.join(win32.dirname(nodePath), 'node_modules', 'npm', 'bin', 'npx-cli.js'), ...npxArgs] };
+  }
+  // npm's global prefix keeps packages under lib/node_modules (Windows: npm/node_modules).
+  if (!onWindows && /[\\/](lib|npm)[\\/]node_modules[\\/](?:aw-memory|mnema)[\\/]/.test(resolvedMcp)) return { command: 'aw-memory-mcp', args: rootArgs };
+  return { command: nodePath, args: [resolvedMcp, ...rootArgs] };
+}
+
+async function backupUserFileOnce(path) {
+  try {
+    await copyFile(path, `${path}.aw-memory-backup`, fsConstants.COPYFILE_EXCL);
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+  }
+}
+
+// `mcp` and `rules` pick which half to touch (both by default).
+export async function applyCursorExtras(root, { action = 'install', user = false, mcp = true, rules = true, mcpBin = DEFAULT_MCP_BIN, dryRun = false, env = process.env } = {}) {
+  const projectRoot = resolve(root);
+  const home = env.HOME || env.USERPROFILE || homedir();
+  const mcpPath = user ? join(home, '.cursor', 'mcp.json') : join(projectRoot, CURSOR_MCP_PATH);
+  const mcpShown = user ? mcpPath : CURSOR_MCP_PATH;
+  const changes = [];
+
+  const currentMcp = mcp ? await readJsonObject(mcpPath) : { exists: false, value: {} };
+  if (!mcp) {
+    // MCP is opt-in for Cursor; leave its config alone.
+  } else if (currentMcp.invalid) {
+    changes.push({ target: 'cursor-mcp', path: mcpShown, result: 'skipped', reason: `${currentMcp.invalid}; fix it by hand` });
+  } else if (action === 'uninstall') {
+    if (!currentMcp.exists) {
+      changes.push({ target: 'cursor-mcp', path: mcpShown, result: 'unchanged', reason: 'not installed' });
+    } else {
+      const nextMcp = structuredClone(currentMcp.value);
+      if (nextMcp.mcpServers && typeof nextMcp.mcpServers === 'object' && Object.hasOwn(nextMcp.mcpServers, 'aw-memory')) {
+        delete nextMcp.mcpServers['aw-memory'];
+        if (Object.keys(nextMcp.mcpServers).length === 0) delete nextMcp.mcpServers;
+      }
+      if (JSON.stringify(nextMcp) === JSON.stringify(currentMcp.value)) {
+        changes.push({ target: 'cursor-mcp', path: mcpShown, result: 'unchanged', reason: 'no aw-memory MCP entry' });
+      } else {
+        if (!dryRun) {
+          if (user && currentMcp.exists) await backupUserFileOnce(mcpPath);
+          // A project file that held only our entry goes away with it.
+          if (!user && Object.keys(nextMcp).length === 0) await rm(mcpPath, { force: true });
+          else await writeFile(mcpPath, renderJson(nextMcp), 'utf8');
+        }
+        changes.push({ target: 'cursor-mcp', path: mcpShown, result: 'removed', reason: 'removed aw-memory MCP server' });
+      }
+    }
+  } else {
+    const nextMcp = structuredClone(currentMcp.value);
+    if (!nextMcp.mcpServers || typeof nextMcp.mcpServers !== 'object' || Array.isArray(nextMcp.mcpServers)) nextMcp.mcpServers = {};
+    const launch = mcpLaunchCommand({ mcpBin, root: projectRoot, scope: user ? 'user' : 'project', env });
+    // Cursor expands ${workspaceFolder} in mcp.json, so the user-level entry follows the open folder.
+    nextMcp.mcpServers['aw-memory'] = user ? { ...launch, args: [...launch.args, '--root', '${workspaceFolder}'] } : launch;
+    if (JSON.stringify(nextMcp) === JSON.stringify(currentMcp.value)) {
+      changes.push({ target: 'cursor-mcp', path: mcpShown, result: 'unchanged', reason: 'aw-memory MCP server already configured' });
+    } else {
+      if (!dryRun) {
+        if (user && currentMcp.exists) await backupUserFileOnce(mcpPath);
+        await mkdir(dirname(mcpPath), { recursive: true });
+        await writeFile(mcpPath, renderJson(nextMcp), 'utf8');
+      }
+      changes.push({ target: 'cursor-mcp', path: mcpShown, result: currentMcp.exists ? 'updated' : 'created', reason: 'configured aw-memory MCP server' });
+    }
+  }
+
+  if (!user && rules) {
+    const rulePath = join(projectRoot, CURSOR_RULE_PATH);
+    const existingRule = await readIfFile(rulePath);
+    if (action === 'uninstall') {
+      if (existingRule === null || !existingRule.includes(CURSOR_RULE_HEADING)) {
+        changes.push({ target: 'cursor-rule', path: CURSOR_RULE_PATH, result: 'unchanged', reason: 'no aw-memory rule' });
+      } else {
+        if (!dryRun) await rm(rulePath, { force: true });
+        changes.push({ target: 'cursor-rule', path: CURSOR_RULE_PATH, result: 'removed', reason: 'removed aw-memory Cursor rule' });
+      }
+    } else if (existingRule === CURSOR_RULE_CONTENT) {
+      changes.push({ target: 'cursor-rule', path: CURSOR_RULE_PATH, result: 'unchanged', reason: 'aw-memory Cursor rule already installed' });
+    } else {
+      if (!dryRun) {
+        await mkdir(dirname(rulePath), { recursive: true });
+        await writeFile(rulePath, CURSOR_RULE_CONTENT, 'utf8');
+      }
+      changes.push({ target: 'cursor-rule', path: CURSOR_RULE_PATH, result: existingRule === null ? 'created' : 'updated', reason: 'installed alwaysApply memory rule' });
+    }
+  }
+
+  return changes;
+}
+
 // Installs or removes the gated hooks in a user-level harness settings file.
 // A timestamped backup is taken before any change; an unchanged file is not
 // touched. Returns { ok, action, dry_run, bin, changes }.
 export async function applyUserHooks({ action = 'install', target = 'claude', settingsPath, bin = DEFAULT_MEMORY_BIN, dryRun = false, platform = process.platform } = {}) {
   const codex = target === 'codex';
+  const cursor = target === 'cursor';
   const antigravity = target === 'antigravity';
   let defaultPath = userSettingsPath();
   if (codex) defaultPath = codexUserSettingsPath();
+  else if (cursor) defaultPath = cursorUserSettingsPath();
   else if (antigravity) defaultPath = antigravityUserSettingsPath();
   const path = resolve(settingsPath ?? defaultPath);
   const base = { target, path };
   const done = (change) => ({ ok: true, action, dry_run: dryRun, bin, changes: [{ ...base, ...change }] });
   const current = await readJsonObject(path);
-  const repair = codex || antigravity ? 'correct the configuration before reinstalling' : 'fix it or add the hooks by hand';
+  const repair = codex || antigravity || cursor ? 'correct the configuration before reinstalling' : 'fix it or add the hooks by hand';
   if (current.invalid) return done({ result: 'skipped', reason: `${current.invalid}; ${repair}` });
   if (action === 'uninstall' && !current.exists) return done({ result: 'unchanged', reason: 'not installed' });
   let next;
@@ -569,6 +909,10 @@ export async function applyUserHooks({ action = 'install', target = 'claude', se
       next = action === 'install'
         ? mergeAntigravitySettings(current.value, (event, timeout) => antigravityUserHookEntry(event, timeout, bin, { platform }))
         : removeAntigravitySettings(current.value);
+    } else if (cursor) {
+      next = action === 'install'
+        ? mergeCursorSettings(current.value, (event, timeout) => cursorUserHookEntry(event, timeout, bin, { platform }))
+        : removeCursorSettings(current.value);
     } else {
       const entries = codex ? CODEX_USER_ENTRIES : CLAUDE_ENTRIES;
       const ownsCommand = codex ? isCodexUserHookCommand : isAwHookCommand;
@@ -1084,13 +1428,17 @@ export async function applyHooks(root, { action = 'install', targets = DEFAULT_H
       changes.push(await applyAntigravityProjectTarget(projectRoot, { action, dryRun }));
       continue;
     }
+    if (target === 'cursor') {
+      changes.push(await applyCursorTarget(projectRoot, { action, dryRun }));
+      continue;
+    }
     if (JSON_TARGETS[target]) {
       const [path, entries] = JSON_TARGETS[target];
       if (action === 'install' && target === 'claude' && await userHooksInstalled(userSettings)) {
         changes.push({ target, path, result: 'skipped', reason: 'user-level hooks cover this project' });
         continue;
       }
-      changes.push(await applyJsonTarget(projectRoot, target, path, entries, { action, bin, dryRun }));
+      changes.push(await applyJsonTarget(projectRoot, target, path, entries, { action, bin, dryRun, ...(target === 'codex' ? { buildEntry: codexProjectHookEntry } : {}) }));
       continue;
     }
     if (hooksDir === undefined) hooksDir = await gitHooksDir(projectRoot);
@@ -1104,14 +1452,15 @@ export async function applyHooks(root, { action = 'install', targets = DEFAULT_H
     }
   }
   // The shim comes with any install, and goes when the harness hooks that
-  // name it (claude, codex) are removed.
+  // name it (claude, codex, cursor, antigravity) are removed.
   let shim = null;
   let pin = null;
   if (action === 'install' && targets.length > 0) {
     shim = await applyShim(projectRoot, { action, bin, dryRun });
     pin = await applyPin(projectRoot, { action, bin, dryRun, overwrite: true });
   }
-  if (action === 'uninstall' && targets.some((target) => JSON_TARGETS[target] || target === 'antigravity')) {
+  const hooksRemain = action === 'uninstall' && (await hookStatus(projectRoot)).targets.some((entry) => entry.installed && !targets.includes(entry.target));
+  if (action === 'uninstall' && !hooksRemain && targets.some((target) => JSON_TARGETS[target] || target === 'antigravity' || target === 'cursor')) {
     shim = await applyShim(projectRoot, { action, bin, dryRun });
     pin = await applyPin(projectRoot, { action, bin, dryRun, overwrite: true });
   }
@@ -1147,6 +1496,10 @@ export async function hookStatus(root, { env = process.env } = {}) {
       targets.push(await antigravityTargetStatus(projectRoot));
       continue;
     }
+    if (target === 'cursor') {
+      targets.push(await cursorTargetStatus(projectRoot));
+      continue;
+    }
     if (JSON_TARGETS[target]) {
       const [path, entries] = JSON_TARGETS[target];
       targets.push(await jsonTargetStatus(projectRoot, target, path, entries));
@@ -1163,7 +1516,9 @@ export async function hookStatus(root, { env = process.env } = {}) {
   for (const entry of targets) {
     // Harness hooks resolve by the chain; git hooks use the baked path.
     let effective = override ?? entry.bins[0] ?? null;
-    if (JSON_TARGETS[entry.target] || entry.target === 'antigravity') effective = (override && await binExists(override) ? override : null) ?? chained ?? entry.bins[0] ?? null;
+    if (JSON_TARGETS[entry.target] || entry.target === 'antigravity' || entry.target === 'cursor') {
+      effective = (override && await binExists(override) ? override : null) ?? chained ?? entry.bins[0] ?? null;
+    }
     entry.bin = effective;
     entry.bin_exists = effective === null ? null : await binExists(effective);
   }
@@ -1215,11 +1570,4 @@ export function renderHookStatus(status) {
   }
   lines.push('', status.override ? `AW_MEMORY_BIN is set: ${status.override}.` : 'AW_MEMORY_BIN is not set; harness hooks and the merge driver use the pin, then `aw-memory` on PATH, then ~/.agents/bin/aw-memory; git hooks use the path baked in at install time.', '');
   return lines.join('\n');
-}
-
-// Mnema's CLI imports applyCursorExtras for its `cursor` setup target. AW
-// memory has no Cursor target (normalizeHookTargets above rejects it), so this
-// is never reached with work to do; it exists so Mnema's import links.
-export async function applyCursorExtras() {
-  return [];
 }
