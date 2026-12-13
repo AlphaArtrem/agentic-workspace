@@ -12,18 +12,22 @@
 // kill that group before exiting; SIGKILL cannot be caught, so a detached watchdog kills the group at a
 // deadline and exits as soon as the group is gone.
 import { spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
 import {
-  ADVISOR_SYSTEM, SONNET_GUIDE, buildBrief, isDecisionPrompt, isInteractive, isSonnet,
-  packetContext, recentMessagesFromTranscript, resolveModel,
+  appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync,
+} from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
+import {
+  ADVISOR_SYSTEM, SONNET_GUIDE, buildBrief, canInvokeAdvisor, isDecisionPrompt, isInteractive, isSonnet,
+  packetContext, recentMessagesFromTranscript, recordAdvisorCall, recordPrompt, resolveModel, sanitizeSessionId,
 } from './lib/model-split.mjs';
 
 const MAX_FILE_BYTES = 256 * 1024;
-const ADVISOR_TIMEOUT_MS = 280_000; // below the hook's own 300 s timeout in settings
+const ADVISOR_TIMEOUT_MS = 75_000; // below the hook's own 85 s timeout in settings
 const MAX_OUTPUT_BYTES = 32 * 1024 * 1024;
-const WATCHDOG_GRACE_MS = 5000; // watchdog deadline = advisor timeout + grace (285 s with the defaults)
+const WATCHDOG_GRACE_MS = 5000; // watchdog deadline = advisor timeout + grace (80 s with the defaults)
+const DAY_MS = 24 * 60 * 60 * 1000;
+const SESSION_RETENTION_MS = 7 * DAY_MS;
 
 // The running advisor, so a signal handler can kill it.
 let advisor = null;
@@ -119,6 +123,60 @@ function settingsModel(path) {
   }
 }
 
+function sessionFilePath(sessionId) {
+  return join(stateDir(), 'sessions', `${sanitizeSessionId(sessionId)}.json`);
+}
+
+function readSessionState(file) {
+  const text = readTextOrNull(file);
+  if (!text) return {};
+  try {
+    const parsed = JSON.parse(text);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch (error) {
+    logError(`${file}: ${error.message}`);
+    return {};
+  }
+}
+
+// Remove session state files older than 7 days, at most once a day (marker file mtime).
+function pruneOldSessions(dir) {
+  const marker = join(dir, '.pruned');
+  try {
+    if (Date.now() - statSync(marker).mtimeMs < DAY_MS) return;
+  } catch {
+    // no marker yet: prune now
+  }
+  try {
+    const now = Date.now();
+    for (const name of readdirSync(dir)) {
+      if (!name.endsWith('.json')) continue;
+      const target = join(dir, name);
+      try {
+        if (now - statSync(target).mtimeMs > SESSION_RETENTION_MS) unlinkSync(target);
+      } catch (error) {
+        if (error.code !== 'ENOENT') logError(`session prune ${name}: ${error.message}`);
+      }
+    }
+    writeFileSync(marker, '');
+  } catch (error) {
+    if (error.code !== 'ENOENT') logError(`session prune failed: ${error.message}`);
+  }
+}
+
+function writeSessionState(file, state) {
+  try {
+    const dir = dirname(file);
+    mkdirSync(dir, { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    writeFileSync(tmp, `${JSON.stringify(state)}\n`, 'utf8');
+    renameSync(tmp, file);
+    pruneOldSessions(dir);
+  } catch (error) {
+    logError(`session state write failed: ${error.message}`);
+  }
+}
+
 // Args of the claude process that launched this hook (the hook command execs node, so it is our parent).
 function parentArgs() {
   if (process.env.AW_MODEL_SPLIT_PARENT_ARGS !== undefined) return process.env.AW_MODEL_SPLIT_PARENT_ARGS;
@@ -149,6 +207,8 @@ function runAdvisor(brief, cwd) {
   const args = [
     // No prompt argument: `claude -p` reads the brief from stdin, so a huge prompt never hits argv limits.
     '-p', '--model', 'opus', '--output-format', 'json', '--strict-mcp-config',
+    '--no-session-persistence', '--disable-slash-commands',
+    '--setting-sources', 'user', '--settings', '{"disableAllHooks":true}',
     '--max-budget-usd', '2', '--append-system-prompt', ADVISOR_SYSTEM,
     // Read-only by construction: default permission mode and file-reading tools only (no Bash).
     '--permission-mode', 'default', '--tools', 'Read', 'Grep', 'Glob',
@@ -228,7 +288,16 @@ async function main() {
   }
   if (input.hook_event_name !== 'UserPromptSubmit') return;
   const prompt = String(input.prompt ?? '');
-  if (!isDecisionPrompt(prompt)) return;
+  if (prompt.trimStart().startsWith('<task-notification')) return;
+
+  const sessionFile = sessionFilePath(input.session_id);
+  let sessionState = recordPrompt(readSessionState(sessionFile));
+  if (!isDecisionPrompt(prompt) || !canInvokeAdvisor(sessionState)) {
+    writeSessionState(sessionFile, sessionState);
+    return;
+  }
+  sessionState = recordAdvisorCall(sessionState);
+  writeSessionState(sessionFile, sessionState);
 
   const started = Date.now();
   const brief = buildBrief(prompt, recentMessagesFromTranscript(transcriptText));

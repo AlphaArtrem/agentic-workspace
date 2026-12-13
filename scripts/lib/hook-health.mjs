@@ -16,7 +16,7 @@ import {
 } from './health-hook-install.mjs';
 import { hookCommandBin, isAwHookCommand, stableNodePath } from './memory/hook-install.mjs';
 import { MODEL_SPLIT_MARKER } from './model-split.mjs';
-import { isAwRtkHookCommand } from './rtk-wiring.mjs';
+import { isAnyRtkHookCommand, isAwRtkHookCommand } from './rtk-wiring.mjs';
 import { isNudgeCommand } from './skill-nudge-install.mjs';
 import { addedSettingsPath } from './skill-overrides.mjs';
 
@@ -940,6 +940,7 @@ export async function runHookHealth(options = {}) {
 
   const configs = await discoverHookConfigs({ ...options, home, env, projectDir });
   const issues = [];
+  const notices = [];
   const configuredCommands = new Set();
   const versionCache = new Map();
   const pathEnv = env.PATH ?? process.env.PATH ?? '';
@@ -980,6 +981,18 @@ export async function runHookHealth(options = {}) {
 
     for (const entry of cfg.entries) {
       if (cfg.app === 'claude' && !entry.statusLine) configuredCommands.add(entry.command);
+      if (isUnguardedExternalRtkCommand(entry.command)) {
+        notices.push({
+          code: 'unguarded_external_rtk_hook',
+          severity: 'notice',
+          app: cfg.app,
+          path: cfg.path,
+          event: entry.event,
+          command: entry.command,
+          awOwned: false,
+          message: `External rtk hook in ${cfg.app} (${cfg.path}) has no PATH/binary guard; guard it (e.g. "command -v rtk >/dev/null 2>&1 && ...") so missing rtk will not break hook calls.`,
+        });
+      }
       const entryBaseDir = (cfg.app === 'antigravity' && cfg.scope === 'project')
         ? dirname(cfg.path)
         : projectDir;
@@ -1094,7 +1107,6 @@ export async function runHookHealth(options = {}) {
   });
   const activeTranscriptErrors = transcriptErrors.filter((item) => item.active);
   const healthy = issues.length === 0 && activeTranscriptErrors.length === 0;
-  const notices = [];
   const claudeAutoMemoryNotice = await detectClaudeAutoMemoryNotice(home, options.claudeSettingsPath);
   if (claudeAutoMemoryNotice) notices.push(claudeAutoMemoryNotice);
 
@@ -1114,6 +1126,15 @@ export async function runHookHealth(options = {}) {
     transcriptErrors,
     activeTranscriptErrors,
   };
+}
+
+const EXTERNAL_RTK_GUARD_RE =
+  /(?:\b(?:command\s+-v|which|type|where|Get-Command)\s+['"]?(?:[^\s;|&'"]*[/\\])?rtk(?:\.exe)?['"]?(?=\s|$|[;|&)])|\btest\s+-[xf]\s+|(?:^|\s)\[\[?\s+-[xf]\s+)/i;
+
+function isUnguardedExternalRtkCommand(command) {
+  if (typeof command !== 'string' || !command) return false;
+  if (isAwRtkHookCommand(command) || !isAnyRtkHookCommand(command)) return false;
+  return !EXTERNAL_RTK_GUARD_RE.test(command);
 }
 
 async function detectClaudeAutoMemoryNotice(home, claudeSettingsPath = null) {

@@ -841,3 +841,72 @@ test('runHealthHookSessionStart emits claude_auto_memory_enabled user-only notic
   assert.equal(warmSecond.exitCode, 0);
   assert.equal(warmSecond.stdout, '');
 });
+
+test('runHookHealth flags unguarded external rtk hook in notices without affecting healthy or applySafeFixes', async (t) => {
+  // 1. Unguarded external rtk hook -> advisory notice, healthy stays true, applySafeFixes leaves config untouched
+  {
+    const { home, project, bin } = await makeSandbox(t);
+    await writeStubExec(bin, 'rtk', 'exit 0');
+    await mkdir(join(home, '.claude'), { recursive: true });
+    const settingsPath = join(home, '.claude', 'settings.json');
+    const initialDoc = {
+      autoMemoryEnabled: false,
+      hooks: {
+        PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'rtk hook claude' }] }],
+      },
+    };
+    const initialRaw = `${JSON.stringify(initialDoc, null, 2)}\n`;
+    await writeFile(settingsPath, initialRaw);
+
+    const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin` };
+    const report = await runHookHealth({ home, projectDir: project, env });
+    assert.equal(report.healthy, true);
+    assert.deepEqual(report.issues, []);
+    const notice = report.notices.find((n) => n.code === 'unguarded_external_rtk_hook');
+    assert.ok(notice, `expected unguarded_external_rtk_hook in ${JSON.stringify(report.notices)}`);
+    assert.equal(notice.severity, 'notice');
+    assert.equal(notice.awOwned, false);
+    assert.equal(notice.app, 'claude');
+    assert.equal(notice.path, settingsPath);
+    assert.equal(report.summary.noticeCount, report.notices.length);
+
+    const fixResult = await applySafeFixes(report, { env });
+    assert.deepEqual(fixResult.fixed, []);
+    assert.equal(await readFile(settingsPath, 'utf8'), initialRaw);
+  }
+
+  // 2. Guarded external rtk hooks and AW-owned rtk hooks do NOT emit unguarded_external_rtk_hook
+  const guardedCommands = [
+    'command -v rtk >/dev/null 2>&1 && rtk hook claude',
+    'which rtk >/dev/null && rtk hook claude',
+    'type rtk >/dev/null 2>&1 && rtk hook claude',
+    'where rtk >nul 2>nul && rtk hook claude',
+    'if (Get-Command rtk -ErrorAction SilentlyContinue) { & rtk hook claude }',
+    'test -x /usr/local/bin/rtk && /usr/local/bin/rtk hook claude',
+    'test -f /usr/local/bin/rtk && /usr/local/bin/rtk hook claude',
+    '[ -x /usr/local/bin/rtk ] && /usr/local/bin/rtk hook claude',
+    '[ -f /usr/local/bin/rtk ] && /usr/local/bin/rtk hook claude',
+    'command -v rtk >/dev/null 2>&1 && rtk hook claude || exit 0 # AW_RTK_HOOK',
+  ];
+  for (const cmd of guardedCommands) {
+    const { home, project, bin } = await makeSandbox(t);
+    await writeStubExec(bin, 'rtk', 'exit 0');
+    await mkdir(join(home, '.claude'), { recursive: true });
+    await writeFile(join(home, '.claude', 'settings.json'), JSON.stringify({
+      autoMemoryEnabled: false,
+      hooks: {
+        PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: cmd }] }],
+      },
+    }));
+    const report = await runHookHealth({
+      home,
+      projectDir: project,
+      env: { HOME: home, PATH: `${bin}:/usr/bin:/bin` },
+    });
+    assert.equal(
+      report.notices.some((n) => n.code === 'unguarded_external_rtk_hook'),
+      false,
+      `did not expect unguarded_external_rtk_hook for: ${cmd}`,
+    );
+  }
+});

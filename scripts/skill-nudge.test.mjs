@@ -634,3 +634,20 @@ test('Claude PostToolBatch mentioning conversationId/hookEventName in tool_calls
   assert.equal(parsed.hookSpecificOutput.hookEventName, 'PostToolBatch');
   assert.equal(parsed.hookSpecificOutput.additionalContext, SUBAGENT_WRAPUP_NUDGE);
 });
+
+test('empty or whitespace-only stdin exits 0 without writing hook.log, emitting {} only with --antigravity', async (t) => {
+  const dir = await sandbox(t);
+  for (const input of ['', '   \n\t  ']) {
+    const res = runHook(input, dir);
+    assert.equal(res.status, 0);
+    assert.equal(res.stdout, '');
+    assert.deepEqual(await readdir(dir), []);
+  }
+
+  for (const input of ['', '   \n\t  ']) {
+    const agRes = runAntigravityHook(input, dir);
+    assert.equal(agRes.status, 0);
+    assert.equal(agRes.stdout, '{}');
+    assert.deepEqual(await readdir(dir), []);
+  }
+});

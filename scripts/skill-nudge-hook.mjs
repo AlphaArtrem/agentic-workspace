@@ -117,6 +117,12 @@ async function main() {
     return;
   }
 
+  // Empty or whitespace-only stdin is a benign no-op (e.g. closed pipe); avoid JSON.parse and hook.log noise.
+  if (!raw || !raw.trim()) {
+    if (isAntigravityFlag) writeOut('{}');
+    return;
+  }
+
   const dir = stateDir();
   try {
     const input = JSON.parse(raw);

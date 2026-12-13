@@ -82,6 +82,8 @@ aw-memory hooks uninstall --targets claude,git
 AW_MEMORY_BIN is not set; harness hooks use `aw-memory` on PATH, then ~/.agents/bin/aw-memory, then the fallback; git hooks use the path baked in at install time.
 ```
 
+When project-level hooks are not installed for Claude Code, Codex, Cursor, or Antigravity, `aw-memory hooks status` also checks your user-level hook config and reports it as `installed (user-level)` with the resolved CLI path; `aw-memory setup --status` likewise labels apps covered only by user-level hooks as `connected (user-level)`.
+
 Each target, and what it runs through the single entrypoint `aw-memory hook <event>`:
 
 | Target | Writes | Events |

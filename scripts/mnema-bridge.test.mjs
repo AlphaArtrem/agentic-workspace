@@ -1334,3 +1334,57 @@ test('discoverCli("claude") prefers highest-semver desktop bundle over older PAT
   assert.equal(found.path, desktopBuild);
   assert.equal(found.source, 'desktop');
 });
+
+test('hooks status and setup --status report user-level hooks for claude, codex, cursor, and antigravity', async (t) => {
+  const { dir, home, run } = await memoryProject(t);
+  for (const target of ['claude', 'codex', 'cursor', 'antigravity']) {
+    const install = run(['hooks', 'install', '--user', '--targets', target]);
+    assert.equal(install.status, 0, install.stderr);
+  }
+
+  const hooksStatus = run(['hooks', 'status']);
+  assert.equal(hooksStatus.status, 0, hooksStatus.stderr);
+  assert.match(hooksStatus.stdout, /- claude: `[^`]*\.claude\/settings\.json` installed \(user-level\); CLI /);
+  assert.match(hooksStatus.stdout, /- codex: `[^`]*\.codex\/hooks\.json` installed \(user-level\); CLI /);
+  assert.match(hooksStatus.stdout, /- cursor: `[^`]*\.cursor\/hooks\.json` installed \(user-level\); CLI /);
+  assert.match(hooksStatus.stdout, /- antigravity: `[^`]*\.gemini\/config\/hooks\.json` installed \(user-level\); CLI /);
+  assert.doesNotMatch(hooksStatus.stdout, /MISSING/);
+
+  const hooksStatusJson = run(['hooks', 'status', '--json']);
+  assert.equal(hooksStatusJson.status, 0, hooksStatusJson.stderr);
+  const parsed = JSON.parse(hooksStatusJson.stdout);
+  for (const targetName of ['claude', 'codex', 'cursor', 'antigravity']) {
+    const entry = parsed.targets.find((item) => item.target === targetName);
+    assert.ok(entry, `missing target ${targetName}`);
+    assert.equal(entry.installed, false);
+    assert.equal(entry.user_installed, true);
+    assert.equal(entry.scope, 'user');
+    assert.equal(entry.user_bin_exists, true);
+  }
+
+  const setupStatus = run(['setup', '--status']);
+  assert.equal(setupStatus.status, 0, setupStatus.stderr);
+  assert.match(setupStatus.stdout, /Claude Code: connected \(user-level\)/);
+  assert.match(setupStatus.stdout, /Codex: connected \(user-level\)/);
+  assert.match(setupStatus.stdout, /Cursor: connected \(user-level\)/);
+  assert.match(setupStatus.stdout, /Antigravity: connected \(user-level\)/);
+
+  const { detectEnvironment } = await import('./lib/memory/setup-detect.mjs');
+  const detectedNoRoot = await detectEnvironment({
+    root: null,
+    home,
+    probeNetwork: false,
+    systemDirs: [],
+    systemAppDirs: [],
+    env: { HOME: home, AW_HOME: home, AW_MEMORY_DISCOVERY: 'off' },
+  });
+  assert.ok(detectedNoRoot.existing.hooks, 'detectEnvironment without root still reports user-level hooks');
+  for (const targetName of ['claude', 'codex', 'cursor', 'antigravity']) {
+    const entry = detectedNoRoot.existing.hooks.targets.find((item) => item.target === targetName);
+    assert.ok(entry, `missing target ${targetName} when root is null`);
+    assert.equal(entry.installed, false);
+    assert.equal(entry.user_installed, true);
+    assert.equal(entry.scope, 'user');
+  }
+  assert.ok(dir);
+});

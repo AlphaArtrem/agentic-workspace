@@ -10,9 +10,42 @@ export const MODEL_SPLIT_MARKER = 'AW_MODEL_SPLIT_HOOK';
 export const MODEL_SPLIT_HOOK_PATH = fileURLToPath(new URL('../model-split-hook.mjs', import.meta.url));
 export const MODEL_SPLIT_EVENTS = [
   { event: 'SessionStart', timeout: 10 },
-  { event: 'UserPromptSubmit', timeout: 300 },
+  { event: 'UserPromptSubmit', timeout: 85 },
 ];
 export const MODEL_SET_BY_AW = 'sonnet';
+
+export const ADVISOR_COOLDOWN_PROMPTS = 3;
+export const ADVISOR_MAX_CALLS_PER_SESSION = 8;
+
+export function sanitizeSessionId(sessionId) {
+  const cleaned = String(sessionId ?? '').trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+  return cleaned.length > 0 ? cleaned.slice(0, 128) : 'default';
+}
+
+function normalizeSessionState(state) {
+  const s = state && typeof state === 'object' ? state : {};
+  const prompts = Number.isInteger(s.prompts) && s.prompts >= 0 ? s.prompts : 0;
+  const calls = Number.isInteger(s.calls) && s.calls >= 0 ? s.calls : 0;
+  const lastCallPrompt = Number.isInteger(s.lastCallPrompt) && s.lastCallPrompt >= 0 ? s.lastCallPrompt : null;
+  return { prompts, calls, lastCallPrompt };
+}
+
+export function recordPrompt(state = {}) {
+  const s = normalizeSessionState(state);
+  return { ...s, prompts: s.prompts + 1 };
+}
+
+export function canInvokeAdvisor(state = {}, { cooldown = ADVISOR_COOLDOWN_PROMPTS, maxCalls = ADVISOR_MAX_CALLS_PER_SESSION } = {}) {
+  const s = normalizeSessionState(state);
+  if (s.calls >= maxCalls) return false;
+  if (s.lastCallPrompt !== null && s.prompts - s.lastCallPrompt < cooldown) return false;
+  return true;
+}
+
+export function recordAdvisorCall(state = {}) {
+  const s = normalizeSessionState(state);
+  return { ...s, calls: s.calls + 1, lastCallPrompt: s.prompts };
+}
 
 // Same pattern as the hook measured in the model-split A/B test (word boundaries included).
 export const DECISION_RE = /\b(review|merge|patch|diff|pull request|design|architecture|trade-?offs?|should (we|i|it|the)|recommend\w*|which (option|approach)|brainstorm)\b/i;
