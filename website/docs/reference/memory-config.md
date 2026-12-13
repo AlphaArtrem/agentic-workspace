@@ -434,6 +434,15 @@ What the hooks do when an agent reads a human doc the user did not ask for in th
 | `watchdog.warn` | integer | `150000` | Positive integer token threshold for the one-time wrap-up warning; must be less than `watchdog.handoff`. |
 | `watchdog.handoff` | integer | `200000` | Positive integer token threshold for the one-time 5-field handoff prompt and post-handoff completeness check; must be greater than `watchdog.warn`. |
 
+## Importing Claude Code auto-memory (`aw-memory import claude-auto`)
+
+`aw-memory import claude-auto [--claude-dir <dir>] [--dry-run] [--json]` imports Claude Code's private per-project auto-memory notes into `.aw/memory/` as reviewable candidate records:
+
+- **Project resolution:** decodes each Claude project directory slug under `~/.claude/projects/` (or `--claude-dir`) by reading session `.jsonl` `cwd` entries first and falling back to a filesystem walk. Linked git worktrees resolve to their main git checkout so notes from all worktrees land in one `.aw/memory/` store.
+- **Non-git and missing paths:** projects whose decoded directory no longer exists or is not a git repository are left untouched (neither imported nor archived).
+- **Redaction and candidate creation:** redacts secret patterns before parsing, splits long notes into chunks, and writes candidate records with `created_by: agent`, `confidence: low`, and tags `claude-auto-memory` and `imported`.
+- **Deduplication and reversible archiving:** tracks imported SHA-256 content hashes in `.aw/memory/cache/claude-auto-ledger.json` so re-runs skip already-imported notes, and renames each migrated `memory/` directory to `memory.migrated-to-aw-<YYYY-MM-DD>/` only after a clean write. Pass `--dry-run` to preview without writing records or renaming directories, and `--json` for machine-readable output.
+
 ## User config: `~/.aw-memory/config.json`
 
 Optional, per machine owner, non-secret. It is JSON (not JSON-with-comments), at most 64 KiB, and strictly validated: unknown fields, credential-like field names, and secret-looking values are refused, and an invalid file is ignored as a whole (`aw-memory ai status` reports why). It is not read when `AW_MEMORY_DISCOVERY` is off.

@@ -1,8 +1,10 @@
+param([ValidateSet('', 'off', 'keep')][string]$ClaudeAutoMemory = '')
 $ErrorActionPreference = 'Stop'
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repoRoot = (Resolve-Path (Join-Path $scriptDir '..')).Path
 $awHome = if ($env:AW_HOME) { $env:AW_HOME } elseif ($env:USERPROFILE) { $env:USERPROFILE } else { [Environment]::GetFolderPath('UserProfile') }
+$claudeDirExisted = Test-Path -LiteralPath (Join-Path $awHome '.claude') -PathType Container
 $awCodexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $awHome '.codex' }
 $awCodexHome = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($awCodexHome)
 $awGeminiConfigDir = if ($env:GEMINI_CONFIG_DIR) { $env:GEMINI_CONFIG_DIR } else { Join-Path $awHome '.gemini/config' }
@@ -387,6 +389,178 @@ console.log(`modelSettings autoCompactWindow updated for ${updated.join(', ')}`)
   # asks Opus first on review and decision prompts. Opus sessions are left alone.
   & node 'scripts/aw-model-split.mjs' 'install' '--user' '--settings' (Join-Path $awHome '.claude/settings.json')
   if ($LASTEXITCODE -ne 0) { throw 'aw-model-split install failed' }
+  # Claude Code auto-memory: when ~/.claude existed before install, ask interactively
+  # whether to disable it and import its notes into AW memory (or honor -ClaudeAutoMemory).
+  if ($claudeDirExisted) {
+    $claudeSettingsFile = Join-Path $awHome '.claude/settings.json'
+    $claudeAutoStateJs = @'
+const fs = require('node:fs');
+const file = process.argv[process.argv.length - 1];
+let text = null;
+try {
+  text = fs.readFileSync(file, 'utf8');
+} catch (error) {
+  if (error.code !== 'ENOENT') throw error;
+}
+if (text === null) {
+  console.log('not_false');
+  process.exit(0);
+}
+let doc;
+try {
+  doc = JSON.parse(text);
+} catch (error) {
+  console.log(`skip:Skipped claude auto-memory: ${file} is not valid JSON (${error.message}); left as it is.`);
+  process.exit(0);
+}
+if (doc === null || typeof doc !== 'object' || Array.isArray(doc)) {
+  console.log(`skip:Skipped claude auto-memory: ${file} has an unexpected shape; left as it is.`);
+  process.exit(0);
+}
+console.log(doc.autoMemoryEnabled === false ? 'already_false' : 'not_false');
+'@
+    $claudeAutoState = ($claudeAutoStateJs | & node - $claudeSettingsFile | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0) { throw 'claude auto-memory inspection failed' }
+    if ($claudeAutoState.StartsWith('skip:')) {
+      Write-Host $claudeAutoState.Substring(5)
+    } elseif ($claudeAutoState -eq 'already_false') {
+      if ($ClaudeAutoMemory -eq 'off') {
+        & node 'scripts/aw-memory.mjs' 'import' 'claude-auto' '--claude-dir' (Join-Path $awHome '.claude')
+        if ($LASTEXITCODE -ne 0) { Write-Warning 'claude-auto import failed; continuing install.' }
+      }
+    } elseif ($claudeAutoState -eq 'not_false') {
+      $claudeAutoDecision = ''
+      if ($ClaudeAutoMemory) {
+        $claudeAutoDecision = $ClaudeAutoMemory
+      } elseif ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
+        Write-Host -NoNewline "AW keeps project memory in .aw/memory so every app shares it. Claude Code's private auto-memory keeps a separate copy only Claude can see. Turn it off and import its notes into project memory? [Y/n] "
+        $answer = [Console]::ReadLine()
+        if ($null -eq $answer) {
+          $claudeAutoDecision = 'keep'
+        } else {
+          $answer = $answer.TrimEnd("`r")
+          if ($answer -cin @('', 'y', 'Y', 'yes', 'YES')) {
+            $claudeAutoDecision = 'off'
+          } else {
+            $claudeAutoDecision = 'keep'
+          }
+        }
+      } else {
+        $claudeAutoDecision = 'keep'
+        Write-Host 'Claude auto-memory: kept enabled (non-interactive run; pass -ClaudeAutoMemory off to disable and import).'
+      }
+      if ($claudeAutoDecision -eq 'off') {
+        & node 'scripts/aw-memory.mjs' 'import' 'claude-auto' '--claude-dir' (Join-Path $awHome '.claude')
+        if ($LASTEXITCODE -eq 0) {
+          $claudeAutoMemoryJs = @'
+// Disables Claude Code autoMemoryEnabled and autoDreamEnabled when not already
+// false, and tracks AW-owned changes in aw-added-settings.json so uninstall can
+// restore prior values. Never overwrites user-set false, and re-runs with no
+// changes write nothing (byte-stable).
+const fs = require('node:fs');
+const path = require('node:path');
+const file = process.argv[process.argv.length - 1];
+const addedFile = path.join(path.dirname(file), 'aw-added-settings.json');
+const keys = ['autoMemoryEnabled', 'autoDreamEnabled'];
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const writeAtomic = (targetPath, doc, existed) => {
+  // Write through a symlink (dotfiles repos link settings.json) to its target,
+  // keeping the file's mode; the rename makes the write atomic.
+  let target = targetPath;
+  let mode = 0o644;
+  if (existed) {
+    target = fs.realpathSync(targetPath);
+    mode = fs.statSync(target).mode & 0o777;
+  }
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  const temp = `${target}.aw-tmp-${process.pid}`;
+  fs.writeFileSync(temp, `${JSON.stringify(doc, null, 2)}\n`, { mode });
+  fs.chmodSync(temp, mode);
+  fs.renameSync(temp, target);
+};
+let text = null;
+try {
+  text = fs.readFileSync(file, 'utf8');
+} catch (error) {
+  if (error.code !== 'ENOENT') throw error;
+}
+let settings = {};
+if (text !== null) {
+  try {
+    settings = JSON.parse(text);
+  } catch (error) {
+    console.log(`Skipped claude auto-memory: ${file} is not valid JSON (${error.message}); left as it is.`);
+    process.exit(0);
+  }
+}
+if (!isObject(settings)) {
+  console.log(`Skipped claude auto-memory: ${file} has an unexpected shape; left as it is.`);
+  process.exit(0);
+}
+let addedText = null;
+try {
+  addedText = fs.readFileSync(addedFile, 'utf8');
+} catch (error) {
+  if (error.code !== 'ENOENT') throw error;
+}
+let addedDoc = {};
+let addedExists = addedText !== null;
+if (addedText !== null) {
+  try {
+    const parsedAdded = JSON.parse(addedText);
+    if (!isObject(parsedAdded) || (parsedAdded.claudeAutoMemory !== undefined && !isObject(parsedAdded.claudeAutoMemory))) {
+      throw new Error('unexpected shape');
+    }
+    addedDoc = parsedAdded;
+  } catch (error) {
+    const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '');
+    const aside = `${addedFile}.corrupt-${stamp}`;
+    fs.renameSync(addedFile, aside);
+    console.error(`claudeAutoMemory: warning: ${addedFile} is corrupt (${error.message}); moved it to ${aside}`);
+    addedDoc = {};
+    addedExists = false;
+  }
+}
+const addedClaude = { ...(addedDoc.claudeAutoMemory ?? {}) };
+const updated = [];
+let settingsChanged = false;
+let addedChanged = false;
+for (const k of keys) {
+  if (settings[k] === false) continue;
+  if (!Object.hasOwn(addedClaude, k) || !isObject(addedClaude[k])) {
+    addedClaude[k] = Object.hasOwn(settings, k)
+      ? { hadPrevious: true, previous: settings[k], value: false }
+      : { hadPrevious: false, value: false };
+    addedChanged = true;
+  } else if (addedClaude[k].value !== false) {
+    addedClaude[k] = { ...addedClaude[k], value: false };
+    addedChanged = true;
+  }
+  settings[k] = false;
+  updated.push(k);
+  settingsChanged = true;
+}
+if (!settingsChanged && !addedChanged) {
+  console.log('claude auto-memory: unchanged');
+  process.exit(0);
+}
+if (settingsChanged) {
+  writeAtomic(file, settings, text !== null);
+}
+if (addedChanged) {
+  addedDoc.claudeAutoMemory = addedClaude;
+  writeAtomic(addedFile, addedDoc, addedExists);
+}
+console.log(`claude auto-memory disabled (${updated.join(', ')})`);
+'@
+          $claudeAutoMemoryJs | & node - $claudeSettingsFile
+          if ($LASTEXITCODE -ne 0) { throw 'claude auto-memory update failed' }
+        } else {
+          Write-Warning 'claude-auto import failed; keeping Claude auto-memory setting unchanged so you can retry.'
+        }
+      }
+    }
+  }
 } finally {
   Pop-Location
 }

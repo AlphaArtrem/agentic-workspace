@@ -193,7 +193,7 @@ async function createInstallSandbox(t) {
   await writeFile(join(repo, 'CLAUDE.md'), '# generated claude\n');
   await writeFile(join(repo, '.agents', 'skills', 'aw-example', 'SKILL.md'), '# example\n');
 
-  const run = (script, codexHome = '', geminiConfigDir = '') => execFileSync('bash', [join(repo, 'scripts', script)], {
+  const run = (script, codexHome = '', geminiConfigDir = '', args = []) => execFileSync('bash', [join(repo, 'scripts', script), ...args], {
     cwd: home,
     encoding: 'utf8',
     env: { ...process.env, HOME: home, AW_HOME: home, CODEX_HOME: codexHome, GEMINI_CONFIG_DIR: geminiConfigDir },
@@ -1022,4 +1022,400 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   assert.equal(res2.status, 0, res2.stderr);
   await assert.rejects(readFile(addedPath, 'utf8'), { code: 'ENOENT' });
   assert.equal(JSON.parse(await readFile(settingsPath, 'utf8')).modelSettings, undefined);
+});
+
+const CLAUDE_AUTO_PROMPT = "AW keeps project memory in .aw/memory so every app shares it. Claude Code's private auto-memory keeps a separate copy only Claude can see. Turn it off and import its notes into project memory? [Y/n] ";
+
+const hasPython3 = spawnSync('python3', ['--version'], { stdio: 'ignore' }).status === 0;
+function runUnixWithPty(repo, home, script, reply, args = []) {
+  const pyCode = `
+import os, pty, select, sys, time
+
+script = sys.argv[1]
+home = sys.argv[2]
+reply = sys.argv[3].encode('utf-8')
+args = sys.argv[4:]
+prompt_marker = b'[Y/n]'
+
+pid, master = pty.fork()
+if pid == 0:
+    os.chdir(home)
+    env = dict(os.environ)
+    env['HOME'] = home
+    env['AW_HOME'] = home
+    env['CODEX_HOME'] = ''
+    env['GEMINI_CONFIG_DIR'] = ''
+    os.execvpe('bash', ['bash', script, *args], env)
+
+buf = bytearray()
+sent = False
+deadline = time.monotonic() + 20.0
+try:
+    while time.monotonic() < deadline:
+        r, _, _ = select.select([master], [], [], 0.1)
+        if master in r:
+            try:
+                chunk = os.read(master, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            buf.extend(chunk)
+            if not sent and prompt_marker in buf and reply != b'__NONE__':
+                os.write(master, reply)
+                sent = True
+        else:
+            wpid, status = os.waitpid(pid, os.WNOHANG)
+            if wpid == pid:
+                while True:
+                    try:
+                        chunk = os.read(master, 4096)
+                    except OSError:
+                        break
+                    if not chunk:
+                        break
+                    buf.extend(chunk)
+                sys.stdout.buffer.write(buf)
+                sys.exit(os.waitstatus_to_exitcode(status))
+    _, status = os.waitpid(pid, 0)
+    sys.stdout.buffer.write(buf)
+    sys.exit(os.waitstatus_to_exitcode(status))
+finally:
+    try:
+        os.close(master)
+    except OSError:
+        pass
+`;
+  return spawnSync('python3', ['-c', pyCode, join(repo, 'scripts', script), home, reply, ...args], {
+    encoding: 'utf8',
+  });
+}
+
+test('unix installer skips claude auto-memory when .claude did not exist before install', unixOnly, async (t) => {
+  const { repo, home, run } = await createInstallSandbox(t);
+  run('install-aw-unix.sh', '', '', ['--claude-auto-memory', 'off']);
+
+  const settings = JSON.parse(await readFile(join(home, '.claude', 'settings.json'), 'utf8'));
+  assert.equal(settings.autoMemoryEnabled, undefined);
+  assert.equal(settings.autoDreamEnabled, undefined);
+  const added = JSON.parse(await readFile(join(home, '.claude', 'aw-added-settings.json'), 'utf8'));
+  assert.equal(added.claudeAutoMemory, undefined);
+  const memLog = await readFile(join(repo, 'aw-memory-calls.log'), 'utf8');
+  assert.doesNotMatch(memLog, /import claude-auto/);
+});
+
+test('unix installer parses --claude-auto-memory off|keep and exits 1 on invalid flags', unixOnly, async (t) => {
+  const { repo, home } = await createInstallSandbox(t);
+  const badVal = spawnSync('bash', [join(repo, 'scripts', 'install-aw-unix.sh'), '--claude-auto-memory', 'invalid'], {
+    cwd: home,
+    encoding: 'utf8',
+    env: { ...process.env, HOME: home, AW_HOME: home },
+  });
+  assert.equal(badVal.status, 1);
+  assert.match(badVal.stderr, /claude-auto-memory/);
+
+  const unknownFlag = spawnSync('bash', [join(repo, 'scripts', 'install-aw-unix.sh'), '--unknown-flag'], {
+    cwd: home,
+    encoding: 'utf8',
+    env: { ...process.env, HOME: home, AW_HOME: home },
+  });
+  assert.equal(unknownFlag.status, 1);
+  assert.match(unknownFlag.stderr, /unknown-flag|Unknown/i);
+
+  const helpRes = spawnSync('bash', [join(repo, 'scripts', 'install-aw-unix.sh'), '--help'], {
+    cwd: home,
+    encoding: 'utf8',
+    env: { ...process.env, HOME: home, AW_HOME: home },
+  });
+  assert.equal(helpRes.status, 0);
+  assert.match(helpRes.stdout, /--claude-auto-memory/);
+});
+
+test('unix installer --claude-auto-memory off disables both keys, records ownership, calls import claude-auto, is byte-stable, and uninstall cleans up', unixOnly, async (t) => {
+  const { repo, home, run } = await createInstallSandbox(t);
+  const claudeDir = join(home, '.claude');
+  const settingsPath = join(claudeDir, 'settings.json');
+  const addedPath = join(claudeDir, 'aw-added-settings.json');
+  await mkdir(claudeDir, { recursive: true });
+  await writeFile(settingsPath, '{"theme":"dark"}\n');
+
+  run('install-aw-unix.sh', '', '', ['--claude-auto-memory=off']);
+
+  const settings = JSON.parse(await readFile(settingsPath, 'utf8'));
+  assert.equal(settings.theme, 'dark');
+  assert.equal(settings.autoMemoryEnabled, false);
+  assert.equal(settings.autoDreamEnabled, false);
+
+  const added = JSON.parse(await readFile(addedPath, 'utf8'));
+  assert.deepEqual(added.claudeAutoMemory, {
+    autoMemoryEnabled: { hadPrevious: false, value: false },
+    autoDreamEnabled: { hadPrevious: false, value: false },
+  });
+
+  const memLog1 = await readFile(join(repo, 'aw-memory-calls.log'), 'utf8');
+  assert.match(memLog1, new RegExp(`import claude-auto --claude-dir ${claudeDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+
+  // Byte-stable on re-run without flag (already false) and with explicit --claude-auto-memory off.
+  const settingsBytes = await readFile(settingsPath, 'utf8');
+  const addedBytes = await readFile(addedPath, 'utf8');
+  run('install-aw-unix.sh');
+  assert.equal(await readFile(settingsPath, 'utf8'), settingsBytes);
+  assert.equal(await readFile(addedPath, 'utf8'), addedBytes);
+
+  run('install-aw-unix.sh', '', '', ['--claude-auto-memory', 'off']);
+  assert.equal(await readFile(settingsPath, 'utf8'), settingsBytes);
+  assert.equal(await readFile(addedPath, 'utf8'), addedBytes);
+  const memLines = (await readFile(join(repo, 'aw-memory-calls.log'), 'utf8')).trim().split('\n').filter((l) => l.startsWith('import claude-auto'));
+  assert.equal(memLines.length, 2, 'explicit --claude-auto-memory off still triggers idempotent import');
+
+  // Uninstall removes AW-written keys cleanly.
+  run('uninstall-aw-unix.sh');
+  const afterUninstall = JSON.parse(await readFile(settingsPath, 'utf8'));
+  assert.equal(afterUninstall.theme, 'dark');
+  assert.equal(Object.hasOwn(afterUninstall, 'autoMemoryEnabled'), false);
+  assert.equal(Object.hasOwn(afterUninstall, 'autoDreamEnabled'), false);
+  await assert.rejects(readFile(addedPath, 'utf8'), { code: 'ENOENT' });
+});
+
+test('unix installer preserves user-set autoDreamEnabled: false and restores prior autoMemoryEnabled: true on uninstall', unixOnly, async (t) => {
+  const { home, run } = await createInstallSandbox(t);
+  const claudeDir = join(home, '.claude');
+  const settingsPath = join(claudeDir, 'settings.json');
+  const addedPath = join(claudeDir, 'aw-added-settings.json');
+  await mkdir(claudeDir, { recursive: true });
+  await writeFile(settingsPath, `${JSON.stringify({ autoMemoryEnabled: true, autoDreamEnabled: false }, null, 2)}\n`);
+
+  run('install-aw-unix.sh', '', '', ['--claude-auto-memory', 'off']);
+
+  const installed = JSON.parse(await readFile(settingsPath, 'utf8'));
+  assert.equal(installed.autoMemoryEnabled, false);
+  assert.equal(installed.autoDreamEnabled, false);
+
+  const added = JSON.parse(await readFile(addedPath, 'utf8'));
+  assert.deepEqual(added.claudeAutoMemory, {
+    autoMemoryEnabled: { hadPrevious: true, previous: true, value: false },
+  });
+  assert.equal(added.claudeAutoMemory.autoDreamEnabled, undefined);
+
+  run('uninstall-aw-unix.sh');
+  const restored = JSON.parse(await readFile(settingsPath, 'utf8'));
+  assert.equal(restored.autoMemoryEnabled, true);
+  assert.equal(restored.autoDreamEnabled, false);
+  await assert.rejects(readFile(addedPath, 'utf8'), { code: 'ENOENT' });
+});
+
+test('unix uninstaller leaves user-edited autoMemoryEnabled: true untouched while removing unchanged AW keys', unixOnly, async (t) => {
+  const { home, run } = await createInstallSandbox(t);
+  const claudeDir = join(home, '.claude');
+  const settingsPath = join(claudeDir, 'settings.json');
+  const addedPath = join(claudeDir, 'aw-added-settings.json');
+  await mkdir(claudeDir, { recursive: true });
+  await writeFile(settingsPath, '{}\n');
+
+  run('install-aw-unix.sh', '', '', ['--claude-auto-memory', 'off']);
+
+  const edited = JSON.parse(await readFile(settingsPath, 'utf8'));
+  edited.autoMemoryEnabled = true;
+  await writeFile(settingsPath, `${JSON.stringify(edited, null, 2)}\n`);
+
+  run('uninstall-aw-unix.sh');
+  const after = JSON.parse(await readFile(settingsPath, 'utf8'));
+  assert.equal(after.autoMemoryEnabled, true);
+  assert.equal(Object.hasOwn(after, 'autoDreamEnabled'), false);
+  await assert.rejects(readFile(addedPath, 'utf8'), { code: 'ENOENT' });
+});
+
+test('unix installer --claude-auto-memory keep and non-interactive default leave settings untouched and skip import', unixOnly, async (t) => {
+  const { repo, home, run } = await createInstallSandbox(t);
+  const claudeDir = join(home, '.claude');
+  const settingsPath = join(claudeDir, 'settings.json');
+  const addedPath = join(claudeDir, 'aw-added-settings.json');
+  await mkdir(claudeDir, { recursive: true });
+  await writeFile(settingsPath, '{"theme":"dark"}\n');
+
+  const keepOut = run('install-aw-unix.sh', '', '', ['--claude-auto-memory', 'keep']);
+  assert.doesNotMatch(keepOut, /non-interactive run/);
+  assert.equal(JSON.parse(await readFile(settingsPath, 'utf8')).autoMemoryEnabled, undefined);
+  assert.equal(JSON.parse(await readFile(addedPath, 'utf8')).claudeAutoMemory, undefined);
+  assert.doesNotMatch(await readFile(join(repo, 'aw-memory-calls.log'), 'utf8'), /import claude-auto/);
+
+  const nonInteractiveOut = run('install-aw-unix.sh');
+  assert.match(nonInteractiveOut, /Claude auto-memory: kept enabled \(non-interactive run; pass --claude-auto-memory off to disable and import\)\./);
+  assert.equal(JSON.parse(await readFile(settingsPath, 'utf8')).autoMemoryEnabled, undefined);
+  assert.doesNotMatch(await readFile(join(repo, 'aw-memory-calls.log'), 'utf8'), /import claude-auto/);
+
+  // Invalid settings.json skips cleanly without crashing.
+  await writeFile(settingsPath, '{ broken');
+  const invalidOut = run('install-aw-unix.sh');
+  assert.match(invalidOut, /Skipped claude auto-memory: .* is not valid JSON .*; left as it is\./);
+  assert.equal(await readFile(settingsPath, 'utf8'), '{ broken');
+});
+
+test('unix installer interactive TTY [Y/n] handles empty, y, n, re-asks after n, and skips prompt when already false', { skip: process.platform === 'win32' || !hasPython3 ? 'requires Unix and python3 pty' : false }, async (t) => {
+  const { repo, home } = await createInstallSandbox(t);
+  const claudeDir = join(home, '.claude');
+  const settingsPath = join(claudeDir, 'settings.json');
+  await mkdir(claudeDir, { recursive: true });
+  await writeFile(settingsPath, '{"theme":"dark"}\n');
+
+  // Answer 'n': keep enabled, skip import.
+  const noRes = runUnixWithPty(repo, home, 'install-aw-unix.sh', 'n\n');
+  assert.equal(noRes.status, 0, noRes.stderr || noRes.stdout);
+  assert.ok(noRes.stdout.includes(CLAUDE_AUTO_PROMPT));
+  assert.equal(JSON.parse(await readFile(settingsPath, 'utf8')).autoMemoryEnabled, undefined);
+  assert.doesNotMatch(await readFile(join(repo, 'aw-memory-calls.log'), 'utf8'), /import claude-auto/);
+
+  // Next interactive run re-asks; answer empty (Enter) -> off + import.
+  const enterRes = runUnixWithPty(repo, home, 'install-aw-unix.sh', '\n');
+  assert.equal(enterRes.status, 0, enterRes.stderr || enterRes.stdout);
+  assert.ok(enterRes.stdout.includes(CLAUDE_AUTO_PROMPT));
+  assert.equal(JSON.parse(await readFile(settingsPath, 'utf8')).autoMemoryEnabled, false);
+  assert.equal(JSON.parse(await readFile(settingsPath, 'utf8')).autoDreamEnabled, false);
+  assert.match(await readFile(join(repo, 'aw-memory-calls.log'), 'utf8'), /import claude-auto/);
+
+  // Next interactive run sees autoMemoryEnabled === false -> does NOT prompt!
+  const alreadyOffRes = runUnixWithPty(repo, home, 'install-aw-unix.sh', '__NONE__');
+  assert.equal(alreadyOffRes.status, 0, alreadyOffRes.stderr || alreadyOffRes.stdout);
+  assert.equal(alreadyOffRes.stdout.includes('[Y/n]'), false);
+
+  // Separate sandbox for 'y' answer.
+  const s2 = await createInstallSandbox(t);
+  await mkdir(join(s2.home, '.claude'), { recursive: true });
+  await writeFile(join(s2.home, '.claude', 'settings.json'), '{}\n');
+  const yesRes = runUnixWithPty(s2.repo, s2.home, 'install-aw-unix.sh', 'y\n');
+  assert.equal(yesRes.status, 0, yesRes.stderr || yesRes.stdout);
+  assert.equal(JSON.parse(await readFile(join(s2.home, '.claude', 'settings.json'), 'utf8')).autoMemoryEnabled, false);
+  assert.match(await readFile(join(s2.repo, 'aw-memory-calls.log'), 'utf8'), /import claude-auto/);
+});
+
+test('Windows installer and uninstaller embed the exact same claudeAutoMemory JS blocks and flag contract as Unix', async () => {
+  const unixInstall = await readFile(join(repoRoot, 'scripts', 'install-aw-unix.sh'), 'utf8');
+  const winInstall = await readFile(join(repoRoot, 'scripts', 'install-aw-windows.ps1'), 'utf8');
+  const unixUninstall = await readFile(join(repoRoot, 'scripts', 'uninstall-aw-unix.sh'), 'utf8');
+  const winUninstall = await readFile(join(repoRoot, 'scripts', 'uninstall-aw-windows.ps1'), 'utf8');
+
+  const unixInstallJs = extractScriptBlock(unixInstall, "<<'CLAUDE_AUTO_MEMORY_JS'", '\nCLAUDE_AUTO_MEMORY_JS');
+  const winInstallJs = extractScriptBlock(winInstall, "$claudeAutoMemoryJs = @'", "\n'@");
+  assert.equal(winInstallJs, unixInstallJs);
+  assert.match(winInstall, /\$claudeAutoMemoryJs \| & node - /);
+
+  const unixUninstallJs = extractScriptBlock(unixUninstall, "<<'UNINSTALL_CLAUDE_AUTO_MEMORY_JS'", '\nUNINSTALL_CLAUDE_AUTO_MEMORY_JS');
+  const winUninstallJs = extractScriptBlock(winUninstall, "$uninstallClaudeAutoMemoryJs = @'", "\n'@");
+  assert.equal(winUninstallJs, unixUninstallJs);
+  assert.match(winUninstall, /\$uninstallClaudeAutoMemoryJs \| & node - /);
+
+  assert.match(winInstall, /^\s*param\(\s*\[ValidateSet\('',\s*'off',\s*'keep'\)\]\[string\]\$ClaudeAutoMemory = ''\s*\)\s*\r?\n\$ErrorActionPreference = 'Stop'/m);
+  assert.match(winInstall, /\[Environment\]::UserInteractive -and -not \[Console\]::IsInputRedirected/);
+  assert.match(winInstall, /Claude auto-memory: kept enabled \(non-interactive run; pass -ClaudeAutoMemory off to disable and import\)\./);
+  assert.match(winInstall, /& node 'scripts\/aw-memory\.mjs' 'import' 'claude-auto' '--claude-dir' \(Join-Path \$awHome '\.claude'\)/);
+});
+
+test('pwsh executes Windows claudeAutoMemory install and uninstall JS blocks identically when pwsh is available', { skip: hasPwsh ? false : 'pwsh is not installed' }, async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'aw-pwsh-claude-auto-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const settingsPath = join(root, '.claude', 'settings.json');
+  const addedPath = join(root, '.claude', 'aw-added-settings.json');
+  await mkdir(join(root, '.claude'), { recursive: true });
+  await writeFile(settingsPath, '{"autoMemoryEnabled":true,"autoDreamEnabled":false}\n');
+
+  const winInstall = await readFile(join(repoRoot, 'scripts', 'install-aw-windows.ps1'), 'utf8');
+  const winUninstall = await readFile(join(repoRoot, 'scripts', 'uninstall-aw-windows.ps1'), 'utf8');
+  const installJs = extractScriptBlock(winInstall, "$claudeAutoMemoryJs = @'", "\n'@");
+  const uninstallJs = extractScriptBlock(winUninstall, "$uninstallClaudeAutoMemoryJs = @'", "\n'@");
+
+  const psInstall = `
+$installJs = @'
+${installJs}
+'@
+$installJs | & node - '${settingsPath.replaceAll("'", "''")}'
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+`;
+  const res1 = spawnSync('pwsh', ['-NoProfile', '-Command', psInstall], { encoding: 'utf8' });
+  assert.equal(res1.status, 0, res1.stderr);
+  assert.equal(JSON.parse(await readFile(settingsPath, 'utf8')).autoMemoryEnabled, false);
+  assert.deepEqual(JSON.parse(await readFile(addedPath, 'utf8')).claudeAutoMemory, {
+    autoMemoryEnabled: { hadPrevious: true, previous: true, value: false },
+  });
+
+  const psUninstall = `
+$uninstallJs = @'
+${uninstallJs}
+'@
+$uninstallJs | & node - '${settingsPath.replaceAll("'", "''")}'
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+`;
+  const res2 = spawnSync('pwsh', ['-NoProfile', '-Command', psUninstall], { encoding: 'utf8' });
+  assert.equal(res2.status, 0, res2.stderr);
+  await assert.rejects(readFile(addedPath, 'utf8'), { code: 'ENOENT' });
+  const restored = JSON.parse(await readFile(settingsPath, 'utf8'));
+  assert.equal(restored.autoMemoryEnabled, true);
+  assert.equal(restored.autoDreamEnabled, false);
+});
+
+test('real aw-memory.mjs import claude-auto writes to .aw/memory/ and archives memory/', async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'aw-claude-auto-smoke-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const repoDir = join(root, 'repo');
+  await mkdir(repoDir, { recursive: true });
+  execFileSync('git', ['init'], { cwd: repoDir });
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir });
+  execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: repoDir });
+  await writeFile(join(repoDir, 'README.md'), '# Smoke\n');
+  execFileSync('git', ['add', 'README.md'], { cwd: repoDir });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir });
+
+  const claudeDir = join(root, 'claude');
+  const realRepoDir = await realpath(repoDir);
+  const slug = String(realRepoDir).replace(/[^a-zA-Z0-9]/g, '-');
+  const projMemDir = join(claudeDir, 'projects', slug, 'memory');
+  await mkdir(projMemDir, { recursive: true });
+  await writeFile(join(projMemDir, 'MEMORY.md'), '# Smoke Note\nRemember this architecture fact.\n');
+
+  const out = execFileSync(
+    process.execPath,
+    [join(repoRoot, 'scripts', 'aw-memory.mjs'), 'import', 'claude-auto', '--claude-dir', claudeDir, '--json'],
+    { cwd: root, encoding: 'utf8' },
+  );
+  const parsed = JSON.parse(out);
+  assert.equal(parsed.totals.imported_records, 1);
+  assert.equal(parsed.totals.errors, 0);
+  assert.equal(await fileExists(join(realRepoDir, '.aw', 'memory', 'inbox.jsonl')), true);
+  assert.equal(await fileExists(join(realRepoDir, '.mnema')), false);
+  assert.equal(await fileExists(projMemDir), false);
+  const projEntries = await readdir(join(claudeDir, 'projects', slug));
+  assert.ok(projEntries.some((name) => name.startsWith('memory.migrated-to-aw-')));
+});
+
+test('unix installer keeps autoMemoryEnabled untouched and still writes ~/.agents/bin shims when import claude-auto fails', unixOnly, async (t) => {
+  const { repo, home } = await createInstallSandbox(t);
+  const claudeDir = join(home, '.claude');
+  const settingsPath = join(claudeDir, 'settings.json');
+  await mkdir(claudeDir, { recursive: true });
+  await writeFile(settingsPath, '{"theme":"dark"}\n');
+
+  await writeFile(
+    join(repo, 'scripts', 'aw-memory.mjs'),
+    [
+      "import { appendFileSync } from 'node:fs';",
+      "appendFileSync(new URL('../aw-memory-calls.log', import.meta.url), process.argv.slice(2).join(' ') + '\\n');",
+      "if (process.argv[2] === 'import' && process.argv[3] === 'claude-auto') { console.error('simulated import failure'); process.exit(1); }",
+    ].join('\n') + '\n',
+  );
+
+  const res = spawnSync('bash', [join(repo, 'scripts', 'install-aw-unix.sh'), '--claude-auto-memory', 'off'], {
+    cwd: home,
+    encoding: 'utf8',
+    env: { ...process.env, HOME: home, AW_HOME: home, CODEX_HOME: '', GEMINI_CONFIG_DIR: '' },
+  });
+  assert.equal(res.status, 0, res.stderr || res.stdout);
+  assert.match(res.stderr, /Warning: claude-auto import failed; keeping Claude auto-memory setting unchanged so you can retry\./);
+
+  const settings = JSON.parse(await readFile(settingsPath, 'utf8'));
+  assert.equal(settings.autoMemoryEnabled, undefined);
+  assert.equal(settings.autoDreamEnabled, undefined);
+  assert.equal(JSON.parse(await readFile(join(claudeDir, 'aw-added-settings.json'), 'utf8')).claudeAutoMemory, undefined);
+  assert.equal(await fileExists(join(home, '.agents', 'bin', 'aw-memory')), true);
+  assert.equal(await fileExists(join(home, '.agents', 'bin', 'aw-skills')), true);
+  assert.equal(await fileExists(join(home, '.agents', 'bin', 'token-bench')), true);
 });
