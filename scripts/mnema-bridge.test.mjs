@@ -1659,3 +1659,25 @@ test('AW_HOME !== HOME resolves ~/.claude/settings.json and ~/.aw-memory/project
   assert.equal(report.checks.global_files.claude_dir, join(awHome, '.claude'));
   assert.deepEqual(await readdir(otherHome), []);
 });
+
+test('gemini-cli is retired from MCP_CLIENTS, APP_IDS, mcpConfigPath, and setup --apps', async (t) => {
+  const { MCP_CLIENTS, mcpConfigPath } = await import('./lib/memory/mcp-install.mjs');
+  const { APP_IDS } = await import('./lib/memory/setup-detect.mjs');
+
+  assert.equal(MCP_CLIENTS.includes('gemini-cli'), false);
+  assert.equal(MCP_CLIENTS.includes('antigravity'), true);
+  assert.equal(APP_IDS.includes('gemini-cli'), false);
+  assert.equal(APP_IDS.includes('antigravity'), true);
+
+  assert.throws(
+    () => mcpConfigPath('gemini-cli', { root: '/tmp/repo' }),
+    (error) => /gemini-cli/i.test(error.message) && /retired/i.test(error.message) && /antigravity/i.test(error.message),
+  );
+
+  const { run } = await memoryProject(t);
+  const setupRes = run(['setup', '--apps', 'gemini-cli']);
+  assert.notEqual(setupRes.status, 0);
+  const output = `${setupRes.stderr}\n${setupRes.stdout}`;
+  assert.match(output, /gemini-cli/i);
+  assert.match(output, /antigravity/i);
+});
