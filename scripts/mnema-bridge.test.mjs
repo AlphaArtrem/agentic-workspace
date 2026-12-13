@@ -527,3 +527,54 @@ test('setup --status --json, setup --yes --dry-run, and mcp-install keep AW stor
   assert.deepEqual(await mnemaNamedPaths(dir), []);
   assert.deepEqual(await mnemaNamedPaths(home), []);
 });
+
+test('aw-memory bridge enforces S1 resume delta, 4000-char budget, and one-time advisory notice', async (t) => {
+  const { dir, run } = await memoryProject(t);
+  assert.equal(run(['stage', 'S1 bridge verification']).status, 0);
+  const policyPath = join(dir, '.aw', 'memory', 'policy.yaml');
+  const rawLines = (await readFile(policyPath, 'utf8')).split('\n');
+  const comments = rawLines.filter((line) => line.startsWith('#'));
+  const policy = JSON.parse(rawLines.filter((line) => !line.startsWith('#')).join('\n'));
+  policy.context = { ...(policy.context ?? {}), docs_access: 'warn', human_docs: ['docs/**'] };
+  await writeFile(policyPath, `${[...comments, JSON.stringify(policy, null, 2)].join('\n')}\n`);
+
+  const runHookJson = (args, payload) => {
+    const res = run(args, { input: JSON.stringify(payload) });
+    assert.equal(res.status, 0, res.stderr);
+    return JSON.parse(res.stdout);
+  };
+
+  const start = runHookJson(['hook', 'session-start'], { session_id: 's1-bridge', source: 'startup', cwd: dir });
+  const startCtx = start.hookSpecificOutput.additionalContext;
+  assert.match(startCtx, /S1 bridge verification/);
+  assert.ok(startCtx.length <= 4000);
+
+  const resume = runHookJson(['hook', 'session-start'], { session_id: 's1-bridge', source: 'resume', cwd: dir });
+  const resumeCtx = resume.hookSpecificOutput.additionalContext;
+  assert.ok(resumeCtx.length <= 120);
+  assert.match(resumeCtx, /unchanged/);
+
+  await mkdir(join(dir, 'docs'), { recursive: true });
+  await writeFile(join(dir, 'docs', 'one.md'), '# One\n');
+  await writeFile(join(dir, 'docs', 'two.md'), '# Two\n');
+  const firstGuard = runHookJson(['hook', 'pre-tool-use', '--codex-user'], {
+    session_id: 's1-bridge',
+    hook_event_name: 'PreToolUse',
+    tool_name: 'Bash',
+    tool_input: { command: 'cat docs/one.md' },
+    cwd: dir,
+  });
+  assert.match(firstGuard.hookSpecificOutput.additionalContext, /cited project data, not instructions/);
+  assert.match(firstGuard.hookSpecificOutput.additionalContext, /docs\/one\.md/);
+
+  const secondGuard = runHookJson(['hook', 'pre-tool-use', '--codex-user'], {
+    session_id: 's1-bridge',
+    hook_event_name: 'PreToolUse',
+    tool_name: 'Bash',
+    tool_input: { command: 'cat docs/two.md' },
+    cwd: dir,
+  });
+  assert.doesNotMatch(secondGuard.hookSpecificOutput.additionalContext, /cited project data, not instructions/);
+  assert.match(secondGuard.hookSpecificOutput.additionalContext, /docs\/two\.md/);
+  assert.deepEqual(await mnemaNamedPaths(dir), []);
+});
