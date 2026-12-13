@@ -193,12 +193,12 @@ if (process.env.STUB_MODE === 'hang') {
     }
   });
 
-  function runHook(input, { env = {}, parentArgs = 'claude --model=claude-sonnet-5-5' } = {}) {
+  function runHook(input, { env = {}, parentArgs = 'claude --model=claude-sonnet-5-5', rawInput } = {}) {
     const state = temp();
     const log = join(state, 'stub.log');
     const cwd = temp();
     const result = spawnSync(process.execPath, [HOOK], {
-      input: JSON.stringify({ cwd, session_id: 's1', transcript_path: sonnetTranscript, ...input }),
+      input: rawInput ?? JSON.stringify({ cwd, session_id: 's1', transcript_path: sonnetTranscript, ...input }),
       encoding: 'utf8',
       timeout: 20000,
       env: {
@@ -224,6 +224,19 @@ if (process.env.STUB_MODE === 'hang') {
     assert.deepEqual([opus.status, opus.stdout], [0, '']);
     const unknown = runHook({ ...start, transcript_path: join(dir, 'missing.jsonl') }, { parentArgs: 'claude' });
     assert.deepEqual([unknown.status, unknown.stdout], [0, '']);
+  });
+
+  test('SessionStart emits the guide on non-resume sources and skips resume', () => {
+    for (const source of ['startup', 'clear', 'compact', undefined, '']) {
+      const payload = source === undefined ? start : { ...start, source };
+      const result = runHook(payload);
+      assert.equal(result.status, 0);
+      assert.equal(additional(result), SONNET_GUIDE);
+    }
+    const resumed = runHook({ ...start, source: 'resume' });
+    assert.deepEqual([resumed.status, resumed.stdout], [0, '']);
+    const malformed = runHook(null, { rawInput: '{not valid json' });
+    assert.deepEqual([malformed.status, malformed.stdout], [0, '']);
   });
 
   test('skips non-interactive entrypoints', () => {
