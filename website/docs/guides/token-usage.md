@@ -67,3 +67,15 @@ When `rtk` is installed on `PATH`, the AW installers register a fail-open `PreTo
 - **OpenCode and Copilot:** left untouched (`rtk init --opencode` writes a TypeScript plugin and prompts interactively for telemetry; Copilot hook schema and VS Code config path remain unverified).
 
 No separate Claude `PostToolUse` `Bash` trimmer is installed: `token-bench` baseline measurements across 68,257 Claude `Bash` tool results showed a p95 length of 9,259 characters (well below the 20,000-character threshold, with only 635 results over 20,000 chars).
+
+## A/B and slice verification
+
+Use `scripts/token-ab.mjs` to run headless hooks-on vs hooks-off evaluations (`run`) and verify the S1–S8 deterministic optimization invariants (`compare`):
+
+```bash
+node scripts/token-ab.mjs run --driver codex --max-budget-tokens 3500000 --json
+node scripts/token-ab.mjs compare --baseline ~/.cache/aw-token-bench/latest.json --ab-report ~/.cache/aw-token-bench/ab-report.json --json
+```
+
+- **Isolation and safety:** runs execute in scratch copies outside git working trees, kill the entire child process group on pass, fail, or timeout, never persist prompt or transcript text, and reject `--driver claude` or `--judge claude` with exit code `2` by policy.
+- **Results:** see [Token Optimization A/B Report](../project-memory/design/token-optimization-ab-report.md).

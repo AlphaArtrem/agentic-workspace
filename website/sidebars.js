@@ -95,7 +95,7 @@ const sidebars = {
     {
       type: 'category',
       label: 'Design History',
-      items: ['project-memory/design/project-memory-system-plan', 'project-memory/design/adoption-and-ranking', 'project-memory/design/adoption-benchmark-report'],
+      items: ['project-memory/design/project-memory-system-plan', 'project-memory/design/adoption-and-ranking', 'project-memory/design/adoption-benchmark-report', 'project-memory/design/token-optimization-ab-report'],
     },
   ],
 

@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "description": "Generic read-only memory-repo benchmark tasks for A/B harness evaluation.",
+  "tasks": [
+    {
+      "id": "query-stage",
+      "category": "memory-query",
+      "readOnly": true,
+      "prompt": "Read project memory without editing any files and report the current project stage in 1-2 short sentences, citing the source.",
+      "expectedMatches": ["stage"],
+      "forbiddenMatches": [],
+      "maxChars": 1500
+    },
+    {
+      "id": "list-traps",
+      "category": "memory-query",
+      "readOnly": true,
+      "prompt": "Check project memory for recorded traps or gotchas without editing any files and summarize up to 2 traps concisely.",
+      "expectedMatches": ["trap|pitfall|caution|warning"],
+      "forbiddenMatches": [],
+      "maxChars": 2000
+    },
+    {
+      "id": "recent-decisions",
+      "category": "memory-query",
+      "readOnly": true,
+      "prompt": "Query project memory for recent accepted decisions without editing any files and list up to 3 decisions concisely.",
+      "expectedMatches": ["decision"],
+      "forbiddenMatches": [],
+      "maxChars": 2000
+    },
+    {
+      "id": "memory-scripts",
+      "category": "repo-discovery",
+      "readOnly": true,
+      "prompt": "Inspect the repository scripts/ directory without editing files and name the project-memory entrypoint script and one validation script.",
+      "expectedMatches": ["scripts/", "aw-memory"],
+      "forbiddenMatches": [],
+      "maxChars": 2000
+    },
+    {
+      "id": "hook-fail-open",
+      "category": "code-lookup",
+      "readOnly": true,
+      "prompt": "Check how hook scripts handle missing submodules or errors safely without editing files; cite the relevant file path.",
+      "expectedMatches": ["scripts/", "fail|exit\\s*0|mnema-bridge|hook"],
+      "forbiddenMatches": [],
+      "maxChars": 2000
+    }
+  ]
+}
