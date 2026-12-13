@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  chmod, copyFile, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, stat, symlink, writeFile,
+  chmod, copyFile, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, stat, symlink, utimes, writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -1692,4 +1692,283 @@ esac
   assert.match(callsAfterUninstall, /^bootout gui\/\d+\/com\.aw-memory\.upkeep$/m);
   assert.equal(await fileExists(globalPlist), false);
   assert.equal(await fileExists(globalScript), false);
+});
+
+test('unix installer prunes old .aw-backup-* entries to the 3 newest per target and ignores mtime for ISO stamps', unixOnly, async (t) => {
+  const { home, run } = await createInstallSandbox(t);
+  const claudeDir = join(home, '.claude');
+  await mkdir(claudeDir, { recursive: true });
+  await writeFile(join(claudeDir, 'CLAUDE.md'), 'user instructions\n');
+
+  const isoBasicStamps = [
+    '20260101T000000Z',
+    '20260201T000000Z',
+    '20260301T000000Z',
+    '20260401T000000Z',
+    '20260501T000000Z',
+  ];
+  for (let i = 0; i < isoBasicStamps.length; i++) {
+    const filePath = join(claudeDir, `CLAUDE.md.aw-backup-${isoBasicStamps[i]}`);
+    await writeFile(filePath, `backup-${i}\n`);
+    // Invert mtimes so oldest ISO stamp has newest mtime (proving mv-preserved mtimes are ignored).
+    const invertedTime = new Date(Date.UTC(2026, 0, 10 - i));
+    await utimes(filePath, invertedTime, invertedTime);
+  }
+
+  const isoExtStamps = [
+    '2026-01-01T00-00-00-000Z',
+    '2026-02-01T00-00-00-000Z',
+    '2026-03-01T00-00-00-000Z',
+    '2026-04-01T00-00-00-000Z',
+    '2026-05-01T00-00-00-000Z',
+  ];
+  for (const stamp of isoExtStamps) {
+    await writeFile(join(claudeDir, `settings.json.aw-backup-${stamp}`), '{}\n');
+  }
+
+  const firstOutput = run('install-aw-unix.sh');
+  assert.match(firstOutput, /Pruned \d+ old backup\(s\) \(keeping at most 3 per target\)/);
+
+  const claudeEntries = (await readdir(claudeDir)).sort();
+  const claudeMdBackups = claudeEntries.filter((name) => name.startsWith('CLAUDE.md.aw-backup-'));
+  assert.equal(claudeMdBackups.length, 3, `expected 3 CLAUDE.md backups, got ${claudeMdBackups.join(', ')}`);
+  assert.ok(claudeMdBackups.includes('CLAUDE.md.aw-backup-20260401T000000Z'));
+  assert.ok(claudeMdBackups.includes('CLAUDE.md.aw-backup-20260501T000000Z'));
+  assert.ok(claudeMdBackups.some((name) => !isoBasicStamps.some((s) => name.endsWith(s))));
+
+  const settingsBackups = claudeEntries.filter((name) => name.startsWith('settings.json.aw-backup-'));
+  assert.deepEqual(settingsBackups, [
+    'settings.json.aw-backup-2026-03-01T00-00-00-000Z',
+    'settings.json.aw-backup-2026-04-01T00-00-00-000Z',
+    'settings.json.aw-backup-2026-05-01T00-00-00-000Z',
+  ]);
+
+  const rerunOutput = run('install-aw-unix.sh');
+  assert.doesNotMatch(rerunOutput, /Pruned /);
+  assert.doesNotMatch(rerunOutput, /Backed up/);
+  assert.doesNotMatch(rerunOutput, /existing path\(s\) aside/);
+});
+
+test('PRUNE_BACKUPS_JS handles mixed formats, collision counters, mtime fallback, dirs/symlinks, prefixes, and non-aw-backup files', async (t) => {
+  const unixInstall = await readFile(join(repoRoot, 'scripts', 'install-aw-unix.sh'), 'utf8');
+  const pruneJs = extractScriptBlock(unixInstall, "<<'PRUNE_BACKUPS_JS'", '\nPRUNE_BACKUPS_JS');
+
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'aw-prune-backups-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const dir = join(root, 'managed');
+  const outsideDir = join(root, 'outside-target');
+  await mkdir(dir, { recursive: true });
+  await mkdir(outsideDir, { recursive: true });
+  await writeFile(join(outsideDir, 'keep.txt'), 'must not be deleted\n');
+
+  // 1. Mixed ISO basic + ISO extended + numeric collision counters
+  for (const suffix of [
+    '20260101T000000Z',
+    '20260101T000000Z-1',
+    '20260101T000000Z-2',
+    '20260101T000000Z-10',
+    '2026-01-01T00-00-00-500Z',
+  ]) {
+    await writeFile(join(dir, `mixed.aw-backup-${suffix}`), suffix);
+  }
+
+  // 2. Non-ISO suffixes fall back to mtimeMs descending
+  const mtimeEntries = [
+    ['alpha', 1000],
+    ['beta', 4000],
+    ['gamma', 2000],
+    ['delta', 3000],
+  ];
+  for (const [suffix, sec] of mtimeEntries) {
+    const p = join(dir, `custom.aw-backup-${suffix}`);
+    await writeFile(p, suffix);
+    const d = new Date(sec * 1000);
+    await utimes(p, d, d);
+  }
+
+  // 3. Directory and symlink backups (oldest symlink must be unlinked without touching target)
+  await symlink(outsideDir, join(dir, 'skills.aw-backup-20260101T000000Z'));
+  await mkdir(join(dir, 'skills.aw-backup-20260102T000000Z', 'nested'), { recursive: true });
+  await writeFile(join(dir, 'skills.aw-backup-20260102T000000Z', 'nested', 'file.txt'), 'old dir\n');
+  await mkdir(join(dir, 'skills.aw-backup-20260103T000000Z'), { recursive: true });
+  await writeFile(join(dir, 'skills.aw-backup-20260104T000000Z'), 'file\n');
+  await symlink(outsideDir, join(dir, 'skills.aw-backup-20260105T000000Z'));
+
+  // 4. Non-.aw-backup- files and empty-prefix .aw-backup-* must be untouched
+  const untouchedFiles = [
+    'CLAUDE.md.bak',
+    'settings.json.backup',
+    'custom.bak',
+    'CLAUDE.md.aw-install-abc123',
+    '.aw-backup-20260101T000000Z',
+    '.aw-backup-20260102T000000Z',
+    '.aw-backup-20260103T000000Z',
+    '.aw-backup-20260104T000000Z',
+  ];
+  for (const name of untouchedFiles) {
+    await writeFile(join(dir, name), 'keep\n');
+  }
+
+  // 5. Independent target prefixes (4 each -> 3 kept per prefix)
+  const prefixes = ['CLAUDE.md', 'CLAUDE.md.local', 'settings.json', 'hooks.json'];
+  for (const prefix of prefixes) {
+    for (let day = 1; day <= 4; day++) {
+      await writeFile(join(dir, `${prefix}.aw-backup-2026010${day}T000000Z`), `${prefix}-${day}`);
+    }
+  }
+
+  // Test --target mode first on CLAUDE.md only (leaves CLAUDE.md.local and others untouched).
+  const targetRes = spawnSync(process.execPath, ['-', '--target', join(dir, 'CLAUDE.md')], {
+    input: pruneJs,
+    encoding: 'utf8',
+  });
+  assert.equal(targetRes.status, 0, targetRes.stderr);
+  assert.match(targetRes.stdout, /Pruned 1 old backup\(s\) \(keeping at most 3 per target\)/);
+
+  let entries = (await readdir(dir)).sort();
+  assert.deepEqual(
+    entries.filter((n) => n.startsWith('CLAUDE.md.aw-backup-')),
+    [
+      'CLAUDE.md.aw-backup-20260102T000000Z',
+      'CLAUDE.md.aw-backup-20260103T000000Z',
+      'CLAUDE.md.aw-backup-20260104T000000Z',
+    ],
+  );
+  assert.equal(entries.filter((n) => n.startsWith('CLAUDE.md.local.aw-backup-')).length, 4);
+
+  // Test --dirs mode on the whole directory (and a directory with spaces in its path).
+  const spaceDir = join(root, 'dir with spaces');
+  await mkdir(spaceDir, { recursive: true });
+  for (let day = 1; day <= 4; day++) {
+    await writeFile(join(spaceDir, `notes.aw-backup-2026010${day}T000000Z`), `note-${day}\n`);
+  }
+
+  const dirsRes = spawnSync(process.execPath, ['-', '--dirs', dir, spaceDir], {
+    input: pruneJs,
+    encoding: 'utf8',
+  });
+  assert.equal(dirsRes.status, 0, dirsRes.stderr);
+  assert.match(dirsRes.stdout, /Pruned 9 old backup\(s\) \(keeping at most 3 per target\)/);
+
+  assert.deepEqual((await readdir(spaceDir)).sort(), [
+    'notes.aw-backup-20260102T000000Z',
+    'notes.aw-backup-20260103T000000Z',
+    'notes.aw-backup-20260104T000000Z',
+  ]);
+
+  entries = (await readdir(dir)).sort();
+  assert.deepEqual(entries.filter((n) => n.startsWith('mixed.aw-backup-')), [
+    'mixed.aw-backup-2026-01-01T00-00-00-500Z',
+    'mixed.aw-backup-20260101T000000Z-10',
+    'mixed.aw-backup-20260101T000000Z-2',
+  ]);
+  assert.deepEqual(entries.filter((n) => n.startsWith('custom.aw-backup-')), [
+    'custom.aw-backup-beta',
+    'custom.aw-backup-delta',
+    'custom.aw-backup-gamma',
+  ]);
+  assert.deepEqual(entries.filter((n) => n.startsWith('skills.aw-backup-')), [
+    'skills.aw-backup-20260103T000000Z',
+    'skills.aw-backup-20260104T000000Z',
+    'skills.aw-backup-20260105T000000Z',
+  ]);
+  assert.equal(await readFile(join(outsideDir, 'keep.txt'), 'utf8'), 'must not be deleted\n');
+  for (const name of untouchedFiles) {
+    assert.ok(entries.includes(name), `${name} should remain untouched`);
+  }
+  for (const prefix of prefixes) {
+    assert.deepEqual(
+      entries.filter((n) => n.startsWith(`${prefix}.aw-backup-`)),
+      [
+        `${prefix}.aw-backup-20260102T000000Z`,
+        `${prefix}.aw-backup-20260103T000000Z`,
+        `${prefix}.aw-backup-20260104T000000Z`,
+      ],
+    );
+  }
+});
+
+test('Windows installer embeds the exact same PRUNE_BACKUPS_JS block as Unix and wires backup pruning', async () => {
+  const unixInstall = await readFile(join(repoRoot, 'scripts', 'install-aw-unix.sh'), 'utf8');
+  const winInstall = await readFile(join(repoRoot, 'scripts', 'install-aw-windows.ps1'), 'utf8');
+
+  const unixPruneJs = extractScriptBlock(unixInstall, "<<'PRUNE_BACKUPS_JS'", '\nPRUNE_BACKUPS_JS');
+  const winPruneJs = extractScriptBlock(winInstall, "$pruneBackupsJs = @'", "\n'@");
+  assert.equal(winPruneJs, unixPruneJs);
+  assert.match(winInstall, /\$pruneBackupsJs \| & node - @Arguments/);
+  assert.match(winInstall, /function Backup-ExistingPath[\s\S]*?Remove-OldBackups -TargetPath \$TargetPath/);
+  assert.match(winInstall, /function Backup-ExistingPath[\s\S]*?Get-ChildItem -LiteralPath[\s\S]*?StartsWith/);
+  assert.match(winInstall, /Invoke-ManagedBackupPrune/);
+});
+
+test('unix backup_path assigns monotonic suffixes on 5 same-second replacements so the 5th backup survives pruning (with spaces in path)', unixOnly, async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'aw-same-second-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dir = join(root, 'dir with spaces');
+  await mkdir(dir, { recursive: true });
+
+  const unixInstall = await readFile(join(repoRoot, 'scripts', 'install-aw-unix.sh'), 'utf8');
+  const start = unixInstall.indexOf('prune_backups() {');
+  const end = unixInstall.indexOf('\n# Links target_path to source_path.', start);
+  assert.ok(start !== -1 && end !== -1, 'backup_path functions in install-aw-unix.sh');
+  const funcs = unixInstall.slice(start, end);
+
+  const scriptPath = join(root, 'run-backups.sh');
+  const target = join(dir, 'CLAUDE.md');
+  await writeFile(
+    scriptPath,
+    `#!/usr/bin/env bash
+set -euo pipefail
+BACKUP_STAMP="20261213T120000Z"
+BACKUP_COUNT=0
+${funcs}
+for i in 1 2 3 4 5; do
+  printf 'run-%s\\n' "$i" > "$1"
+  backup_path "$1"
+done
+`,
+  );
+
+  const res = spawnSync('bash', [scriptPath, target], { encoding: 'utf8' });
+  assert.equal(res.status, 0, res.stderr || res.stdout);
+
+  const remaining = (await readdir(dir)).sort();
+  assert.deepEqual(remaining, [
+    'CLAUDE.md.aw-backup-20261213T120000Z-2',
+    'CLAUDE.md.aw-backup-20261213T120000Z-3',
+    'CLAUDE.md.aw-backup-20261213T120000Z-4',
+  ]);
+  assert.equal(await readFile(join(dir, 'CLAUDE.md.aw-backup-20261213T120000Z-2'), 'utf8'), 'run-3\n');
+  assert.equal(await readFile(join(dir, 'CLAUDE.md.aw-backup-20261213T120000Z-3'), 'utf8'), 'run-4\n');
+  assert.equal(await readFile(join(dir, 'CLAUDE.md.aw-backup-20261213T120000Z-4'), 'utf8'), 'run-5\n');
+});
+
+test('pwsh executes Windows pruneBackups JS block identically when pwsh is available', { skip: hasPwsh ? false : 'pwsh is not installed' }, async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'aw-pwsh-prune-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dir = join(root, '.claude');
+  await mkdir(dir, { recursive: true });
+  for (let day = 1; day <= 5; day++) {
+    await writeFile(join(dir, `settings.json.aw-backup-2026010${day}T000000Z`), `${day}\n`);
+  }
+
+  const winInstall = await readFile(join(repoRoot, 'scripts', 'install-aw-windows.ps1'), 'utf8');
+  const pruneJs = extractScriptBlock(winInstall, "$pruneBackupsJs = @'", "\n'@");
+  const psScript = `
+$pruneBackupsJs = @'
+${pruneJs}
+'@
+$Arguments = @('--dirs', '${dir.replaceAll("'", "''")}')
+$pruneBackupsJs | & node - @Arguments
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+`;
+  const res = spawnSync('pwsh', ['-NoProfile', '-Command', psScript], { encoding: 'utf8' });
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /Pruned 2 old backup\(s\) \(keeping at most 3 per target\)/);
+  assert.deepEqual((await readdir(dir)).sort(), [
+    'settings.json.aw-backup-20260103T000000Z',
+    'settings.json.aw-backup-20260104T000000Z',
+    'settings.json.aw-backup-20260105T000000Z',
+  ]);
 });

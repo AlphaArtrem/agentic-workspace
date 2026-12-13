@@ -32,7 +32,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\uninstall-aw-windows.ps1
 </TabItem>
 </Tabs>
 
-It prints `Removed <path>` for each path it deletes, prints `Skipped <path>: not a link to this workspace` for a home-directory path that holds something else, and silently skips paths that are already gone, so running it twice is harmless. It then lists any `<path>.aw-backup-<timestamp>` backups the installer made, with the command to restore each one; it never deletes backups. Like the installer, it honors `AW_HOME`.
+It prints `Removed <path>` for each path it deletes, prints `Skipped <path>: not a link to this workspace` for a home-directory path that holds something else, and silently skips paths that are already gone, so running it twice is harmless. It then lists any `<path>.aw-backup-<timestamp>` backups the installer made (up to the 3 newest kept per target), with the command to restore each one; the uninstaller never deletes backups. Like the installer, it honors `AW_HOME`.
 
 ## What it removes
 
@@ -46,13 +46,13 @@ It prints `Removed <path>` for each path it deletes, prints `Skipped <path>: not
 
 :::note It removes only workspace files
 
-At a link path, only links to this workspace are removed. A custom file, folder, or link there is left in place. The generated header identifies Codex role copies the uninstaller can remove. Installer backups (`<path>.aw-backup-*`) stay where they are.
+At a link path, only links to this workspace are removed. A custom file, folder, or link there is left in place. The generated header identifies Codex role copies the uninstaller can remove. Retained installer backups (`<path>.aw-backup-*`, up to the 3 newest kept per target by the installer) stay where they are.
 
 :::
 
 ## Restore your previous files
 
-The installer moves a custom file, folder, or link it needs to replace to `<path>.aw-backup-<UTC timestamp>` in the same folder. After uninstalling, move the backup you want back. The uninstaller prints the exact command for each backup it finds:
+The installer moves a custom file, folder, or link it needs to replace to `<path>.aw-backup-<UTC timestamp>` in the same folder, keeping at most the 3 newest `.aw-backup-*` backups per target path (and leaving non-`.aw-backup-` backups untouched). After uninstalling, move the backup you want back. The uninstaller prints the exact command for each backup it finds:
 
 <Tabs groupId="os">
 <TabItem value="unix" label="macOS and Linux" default>
