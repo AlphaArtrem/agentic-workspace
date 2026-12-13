@@ -158,7 +158,7 @@ The SQLite search cache is optional. Without the `sqlite3` command, `aw-memory i
 
 ### The nightly job does not run
 
-`aw-memory schedule status` shows the installed entry, the CLI it calls, and the last run from `.aw/memory/cache/upkeep-last.json`. Each scheduled run also appends its start, output, and exit status to `.aw/memory/cache/schedule.log`; `upkeep skipped: node not found` there means neither the recorded node nor a `node` on the job's PATH exists (reinstall with `aw-memory schedule install` from a shell where `node` works). The job exits quietly when the CLI or the project's `.aw/memory/` is gone. A laptop that was off catches up at the next session start when `upkeep.catch_up_hours` is set. The real scheduler run has not been verified on a machine yet (see [Current Limitations](./index.md#current-limitations)); if it never runs, `aw-memory upkeep` by hand does the same work.
+`aw-memory schedule status` shows the installed global entry (`com.aw-memory.upkeep` on macOS, `aw-memory-upkeep` or `# aw-memory-upkeep` on Linux, `AW Memory Upkeep` on Windows), the CLI it calls, the projects registered in `~/.aw-memory/projects.json`, and the last run from `.aw/memory/cache/upkeep-last.json`. Each scheduled run also appends its start, output, and exit status to `~/.aw-memory/schedule/upkeep.log`; `upkeep skipped: node not found` there means neither the recorded node nor a `node` on the job's PATH exists (reinstall with `aw-memory schedule install --global` from a shell where `node` works). The job exits quietly when the CLI is gone and skips projects whose store is empty. A laptop that was off catches up at the next session start when `upkeep.catch_up_hours` is set (`36` by default). The real scheduler run has not been verified on a machine yet (see [Current Limitations](./index.md#current-limitations)); if it never runs, `aw-memory upkeep` by hand does the same work.
 
 ### Context watchdog warnings, incomplete handoffs, or Antigravity `PreInvocation` turns
 
@@ -174,7 +174,7 @@ In warn-only mode (the default) only `needs_human` and `needs_review` stop a cal
 
 ```bash
 aw-memory hooks uninstall --hooks claude,codex,git,pre-commit
-aw-memory schedule uninstall
+aw-memory schedule uninstall   # optional: removes the machine-wide global nightly job
 rm -rf .aw/memory
 ```
 

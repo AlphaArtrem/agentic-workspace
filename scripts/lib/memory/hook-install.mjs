@@ -1377,18 +1377,49 @@ async function ensureMergeDriver(projectRoot, dryRun) {
   return { path, result: existed ? 'updated' : 'created', reason: `repo-local merge.${LEDGER_MERGE_DRIVER} driver (aw-memory merge-driver)` };
 }
 
-// Puts the team setup in place: the missing lines of `.aw/memory/.gitignore`
+function teamFileSpecs(storeDir = '.aw/memory') {
+  const dirPosix = storeDir.replace(/\\/g, '/').replace(/\/+$/, '');
+  if (dirPosix === '.aw/memory') return TEAM_FILES;
+  const gitattributesLine = `${dirPosix}/*.jsonl merge=${LEDGER_MERGE_DRIVER}`;
+  const oldUnionLine = `${dirPosix}/*.jsonl merge=union`;
+  return [
+    { path: `${dirPosix}/.gitignore`, wanted: MEMORY_GITIGNORE_LINES, header: '# aw-memory: machine-local files; the ledgers, policy, and projections are shared', replaces: {} },
+    {
+      path: GITATTRIBUTES_PATH,
+      wanted: [gitattributesLine],
+      header: '# aw-memory: ledgers merge by record id (aw-memory merge-driver, set per clone)',
+      replaces: {
+        [oldUnionLine]: gitattributesLine,
+        [OLD_UNION_HEADER]: '# aw-memory: ledgers merge by record id (aw-memory merge-driver, set per clone)',
+        '# mnema: append-only ledgers merge by union': '# aw-memory: ledgers merge by record id (aw-memory merge-driver, set per clone)',
+      },
+    },
+  ];
+}
+
+// Puts the team setup in place: the missing lines of `<store>/.gitignore`
 // and `.gitattributes` (created when absent; the user's own lines kept; an
 // AW-written `merge=union` line replaced) and the repo-local aw-ledger merge
-// driver. Does nothing when the project has no `.aw/memory/`, so it never opts
-// a project into memory. When everything is in place it only reads three
-// small files and starts no process, so SessionStart can call it every time.
-// Returns [{ path, result, reason }].
-export async function ensureTeamFiles(root, { dryRun = false } = {}) {
+// driver. Does nothing when the project has no store directory (neither
+// `.aw/memory/` nor `.mnema/`), so it never opts a project into memory. When
+// everything is in place it only reads three small files and starts no process,
+// so SessionStart can call it every time. Returns [{ path, result, reason }].
+export async function ensureTeamFiles(root, { dryRun = false, storeDir = null } = {}) {
   const projectRoot = resolve(root);
-  if (await fileKind(join(projectRoot, '.aw', 'memory')) === null) return [];
+  let resolvedStore = null;
+  if (typeof storeDir === 'string' && storeDir.trim() !== '') {
+    const parts = storeDir.trim().replace(/\\/g, '/').replace(/\/+$/, '').split('/').filter(Boolean);
+    if (parts.length > 0 && await fileKind(join(projectRoot, ...parts)) !== null) {
+      resolvedStore = parts.join('/');
+    }
+  } else if (await fileKind(join(projectRoot, '.aw', 'memory')) !== null) {
+    resolvedStore = '.aw/memory';
+  } else if (await fileKind(join(projectRoot, '.mnema')) !== null) {
+    resolvedStore = '.mnema';
+  }
+  if (resolvedStore === null) return [];
   const changes = [];
-  for (const spec of TEAM_FILES) changes.push(await ensureTeamFile(projectRoot, spec, dryRun));
+  for (const spec of teamFileSpecs(resolvedStore)) changes.push(await ensureTeamFile(projectRoot, spec, dryRun));
   changes.push(await ensureMergeDriver(projectRoot, dryRun));
   return changes;
 }
@@ -1472,6 +1503,24 @@ export async function applyHooks(root, { action = 'install', targets = DEFAULT_H
   // uninstall (teammates may still rely on them).
   const team = action === 'install' ? await ensureTeamFiles(projectRoot, { dryRun }) : [];
   return { ok: true, action, dry_run: dryRun, bin, changes, ...(shim ? { shim } : {}), ...(pin ? { pin } : {}), team };
+}
+
+/**
+ * Repairs machine-local project plumbing idempotently during scheduled upkeep:
+ * missing/dangling CLI pin (`overwrite: false`), team files + merge driver, and
+ * the `post-commit` git hook when inside a git work tree.
+ */
+export async function ensureProjectSetup(root, { bin = DEFAULT_MEMORY_BIN, dryRun = false, storeDir = null } = {}) {
+  const projectRoot = resolve(root);
+  const pin = await applyPin(projectRoot, { action: 'install', bin, dryRun, overwrite: false });
+  const existingPin = await readPin(projectRoot);
+  const effectiveBin = (existingPin && await binExists(existingPin)) ? existingPin : bin;
+  const team = await ensureTeamFiles(projectRoot, { dryRun, storeDir });
+  const hooksDir = await gitHooksDir(projectRoot);
+  const gitHook = hooksDir === null
+    ? { target: 'git', path: GIT_HOOKS.git, result: 'skipped', reason: 'not a git work tree (or git is not installed)' }
+    : await installGitHook(projectRoot, hooksDir, 'git', GIT_HOOKS.git, { bin: effectiveBin, dryRun });
+  return { ok: true, pin, team, git_hook: gitHook };
 }
 
 async function binExists(path) {

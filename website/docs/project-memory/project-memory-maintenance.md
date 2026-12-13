@@ -468,6 +468,7 @@ Once a project is scaffolded, memory keeps itself current with one unattended ni
 
 ```bash
 aw-memory upkeep                      # the full job; exit 0 for any finding, 1 only for invalid memory
+aw-memory upkeep --all                # repair and run background upkeep across all projects in ~/.aw-memory/projects.json
 aw-memory upkeep --dry-run            # what a run would do; writes nothing, not even caches
 aw-memory upkeep --time-budget 300    # bound the slow steps to 5 minutes (default upkeep.time_budget_s, 600)
 aw-memory embeddings warm             # only the embedding warm-up step
@@ -502,30 +503,32 @@ Behaviour:
 
 ### Local Schedule
 
-The scaffold installs the nightly schedule by default, and prints exactly what it installed and how to remove it. For an existing project:
+The scaffold installs a single global nightly schedule per machine (and registers the project in `~/.aw-memory/projects.json`), printing what it installed and how to remove it. For an existing project or machine-wide check:
 
 ```bash
-aw-memory schedule install      # --scheduler launchd|systemd|cron to choose; --dry-run to preview
-aw-memory schedule status       # scheduler entry, job script, CLI path, CI workflow, and the last run
-aw-memory schedule uninstall    # removes only this project's entry and script
+aw-memory schedule install      # --global for no --root; --scheduler launchd|systemd|cron|schtasks; --dry-run to preview
+aw-memory schedule status       # global scheduler entry, job script, CLI path, registered projects, CI workflow, and last run
+aw-memory schedule uninstall    # removes the global scheduler entry, script, and any legacy per-repo schedules
 ```
 
-This writes user-level configuration outside the project and uses no external service:
+This writes user-level configuration outside any repository and uses no external service:
 
-- The job script `~/.aw-memory/schedule/<id>.sh`, where `<id>` is the first 12 hex characters of sha256 of the project path. It runs `node "${AW_MEMORY_BIN:-<absolute path of scripts/aw-memory.mjs>}" upkeep --root <project> --background`, the same CLI resolution as the harness hooks, and exits quietly when the CLI or the project's `.aw/memory/` is gone. It uses a node path that survives upgrades (the Homebrew `bin/node` link rather than a versioned `Cellar` path), falls back to `node` on a PATH it sets itself (schedulers start jobs with a minimal PATH), and logs each run's start, output, and exit status to `<project>/.aw/memory/cache/schedule.log`.
-- macOS: a per-user launchd agent `~/Library/LaunchAgents/com.aw-memory.upkeep.<id>.plist`, loaded with `launchctl bootstrap gui/<uid>`. launchd runs a calendar job it missed during sleep when the machine wakes.
-- Linux: a systemd user timer (`~/.config/systemd/user/aw-memory-upkeep-<id>.{service,timer}`, `Persistent=true`) when `systemctl --user` works; otherwise one line in the user crontab ending with `# aw-memory-upkeep:<id>`.
-- The time is `upkeep.time` (local, `HH:MM`) or a fixed time between 02:00 and 04:59 derived from the project path, so projects on one machine do not all start at once.
+- The machine-level registry `~/.aw-memory/projects.json` (populated fail-open by `init` and `SessionStart`; `AW_HOME` overrides the base home directory so registered projects stay isolated in tests). `aw-memory upkeep --all` prunes missing directories, skips empty stores, repairs each active project's plumbing (`.git/aw-memory-bin` pin without overwriting, `.aw/memory/.gitignore`, `.gitattributes` `merge=aw-ledger`, git merge driver, and `post-commit` hook), and runs `aw-memory upkeep --background` on each one without letting one project's failure block the rest.
+- One global job script (`~/.aw-memory/schedule/upkeep.sh` on Unix, `~/.aw-memory/schedule/upkeep.cmd` on Windows) runs `node "${AW_MEMORY_BIN:-<absolute path of scripts/aw-memory.mjs>}" upkeep --all --background`, exiting quietly when the CLI is gone. It uses a node path that survives upgrades (the Homebrew `bin/node` link rather than a versioned `Cellar` path), falls back to `node` on a minimal PATH it sets itself, and logs each run's start, output, and exit status to `~/.aw-memory/schedule/upkeep.log` (rotated past 256 KB).
+- macOS: one per-user launchd agent `~/Library/LaunchAgents/com.aw-memory.upkeep.plist` (`com.aw-memory.upkeep`), loaded with `launchctl bootstrap gui/<uid>`. launchd runs a calendar job it missed during sleep when the machine wakes.
+- Linux: one systemd user timer (`~/.config/systemd/user/aw-memory-upkeep.{service,timer}`, `Persistent=true`) when `systemctl --user` works; otherwise one line in the user crontab ending with `# aw-memory-upkeep`.
+- Windows: one Task Scheduler entry (`AW Memory Upkeep`) via `schtasks`.
+- The time is `upkeep.time` (local, `HH:MM`) when passed at install, or `03:15` local time by default.
 
-Install is idempotent: files are rewritten and the agent reloaded only when the content changes, other LaunchAgents, units, and crontab lines are never touched, and a changed time replaces this project's crontab line in place. Uninstall removes only this project's entry and script. Scaffold with `--schedule none` to skip it; when the `CI` environment variable is set the scaffold skips it unless `--schedule local` is passed.
+Install and uninstall are idempotent: files are rewritten and the scheduler entry reloaded only when the content changes, other LaunchAgents, units, scheduled tasks, and crontab lines are never touched, and installing or uninstalling migrates any legacy per-project schedules (`com.aw-memory.upkeep.<12hex>`, `aw-memory-upkeep-<12hex>`, `# aw-memory-upkeep:<12hex>`, and `~/.aw-memory/schedule/<12hex>.sh`) by registering valid roots into `~/.aw-memory/projects.json` before removing the legacy entries. Scaffold with `--schedule none` to skip it; when the `CI` environment variable is set the scaffold skips it unless `--schedule local` is passed.
 
 :::caution[Installed outside the repository, and not yet verified on a real machine]
-The schedule is the one piece written to your home directory. `aw-memory schedule install --dry-run` prints the exact files first, and the install output prints how to remove them by hand. The launchd, systemd, and cron paths are tested against fake scheduler binaries, and the launchd agent has been loaded and unloaded once on a real Mac; whether the job fires nightly on a real machine (including a Mac reached only over SSH, where `launchctl bootstrap` fails and the agent loads at next login) is unverified. `aw-memory schedule status` shows the last run, so you can check it yourself the morning after.
+The global schedule and `~/.aw-memory/projects.json` live in your home directory. `aw-memory schedule install --dry-run` prints the exact files first, and the install output prints how to remove them by hand. The launchd, systemd, cron, and schtasks paths are tested against fake scheduler binaries, and the launchd agent has been loaded and unloaded once on a real Mac; whether the job fires nightly on a real machine (including a Mac reached only over SSH, where `launchctl bootstrap` fails and the agent loads at next login) is unverified. `aw-memory schedule status` shows the registered projects and last run, so you can check it yourself the morning after.
 :::
 
 ### Catch-Up And The Review Note
 
-A laptop that was off at the scheduled time catches up at the next session: when `upkeep.catch_up_hours` is set (the scaffold writes 36) and the last run finished longer ago than that, or never ran, the session-start hook starts `aw-memory upkeep --background` detached (time-boxed, and skipped while a run holds the lock). The hook itself returns at once.
+A laptop that was off at the scheduled time catches up at the next session: when `upkeep.catch_up_hours` is set (`36` by default in new and `aw-memory policy upgrade`d policies) and the last run finished longer ago than that, or never ran, the session-start hook starts `aw-memory upkeep --background` detached (time-boxed, and skipped while a run holds the lock). The hook itself returns at once.
 
 When the last run left items for a human, session-start boot context ends with one line, for example `2 items need your review: see .aw/memory/projections/review-digest.md.` That line is the only human touchpoint; everything else is automatic.
 

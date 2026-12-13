@@ -256,6 +256,29 @@ node scripts/aw-memory.mjs hooks install --user --targets codex --settings "${AW
 
 # Antigravity user-level memory hooks across App, CLI, and IDE.
 node scripts/aw-memory.mjs hooks install --user --targets antigravity --settings "${AW_GEMINI_CONFIG_DIR}/hooks.json"
+
+# Single global nightly upkeep schedule (migrating any legacy per-repo schedules).
+# Skipped on CI runners where no user scheduler exists; fail-open so a scheduler
+# issue never aborts installing links, hooks, or shims.
+if [ -z "${CI:-}" ]; then
+  if schedule_json="$(AW_HOME="${AW_HOME}" MNEMA_HOME="${AW_HOME}" node "${REPO_ROOT}/scripts/aw-memory.mjs" schedule install --global --json)"; then
+    if schedule_msg="$(node -e '
+      const raw = process.argv[1];
+      let data;
+      try { data = JSON.parse(raw); } catch { console.error("invalid JSON from schedule install"); process.exit(1); }
+      if (!data || data.ok === false || data.error) { console.error(data?.error || "schedule install failed"); process.exit(1); }
+      if (data.skipped) { console.log("Global upkeep schedule: skipped (" + data.skipped + ")"); }
+      else if (data.scheduler && data.load) { console.log("Global upkeep schedule: " + data.scheduler + " (" + data.load + ")"); }
+      else { console.log("Global upkeep schedule: ready"); }
+    ' "${schedule_json}")"; then
+      echo "${schedule_msg}"
+    else
+      echo "Warning: global upkeep schedule install reported an error; run 'aw-memory schedule install --global' to retry." >&2
+    fi
+  else
+    echo "Warning: failed to install global upkeep schedule; run 'aw-memory schedule install --global' to retry." >&2
+  fi
+fi
 # Per-model auto-compact windows, only for models with none set (never
 # overwrites the user's value). The same script runs in the Windows installer.
 node - "${AW_HOME}/.claude/settings.json" <<'MODEL_SETTINGS_JS'

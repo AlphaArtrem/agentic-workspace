@@ -1,12 +1,14 @@
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   chmod, copyFile, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, stat, symlink, writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseAddedSettingsDoc } from './lib/health-hook-install.mjs';
+import { stableNodePath } from './lib/memory/schedule.mjs';
 import { repoRoot } from './lib/paths.mjs';
 
 async function fileExists(path) {
@@ -169,7 +171,11 @@ async function createInstallSandbox(t) {
   );
   await writeFile(
     join(repo, 'scripts', 'aw-memory.mjs'),
-    "import { appendFileSync } from 'node:fs';\nappendFileSync(new URL('../aw-memory-calls.log', import.meta.url), process.argv.slice(2).join(' ') + '\\n');\n",
+    [
+      "import { appendFileSync } from 'node:fs';",
+      "appendFileSync(new URL('../aw-memory-calls.log', import.meta.url), process.argv.slice(2).join(' ') + '\\n');",
+      "if (process.argv[2] === 'schedule' && process.argv.includes('--json')) console.log(JSON.stringify({ ok: true, scheduler: 'launchd', load: 'loaded' }));",
+    ].join('\n') + '\n',
   );
   await mkdir(join(repo, '.agents', 'global'), { recursive: true });
   await mkdir(join(repo, '.agents', 'rules'), { recursive: true });
@@ -554,13 +560,17 @@ test('unix installer runs the user-level hook install and writes ~/.agents/bin s
   run('uninstall-aw-unix.sh');
   assert.equal(
     await readFile(log, 'utf8'),
-    `hooks install --user --settings ${settings}\n`
-    + `hooks install --user --targets codex --settings ${codexHooks}\n`
-    + `hooks install --user --targets antigravity --settings ${geminiHooks}\n`
-    + `boot --lite\n`
-    + `hooks uninstall --user --settings ${settings}\n`
-    + `hooks uninstall --user --targets codex --settings ${codexHooks}\n`
-    + `hooks uninstall --user --targets antigravity --settings ${geminiHooks}\n`,
+    [
+      `hooks install --user --settings ${settings}`,
+      `hooks install --user --targets codex --settings ${codexHooks}`,
+      `hooks install --user --targets antigravity --settings ${geminiHooks}`,
+      ...(process.env.CI ? [] : ['schedule install --global --json']),
+      'boot --lite',
+      `hooks uninstall --user --settings ${settings}`,
+      `hooks uninstall --user --targets codex --settings ${codexHooks}`,
+      `hooks uninstall --user --targets antigravity --settings ${geminiHooks}`,
+      'schedule uninstall --global',
+    ].join('\n') + '\n',
   );
   for (const tool of ['aw-memory', 'aw-skills', 'token-bench', 'mnema']) {
     await assert.rejects(stat(join(home, '.agents', 'bin', tool)));
@@ -1430,4 +1440,256 @@ test('unix installer keeps autoMemoryEnabled untouched and still writes ~/.agent
   assert.equal(await fileExists(join(home, '.agents', 'bin', 'aw-memory')), true);
   assert.equal(await fileExists(join(home, '.agents', 'bin', 'aw-skills')), true);
   assert.equal(await fileExists(join(home, '.agents', 'bin', 'token-bench')), true);
+});
+
+test('installers and uninstallers wire global upkeep schedule and skip install on CI', unixOnly, async (t) => {
+  const winInstall = await readFile(join(repoRoot, 'scripts', 'install-aw-windows.ps1'), 'utf8');
+  const winUninstall = await readFile(join(repoRoot, 'scripts', 'uninstall-aw-windows.ps1'), 'utf8');
+  assert.match(winInstall, /\$env:MNEMA_HOME\s*=\s*\$awHome/);
+  assert.match(winInstall, /if \(-not \$env:CI\)[\s\S]*?'schedule'\s+'install'\s+'--global'\s+'--json'/);
+  assert.match(winInstall, /ConvertFrom-Json[\s\S]*?\.error/);
+  assert.match(winUninstall, /\$env:MNEMA_HOME\s*=\s*\$awHome/);
+  assert.match(winUninstall, /'schedule'\s+'uninstall'\s+'--global'/);
+
+  const { repo, home } = await createInstallSandbox(t);
+  const log = join(repo, 'aw-memory-calls.log');
+
+  // With CI unset/empty, install calls schedule install --global --json, overrides any pre-set MNEMA_HOME, and prints status.
+  await writeFile(
+    join(repo, 'scripts', 'aw-memory.mjs'),
+    [
+      "import { appendFileSync } from 'node:fs';",
+      "appendFileSync(new URL('../aw-memory-calls.log', import.meta.url), process.argv.slice(2).join(' ') + '\\n');",
+      "if (process.argv[2] === 'schedule' && process.env.MNEMA_HOME !== process.env.AW_HOME) { console.error('MNEMA_HOME mismatch'); process.exit(1); }",
+      "if (process.argv[2] === 'schedule' && process.argv.includes('--json')) console.log(JSON.stringify({ ok: true, scheduler: 'launchd', load: 'loaded' }));",
+    ].join('\n') + '\n',
+  );
+  const normalInstall = spawnSync('bash', [join(repo, 'scripts', 'install-aw-unix.sh')], {
+    cwd: home,
+    encoding: 'utf8',
+    env: { ...process.env, CI: '', HOME: home, AW_HOME: home, MNEMA_HOME: '/should/not/override', CODEX_HOME: '', GEMINI_CONFIG_DIR: '' },
+  });
+  assert.equal(normalInstall.status, 0, normalInstall.stderr);
+  assert.match(normalInstall.stdout, /Global upkeep schedule: launchd \(loaded\)/);
+  assert.match(await readFile(log, 'utf8'), /^schedule install --global --json$/m);
+
+  // With CI=true, install skips schedule install --global --json.
+  await writeFile(log, '');
+  const ciInstall = spawnSync('bash', [join(repo, 'scripts', 'install-aw-unix.sh')], {
+    cwd: home,
+    encoding: 'utf8',
+    env: { ...process.env, CI: 'true', HOME: home, AW_HOME: home, CODEX_HOME: '', GEMINI_CONFIG_DIR: '' },
+  });
+  assert.equal(ciInstall.status, 0, ciInstall.stderr);
+  assert.doesNotMatch(await readFile(log, 'utf8'), /schedule install --global/);
+
+  // Exit 0 with JSON error field warns on stderr and never prints ready.
+  await writeFile(
+    join(repo, 'scripts', 'aw-memory.mjs'),
+    [
+      "import { appendFileSync } from 'node:fs';",
+      "appendFileSync(new URL('../aw-memory-calls.log', import.meta.url), process.argv.slice(2).join(' ') + '\\n');",
+      "if (process.argv[2] === 'schedule' && process.argv.includes('--json')) console.log(JSON.stringify({ ok: true, error: 'launchctl failed' }));",
+    ].join('\n') + '\n',
+  );
+  const jsonErrorInstall = spawnSync('bash', [join(repo, 'scripts', 'install-aw-unix.sh')], {
+    cwd: home,
+    encoding: 'utf8',
+    env: { ...process.env, CI: '', HOME: home, AW_HOME: home, CODEX_HOME: '', GEMINI_CONFIG_DIR: '' },
+  });
+  assert.equal(jsonErrorInstall.status, 0, jsonErrorInstall.stderr);
+  assert.match(jsonErrorInstall.stderr, /launchctl failed/);
+  assert.match(jsonErrorInstall.stderr, /Warning: global upkeep schedule install reported an error/);
+  assert.doesNotMatch(jsonErrorInstall.stdout, /Global upkeep schedule:/);
+
+  // Exit 0 with invalid JSON warns on stderr and never prints ready.
+  await writeFile(
+    join(repo, 'scripts', 'aw-memory.mjs'),
+    [
+      "import { appendFileSync } from 'node:fs';",
+      "appendFileSync(new URL('../aw-memory-calls.log', import.meta.url), process.argv.slice(2).join(' ') + '\\n');",
+      "if (process.argv[2] === 'schedule' && process.argv.includes('--json')) console.log('not-json');",
+    ].join('\n') + '\n',
+  );
+  const invalidJsonInstall = spawnSync('bash', [join(repo, 'scripts', 'install-aw-unix.sh')], {
+    cwd: home,
+    encoding: 'utf8',
+    env: { ...process.env, CI: '', HOME: home, AW_HOME: home, CODEX_HOME: '', GEMINI_CONFIG_DIR: '' },
+  });
+  assert.equal(invalidJsonInstall.status, 0, invalidJsonInstall.stderr);
+  assert.match(invalidJsonInstall.stderr, /Warning: global upkeep schedule install reported an error/);
+  assert.doesNotMatch(invalidJsonInstall.stdout, /Global upkeep schedule:/);
+
+  // Fail-open when schedule install/uninstall exits non-zero.
+  await writeFile(
+    join(repo, 'scripts', 'aw-memory.mjs'),
+    [
+      "import { appendFileSync } from 'node:fs';",
+      "appendFileSync(new URL('../aw-memory-calls.log', import.meta.url), process.argv.slice(2).join(' ') + '\\n');",
+      "if (process.argv[2] === 'schedule') { console.error('simulated scheduler error'); process.exit(1); }",
+    ].join('\n') + '\n',
+  );
+  await writeFile(log, '');
+  const failingInstall = spawnSync('bash', [join(repo, 'scripts', 'install-aw-unix.sh')], {
+    cwd: home,
+    encoding: 'utf8',
+    env: { ...process.env, CI: '', HOME: home, AW_HOME: home, CODEX_HOME: '', GEMINI_CONFIG_DIR: '' },
+  });
+  assert.equal(failingInstall.status, 0, failingInstall.stderr);
+  assert.match(failingInstall.stderr, /Warning: failed to install global upkeep schedule/);
+  assert.doesNotMatch(failingInstall.stdout, /Global upkeep schedule:/);
+
+  const failingUninstall = spawnSync('bash', [join(repo, 'scripts', 'uninstall-aw-unix.sh')], {
+    cwd: home,
+    encoding: 'utf8',
+    env: { ...process.env, CI: '', HOME: home, AW_HOME: home, MNEMA_HOME: '/should/not/override', CODEX_HOME: '', GEMINI_CONFIG_DIR: '' },
+  });
+  assert.equal(failingUninstall.status, 0, failingUninstall.stderr);
+  assert.match(await readFile(log, 'utf8'), /^schedule uninstall --global$/m);
+});
+
+test('aw-memory schedule install --global migrates legacy plists, prunes deleted projects, uses stableNodePath, is idempotent, and uninstall cleans up', { skip: process.platform !== 'darwin' ? 'macOS launchd global schedule E2E test' : false }, async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'aw-global-schedule-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const awHome = join(root, 'aw-home');
+  const binDir = join(root, 'bin');
+  const projOne = join(root, 'proj-one');
+  const projTwo = join(root, 'proj-two');
+  const deletedProj = join(root, 'deleted-proj');
+  const scheduleDir = join(awHome, '.aw-memory', 'schedule');
+  const launchAgentsDir = join(awHome, 'Library', 'LaunchAgents');
+  await mkdir(binDir, { recursive: true });
+  await mkdir(projOne, { recursive: true });
+  await mkdir(projTwo, { recursive: true });
+  await mkdir(scheduleDir, { recursive: true });
+  await mkdir(launchAgentsDir, { recursive: true });
+
+  const stateFile = join(root, 'launchctl-loaded.txt');
+  const launchctlLog = join(root, 'launchctl-calls.log');
+  const launchctlBin = join(binDir, 'launchctl');
+  await writeFile(
+    launchctlBin,
+    `#!/bin/sh
+set -eu
+STATE=${JSON.stringify(stateFile)}
+LOG=${JSON.stringify(launchctlLog)}
+cmd="$1"
+shift
+echo "$cmd $*" >> "$LOG"
+touch "$STATE"
+case "$cmd" in
+  print)
+    label="\${1##*/}"
+    grep -Fxq "$label" "$STATE"
+    ;;
+  bootout)
+    label="\${1##*/}"
+    grep -Fxv "$label" "$STATE" > "$STATE.tmp" || true
+    mv "$STATE.tmp" "$STATE"
+    ;;
+  bootstrap)
+    plist="$2"
+    label="$(basename "$plist" .plist)"
+    grep -Fxq "$label" "$STATE" || echo "$label" >> "$STATE"
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+`,
+  );
+  await chmod(launchctlBin, 0o755);
+
+  const seededLabels = [];
+  const legacyEntries = [];
+  for (const projectPath of [projOne, projTwo, deletedProj]) {
+    const id = createHash('sha256').update(resolve(projectPath)).digest('hex').slice(0, 12);
+    const label = `com.aw-memory.upkeep.${id}`;
+    const scriptPath = join(scheduleDir, `${id}.sh`);
+    const plistPath = join(launchAgentsDir, `${label}.plist`);
+    await writeFile(
+      scriptPath,
+      [
+        '#!/bin/sh',
+        `root='${projectPath}'`,
+        "PATH='/opt/homebrew/Cellar/node/23.7.0/bin:/usr/bin:/bin'",
+        "n='/opt/homebrew/Cellar/node/23.7.0/bin/node'",
+        '',
+      ].join('\n'),
+    );
+    await writeFile(
+      plistPath,
+      [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<plist version="1.0"><dict>',
+        `<key>Label</key><string>${label}</string>`,
+        '<key>EnvironmentVariables</key><dict><key>PATH</key><string>/opt/homebrew/Cellar/node/23.7.0/bin:/usr/bin</string></dict>',
+        '</dict></plist>',
+        '',
+      ].join('\n'),
+    );
+    seededLabels.push(label);
+    legacyEntries.push({ id, label, scriptPath, plistPath });
+  }
+  await writeFile(stateFile, `${seededLabels.join('\n')}\n`);
+
+  const env = { ...process.env, HOME: awHome, AW_HOME: awHome, PATH: `${binDir}:${process.env.PATH}` };
+  delete env.MNEMA_HOME;
+
+  const firstRun = spawnSync(process.execPath, [join(repoRoot, 'scripts', 'aw-memory.mjs'), 'schedule', 'install', '--global'], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+    env,
+  });
+  assert.equal(firstRun.status, 0, firstRun.stderr || firstRun.stdout);
+
+  const projectsDoc = JSON.parse(await readFile(join(awHome, '.aw-memory', 'projects.json'), 'utf8'));
+  const registeredRoots = (projectsDoc.projects ?? []).map((entry) => (typeof entry === 'string' ? entry : entry.root)).sort();
+  assert.deepEqual(registeredRoots, [resolve(projOne), resolve(projTwo)].sort());
+
+  const callsAfterFirst = await readFile(launchctlLog, 'utf8');
+  for (const legacy of legacyEntries) {
+    assert.match(callsAfterFirst, new RegExp(`^bootout gui/\\d+/${legacy.label}$`, 'm'));
+    assert.equal(await fileExists(legacy.plistPath), false, `${legacy.plistPath} should be removed`);
+    assert.equal(await fileExists(legacy.scriptPath), false, `${legacy.scriptPath} should be removed`);
+  }
+
+  const globalPlist = join(launchAgentsDir, 'com.aw-memory.upkeep.plist');
+  const globalScript = join(scheduleDir, 'upkeep.sh');
+  assert.equal(await fileExists(globalPlist), true);
+  assert.equal(await fileExists(globalScript), true);
+
+  const expectedNode = stableNodePath(process.execPath);
+  const scriptContents = await readFile(globalScript, 'utf8');
+  const plistContents = await readFile(globalPlist, 'utf8');
+  assert.doesNotMatch(scriptContents, /23\.7\.0/);
+  assert.doesNotMatch(plistContents, /23\.7\.0/);
+  assert.ok(scriptContents.includes(expectedNode), `upkeep.sh should use stableNodePath (${expectedNode})`);
+  assert.match(callsAfterFirst, new RegExp(`^bootstrap gui/\\d+ ${globalPlist.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'));
+
+  // Second run must be idempotent.
+  await writeFile(launchctlLog, '');
+  const secondRun = spawnSync(process.execPath, [join(repoRoot, 'scripts', 'aw-memory.mjs'), 'schedule', 'install', '--global'], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+    env,
+  });
+  assert.equal(secondRun.status, 0, secondRun.stderr || secondRun.stdout);
+  assert.match(secondRun.stdout, /unchanged/);
+  assert.match(secondRun.stdout, /already loaded/);
+  const callsAfterSecond = await readFile(launchctlLog, 'utf8');
+  assert.doesNotMatch(callsAfterSecond, /^(bootstrap|bootout) /m);
+
+  // Uninstall unloads and removes the global plist and upkeep.sh.
+  const uninstallRun = spawnSync(process.execPath, [join(repoRoot, 'scripts', 'aw-memory.mjs'), 'schedule', 'uninstall', '--global'], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+    env,
+  });
+  assert.equal(uninstallRun.status, 0, uninstallRun.stderr || uninstallRun.stdout);
+  const callsAfterUninstall = await readFile(launchctlLog, 'utf8');
+  assert.match(callsAfterUninstall, /^bootout gui\/\d+\/com\.aw-memory\.upkeep$/m);
+  assert.equal(await fileExists(globalPlist), false);
+  assert.equal(await fileExists(globalScript), false);
 });

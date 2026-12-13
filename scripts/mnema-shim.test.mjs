@@ -1,5 +1,5 @@
 import { execFile as execFileCallback, spawnSync } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -16,19 +16,27 @@ test('scripts/aw-memory.mjs shim preserves .aw/memory layout and delegates to pa
   await execFile('git', ['init', '-q'], { cwd: dir });
 
   const cli = fromRepoRoot('scripts', 'aw-memory.mjs');
-  const init = await execFile(process.execPath, [cli, 'init', '--root', dir]);
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !key.startsWith('MNEMA_') && !key.startsWith('AW_')),
+  );
+  env.HOME = dir;
+  env.AW_HOME = dir;
+  env.USERPROFILE = dir;
+  env.AW_MEMORY_DISCOVERY = 'off';
+
+  const init = await execFile(process.execPath, [cli, 'init', '--root', dir], { env });
   assert.match(init.stdout, /\.aw\/memory/);
   await readFile(join(dir, '.aw', 'memory', 'events.jsonl'), 'utf8');
 
-  const stage = await execFile(process.execPath, [cli, 'stage', 'shim stage works', '--root', dir]);
+  const stage = await execFile(process.execPath, [cli, 'stage', 'shim stage works', '--root', dir], { env });
   assert.match(stage.stdout, /Recorded stage/);
 
-  const boot = await execFile(process.execPath, [cli, 'boot', '--lite', '--root', dir]);
+  const boot = await execFile(process.execPath, [cli, 'boot', '--lite', '--root', dir], { env });
   assert.match(boot.stdout, /shim stage works/);
   assert.match(boot.stdout, /\baw-memory\b/);
   assert.doesNotMatch(boot.stdout, /(?<![/.])\bmnema\b/i);
 
-  const mcp = await execFile(process.execPath, [fromRepoRoot('scripts', 'aw-memory-mcp.mjs'), '--help']);
+  const mcp = await execFile(process.execPath, [fromRepoRoot('scripts', 'aw-memory-mcp.mjs'), '--help'], { env });
   assert.match(mcp.stdout, /Usage:/);
 });
 
@@ -141,4 +149,82 @@ test('aw-memory handoff --check and Antigravity PreInvocation turn-0 watchdog wo
   );
   assert.equal(turn1.status, 0);
   assert.deepEqual(JSON.parse(turn1.stdout), {});
+});
+
+test('aw-memory policy upgrade, haiku/opus defaults, projects.json registration, and 0-byte boot work through the shim', async (t) => {
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'aw-mnema-c4-shim-')));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const home = join(base, 'home');
+  const dir = join(base, 'repo');
+  const emptyDir = join(base, 'empty-repo');
+  await mkdir(home, { recursive: true });
+  await mkdir(dir, { recursive: true });
+  await mkdir(emptyDir, { recursive: true });
+  await execFile('git', ['init', '-q'], { cwd: dir });
+  await execFile('git', ['init', '-q'], { cwd: emptyDir });
+
+  const cli = fromRepoRoot('scripts', 'aw-memory.mjs');
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !key.startsWith('MNEMA_') && !key.startsWith('AW_')),
+  );
+  env.HOME = home;
+  env.AW_HOME = home;
+  env.USERPROFILE = home;
+  env.AW_MEMORY_DISCOVERY = 'on';
+
+  // 1. Auto-review defaults use haiku / opus.
+  const { DEFAULT_AI_MODEL, DEFAULT_AI_ESCALATION_MODEL } = await import('../packages/mnema/lib/memory/auto-review-config.mjs');
+  assert.equal(DEFAULT_AI_MODEL, 'haiku');
+  assert.equal(DEFAULT_AI_ESCALATION_MODEL, 'opus');
+
+  // 2. policy upgrade fills missing C4 sections without clobbering existing fields.
+  await mkdir(join(dir, '.aw', 'memory'), { recursive: true });
+  await writeFile(join(dir, '.aw', 'memory', 'events.jsonl'), '');
+  await writeFile(join(dir, '.aw', 'memory', 'policy.yaml'), '{\n  "version": 1\n}\n', 'utf8');
+
+  const dryUpgrade = spawnSync(process.execPath, [cli, 'policy', 'upgrade', '--root', dir, '--dry-run', '--json'], { encoding: 'utf8', env });
+  assert.equal(dryUpgrade.status, 0, dryUpgrade.stderr);
+  assert.equal(JSON.parse(dryUpgrade.stdout).action, 'upgraded');
+
+  const upgrade = spawnSync(process.execPath, [cli, 'policy', 'upgrade', '--root', dir, '--json'], { encoding: 'utf8', env });
+  assert.equal(upgrade.status, 0, upgrade.stderr);
+  const upgraded = JSON.parse(upgrade.stdout);
+  assert.equal(upgraded.changed, true);
+  assert.deepEqual(upgraded.added.sort(), ['context', 'freshness', 'upkeep']);
+
+  const policyJson = JSON.parse(await readFile(join(dir, '.aw', 'memory', 'policy.yaml'), 'utf8'));
+  assert.equal(policyJson.context.docs_access, 'warn');
+  assert.equal(policyJson.upkeep.catch_up_hours, 36);
+
+  const reUpgrade = spawnSync(process.execPath, [cli, 'policy', 'upgrade', '--root', dir, '--json'], { encoding: 'utf8', env });
+  assert.equal(reUpgrade.status, 0, reUpgrade.stderr);
+  assert.equal(JSON.parse(reUpgrade.stdout).action, 'unchanged');
+
+  // 3. 0-byte boot and boot --lite emit "memory empty" once without error or deletion.
+  const bootFull = spawnSync(process.execPath, [cli, 'boot', '--root', dir], { encoding: 'utf8', env });
+  assert.equal(bootFull.status, 0, bootFull.stderr);
+  assert.equal(bootFull.stdout.match(/memory empty/g)?.length, 1);
+
+  const bootLite = spawnSync(process.execPath, [cli, 'boot', '--lite', '--root', dir], { encoding: 'utf8', env });
+  assert.equal(bootLite.status, 0, bootLite.stderr);
+  assert.equal(bootLite.stdout.match(/memory empty/g)?.length, 1);
+  assert.equal((await stat(join(dir, '.aw', 'memory', 'events.jsonl'))).size, 0);
+
+  // 4. init registers projects into ~/.aw-memory/projects.json and upkeep --all prunes missing ones.
+  const init1 = spawnSync(process.execPath, [cli, 'init', '--root', dir], { encoding: 'utf8', env });
+  assert.equal(init1.status, 0, init1.stderr);
+  const init2 = spawnSync(process.execPath, [cli, 'init', '--root', emptyDir], { encoding: 'utf8', env });
+  assert.equal(init2.status, 0, init2.stderr);
+
+  const registryPath = join(home, '.aw-memory', 'projects.json');
+  const registry = JSON.parse(await readFile(registryPath, 'utf8'));
+  assert.deepEqual(registry.projects.map((p) => p.root).sort(), [dir, emptyDir].sort());
+
+  await rm(emptyDir, { recursive: true, force: true });
+  const upkeepAll = spawnSync(process.execPath, [cli, 'upkeep', '--all', '--json'], { encoding: 'utf8', env: { ...env, AW_MEMORY_DISCOVERY: 'off' } });
+  assert.equal(upkeepAll.status, 0, upkeepAll.stderr);
+  const upkeepResult = JSON.parse(upkeepAll.stdout);
+  assert.deepEqual(upkeepResult.pruned, [emptyDir]);
+  assert.equal(upkeepResult.skipped, 1);
+  assert.equal(upkeepResult.ran, 0);
 });
