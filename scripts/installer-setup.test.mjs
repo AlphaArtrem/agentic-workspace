@@ -514,7 +514,7 @@ test('unix installer runs the user-level hook install and writes ~/.agents/bin s
   const geminiHooks = join(home, '.gemini', 'config', 'hooks.json');
 
   run('install-aw-unix.sh');
-  for (const tool of ['aw-memory', 'aw-skills']) {
+  for (const tool of ['aw-memory', 'aw-skills', 'token-bench']) {
     const shim = join(home, '.agents', 'bin', tool);
     assert.equal(
       await readFile(shim, 'utf8'),
@@ -533,7 +533,7 @@ test('unix installer runs the user-level hook install and writes ~/.agents/bin s
     + `hooks uninstall --user --targets codex --settings ${codexHooks}\n`
     + `hooks uninstall --user --targets antigravity --settings ${geminiHooks}\n`,
   );
-  for (const tool of ['aw-memory', 'aw-skills']) {
+  for (const tool of ['aw-memory', 'aw-skills', 'token-bench']) {
     await assert.rejects(stat(join(home, '.agents', 'bin', tool)));
   }
 });
@@ -568,10 +568,12 @@ test('windows installers wire the user-level hooks and .cmd shims', async () => 
   assert.match(install, /'install' '--user' '--targets' 'codex' '--settings' \(Join-Path \$awCodexHome 'hooks\.json'\)/);
   assert.match(install, /'install' '--user' '--targets' 'antigravity' '--settings' \(Join-Path \$awGeminiConfigDir 'hooks\.json'\)/);
   assert.match(install, /\.cmd/);
+  assert.match(install, /'token-bench'/);
   assert.match(uninstall, /aw-memory\.mjs'\)\s+'hooks'\s+'uninstall'\s+'--user'/);
   assert.match(uninstall, /'uninstall' '--user' '--targets' 'codex' '--settings' \(Join-Path \$awCodexHome 'hooks\.json'\)/);
   assert.match(uninstall, /'uninstall' '--user' '--targets' 'antigravity' '--settings' \(Join-Path \$awGeminiConfigDir 'hooks\.json'\)/);
   assert.match(uninstall, /\.cmd/);
+  assert.match(uninstall, /'token-bench'/);
 });
 
 test('unix installer links each agent file and leaves the user\'s other agents alone', unixOnly, async (t) => {

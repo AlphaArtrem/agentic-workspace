@@ -316,15 +316,15 @@ console.log(`modelSettings autoCompactWindow added for ${added.join(', ')}`);
   Pop-Location
 }
 
-# Command shims so aw-memory and aw-skills run without editing the PATH by hand.
+# Command shims so aw-memory, aw-skills, and token-bench run without editing the PATH by hand.
 $binDir = Join-Path $awHome '.agents/bin'
 New-Item -ItemType Directory -Force -Path $binDir | Out-Null
-foreach ($tool in 'aw-memory', 'aw-skills') {
+foreach ($tool in 'aw-memory', 'aw-skills', 'token-bench') {
   $shim = "@echo off`r`nrem aw command shim (agentic-workspace)`r`nnode `"$repoRoot\scripts\$tool.mjs`" %*`r`n"
   Set-Content -Path (Join-Path $binDir "$tool.cmd") -Value $shim -NoNewline -Encoding ASCII
 }
 if (($env:PATH -split ';') -notcontains $binDir) {
-  Write-Host "Add $binDir to your PATH to use aw-memory and aw-skills."
+  Write-Host "Add $binDir to your PATH to use aw-memory, aw-skills, and token-bench."
 }
 
 Write-Host 'Installed Agentic Workspace links:'
