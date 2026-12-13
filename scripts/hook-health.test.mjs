@@ -36,11 +36,13 @@ import {
   applySafeFixes,
   checkNodeVersionRequirement,
   checkPythonVersionRequirement,
+  detectIdleClaudeProcesses,
   discoverHookConfigs,
   formatHealthNotice,
   formatHealthText,
   isAwOwnedCommand,
   parseHookCommand,
+  parsePsElapsedSeconds,
   runHookHealth,
   scanClaudeTranscriptErrors,
 } from './lib/hook-health.mjs';
@@ -466,7 +468,7 @@ test('aw-health-hook.mjs fast path on healthy cache (<20ms), unhealthy once-per-
     env: { HOME: home, AW_HEALTH_CACHE_PATH: unwritableCache },
     stdinText: '{}',
     now,
-    healthOptions: { home, projectDir: project },
+    healthOptions: { home, projectDir: project, psRunner: () => '' },
   });
   assert.equal(corruptRun.exitCode, 0);
   assert.equal(corruptRun.stdout, '');
@@ -476,7 +478,7 @@ test('aw-health-hook.mjs fast path on healthy cache (<20ms), unhealthy once-per-
     env: { HOME: home, AW_HEALTH_CACHE_PATH: unwritableCache },
     stdinText: '{}',
     now,
-    healthOptions: { home, projectDir: project },
+    healthOptions: { home, projectDir: project, psRunner: () => '' },
   });
   assert.equal(corruptAg.exitCode, 0);
   assert.equal(corruptAg.stdout, '{}\n');
@@ -495,7 +497,7 @@ test('aw-health-hook.mjs fast path on healthy cache (<20ms), unhealthy once-per-
     env: { HOME: home, AW_HEALTH_HOOK: 'off', AW_HEALTH_CACHE_PATH: join(root, 'off-check.json') },
     stdinText: '{}',
     now,
-    healthOptions: { home, projectDir: project },
+    healthOptions: { home, projectDir: project, psRunner: () => '' },
   });
   assert.equal(pathVarNotOff.exitCode, 0);
   // Ran health check and populated cache rather than short-circuiting on AW_HEALTH_HOOK=off
@@ -644,7 +646,7 @@ test('runHookHealth flags claude_auto_memory_enabled in notices without breaking
   // 1. No ~/.claude dir -> no notice
   {
     const { home, project } = await makeSandbox(t);
-    const report = await runHookHealth({ home, projectDir: project, env: { HOME: home, PATH: process.env.PATH } });
+    const report = await runHookHealth({ home, projectDir: project, env: { HOME: home, PATH: process.env.PATH }, psRunner: () => '' });
     assert.equal(report.healthy, true);
     assert.deepEqual(report.notices, []);
     assert.equal(report.summary.noticeCount, 0);
@@ -655,7 +657,7 @@ test('runHookHealth flags claude_auto_memory_enabled in notices without breaking
   {
     const { home, project } = await makeSandbox(t);
     await mkdir(join(home, '.claude'), { recursive: true });
-    const report = await runHookHealth({ home, projectDir: project, env: { HOME: home, PATH: process.env.PATH } });
+    const report = await runHookHealth({ home, projectDir: project, env: { HOME: home, PATH: process.env.PATH }, psRunner: () => '' });
     assert.equal(report.healthy, true);
     assert.equal(report.summary.noticeCount, 1);
     assert.equal(report.notices.length, 1);
@@ -688,7 +690,7 @@ test('runHookHealth flags claude_auto_memory_enabled in notices without breaking
     }));
 
     const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin` };
-    const report = await runHookHealth({ home, projectDir: project, env });
+    const report = await runHookHealth({ home, projectDir: project, env, psRunner: () => '' });
     assert.equal(report.healthy, false);
     assert.equal(report.notices.length, 1);
     assert.equal(report.notices[0].code, 'claude_auto_memory_enabled');
@@ -709,7 +711,7 @@ test('runHookHealth flags claude_auto_memory_enabled in notices without breaking
     const { home, project } = await makeSandbox(t);
     await mkdir(join(home, '.claude'), { recursive: true });
     await writeFile(join(home, '.claude', 'settings.json'), JSON.stringify({ autoMemoryEnabled: false }));
-    const report = await runHookHealth({ home, projectDir: project, env: { HOME: home, PATH: process.env.PATH } });
+    const report = await runHookHealth({ home, projectDir: project, env: { HOME: home, PATH: process.env.PATH }, psRunner: () => '' });
     assert.equal(report.healthy, true);
     assert.deepEqual(report.notices, []);
     assert.equal(report.summary.noticeCount, 0);
@@ -721,7 +723,7 @@ test('runHookHealth flags claude_auto_memory_enabled in notices without breaking
     const { home, project } = await makeSandbox(t);
     await mkdir(join(home, '.claude'), { recursive: true });
     await writeFile(join(home, '.claude', 'settings.json'), '{not-valid-json');
-    const report = await runHookHealth({ home, projectDir: project, env: { HOME: home, PATH: process.env.PATH } });
+    const report = await runHookHealth({ home, projectDir: project, env: { HOME: home, PATH: process.env.PATH }, psRunner: () => '' });
     assert.equal(report.healthy, false);
     assert.equal(report.issues.some((i) => i.code === 'invalid_json'), true);
     assert.deepEqual(report.notices, []);
@@ -742,7 +744,7 @@ test('runHealthHookSessionStart emits claude_auto_memory_enabled user-only notic
     env: { HOME: home, AW_HEALTH_CACHE_PATH: claudeCache },
     stdinText: JSON.stringify({ session_id: 's1', hook_event_name: 'SessionStart' }),
     now,
-    healthOptions: { home, projectDir: project },
+    healthOptions: { home, projectDir: project, psRunner: () => '' },
   });
   assert.equal(claudeFirst.exitCode, 0);
   const claudeOut = JSON.parse(claudeFirst.stdout);
@@ -757,7 +759,7 @@ test('runHealthHookSessionStart emits claude_auto_memory_enabled user-only notic
     env: { HOME: home, AW_HEALTH_CACHE_PATH: claudeCache },
     stdinText: JSON.stringify({ session_id: 's1', hook_event_name: 'SessionStart' }),
     now: now + 60_000,
-    healthOptions: { home, projectDir: project },
+    healthOptions: { home, projectDir: project, psRunner: () => '' },
   });
   assert.equal(claudeSecond.exitCode, 0);
   assert.equal(claudeSecond.stdout, '');
@@ -767,7 +769,7 @@ test('runHealthHookSessionStart emits claude_auto_memory_enabled user-only notic
     env: { HOME: home, AW_HEALTH_CACHE_PATH: claudeCache },
     stdinText: JSON.stringify({ session_id: 's1', hook_event_name: 'SessionStart' }),
     now: now + DAY_MS + 1000,
-    healthOptions: { home, projectDir: project },
+    healthOptions: { home, projectDir: project, psRunner: () => '' },
   });
   assert.equal(claudeNextDay.exitCode, 0);
   const claudeOut2 = JSON.parse(claudeNextDay.stdout);
@@ -780,7 +782,7 @@ test('runHealthHookSessionStart emits claude_auto_memory_enabled user-only notic
     env: { HOME: home, AW_HEALTH_CACHE_PATH: agCache },
     stdinText: JSON.stringify({ conversationId: 'c1', hookEventName: 'SessionStart' }),
     now,
-    healthOptions: { home, projectDir: project },
+    healthOptions: { home, projectDir: project, psRunner: () => '' },
   });
   assert.equal(agFirst.exitCode, 0);
   const agOut = JSON.parse(agFirst.stdout);
@@ -798,7 +800,7 @@ test('runHealthHookSessionStart emits claude_auto_memory_enabled user-only notic
     env: { HOME: home, AW_HEALTH_CACHE_PATH: agCache },
     stdinText: JSON.stringify({ conversationId: 'c1', hookEventName: 'SessionStart' }),
     now: now + 60_000,
-    healthOptions: { home, projectDir: project },
+    healthOptions: { home, projectDir: project, psRunner: () => '' },
   });
   assert.equal(agSecond.exitCode, 0);
   assert.equal(agSecond.stdout, '{}\n');
@@ -808,7 +810,7 @@ test('runHealthHookSessionStart emits claude_auto_memory_enabled user-only notic
     env: { HOME: home, AW_HEALTH_CACHE_PATH: agCache },
     stdinText: JSON.stringify({ conversationId: 'c1', hookEventName: 'SessionStart' }),
     now: now + DAY_MS + 1000,
-    healthOptions: { home, projectDir: project },
+    healthOptions: { home, projectDir: project, psRunner: () => '' },
   });
   assert.equal(agNextDay.exitCode, 0);
   const agOut2 = JSON.parse(agNextDay.stdout);
@@ -859,7 +861,7 @@ test('runHookHealth flags unguarded external rtk hook in notices without affecti
     await writeFile(settingsPath, initialRaw);
 
     const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin` };
-    const report = await runHookHealth({ home, projectDir: project, env });
+    const report = await runHookHealth({ home, projectDir: project, env, psRunner: () => '' });
     assert.equal(report.healthy, true);
     assert.deepEqual(report.issues, []);
     const notice = report.notices.find((n) => n.code === 'unguarded_external_rtk_hook');
@@ -902,6 +904,7 @@ test('runHookHealth flags unguarded external rtk hook in notices without affecti
       home,
       projectDir: project,
       env: { HOME: home, PATH: `${bin}:/usr/bin:/bin` },
+      psRunner: () => '',
     });
     assert.equal(
       report.notices.some((n) => n.code === 'unguarded_external_rtk_hook'),
@@ -909,4 +912,260 @@ test('runHookHealth flags unguarded external rtk hook in notices without affecti
       `did not expect unguarded_external_rtk_hook for: ${cmd}`,
     );
   }
+});
+
+test('parsePsElapsedSeconds parses MM:SS, HH:MM:SS, D-HH:MM:SS and rejects invalid inputs', () => {
+  assert.equal(parsePsElapsedSeconds('00:00'), 0);
+  assert.equal(parsePsElapsedSeconds('05:30'), 330);
+  assert.equal(parsePsElapsedSeconds('120:01'), 7201);
+  assert.equal(parsePsElapsedSeconds('02:00:00'), 7200);
+  assert.equal(parsePsElapsedSeconds('02:00:01'), 7201);
+  assert.equal(parsePsElapsedSeconds('  1-02:03:04  '), 93784);
+  assert.equal(parsePsElapsedSeconds('2-00:00:00'), 172800);
+
+  for (const bad of ['', '   ', '-01:00', '1--02:00:00', 'abc', '10', '1:2', '1:2:3:4', '10:60', '01:60:00', '01:00:60', '1-24:00:00', null, undefined, 123]) {
+    assert.equal(parsePsElapsedSeconds(bad), null, `expected null for ${String(bad)}`);
+  }
+});
+
+test('detectIdleClaudeProcesses and runHookHealth detect idle claude workers on darwin/linux without killing or affecting healthy', async (t) => {
+  const darwinPs = [
+    // Included: >2h (03:15:20 = 11720s) and >150 MB (204800 KB = 200 MB), macOS path with spaces
+    ' 12345     1    03:15:20 204800 /Users/dev/Library/Application Support/Claude/claude-code/2.1.323/claude',
+    // Included: >2h (1-01:00:00 = 90000s) and >150 MB (307200 KB = 300 MB), Linux basename
+    '  9876   500  1-01:00:00 307200 claude',
+    // Included: boundary >7200 (120:01 = 7201s) and >153600 (153601 KB)
+    ' 22222     1      120:01 153601 /usr/local/bin/claude',
+    // Excluded: elapsed === 7200 (not > 7200)
+    ' 33333     1    02:00:00 250000 /usr/local/bin/claude',
+    // Excluded: rssKb === 153600 (not > 153600)
+    ' 44444     1    02:00:01 153600 /usr/local/bin/claude',
+    // Excluded: non-matching executable names
+    ' 55555     1    05:00:00 400000 /Applications/Claude.app/Contents/MacOS/Claude',
+    ' 55556     1    05:00:00 400000 /Applications/Claude.app/Contents/Frameworks/Claude Helper (Renderer).app/Contents/MacOS/Claude Helper (Renderer)',
+    ' 55557     1    05:00:00 400000 Claude Helper',
+    ' 55558     1    05:00:00 400000 /usr/local/bin/claude-helper',
+    ' 55559     1    05:00:00 400000 grep claude',
+  ].join('\n');
+
+  const detectedDarwin = detectIdleClaudeProcesses({
+    platform: 'darwin',
+    psRunner: () => ({ status: 0, stdout: darwinPs }),
+  });
+  assert.deepEqual(detectedDarwin, [
+    {
+      pid: 9876,
+      ppid: 500,
+      etime: '1-01:00:00',
+      elapsedSeconds: 90000,
+      rssKb: 307200,
+      rssMb: 300,
+      command: 'claude',
+    },
+    {
+      pid: 12345,
+      ppid: 1,
+      etime: '03:15:20',
+      elapsedSeconds: 11720,
+      rssKb: 204800,
+      rssMb: 200,
+      command: '/Users/dev/Library/Application Support/Claude/claude-code/2.1.323/claude',
+    },
+    {
+      pid: 22222,
+      ppid: 1,
+      etime: '120:01',
+      elapsedSeconds: 7201,
+      rssKb: 153601,
+      rssMb: 150,
+      command: '/usr/local/bin/claude',
+    },
+  ]);
+
+  // Tie-break sort by pid asc when rssKb is equal, and accept raw string output from psRunner (linux)
+  const tiePs = [
+    ' 200   1 03:00:00 200000 claude',
+    ' 100   1 03:00:00 200000 /opt/claude/bin/claude',
+  ].join('\n');
+  const detectedLinux = detectIdleClaudeProcesses({
+    platform: 'linux',
+    psRunner: () => tiePs,
+  });
+  assert.deepEqual(detectedLinux.map((p) => p.pid), [100, 200]);
+
+  // runHookHealth integration: healthy stays true, notice emitted, applySafeFixes makes 0 changes, formatHealthText prints process details
+  const { home, project } = await makeSandbox(t);
+  await mkdir(join(home, '.claude'), { recursive: true });
+  const settingsPath = join(home, '.claude', 'settings.json');
+  const initialSettings = `${JSON.stringify({ autoMemoryEnabled: false }, null, 2)}\n`;
+  await writeFile(settingsPath, initialSettings);
+
+  const report = await runHookHealth({
+    home,
+    projectDir: project,
+    env: { HOME: home, PATH: process.env.PATH },
+    platform: 'darwin',
+    psRunner: () => ({ status: 0, stdout: darwinPs }),
+  });
+  assert.equal(report.healthy, true);
+  assert.deepEqual(report.issues, []);
+  assert.equal(report.summary.idleClaudeProcessCount, 3);
+  assert.equal(report.summary.noticeCount, 1);
+  assert.equal(report.idleClaudeProcesses.length, 3);
+  assert.equal(report.notices.length, 1);
+  const idleNotice = report.notices[0];
+  assert.equal(idleNotice.code, 'idle_claude_processes');
+  assert.equal(idleNotice.severity, 'notice');
+  assert.equal(idleNotice.app, 'claude');
+  assert.equal(idleNotice.path, null);
+  assert.equal(idleNotice.awOwned, false);
+  assert.equal(idleNotice.count, 3);
+  assert.deepEqual(idleNotice.processes, report.idleClaudeProcesses);
+
+  const fixResult = await applySafeFixes(report, { env: { HOME: home, PATH: process.env.PATH } });
+  assert.deepEqual(fixResult.fixed, []);
+  assert.deepEqual(fixResult.skipped, []);
+  assert.deepEqual(fixResult.backups, []);
+  assert.equal(await readFile(settingsPath, 'utf8'), initialSettings);
+
+  const text = formatHealthText(report);
+  assert.match(text, /Notices \(1\):/);
+  assert.match(text, /idle_claude_processes/);
+  assert.match(text, /PID 9876.*1-01:00:00.*300 MB/);
+  assert.match(text, /PID 12345.*03:15:20.*200 MB/);
+  assert.match(text, /PID 22222.*120:01.*150 MB/);
+});
+
+test('detectIdleClaudeProcesses skips win32 without calling psRunner and fails open on ps errors', async (t) => {
+  let called = false;
+  const winResult = detectIdleClaudeProcesses({
+    platform: 'win32',
+    psRunner: () => {
+      called = true;
+      return '123 1 05:00:00 300000 claude';
+    },
+  });
+  assert.equal(called, false);
+  assert.deepEqual(winResult, []);
+
+  assert.deepEqual(detectIdleClaudeProcesses({
+    platform: 'darwin',
+    psRunner: () => { throw new Error('ps unavailable'); },
+  }), []);
+  assert.deepEqual(detectIdleClaudeProcesses({
+    platform: 'linux',
+    psRunner: () => ({ status: 1, stdout: '' }),
+  }), []);
+  assert.deepEqual(detectIdleClaudeProcesses({
+    platform: 'darwin',
+    psRunner: () => ({ status: null, stdout: '', error: new Error('ENOENT') }),
+  }), []);
+  assert.deepEqual(detectIdleClaudeProcesses({
+    platform: 'darwin',
+    psRunner: () => null,
+  }), []);
+
+  const { home, project } = await makeSandbox(t);
+  const winReport = await runHookHealth({
+    home,
+    projectDir: project,
+    env: { HOME: home, PATH: process.env.PATH },
+    platform: 'win32',
+    psRunner: () => {
+      called = true;
+      return '123 1 05:00:00 300000 claude';
+    },
+  });
+  assert.equal(called, false);
+  assert.equal(winReport.healthy, true);
+  assert.equal(winReport.summary.idleClaudeProcessCount, 0);
+  assert.deepEqual(winReport.idleClaudeProcesses, []);
+});
+
+test('runHealthHookSessionStart emits idle_claude_processes user-only notice once per 24h on Claude/Codex and Antigravity', async (t) => {
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const { root, home, project } = await makeSandbox(t);
+  await mkdir(join(home, '.claude'), { recursive: true });
+  await writeFile(join(home, '.claude', 'settings.json'), JSON.stringify({ autoMemoryEnabled: false }));
+  const now = Date.now();
+  const psRunner = () => ({ status: 0, stdout: ' 12345 1 03:15:20 204800 /usr/local/bin/claude\n' });
+  const healthOptions = { home, projectDir: project, platform: 'darwin', psRunner };
+
+  // Claude/Codex: 1st call notifies, 2nd same-day call is silent, >24h call notifies again
+  const claudeCache = join(root, 'cache-idle-claude', 'health.json');
+  const claudeFirst = await runHealthHookSessionStart({
+    argv: [],
+    env: { HOME: home, AW_HEALTH_CACHE_PATH: claudeCache },
+    stdinText: JSON.stringify({ session_id: 's1', hook_event_name: 'SessionStart' }),
+    now,
+    healthOptions,
+  });
+  assert.equal(claudeFirst.exitCode, 0);
+  const claudeOut = JSON.parse(claudeFirst.stdout);
+  assert.deepEqual(Object.keys(claudeOut), ['systemMessage']);
+  assert.equal(claudeOut.additionalContext, undefined);
+  assert.equal(claudeOut.hookSpecificOutput, undefined);
+  assert.equal(claudeOut.systemMessage.length > 0 && claudeOut.systemMessage.length <= 300, true);
+  assert.match(claudeOut.systemMessage, /idle_claude_processes/);
+
+  const claudeSecond = await runHealthHookSessionStart({
+    argv: [],
+    env: { HOME: home, AW_HEALTH_CACHE_PATH: claudeCache },
+    stdinText: JSON.stringify({ session_id: 's1', hook_event_name: 'SessionStart' }),
+    now: now + 60_000,
+    healthOptions,
+  });
+  assert.equal(claudeSecond.exitCode, 0);
+  assert.equal(claudeSecond.stdout, '');
+
+  const claudeNextDay = await runHealthHookSessionStart({
+    argv: [],
+    env: { HOME: home, AW_HEALTH_CACHE_PATH: claudeCache },
+    stdinText: JSON.stringify({ session_id: 's1', hook_event_name: 'SessionStart' }),
+    now: now + DAY_MS + 1000,
+    healthOptions,
+  });
+  assert.equal(claudeNextDay.exitCode, 0);
+  assert.match(JSON.parse(claudeNextDay.stdout).systemMessage, /idle_claude_processes/);
+
+  // Antigravity: strict schema, <=300-char user_markdown once per 24h
+  const agCache = join(root, 'cache-idle-ag', 'health.json');
+  const agFirst = await runHealthHookSessionStart({
+    argv: ['--antigravity'],
+    env: { HOME: home, AW_HEALTH_CACHE_PATH: agCache },
+    stdinText: JSON.stringify({ conversationId: 'c1', hookEventName: 'SessionStart' }),
+    now,
+    healthOptions,
+  });
+  assert.equal(agFirst.exitCode, 0);
+  const agOut = JSON.parse(agFirst.stdout);
+  assert.deepEqual(Object.keys(agOut), ['injectSteps']);
+  assert.equal(agOut.injectSteps.length, 1);
+  assert.deepEqual(Object.keys(agOut.injectSteps[0]), ['systemMessage']);
+  assert.deepEqual(Object.keys(agOut.injectSteps[0].systemMessage).sort(), ['metadata', 'systemMessage']);
+  assert.equal(agOut.injectSteps[0].systemMessage.systemMessage, '');
+  assert.deepEqual(Object.keys(agOut.injectSteps[0].systemMessage.metadata), ['user_markdown']);
+  const userMd = agOut.injectSteps[0].systemMessage.metadata.user_markdown;
+  assert.equal(userMd.length > 0 && userMd.length <= 300, true);
+  assert.match(userMd, /idle_claude_processes/);
+
+  const agSecond = await runHealthHookSessionStart({
+    argv: ['--antigravity'],
+    env: { HOME: home, AW_HEALTH_CACHE_PATH: agCache },
+    stdinText: JSON.stringify({ conversationId: 'c1', hookEventName: 'SessionStart' }),
+    now: now + 60_000,
+    healthOptions,
+  });
+  assert.equal(agSecond.exitCode, 0);
+  assert.equal(agSecond.stdout, '{}\n');
+
+  const agNextDay = await runHealthHookSessionStart({
+    argv: ['--antigravity'],
+    env: { HOME: home, AW_HEALTH_CACHE_PATH: agCache },
+    stdinText: JSON.stringify({ conversationId: 'c1', hookEventName: 'SessionStart' }),
+    now: now + DAY_MS + 1000,
+    healthOptions,
+  });
+  assert.equal(agNextDay.exitCode, 0);
+  assert.match(JSON.parse(agNextDay.stdout).injectSteps[0].systemMessage.metadata.user_markdown, /idle_claude_processes/);
 });
