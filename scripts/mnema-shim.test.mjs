@@ -1,5 +1,5 @@
-import { execFile as execFileCallback } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { execFile as execFileCallback, spawnSync } from 'node:child_process';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -52,4 +52,91 @@ test('the user-level global files carry the Project Context rule', async () => {
     assert.match(outputs[path], /## Project Context\n\nIn any project with AW memory/, path);
     assert.match(outputs[path], /\*\*Memory first, code to confirm\.\*\*/, path);
   }
+});
+
+test('aw-memory handoff --check and Antigravity PreInvocation turn-0 watchdog work through the shim', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'aw-mnema-s6-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await execFile('git', ['init', '-q'], { cwd: dir });
+
+  const cli = fromRepoRoot('scripts', 'aw-memory.mjs');
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !key.startsWith('MNEMA_') && !key.startsWith('AW_')),
+  );
+  env.HOME = dir;
+  env.USERPROFILE = dir;
+  env.AW_MEMORY_DISCOVERY = 'off';
+  await execFile(process.execPath, [cli, 'init', '--root', dir], { env });
+
+  const missingCheck = spawnSync(process.execPath, [cli, 'handoff', '--check', '--root', dir], { encoding: 'utf8', env });
+  assert.equal(missingCheck.status, 2);
+
+  const partial = spawnSync(
+    process.execPath,
+    [cli, 'handoff', '--stdin', '--root', dir],
+    { input: 'stage: partial\nnext command: node --test\n', encoding: 'utf8', env },
+  );
+  assert.equal(partial.status, 0);
+
+  const incompleteCheck = spawnSync(process.execPath, [cli, 'handoff', '--check', '--root', dir], { encoding: 'utf8', env });
+  assert.equal(incompleteCheck.status, 2);
+
+  const fullHandoff = [
+    'stage: S6 shim verification',
+    'open tasks: run full validation',
+    'files touched: scripts/mnema-shim.test.mjs',
+    'failing tests: none',
+    'next command: node --test scripts/mnema-shim.test.mjs',
+  ].join('\n');
+  const complete = spawnSync(
+    process.execPath,
+    [cli, 'handoff', '--stdin', '--root', dir],
+    { input: `${fullHandoff}\n`, encoding: 'utf8', env },
+  );
+  assert.equal(complete.status, 0);
+
+  const completeCheck = spawnSync(process.execPath, [cli, 'handoff', '--check', '--root', dir], { encoding: 'utf8', env });
+  assert.equal(completeCheck.status, 0);
+
+  const transcriptPath = join(dir, 'transcript.jsonl');
+  await writeFile(transcriptPath, `${JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: 160000 })}\n`, 'utf8');
+
+  const turn0 = spawnSync(
+    process.execPath,
+    [cli, 'hook', 'user-prompt-submit', '--antigravity'],
+    {
+      input: JSON.stringify({
+        conversationId: 'ag-watchdog-test',
+        hookEventName: 'PreInvocation',
+        workspacePaths: [dir],
+        transcriptPath,
+        lastUserInput: 'continue',
+        invocationNum: 0,
+      }),
+      encoding: 'utf8',
+      env,
+    },
+  );
+  assert.equal(turn0.status, 0);
+  const parsedTurn0 = JSON.parse(turn0.stdout);
+  assert.match(parsedTurn0.injectSteps?.[0]?.systemMessage?.systemMessage ?? '', /watchdog: context at 160K tokens/);
+
+  const turn1 = spawnSync(
+    process.execPath,
+    [cli, 'hook', 'user-prompt-submit', '--antigravity'],
+    {
+      input: JSON.stringify({
+        conversationId: 'ag-watchdog-test',
+        hookEventName: 'PreInvocation',
+        workspacePaths: [dir],
+        transcriptPath,
+        lastUserInput: 'continue',
+        invocationNum: 1,
+      }),
+      encoding: 'utf8',
+      env,
+    },
+  );
+  assert.equal(turn1.status, 0);
+  assert.deepEqual(JSON.parse(turn1.stdout), {});
 });

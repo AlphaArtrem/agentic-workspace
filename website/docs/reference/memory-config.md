@@ -430,6 +430,9 @@ What the hooks do when an agent reads a human doc the user did not ask for in th
 | `docs_access` | string | `off` | `off`, `warn`, or `block`. `warn` adds a short note once per doc per session; `block` denies the read. A read is always allowed when the user asked for docs in the session or the session is updating that doc. The scaffold writes `warn`. |
 | `human_docs` | string[] | `["docs/**"]` | Up to 100 project-relative path globs (`**` any depth, `*` one segment; no leading `/` or `..`) for the docs that count, on top of every doc memory has imported. Instruction files, READMEs outside `docs/`, and tool directories never count. `aw-memory import docs` with no path argument reads exactly this set plus the root project docs. |
 | `boot` | string | `lite` | `lite` or `full`. What `SessionStart` injects. `lite` is a card of at most 2,000 characters (stage, handoff steps, traps, decisions, and protocol) plus the attempts card, capped at 4,000 characters total across harnesses (`MEMORY_CONTEXT_BUDGET`). `full` is the retrieval-ranked boot text plus attempts, also capped at 4,000 characters total. On `resume` with unchanged card inputs, a single pointer line (`<= 120` chars) replaces the repeated card. `aw-memory boot --lite` prints the card. |
+| `watchdog.enabled` | boolean | `true` | Enables the `UserPromptSubmit` (`PreInvocation` turn 0) context-window watchdog. Runs even when `docs_access` is `off`. |
+| `watchdog.warn` | integer | `150000` | Positive integer token threshold for the one-time wrap-up warning; must be less than `watchdog.handoff`. |
+| `watchdog.handoff` | integer | `200000` | Positive integer token threshold for the one-time 5-field handoff prompt and post-handoff completeness check; must be greater than `watchdog.warn`. |
 
 ## User config: `~/.aw-memory/config.json`
 
