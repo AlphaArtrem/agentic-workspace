@@ -79,11 +79,15 @@ function resolveGitBoundaryRoot(dir) {
     const commondirPath = join(gitDir, 'commondir');
     if (existsSync(commondirPath)) {
       const common = resolve(gitDir, readFileSync(commondirPath, 'utf8').trim());
-      return basename(common) === '.git' ? dirname(common) : null;
+      const root = basename(common) === '.git' ? dirname(common) : null;
+      return root ? { kind: 'worktree', root } : null;
     }
     const parts = gitDir.split(sep);
     const at = parts.indexOf('.git');
-    if (at > 0 && parts[at + 1] === 'modules') return parts.slice(0, at).join(sep) || sep;
+    if (at > 0 && parts[at + 1] === 'modules') {
+      const root = parts.slice(0, at).join(sep) || sep;
+      return { kind: 'submodule', root };
+    }
   } catch {
     return null;
   }
@@ -91,8 +95,9 @@ function resolveGitBoundaryRoot(dir) {
 }
 
 // Picks `.aw/memory` first, else `.mnema`, walking up to the `.git` boundary
-// (or stopping before `env.HOME || homedir()` outside git), and checking the main
-// checkout / superproject for linked worktrees and submodules. Never creates `.mnema`.
+// (or stopping before `env.HOME || homedir()` outside git), checking the main
+// checkout first for linked worktrees and falling back to the superproject for
+// submodules. Never creates `.mnema`.
 export function resolveStoreDir({ argv = [], env = process.env, cwd = process.cwd() } = {}) {
   const rootArg = parseRootArg(argv);
   const useClaudeProjectDir = argv[0] === 'hook' && !argv.includes('--codex-user');
@@ -102,21 +107,28 @@ export function resolveStoreDir({ argv = [], env = process.env, cwd = process.cw
       : null
   );
   const start = rawStart ? resolve(cwd, rawStart) : resolve(cwd);
+  if (rootArg && argv[0] !== 'hook') return detectStoreInDir(start) ?? STORE_DIR;
   const home = resolve((typeof env.HOME === 'string' && env.HOME.trim()) || homedir());
   let dir = start;
   for (;;) {
     const hasGit = existsSync(join(dir, '.git'));
     if (!hasGit && dir === home && dir !== start) break;
-    const found = detectStoreInDir(dir);
-    if (found) return found;
     if (hasGit) {
-      const linkedRoot = resolveGitBoundaryRoot(dir);
-      if (linkedRoot) {
-        const linkedFound = detectStoreInDir(linkedRoot);
-        if (linkedFound) return linkedFound;
+      const boundary = resolveGitBoundaryRoot(dir);
+      // Linked worktrees always inherit main's store layout, never falling back to a stale worktree store.
+      if (boundary?.kind === 'worktree') {
+        return detectStoreInDir(boundary.root) ?? STORE_DIR;
+      }
+      const found = detectStoreInDir(dir);
+      if (found) return found;
+      if (boundary?.kind === 'submodule') {
+        const superFound = detectStoreInDir(boundary.root);
+        if (superFound) return superFound;
       }
       break;
     }
+    const found = detectStoreInDir(dir);
+    if (found) return found;
     const parent = dirname(dir);
     if (parent === dir) break;
     dir = parent;
