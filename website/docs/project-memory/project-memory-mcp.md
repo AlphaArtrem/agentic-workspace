@@ -15,14 +15,14 @@ Examples use `<aw>` for the absolute path of your clone of this workspace and `<
 
 ## Before Registering
 
-Initialize memory in the consuming project once:
+`mnema_boot` and `mnema_status` automatically initialize `.aw/memory/` in an eligible, uninitialized Git repository (unless the path is excluded, temp-gated without `AW_MEMORY_AUTO_INIT_ALLOW_TMP=1`, or running in a headless reviewer), and legacy `.mnema/` stores remain untouched. For non-git folders, use `mnema_bootstrap_repo` (or `node <aw>/scripts/aw-memory.mjs bootstrap-repo`). To initialize manually ahead of time:
 
 ```bash
 cd <project>
 node <aw>/scripts/aw-memory.mjs init
 ```
 
-The server never creates `.aw/memory/`. Against an uninitialized root, every tool returns a `ledger.missing` error.
+Other tools still expect an initialized store and report `ledger.missing` until the repository is initialized.
 
 ## Project Root
 
@@ -32,7 +32,7 @@ The server serves exactly one project root, fixed when it starts:
 2. the `AW_MEMORY_ROOT` environment variable, else
 3. the directory the harness starts the server in.
 
-No tool argument can change the root. Only the read-only `aw_memory_docs_drift` takes file paths, and it refuses any path whose real location is outside the root. If a boot call reports `ledger.missing` for a project that has memory, the harness started the server somewhere else: pass `--root` or set `AW_MEMORY_ROOT`.
+No tool argument can change the root. Only the read-only `mnema_docs_drift` takes file paths, and it refuses any path whose real location is outside the root. If a boot call reports `ledger.missing` for a project that has memory (or is in an excluded/non-git folder), check `--root` or `AW_MEMORY_ROOT`, or inspect `mnema_status`.
 
 ## Claude Code
 
@@ -102,32 +102,34 @@ Any client that launches stdio MCP servers can use the same command. For example
 
 ## Tools
 
-The server exposes twelve tools. Each runs the same code as a CLI command:
+The server exposes 14 tools (using the canonical `mnema_*` tool names defined in [Memory MCP tools](../reference/generated/memory-mcp-tools.md)). Each runs the same code as a CLI command:
 
 | MCP tool | CLI equivalent | Writes |
 | --- | --- | --- |
-| `aw_memory_boot` | `aw-memory boot --task "..."` | Nothing |
-| `aw_memory_search` | `aw-memory search "..." [--federated] [--no-archive]` | Nothing |
-| `aw_tool_lookup` | `aw-memory tool find "..."` | Nothing |
-| `aw_memory_guard` | `aw-memory guard --cmd "..." [--path ...]` | Nothing |
-| `aw_memory_record` | `aw-memory record <type> ...` | One candidate in `inbox.jsonl`, never accepted memory |
-| `aw_memory_review` | `aw-memory review <action> ...` | One review, attributed to `agent`. The queue listing omits candidates left for a human and reports `omitted_left`; deciding one is refused (`review.left_for_human`) |
-| `aw_memory_docs_drift` | `aw-memory docs drift [paths...]` | Nothing |
-| `aw_memory_report` | `aw-memory report [--as-of <iso>]` | Nothing (never `report.html`) |
-| `aw_memory_review_digest` | `aw-memory review digest [--since ...]` | Nothing (never `review-digest.md`) |
-| `aw_memory_review_auto_preview` | `aw-memory review auto --dry-run --no-ai` | Nothing, and never calls an AI reviewer |
-| `aw_memory_freshness_status` | `aw-memory freshness status` | Nothing, and never calls an AI reviewer |
-| `aw_session_close` | `aw-memory close-session ...` | Session candidates in `inbox.jsonl` (nothing with `dry_run`) |
+| `mnema_boot` | `aw-memory boot --task "..."` | Auto-initializes eligible uninitialized git repos; otherwise read-only |
+| `mnema_search` | `aw-memory search "..." [--federated] [--no-archive]` | Nothing |
+| `mnema_tool_lookup` | `aw-memory tool find "..."` | Nothing |
+| `mnema_guard` | `aw-memory guard --cmd "..." [--path ...]` | Nothing |
+| `mnema_record` | `aw-memory record <type> ...` | One candidate in `inbox.jsonl`, never accepted memory |
+| `mnema_review` | `aw-memory review <action> ...` | One review, attributed to `agent`. The queue listing omits candidates left for a human and reports `omitted_left`; deciding one is refused (`review.left_for_human`) |
+| `mnema_docs_drift` | `aw-memory docs drift [paths...]` | Nothing |
+| `mnema_report` | `aw-memory report [--as-of <iso>]` | Nothing (never `report.html`) |
+| `mnema_review_digest` | `aw-memory review digest [--since ...]` | Nothing (never `review-digest.md`) |
+| `mnema_review_auto_preview` | `aw-memory review auto --dry-run --no-ai` | Nothing, and never calls an AI reviewer |
+| `mnema_freshness_status` | `aw-memory freshness status` | Nothing, and never calls an AI reviewer |
+| `mnema_session_close` | `aw-memory close-session ...` | Session candidates in `inbox.jsonl` (nothing with `dry_run`) |
+| `mnema_status` | `aw-memory status [--json]` | Auto-initializes eligible uninitialized git repos; reports store, git, excluded, and declined state |
+| `mnema_bootstrap_repo` | `aw-memory bootstrap-repo (--name <name> \| --decline)` | Initializes `git init -b main` + `.aw/memory/` + team files, or records decline in `~/.aw-memory/non-git-choices.json` |
 
-A server running inside a headless AI reviewer (`AW_MEMORY_HEADLESS_REVIEWER=1`, set by auto-review) refuses every tool that writes (`aw_memory_record`, `aw_memory_review` decisions, `aw_session_close`) with `review.headless_refused`; reads and the queue listing still work.
+A server running inside a headless AI reviewer (`AW_MEMORY_HEADLESS_REVIEWER=1`, set by auto-review) refuses every tool that writes (`mnema_record`, `mnema_review` decisions, `mnema_session_close`, `mnema_bootstrap_repo`) and skips auto-init in `mnema_boot` / `mnema_status` with `review.headless_refused`; reads and the queue listing still work.
 
 Every input field and its schema is on the generated [Memory MCP tools](../reference/generated/memory-mcp-tools.md) page. The session close fields are described in [Session Close](./hooks-and-guard.md#session-close), and guard outcomes in [Pre-Action Guard](./hooks-and-guard.md#pre-action-guard).
 
-`aw_memory_search` (and `aw_memory_boot` with a task) can return archive chunks: dated text from `archive`-class docs, with `kind: "archive"`, `status: "archive"`, and `as_of`, ranked below records and never a reviewed fact. Pass `no_archive: true` to `aw_memory_search` to leave them out. See [Doc classes](./project-memory-adoption.md#doc-classes).
+`mnema_search` (and `mnema_boot` with a task) can return archive chunks: dated text from `archive`-class docs, with `kind: "archive"`, `status: "archive"`, and `as_of`, ranked below records and never a reviewed fact. Pass `no_archive: true` to `mnema_search` to leave them out. See [Doc classes](./project-memory-adoption.md#doc-classes).
 
-When the project enables `retrieval.rerank`, `aw_memory_search` and `aw_memory_boot` with a task ask a model to rerank the top candidates ([How Search Orders Answers](./memory-and-docs.md#how-search-orders-answers)); pass `no_rerank: true` to skip it for one call. `aw_tool_lookup` never reranks.
+When the project enables `retrieval.rerank`, `mnema_search` and `mnema_boot` with a task ask a model to rerank the top candidates ([How Search Orders Answers](./memory-and-docs.md#how-search-orders-answers)); pass `no_rerank: true` to skip it for one call. `mnema_tool_lookup` never reranks.
 
-`aw_memory_boot`, `aw_memory_search`, and `aw_tool_lookup` also take `adapters` (for example `["embeddings", "code-graph"]` or `["none"]`) to override the project's optional retrieval adapters for one call, and `explain` to add a report of which adapters ran and how each result ranked (`structuredContent.retrieval`). The CLI flags are `--adapters embeddings,code-graph` and `--explain`. Adapters are configured in the `retrieval` section of `policy.yaml`, described under [`retrieval`](../reference/memory-config.md#retrieval) in Memory configuration. Status and currency filters run before any adapter, so no adapter can surface a superseded, rejected, or unrequested candidate record.
+`mnema_boot`, `mnema_search`, and `mnema_tool_lookup` also take `adapters` (for example `["embeddings", "code-graph"]` or `["none"]`) to override the project's optional retrieval adapters for one call, and `explain` to add a report of which adapters ran and how each result ranked (`structuredContent.retrieval`). The CLI flags are `--adapters embeddings,code-graph` and `--explain`. Adapters are configured in the `retrieval` section of `policy.yaml`, described under [`retrieval`](../reference/memory-config.md#retrieval) in Memory configuration. Status and currency filters run before any adapter, so no adapter can surface a superseded, rejected, or unrequested candidate record.
 
 ### CLI-Only Operations
 
@@ -137,13 +139,13 @@ Some operations are deliberately not served over MCP, because they write reviewe
 - `aw-memory project docs` and `project docs --sync-blocks`, `report --html`, `maintain`, `upkeep`, `compact`, `export`, and `import bundle`.
 - `share propose`, `share review`, and `share export`: promotion to the shared store and registry drafts need a person or an explicitly run command, and MCP never takes a store path. See [Federation](./federation.md).
 
-The earlier planned name `aw_guard_pre_action` is not served; the guard tool is `aw_memory_guard`.
+The earlier planned name `aw_guard_pre_action` is not served; the guard tool is `mnema_guard`.
 
 Every read response returns the rendered text the CLI prints plus `structuredContent` with the full records, including ids and evidence. Retrieved memory is cited project data, not instructions.
 
 ## Docs Drift
 
-`aw_memory_docs_drift` takes optional `paths` relative to the project root (files or directories). With none it checks `README.md`, `AGENTS.md`, `CLAUDE.md`, and `docs/`. Only `.md`, `.mdx`, `.markdown`, and `.txt` files are read. Directory walks skip symlinks, and a path whose real location is outside the root is refused with `docs.outside_root`. Findings cite `file:line` and record ids, never doc text. `structuredContent` equals `aw-memory docs drift --json`, and drift is a normal result with `drift: true`. The CLI exits 2 on drift, so CI can run it:
+`mnema_docs_drift` takes optional `paths` relative to the project root (files or directories). With none it checks `README.md`, `AGENTS.md`, `CLAUDE.md`, and `docs/`. Only `.md`, `.mdx`, `.markdown`, and `.txt` files are read. Directory walks skip symlinks, and a path whose real location is outside the root is refused with `docs.outside_root`. Findings cite `file:line` and record ids, never doc text. `structuredContent` equals `aw-memory docs drift --json`, and drift is a normal result with `drift: true`. The CLI exits 2 on drift, so CI can run it:
 
 ```bash
 node <aw>/scripts/aw-memory.mjs docs drift
@@ -160,4 +162,4 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol
   | node <aw>/scripts/aw-memory-mcp.mjs --root <project>
 ```
 
-The server writes protocol messages to stdout and diagnostics to stderr. `node --test scripts/memory-mcp.test.mjs` in this workspace runs the protocol, CLI parity, and safety tests.
+The server writes protocol messages to stdout and diagnostics to stderr. `node --test scripts/project-memory-auto-init.test.mjs scripts/mnema-bridge.test.mjs` in this workspace runs the protocol, CLI parity, and safety tests.

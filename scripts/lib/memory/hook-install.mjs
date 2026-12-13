@@ -201,14 +201,17 @@ function resolveChain({ fallback = null, missing = 'exit 0' } = {}) {
 // install time.
 export function hookCommand(event, bin = DEFAULT_MEMORY_BIN, { gate = false, extraArgs = '' } = {}) {
   const fallback = gate ? `elif b="${escapeInQuotes(bin)}"; [ -f "$b" ]; then set -- node "$b"` : null;
-  // The user gate already proved memory exists; a project command checks.
+  // Non-session-start user gates proved memory exists; the session-start gate
+  // also lets uninitialized projects run auto-init, so check before printing
+  // the missing-CLI notice.
   let missing = 'exit 0';
   if (event === 'session-start') {
-    const hasMemory = gate ? '' : `[ -d "${PROJECT_DIR}/.aw/memory" ] && `;
+    const hasMemory = gate ? '([ -d "$d/.aw/memory" ] || [ -d "$d/.mnema" ]) && ' : `[ -d "${PROJECT_DIR}/.aw/memory" ] && `;
     missing = `${hasMemory}printf '%s\\n' '${missingCliJson()}'; exit 0`;
   }
   const dir = gate ? '$d' : PROJECT_DIR;
-  return `${gate ? `${USER_GATE}; ` : ''}${gitDirLookup(dir)}; ${resolveChain({ fallback, missing })}; exec "$@" hook ${event}${extraArgs}`;
+  const gatePrefix = gate ? `${event === 'session-start' ? SESSION_START_USER_GATE : USER_GATE}; ` : '';
+  return `${gatePrefix}${gitDirLookup(dir)}; ${resolveChain({ fallback, missing })}; exec "$@" hook ${event}${extraArgs}`;
 }
 
 // User-level hooks run for every project, so a cheap shell gate comes first:
@@ -218,6 +221,8 @@ export function hookCommand(event, bin = DEFAULT_MEMORY_BIN, { gate = false, ext
 // the hooks then read the main checkout's memory and never write it from the
 // worktree). git runs only when the direct check fails.
 export const USER_GATE = 'd="${CLAUDE_PROJECT_DIR:-$PWD}"; if [ ! -d "$d/.aw/memory" ] && [ ! -d "$d/.mnema" ]; then r=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null || printf \'%s\' "$d"); c=$(git -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); [ -d "$r/.aw/memory" ] || [ -d "$r/.mnema" ] || [ -d "${c%/.git}/.aw/memory" ] || [ -d "${c%/.git}/.mnema" ] || exit 0; fi';
+
+export const SESSION_START_USER_GATE = 'd="${CLAUDE_PROJECT_DIR:-$PWD}"; d="${d%/}"; d="${d%/}"; d="${d:-/}"; t="${TMPDIR:-}"; t="${t%/}"; t="${t%/}"; h="${HOME:-/__aw_no_home__}"; h="${h%/}"; h="${h%/}"; case "$d" in /|/Users|/home|/var|/etc|/opt|/usr|/bin|/sbin|/Applications|/Applications/*|/System|/System/*|/Library|/Library/*|"$h"|"$h"/.cache|"$h"/.cache/*|"$h"/.npm|"$h"/.npm/*|"$h"/.cargo|"$h"/.cargo/*|*/node_modules|*/node_modules/*|*tor_vm/shared*|*tor-vm/shared*|*tor_vm/vm-docs*|*tor-vm/vm-docs*|/Users/Shared/torvm-handoff*|/Users/vault*|*.utm|*.utm/*|/tmp|/private/tmp|/var/tmp|/private/var/tmp|/var/folders|/private/var/folders) exit 0 ;; esac; [ -n "$t" ] && [ "$d" = "$t" ] && exit 0; case "$d" in /tmp/*|/private/tmp/*|/var/tmp/*|/private/var/tmp/*|/var/folders/*|/private/var/folders/*) _tmp=1 ;; *) _tmp=0; [ -n "$t" ] && case "$d" in "$t"/*) _tmp=1 ;; esac ;; esac; if [ "$_tmp" -eq 1 ] && [ "${AW_MEMORY_AUTO_INIT_ALLOW_TMP:-}" != "1" ] && [ ! -d "$d/.mnema" ] && [ ! -d "$d/.aw/memory" ]; then r=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null || printf \'%s\' "$d"); c=$(git -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); [ -d "$r/.mnema" ] || [ -d "${c%/.git}/.mnema" ] || [ -d "$r/.aw/memory" ] || [ -d "${c%/.git}/.aw/memory" ] || exit 0; fi';
 
 // The user-level Claude settings file; AW_USER_SETTINGS overrides it (tests).
 export function userSettingsPath(env = process.env, home) {
@@ -1187,6 +1192,10 @@ export function renderShim(bin = DEFAULT_MEMORY_BIN) {
 
 async function applyShim(root, { action, bin, dryRun }) {
   const path = join(root, SHIM_PATH);
+  const unsafeDir = await unsafeWriteTarget(dirname(path));
+  if (unsafeDir) return { path: SHIM_PATH, result: 'skipped', reason: `${dirname(SHIM_PATH)} ${unsafeDir}, so aw-memory does not write through it` };
+  const unsafe = await unsafeWriteTarget(path);
+  if (unsafe) return { path: SHIM_PATH, result: 'skipped', reason: `${SHIM_PATH} ${unsafe}, so aw-memory does not write through it` };
   const existing = await readIfFile(path);
   if (action === 'uninstall') {
     if (existing === null || !existing.includes(SHIM_MARKER)) return { path: SHIM_PATH, result: 'unchanged', reason: 'no aw-memory shim' };
@@ -1210,7 +1219,7 @@ async function applyShim(root, { action, bin, dryRun }) {
 // may run in a project the user has not trusted (store.mjs initMemoryProject).
 // A file that cannot be written safely is skipped, never thrown, and
 // SessionStart (hooks.mjs ensureTeamFilesQuietly) logs why.
-export async function ensureShim(root, { bin = DEFAULT_MEMORY_BIN } = {}) {
+export async function ensureShim(root, { bin = DEFAULT_MEMORY_BIN, env = process.env } = {}) {
   const projectRoot = resolve(root);
   if (await fileKind(join(projectRoot, '.aw', 'memory')) === null) {
     return { path: SHIM_PATH, result: 'skipped', reason: 'no .aw/memory directory' };
@@ -1218,7 +1227,7 @@ export async function ensureShim(root, { bin = DEFAULT_MEMORY_BIN } = {}) {
   await applyPin(projectRoot, { action: 'install', bin, dryRun: false, overwrite: false });
   // The shim (for people) names the same CLI as the pin.
   const shim = await applyShim(projectRoot, { action: 'install', bin: await readPin(projectRoot) ?? bin, dryRun: false });
-  await ensureTeamFiles(projectRoot);
+  await ensureTeamFiles(projectRoot, { env });
   return shim;
 }
 
@@ -1355,14 +1364,19 @@ async function ensureTeamFile(projectRoot, spec, dryRun) {
 async function gitCommonDir(projectRoot) {
   const dotGit = join(projectRoot, '.git');
   const kind = await fileKind(dotGit);
-  if (kind === null) return null;
+  if (kind === null || kind === 'symlink') return null;
   if (kind !== 'file') return dotGit;
   const pointer = (await readFile(dotGit, 'utf8')).match(/^gitdir:\s*(.+)$/m);
   if (!pointer) return null;
   const gitDir = resolve(projectRoot, pointer[1].trim());
+  if (await fileKind(gitDir) === 'symlink') return null;
+  const commondirPath = join(gitDir, 'commondir');
+  if (await fileKind(commondirPath) === 'symlink') return null;
   try {
-    const common = (await readFile(join(gitDir, 'commondir'), 'utf8')).trim();
-    return resolve(gitDir, common);
+    const common = (await readFile(commondirPath, 'utf8')).trim();
+    const resolvedCommon = resolve(gitDir, common);
+    if (await fileKind(resolvedCommon) === 'symlink') return null;
+    return resolvedCommon;
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
     return gitDir;
@@ -1470,18 +1484,26 @@ function teamFileSpecs(storeDir = '.aw/memory') {
 // `.aw/memory/` nor `.mnema/`), so it never opts a project into memory. When
 // everything is in place it only reads three small files and starts no process,
 // so SessionStart can call it every time. Returns [{ path, result, reason }].
-export async function ensureTeamFiles(root, { dryRun = false, storeDir = null } = {}) {
+export async function ensureTeamFiles(root, { dryRun = false, storeDir = null, env = process.env } = {}) {
   const projectRoot = resolve(root);
+  const explicitStoreDir = typeof storeDir === 'string' ? storeDir.trim() : '';
+  const envStoreDir = (typeof env?.MNEMA_STORE_DIR === 'string' && env.MNEMA_STORE_DIR.trim())
+    || (typeof env?.AW_MEMORY_STORE_DIR === 'string' && env.AW_MEMORY_STORE_DIR.trim())
+    || '';
+  const candidate = explicitStoreDir || envStoreDir;
   let resolvedStore = null;
-  if (typeof storeDir === 'string' && storeDir.trim() !== '') {
-    const parts = storeDir.trim().replace(/\\/g, '/').replace(/\/+$/, '').split('/').filter(Boolean);
+  if (candidate) {
+    const parts = candidate.replace(/\\/g, '/').replace(/\/+$/, '').split('/').filter(Boolean);
     if (parts.length > 0 && await fileKind(join(projectRoot, ...parts)) !== null) {
       resolvedStore = parts.join('/');
     }
-  } else if (await fileKind(join(projectRoot, '.aw', 'memory')) !== null) {
-    resolvedStore = '.aw/memory';
-  } else if (await fileKind(join(projectRoot, '.mnema')) !== null) {
-    resolvedStore = '.mnema';
+  }
+  if (resolvedStore === null && !explicitStoreDir) {
+    if (await fileKind(join(projectRoot, '.aw', 'memory')) !== null) {
+      resolvedStore = '.aw/memory';
+    } else if (await fileKind(join(projectRoot, '.mnema')) !== null) {
+      resolvedStore = '.mnema';
+    }
   }
   if (resolvedStore === null) return [];
   const changes = [];
