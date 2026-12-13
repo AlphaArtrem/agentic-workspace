@@ -1454,6 +1454,20 @@
       "tier": "core"
     },
     {
+      "name": "workspace:swarm-orchestration",
+      "type": "skill",
+      "path": "workspace/skills/swarm-orchestration/SKILL.md",
+      "description": "Peer-debated multi-agent swarm workflow with empirical-first waves, a mandatory red-team critic on a shared message board, worktree isolation, and hard verification gates.",
+      "phases": [
+        "plan",
+        "build",
+        "review"
+      ],
+      "status": "stable",
+      "domain": "workspace",
+      "reviewedAt": "2026-12-13"
+    },
+    {
       "name": "workspace:incident-postmortem",
       "type": "skill",
       "path": "workspace/skills/incident-postmortem/SKILL.md",

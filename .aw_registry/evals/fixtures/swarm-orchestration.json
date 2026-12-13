@@ -1,0 +1,4 @@
+{
+  "skill": "workspace:swarm-orchestration",
+  "prompt": "Launch and coordinate a multi-agent swarm on a shared board so peers verify empirical assumptions, debate designs, and catch subtle defects before landing code."
+}

@@ -1,0 +1,14 @@
+{
+  "requiredConcepts": [
+    "ground truth",
+    "red-team-critic",
+    "shared board",
+    "[APPROVED]",
+    "worktree",
+    "before killing"
+  ],
+  "forbiddenConcepts": [
+    "hub-and-spoke ticket queue is sufficient",
+    "hardcode unverified constants in briefs"
+  ]
+}
