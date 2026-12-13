@@ -8,6 +8,13 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-13: Peer-debated swarm orchestration skill (aw-workspace-swarm-orchestration)
+
+Running a multi-agent swarm as an isolated hub-and-spoke ticket queue lets flawed constants, survivorship or truncation biases, and missing transitive dependencies pass unchallenged even when burning high quota. The new `workspace:swarm-orchestration` skill (`aw-workspace-swarm-orchestration`) establishes empirical-first measurement waves, a mandatory adversarial `red-team-critic`, peer-to-peer board debate before sign-off, worktree isolation, and pre-kill integration checks. [PR #30](https://github.com/AlphaArtrem/agentic-workspace/pull/30)
+
+- **Added:** canonical skill `.aw_registry/workspace/skills/swarm-orchestration/SKILL.md` (`workspace:swarm-orchestration`, status `stable`), registry entry in `.aw_registry/registry.json`, and deterministic eval fixture/expected files in `.aw_registry/evals/fixtures/swarm-orchestration.json` and `.aw_registry/evals/expected/swarm-orchestration.json`.
+- **How to use:** nothing to run by hand after updating; agents automatically match `aw-workspace-swarm-orchestration` when coordinating shared-board multi-agent swarms (alongside `aw-workspace-subagent-orchestration` for independent parallel slices), and it appears in the catalog under `plan`, `build`, and `review` phases.
+
 ## 2026-12-13: Skip model-split routing guide on resumed Claude Code sessions
 
 Resuming an interactive Sonnet session already keeps the initial `SONNET_GUIDE` in conversation history, so re-injecting it on `SessionStart` with `source: 'resume'` duplicated 1,593 characters of context unnecessarily. The model-split hook now skips emitting the guide on `resume` while still injecting it on `startup`, `clear`, `compact`, or missing `source`.
