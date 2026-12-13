@@ -8,6 +8,13 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-13: Isolate HOME during token-ab deterministic slice checks
+
+`token-ab compare` previously passed `--yes` to `mnema init` inside its temporary S1 probe without isolating `HOME`, which caused Mnema's default setup step to register `mnema` MCP entries in user configs. Deterministic slice probes now run `mnema init` without `--yes` and isolate `HOME`, `USERPROFILE`, and `XDG_CONFIG_HOME` inside the temporary probe directory.
+
+- **Fixed:** `runMnemaProbe` and deterministic slice probe environments in `scripts/token-ab.mjs` drop `--yes` on `mnema init` and isolate `HOME`/`USERPROFILE`/`XDG_CONFIG_HOME` in `tmpRoot`, preventing any writes to user-level `~/.codex/config.toml` or `~/.gemini/settings.json`; added a 12th test in `scripts/token-ab.test.mjs` (documented in `website/docs/reference/scripts.md`) verifying outer `HOME` stays untouched.
+- **How to use:** nothing to run by hand; `token-ab compare` keeps user configs untouched automatically.
+
 ## 2026-12-13: Token optimization A/B harness and empirical verification (S9)
 
 Token-optimization hooks across memory startup, guard deduplication, model-split routing, health caching, RTK filtering, 50 MB tail reading, and subagent wrap-up needed end-to-end empirical verification without leaking prompt text, mutating live repositories, leaving orphaned processes, or invoking `claude -p`. The new `scripts/token-ab.mjs` harness provides isolated headless A/B evaluation (`run`) and deterministic S1–S8 slice verification (`compare`), confirming `-16.72%` total tokens (`-33.3%` command calls) with zero counter-intuitive regressions.

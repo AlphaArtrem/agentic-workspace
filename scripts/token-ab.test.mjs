@@ -677,3 +677,48 @@ test('compare runs deterministic slice checks and fails on synthetic counter-int
   assert.ok(cmpBadSlice.counterIntuitiveFindings.some((f) => f.area === 's1_guard_notice_dedup'));
   assert.ok(cmpBadSlice.counterIntuitiveFindings.some((f) => f.area === 's8_subagent_wrapup_threshold'));
 });
+
+test('compare deterministic slice checks isolate HOME/USERPROFILE and never mutate outer user configs', async (t) => {
+  const outDir = await makeTempDir(t);
+  const work = await makeTempDir(t);
+  const outerHome = await makeTempDir(t, 'aw-token-ab-outer-home-');
+  const codexDir = join(outerHome, '.codex');
+  const geminiDir = join(outerHome, '.gemini');
+  await mkdir(codexDir, { recursive: true });
+  await mkdir(geminiDir, { recursive: true });
+  const codexCfg = join(codexDir, 'config.toml');
+  const geminiCfg = join(geminiDir, 'settings.json');
+  const origCodex = 'model = "test"\n';
+  const origGemini = '{"security":{"auth":{"selectedType":"oauth-personal"}}}\n';
+  await writeFile(codexCfg, origCodex, 'utf8');
+  await writeFile(geminiCfg, origGemini, 'utf8');
+
+  const baselinePath = join(work, 'baseline.json');
+  await writeFile(baselinePath, JSON.stringify({
+    schemaVersion: 1,
+    days: 30,
+    apps: { claude: { status: 'ok', tokens: { totalCtx: 500000 } } },
+  }));
+
+  const res = runCli([
+    'compare',
+    '--baseline', baselinePath,
+    '--out', outDir,
+    '--repo', repo,
+    '--no-bench',
+    '--json',
+  ], {
+    env: {
+      ...process.env,
+      HOME: outerHome,
+      USERPROFILE: outerHome,
+      XDG_CONFIG_HOME: join(outerHome, '.config'),
+      CODEX_HOME: codexDir,
+      GEMINI_CONFIG_DIR: geminiDir,
+      MNEMA_ASSUME_TTY: '1',
+    },
+  });
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(await readFile(codexCfg, 'utf8'), origCodex);
+  assert.equal(await readFile(geminiCfg, 'utf8'), origGemini);
+});
