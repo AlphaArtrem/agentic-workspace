@@ -380,13 +380,19 @@ test('unix installer and uninstaller call aw-skills against Claude, Codex, and A
     + `hooks install --user --health --target claude --settings ${settings}\n`
     + `hooks install --user --health --target codex --settings ${codexHooks}\n`
     + `hooks install --user --health --target antigravity --settings ${geminiHooks}\n`
+    + `hooks install --user --rtk --target claude --settings ${settings}\n`
+    + `hooks install --user --rtk --target codex --settings ${codexHooks}\n`
+    + `hooks install --user --rtk --target antigravity --settings ${geminiHooks}\n`
     + `apply --user --remove --settings ${settings}\n`
     + `apply --user --remove --target antigravity --settings ${geminiSkills}\n`
     + `hooks uninstall --user --settings ${settings}\n`
     + `hooks uninstall --user --target antigravity --settings ${geminiHooks}\n`
     + `hooks uninstall --user --health --target claude --settings ${settings}\n`
     + `hooks uninstall --user --health --target codex --settings ${codexHooks}\n`
-    + `hooks uninstall --user --health --target antigravity --settings ${geminiHooks}\n`,
+    + `hooks uninstall --user --health --target antigravity --settings ${geminiHooks}\n`
+    + `hooks uninstall --user --rtk --target claude --settings ${settings}\n`
+    + `hooks uninstall --user --rtk --target codex --settings ${codexHooks}\n`
+    + `hooks uninstall --user --rtk --target antigravity --settings ${geminiHooks}\n`,
   );
 });
 
@@ -514,6 +520,8 @@ test('windows installer and uninstaller call aw-skills apply and hooks', async (
   for (const target of ['claude', 'codex', 'antigravity']) {
     assert.match(install, new RegExp(`aw-skills\\.mjs'\\s+'hooks'\\s+'install'\\s+'--user'\\s+'--health'\\s+'--target'\\s+'${target}'`));
     assert.match(uninstall, new RegExp(`aw-skills\\.mjs'\\)\\s+'hooks'\\s+'uninstall'\\s+'--user'\\s+'--health'\\s+'--target'\\s+'${target}'`));
+    assert.match(install, new RegExp(`aw-skills\\.mjs'\\s+'hooks'\\s+'install'\\s+'--user'\\s+'--rtk'\\s+'--target'\\s+'${target}'`));
+    assert.match(uninstall, new RegExp(`aw-skills\\.mjs'\\)\\s+'hooks'\\s+'uninstall'\\s+'--user'\\s+'--rtk'\\s+'--target'\\s+'${target}'`));
   }
 });
 
@@ -704,6 +712,51 @@ test('real aw-skills apply and hooks --health preserve aw-added-settings.json ac
   assert.ok(onlyHooks.hooks['aw-health']);
 
   assert.equal(runSkills(['hooks', 'uninstall', '--user', '--health', '--target', 'claude', '--settings', settingsPath]).status, 0);
+  await assert.rejects(readFile(addedPath, 'utf8'), { code: 'ENOENT' });
+  assert.deepEqual(JSON.parse(await readFile(settingsPath, 'utf8')), { theme: 'dark' });
+});
+
+test('real aw-skills hooks --rtk roundtrips aw-added-settings.json when rtk is on PATH and is a no-op when absent', async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'aw-rtk-added-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const claudeDir = join(root, '.claude');
+  const binDir = join(root, 'bin');
+  const settingsPath = join(claudeDir, 'settings.json');
+  const addedPath = join(claudeDir, 'aw-added-settings.json');
+  await mkdir(claudeDir, { recursive: true });
+  await mkdir(binDir, { recursive: true });
+  await writeFile(settingsPath, `${JSON.stringify({ theme: 'dark' }, null, 2)}\n`);
+
+  const runSkills = (args, pathEnv) => spawnSync(process.execPath, [join(repoRoot, 'scripts', 'aw-skills.mjs'), ...args], {
+    encoding: 'utf8',
+    cwd: repoRoot,
+    env: { ...process.env, HOME: root, AW_HOME: root, PATH: pathEnv },
+  });
+
+  // Absent rtk -> no-op
+  const absentRes = runSkills(['hooks', 'install', '--user', '--rtk', '--target', 'claude', '--settings', settingsPath], '/usr/bin:/bin');
+  assert.equal(absentRes.status, 0, absentRes.stderr);
+  assert.match(absentRes.stdout, /rtk not on PATH/);
+  await assert.rejects(readFile(addedPath, 'utf8'), { code: 'ENOENT' });
+  assert.deepEqual(JSON.parse(await readFile(settingsPath, 'utf8')), { theme: 'dark' });
+
+  // Present stub rtk -> records aw-rtk alongside aw-health and removes cleanly
+  const rtkStub = join(binDir, process.platform === 'win32' ? 'rtk.exe' : 'rtk');
+  await writeFile(rtkStub, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const withRtkPath = `${binDir}${process.platform === 'win32' ? ';' : ':'}/usr/bin:/bin`;
+
+  assert.equal(runSkills(['hooks', 'install', '--user', '--health', '--target', 'claude', '--settings', settingsPath], withRtkPath).status, 0);
+  assert.equal(runSkills(['hooks', 'install', '--user', '--rtk', '--target', 'claude', '--settings', settingsPath], withRtkPath).status, 0);
+  const both = JSON.parse(await readFile(addedPath, 'utf8'));
+  assert.ok(both.hooks['aw-health']);
+  assert.ok(both.hooks['aw-rtk']);
+
+  assert.equal(runSkills(['hooks', 'uninstall', '--user', '--rtk', '--target', 'claude', '--settings', settingsPath], withRtkPath).status, 0);
+  const onlyHealth = JSON.parse(await readFile(addedPath, 'utf8'));
+  assert.ok(onlyHealth.hooks['aw-health']);
+  assert.equal(onlyHealth.hooks['aw-rtk'], undefined);
+
+  assert.equal(runSkills(['hooks', 'uninstall', '--user', '--health', '--target', 'claude', '--settings', settingsPath], withRtkPath).status, 0);
   await assert.rejects(readFile(addedPath, 'utf8'), { code: 'ENOENT' });
   assert.deepEqual(JSON.parse(await readFile(settingsPath, 'utf8')), { theme: 'dark' });
 });

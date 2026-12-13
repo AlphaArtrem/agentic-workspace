@@ -315,6 +315,13 @@ console.log(`modelSettings autoCompactWindow added for ${added.join(', ')}`);
   if ($LASTEXITCODE -ne 0) { throw 'aw-skills Codex health hook install failed' }
   & node 'scripts/aw-skills.mjs' 'hooks' 'install' '--user' '--health' '--target' 'antigravity' '--settings' (Join-Path $awGeminiConfigDir 'hooks.json')
   if ($LASTEXITCODE -ne 0) { throw 'aw-skills Antigravity health hook install failed' }
+  # RTK output filter: optional PreToolUse hook when rtk is on PATH (preserves existing user rtk hooks).
+  & node 'scripts/aw-skills.mjs' 'hooks' 'install' '--user' '--rtk' '--target' 'claude' '--settings' (Join-Path $awHome '.claude/settings.json')
+  if ($LASTEXITCODE -ne 0) { throw 'aw-skills Claude rtk hook install failed' }
+  & node 'scripts/aw-skills.mjs' 'hooks' 'install' '--user' '--rtk' '--target' 'codex' '--settings' (Join-Path $awCodexHome 'hooks.json')
+  if ($LASTEXITCODE -ne 0) { throw 'aw-skills Codex rtk hook install failed' }
+  & node 'scripts/aw-skills.mjs' 'hooks' 'install' '--user' '--rtk' '--target' 'antigravity' '--settings' (Join-Path $awGeminiConfigDir 'hooks.json')
+  if ($LASTEXITCODE -ne 0) { throw 'aw-skills Antigravity rtk hook install failed' }
   # Model split: Sonnet main session (CLI default when no model is set); in Sonnet sessions a hook
   # asks Opus first on review and decision prompts. Opus sessions are left alone.
   & node 'scripts/aw-model-split.mjs' 'install' '--user' '--settings' (Join-Path $awHome '.claude/settings.json')

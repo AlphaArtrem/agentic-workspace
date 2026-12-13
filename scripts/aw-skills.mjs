@@ -41,6 +41,18 @@ import {
   runHookHealth,
 } from './lib/hook-health.mjs';
 import {
+  RTK_ADDED_HOOK_KEY,
+  RTK_EVENT,
+  RTK_MARKER,
+  codexRtkEntry,
+  findRtkOnPath,
+  hasExternalRtkHook,
+  mergeRtkHook,
+  removeRtkHook,
+  rtkHookCommand,
+  rtkHookInstalled,
+} from './lib/rtk-wiring.mjs';
+import {
   antigravityNudgeCommand,
   antigravityNudgeHookInstalled,
   mergeAntigravityNudgeHook,
@@ -65,7 +77,7 @@ const USAGE = `Usage:
   aw-skills find "<query>" [--limit N] [--type skill|reference] [--json]
   aw-skills use <stack...> [--project <dir>]
   aw-skills use --list | --clear [--project <dir>]
-  aw-skills hooks install|uninstall|status --user [--health] [--target claude|codex|antigravity] [--settings <path>] [--dry-run] [--json]
+  aw-skills hooks install|uninstall|status --user [--health|--rtk] [--target claude|codex|antigravity] [--settings <path>] [--dry-run] [--json]
   aw-skills doctor hooks [--project <dir>] [--json] [--fix-safe]`;
 
 function userHome(env = process.env) {
@@ -354,8 +366,102 @@ async function hooksCommand(argv) {
   if (!['install', 'uninstall', 'status'].includes(action)) {
     throw new UsageError('hooks needs install, uninstall, or status');
   }
-  const { flags } = parseArgs(rest, ['--settings', '--target'], ['--user', '--dry-run', '--json', '--health']);
+  const { flags } = parseArgs(rest, ['--settings', '--target'], ['--user', '--dry-run', '--json', '--health', '--rtk']);
   if (!flags['--user']) throw new UsageError(`hooks ${action} needs --user`);
+  if (flags['--health'] && flags['--rtk']) throw new UsageError('hooks cannot combine --health and --rtk');
+
+  if (flags['--rtk']) {
+    const target = resolveTarget(flags['--target'], { allowCodex: true });
+    const defaultPath = target === 'antigravity'
+      ? join(antigravityConfigDir(), 'hooks.json')
+      : target === 'codex'
+        ? join(codexConfigDir(), 'hooks.json')
+        : join(userHome(), '.claude', 'settings.json');
+    const path = resolve(flags['--settings'] ?? defaultPath);
+    const rtkPath = findRtkOnPath({ env: process.env });
+    const rtkOnPath = Boolean(rtkPath);
+
+    if (action === 'install' && rtkPath === null) {
+      console.log(`No change: ${path} (rtk not on PATH)`);
+      return;
+    }
+
+    let antigravityPluginHooks = null;
+    if (target === 'antigravity') {
+      try {
+        const pluginText = await readFile(join(dirname(path), 'plugins', 'rtk', 'hooks.json'), 'utf8');
+        const parsed = JSON.parse(pluginText);
+        if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          antigravityPluginHooks = parsed;
+        }
+      } catch {
+        antigravityPluginHooks = null;
+      }
+    }
+
+    const settings = await readSettings(path);
+    const installed = rtkHookInstalled(settings, target);
+    const userRtkPresent = hasExternalRtkHook(settings, target, { antigravityPluginHooks });
+
+    if (action === 'status') {
+      if (flags['--json']) {
+        console.log(JSON.stringify({ path, target, rtk: true, rtkOnPath, installed, userRtkPresent }, null, 2));
+      } else {
+        console.log(`rtk hook (${target}) ${installed ? 'installed' : 'not installed'}: ${path}`);
+      }
+      return;
+    }
+
+    const install = action === 'install';
+    const trackPath = addedSettingsPath(path);
+    const { doc, exists } = await readAddedDoc(trackPath);
+
+    let next = settings;
+    let nextDoc = doc;
+    if (install) {
+      const merged = mergeRtkHook(settings, target, { antigravityPluginHooks });
+      if (merged.skippedReason === 'user-rtk-present') {
+        console.log(`No change: ${path} (user rtk hook preserved)`);
+        return;
+      }
+      next = merged.settings;
+      const entryCommand = target === 'codex' ? codexRtkEntry().command : rtkHookCommand(target);
+      nextDoc = recordAddedHook(doc, RTK_ADDED_HOOK_KEY, {
+        event: RTK_EVENT,
+        marker: RTK_MARKER,
+        command: entryCommand,
+      });
+    } else {
+      next = removeRtkHook(settings, target, { addedHooks: doc.hooks ?? null });
+      nextDoc = removeAddedHook(doc, RTK_ADDED_HOOK_KEY);
+    }
+
+    const settingsChanged = JSON.stringify(next) !== JSON.stringify(settings);
+    const trackChanged = install
+      ? JSON.stringify(nextDoc) !== JSON.stringify(doc)
+      : (exists && JSON.stringify(nextDoc) !== JSON.stringify(doc));
+
+    if (!settingsChanged && !trackChanged) {
+      console.log(`No change: ${path}`);
+      return;
+    }
+    const verb = install ? 'install' : 'remove';
+    if (flags['--dry-run']) {
+      console.log(`Would update ${path} (${verb} rtk hook)`);
+      return;
+    }
+    if (settingsChanged) await writeSettings(path, next, { backup: true });
+    if (trackChanged) {
+      if (!install && Object.keys(nextDoc).length === 0) {
+        await rm(trackPath, { force: true });
+      } else {
+        await mkdir(dirname(trackPath), { recursive: true });
+        await writeFile(trackPath, `${JSON.stringify(nextDoc, null, 2)}\n`, 'utf8');
+      }
+    }
+    console.log(`Updated ${path} (${install ? 'installed' : 'removed'} rtk hook)`);
+    return;
+  }
 
   if (flags['--health']) {
     const target = resolveTarget(flags['--target'], { allowCodex: true });
