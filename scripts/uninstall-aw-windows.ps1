@@ -184,6 +184,96 @@ if (Get-Command node -ErrorAction SilentlyContinue) {
   if ($LASTEXITCODE -ne 0) { throw 'aw-skills Antigravity rtk hook uninstall failed' }
   & node (Join-Path $repoRoot 'scripts/aw-model-split.mjs') 'uninstall' '--user' '--settings' (Join-Path $awHome '.claude/settings.json')
   if ($LASTEXITCODE -ne 0) { throw 'aw-model-split uninstall failed' }
+  $uninstallModelSettingsJs = @'
+// Removes only AW-owned modelSettings.<model>.autoCompactWindow values
+// recorded in aw-added-settings.json, leaving user-customized values and other
+// keys intact. Writes settings.json before updating or deleting the record.
+const fs = require('node:fs');
+const path = require('node:path');
+const file = process.argv[process.argv.length - 1];
+const addedFile = path.join(path.dirname(file), 'aw-added-settings.json');
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const writeAtomic = (targetPath, doc, existed) => {
+  let target = targetPath;
+  let mode = 0o644;
+  if (existed) {
+    target = fs.realpathSync(targetPath);
+    mode = fs.statSync(target).mode & 0o777;
+  }
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  const temp = `${target}.aw-tmp-${process.pid}`;
+  fs.writeFileSync(temp, `${JSON.stringify(doc, null, 2)}\n`, { mode });
+  fs.chmodSync(temp, mode);
+  fs.renameSync(temp, target);
+};
+let addedText = null;
+try {
+  addedText = fs.readFileSync(addedFile, 'utf8');
+} catch (error) {
+  if (error.code !== 'ENOENT') throw error;
+}
+if (addedText === null) process.exit(0);
+let addedDoc;
+try {
+  addedDoc = JSON.parse(addedText);
+} catch (error) {
+  console.log(`Skipped modelSettings autoCompactWindow uninstall: ${addedFile} is not valid JSON (${error.message}); left as it is.`);
+  process.exit(0);
+}
+if (!isObject(addedDoc)) {
+  console.log(`Skipped modelSettings autoCompactWindow uninstall: ${addedFile} has an unexpected shape; left as it is.`);
+  process.exit(0);
+}
+if (addedDoc.modelSettings === undefined) process.exit(0);
+if (!isObject(addedDoc.modelSettings)) {
+  console.log(`Skipped modelSettings autoCompactWindow uninstall: ${addedFile} has an unexpected shape; left as it is.`);
+  process.exit(0);
+}
+let text = null;
+try {
+  text = fs.readFileSync(file, 'utf8');
+} catch (error) {
+  if (error.code !== 'ENOENT') throw error;
+}
+let settings = null;
+if (text !== null) {
+  try {
+    settings = JSON.parse(text);
+  } catch (error) {
+    console.log(`Skipped modelSettings autoCompactWindow uninstall: ${file} is not valid JSON (${error.message}); left as it is.`);
+    process.exit(0);
+  }
+  if (!isObject(settings) || (settings.modelSettings !== undefined && !isObject(settings.modelSettings))) {
+    console.log(`Skipped modelSettings autoCompactWindow uninstall: ${file} has an unexpected shape; left as it is.`);
+    process.exit(0);
+  }
+}
+let settingsChanged = false;
+if (settings && isObject(settings.modelSettings)) {
+  for (const [model, recorded] of Object.entries(addedDoc.modelSettings)) {
+    const entry = settings.modelSettings[model];
+    if (!isObject(entry) || entry.autoCompactWindow === undefined || entry.autoCompactWindow !== recorded) continue;
+    delete entry.autoCompactWindow;
+    settingsChanged = true;
+    if (Object.keys(entry).length === 0) delete settings.modelSettings[model];
+  }
+  if (settingsChanged && Object.keys(settings.modelSettings).length === 0) {
+    delete settings.modelSettings;
+  }
+}
+if (settingsChanged) {
+  writeAtomic(file, settings, text !== null);
+}
+delete addedDoc.modelSettings;
+if (Object.keys(addedDoc).length === 0) {
+  fs.rmSync(addedFile, { force: true });
+} else {
+  writeAtomic(addedFile, addedDoc, true);
+}
+console.log(settingsChanged ? 'modelSettings autoCompactWindow: removed' : 'modelSettings autoCompactWindow: unchanged');
+'@
+  $uninstallModelSettingsJs | & node - (Join-Path $awHome '.claude/settings.json')
+  if ($LASTEXITCODE -ne 0) { throw 'modelSettings uninstall failed' }
 } else {
   Write-Host 'Skipped skill override cleanup: node not found'
 }

@@ -60,6 +60,15 @@ To notice it: in a Sonnet session, ask for a review of a change; the answer foll
 
 To turn it off for a session, start Claude Code with `AW_MODEL_SPLIT=off`. To use Opus by default instead, set `"model"` in `~/.claude/settings.json` (or pick Opus in the desktop app); the hooks then stay silent.
 
+## Compaction windows
+
+To keep Claude sessions from accumulating long, expensive contexts before auto-compaction runs, the installer configures `modelSettings.<model>.autoCompactWindow` in `~/.claude/settings.json`:
+
+- **Defaults:** `300,000` tokens for `claude-opus-5-5`, `claude-sonnet-5-5`, and `claude-fable-5-2`; `200,000` tokens for `claude-haiku-5-5`.
+- **One-time migration:** any unrecorded `400,000` default on `claude-opus-5-5`, `claude-sonnet-5-5`, or `claude-fable-5-2` from an earlier install is migrated once to `300,000`, while `claude-haiku-5-5` stays at `200,000`.
+- **User customization preserved:** custom values (such as `350,000`) are left untouched and never recorded as AW-owned. Once AW records a value in `~/.claude/aw-added-settings.json` (under `modelSettings`), any later edit or deletion you make in `settings.json` stays untouched on future updates.
+- **Clean uninstall:** the uninstaller removes `autoCompactWindow` only for models whose value still matches the AW-recorded entry in `~/.claude/aw-added-settings.json`, removes empty `modelSettings` objects, preserves user-customized values and other `aw-added-settings.json` keys, and deletes `aw-added-settings.json` when it becomes empty.
+
 ## How it interacts with project files
 
 `~/.claude/CLAUDE.md` loads alongside a project's own `CLAUDE.md`; it does not replace it. When you open this workspace repository itself in Claude Code, its generated `CLAUDE.md` at the repository root loads as the project file as well.

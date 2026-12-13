@@ -18,7 +18,7 @@ The teammate follows [Install](./install.mdx): clone the workspace, run the inst
 - the skills, references, and instructions for Claude Code, Codex, and Cursor;
 - the `scout`, `runner`, and `implementer` subagent roles;
 - user-level memory hooks that start only in projects that have `.aw/memory`, and the `aw-memory` command in `~/.agents/bin` (the installer prints the one `PATH` line to add if needed);
-- a per-model `autoCompactWindow` in `~/.claude/settings.json`, added only for models that have none (400,000 for Opus, Sonnet, and Fable models, 200,000 for Haiku). A value they set themselves is never changed.
+- a per-model `autoCompactWindow` in `~/.claude/settings.json` (`300,000` for Opus, Sonnet, and Fable models, `200,000` for Haiku), migrating unrecorded `400,000` defaults once to `300,000` and tracking AW-owned values in `~/.claude/aw-added-settings.json`. Custom values they set themselves, or entries they later edit or delete, are never overwritten.
 
 ## 2. Clone the project
 

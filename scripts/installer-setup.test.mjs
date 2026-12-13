@@ -1,11 +1,12 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
-  copyFile, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, stat, symlink, writeFile,
+  chmod, copyFile, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, stat, symlink, writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { parseAddedSettingsDoc } from './lib/health-hook-install.mjs';
 import { repoRoot } from './lib/paths.mjs';
 
 async function fileExists(path) {
@@ -759,4 +760,266 @@ test('real aw-skills hooks --rtk roundtrips aw-added-settings.json when rtk is o
   assert.equal(runSkills(['hooks', 'uninstall', '--user', '--health', '--target', 'claude', '--settings', settingsPath], withRtkPath).status, 0);
   await assert.rejects(readFile(addedPath, 'utf8'), { code: 'ENOENT' });
   assert.deepEqual(JSON.parse(await readFile(settingsPath, 'utf8')), { theme: 'dark' });
+});
+
+function extractScriptBlock(text, start, end) {
+  const from = text.indexOf(start);
+  const to = text.indexOf(end, from + start.length);
+  assert.ok(from !== -1 && to !== -1, `script block between ${start} and ${end}`);
+  return text.slice(from + start.length, to).trim();
+}
+
+const EXPECTED_WINDOWS = {
+  'claude-opus-5-5': 300000,
+  'claude-sonnet-5-5': 300000,
+  'claude-fable-5-2': 300000,
+  'claude-haiku-5-5': 200000,
+};
+
+test('parseAddedSettingsDoc accepts optional plain-object modelSettings and rejects non-object modelSettings', () => {
+  const ok = parseAddedSettingsDoc(
+    JSON.stringify({ modelSettings: { 'claude-opus-5-5': 300000 }, skillOverrides: {}, hooks: {} }),
+    'aw-added-settings.json',
+  );
+  assert.deepEqual(ok.modelSettings, { 'claude-opus-5-5': 300000 });
+  assert.throws(
+    () => parseAddedSettingsDoc(JSON.stringify({ modelSettings: [] }), 'aw-added-settings.json'),
+    /unexpected shape/,
+  );
+  assert.throws(
+    () => parseAddedSettingsDoc(JSON.stringify({ modelSettings: 'bad' }), 'aw-added-settings.json'),
+    /unexpected shape/,
+  );
+});
+
+test('unix installer sets 300k/200k autoCompactWindow, tracks in aw-added-settings.json, and is byte-identical on re-run', unixOnly, async (t) => {
+  const { home, run } = await createInstallSandbox(t);
+  const settingsPath = join(home, '.claude', 'settings.json');
+  const addedPath = join(home, '.claude', 'aw-added-settings.json');
+
+  run('install-aw-unix.sh');
+
+  const settings = JSON.parse(await readFile(settingsPath, 'utf8'));
+  assert.deepEqual(
+    settings.modelSettings,
+    Object.fromEntries(Object.entries(EXPECTED_WINDOWS).map(([model, w]) => [model, { autoCompactWindow: w }])),
+  );
+  const added = JSON.parse(await readFile(addedPath, 'utf8'));
+  assert.deepEqual(added.modelSettings, EXPECTED_WINDOWS);
+
+  const settingsBytes = await readFile(settingsPath, 'utf8');
+  const addedBytes = await readFile(addedPath, 'utf8');
+  const second = run('install-aw-unix.sh');
+  assert.equal(await readFile(settingsPath, 'utf8'), settingsBytes, 'settings.json stays byte-identical');
+  assert.equal(await readFile(addedPath, 'utf8'), addedBytes, 'aw-added-settings.json stays byte-identical');
+  assert.match(second, /modelSettings autoCompactWindow: unchanged/);
+});
+
+test('unix installer performs one-time 400k->300k migration, keeps haiku 200k, and respects subsequent user edits/deletions and custom values', unixOnly, async (t) => {
+  const { home, run } = await createInstallSandbox(t);
+  const claudeDir = join(home, '.claude');
+  const settingsPath = join(claudeDir, 'settings.json');
+  const addedPath = join(claudeDir, 'aw-added-settings.json');
+  await mkdir(claudeDir, { recursive: true });
+
+  // Unrecorded 400k defaults on opus/sonnet, custom 350k on fable, unrecorded 200k on haiku.
+  await writeFile(settingsPath, `${JSON.stringify({
+    theme: 'dark',
+    modelSettings: {
+      'claude-opus-5-5': { autoCompactWindow: 400000 },
+      'claude-sonnet-5-5': { autoCompactWindow: 400000, maxEffortLevel: 'high' },
+      'claude-fable-5-2': { autoCompactWindow: 350000 },
+      'claude-haiku-5-5': { autoCompactWindow: 200000 },
+    },
+  }, null, 2)}\n`);
+
+  run('install-aw-unix.sh');
+
+  const migrated = JSON.parse(await readFile(settingsPath, 'utf8'));
+  assert.equal(migrated.theme, 'dark');
+  assert.deepEqual(migrated.modelSettings['claude-opus-5-5'], { autoCompactWindow: 300000 });
+  assert.deepEqual(migrated.modelSettings['claude-sonnet-5-5'], { autoCompactWindow: 300000, maxEffortLevel: 'high' });
+  assert.deepEqual(migrated.modelSettings['claude-fable-5-2'], { autoCompactWindow: 350000 });
+  assert.deepEqual(migrated.modelSettings['claude-haiku-5-5'], { autoCompactWindow: 200000 });
+
+  const added = JSON.parse(await readFile(addedPath, 'utf8'));
+  assert.deepEqual(added.modelSettings, {
+    'claude-opus-5-5': 300000,
+    'claude-sonnet-5-5': 300000,
+  });
+
+  // User later changes opus back to 400000 and deletes sonnet's autoCompactWindow.
+  migrated.modelSettings['claude-opus-5-5'].autoCompactWindow = 400000;
+  delete migrated.modelSettings['claude-sonnet-5-5'].autoCompactWindow;
+  await writeFile(settingsPath, `${JSON.stringify(migrated, null, 2)}\n`);
+
+  const reRun = run('install-aw-unix.sh');
+  assert.match(reRun, /modelSettings autoCompactWindow: unchanged/);
+  const afterReRun = JSON.parse(await readFile(settingsPath, 'utf8'));
+  assert.equal(afterReRun.modelSettings['claude-opus-5-5'].autoCompactWindow, 400000);
+  assert.equal(afterReRun.modelSettings['claude-sonnet-5-5'].autoCompactWindow, undefined);
+  assert.equal(afterReRun.modelSettings['claude-sonnet-5-5'].maxEffortLevel, 'high');
+  assert.equal(afterReRun.modelSettings['claude-fable-5-2'].autoCompactWindow, 350000);
+  assert.equal(afterReRun.modelSettings['claude-haiku-5-5'].autoCompactWindow, 200000);
+});
+
+test('unix installer moves corrupt aw-added-settings.json aside and does not migrate unrecorded 400k values', unixOnly, async (t) => {
+  const { home, run } = await createInstallSandbox(t);
+  const claudeDir = join(home, '.claude');
+  const settingsPath = join(claudeDir, 'settings.json');
+  const addedPath = join(claudeDir, 'aw-added-settings.json');
+  await mkdir(claudeDir, { recursive: true });
+  await writeFile(settingsPath, `${JSON.stringify({
+    modelSettings: {
+      'claude-opus-5-5': { autoCompactWindow: 400000 },
+    },
+  }, null, 2)}\n`);
+  await writeFile(addedPath, '{ corrupt json');
+
+  run('install-aw-unix.sh');
+
+  const files = await readdir(claudeDir);
+  assert.equal(files.filter((name) => name.startsWith('aw-added-settings.json.corrupt-')).length, 1);
+  const after = JSON.parse(await readFile(settingsPath, 'utf8'));
+  assert.equal(after.modelSettings['claude-opus-5-5'].autoCompactWindow, 400000, 'corrupt record skips 400k migration');
+  assert.equal(after.modelSettings['claude-sonnet-5-5'].autoCompactWindow, 300000);
+  const added = JSON.parse(await readFile(addedPath, 'utf8'));
+  assert.equal(added.modelSettings['claude-opus-5-5'], undefined);
+  assert.equal(added.modelSettings['claude-sonnet-5-5'], 300000);
+});
+
+test('unix uninstaller removes only AW-recorded autoCompactWindow entries, cleans empty objects, preserves other keys, and deletes empty aw-added-settings.json', unixOnly, async (t) => {
+  const { home, run } = await createInstallSandbox(t);
+  const claudeDir = join(home, '.claude');
+  const settingsPath = join(claudeDir, 'settings.json');
+  const addedPath = join(claudeDir, 'aw-added-settings.json');
+  await mkdir(claudeDir, { recursive: true });
+
+  // Pre-seed user settings (custom fable window, extra key on sonnet) and other aw-added-settings keys.
+  await writeFile(settingsPath, `${JSON.stringify({
+    theme: 'dark',
+    modelSettings: {
+      'claude-sonnet-5-5': { maxEffortLevel: 'high' },
+      'claude-fable-5-2': { autoCompactWindow: 350000 },
+    },
+  }, null, 2)}\n`);
+  await writeFile(addedPath, `${JSON.stringify({
+    skillOverrides: { loop: 'off' },
+    hooks: { 'aw-health': { event: 'SessionStart', marker: 'AW_HEALTH_HOOK', command: 'echo ok' } },
+  }, null, 2)}\n`);
+
+  run('install-aw-unix.sh');
+
+  // Modify opus after install so it becomes user-owned and must be preserved on uninstall.
+  const installed = JSON.parse(await readFile(settingsPath, 'utf8'));
+  installed.modelSettings['claude-opus-5-5'].autoCompactWindow = 320000;
+  await writeFile(settingsPath, `${JSON.stringify(installed, null, 2)}\n`);
+
+  run('uninstall-aw-unix.sh');
+
+  const afterSettings = JSON.parse(await readFile(settingsPath, 'utf8'));
+  assert.equal(afterSettings.theme, 'dark');
+  assert.deepEqual(afterSettings.modelSettings, {
+    'claude-opus-5-5': { autoCompactWindow: 320000 },
+    'claude-sonnet-5-5': { maxEffortLevel: 'high' },
+    'claude-fable-5-2': { autoCompactWindow: 350000 },
+  });
+  assert.equal(afterSettings.modelSettings['claude-haiku-5-5'], undefined);
+
+  const afterAdded = JSON.parse(await readFile(addedPath, 'utf8'));
+  assert.equal(afterAdded.modelSettings, undefined);
+  assert.deepEqual(afterAdded.skillOverrides, { loop: 'off' });
+  assert.ok(afterAdded.hooks['aw-health']);
+
+  // Second scenario: pure AW install + uninstall removes modelSettings and deletes aw-added-settings.json cleanly.
+  await rm(settingsPath);
+  await rm(addedPath);
+  run('install-aw-unix.sh');
+  run('uninstall-aw-unix.sh');
+
+  const cleanSettings = JSON.parse(await readFile(settingsPath, 'utf8'));
+  assert.equal(cleanSettings.modelSettings, undefined);
+  await assert.rejects(readFile(addedPath, 'utf8'), { code: 'ENOENT' });
+});
+
+test('unix uninstaller preserves symlinked settings.json and mode, and fails safely on invalid JSON', unixOnly, async (t) => {
+  const { home, run } = await createInstallSandbox(t);
+  const claudeDir = join(home, '.claude');
+  const settingsPath = join(claudeDir, 'settings.json');
+  const dotfiles = join(home, 'dotfiles');
+  await mkdir(dotfiles, { recursive: true });
+  const real = join(dotfiles, 'claude-settings.json');
+  await writeFile(real, '{"theme":"dark"}\n');
+  await chmod(real, 0o600);
+  await mkdir(claudeDir, { recursive: true });
+  await symlink(real, settingsPath);
+
+  run('install-aw-unix.sh');
+  run('uninstall-aw-unix.sh');
+
+  assert.ok((await lstat(settingsPath)).isSymbolicLink(), 'settings.json symlink preserved');
+  assert.equal((await stat(real)).mode & 0o777, 0o600, 'target file mode preserved');
+  assert.deepEqual(JSON.parse(await readFile(real, 'utf8')), { theme: 'dark' });
+
+  // Invalid settings.json on uninstall skips safely without crashing.
+  await writeFile(real, '{ broken');
+  await writeFile(join(claudeDir, 'aw-added-settings.json'), JSON.stringify({ modelSettings: { 'claude-opus-5-5': 300000 } }));
+  const out = run('uninstall-aw-unix.sh');
+  assert.match(out, /not valid JSON/);
+  assert.equal(await readFile(real, 'utf8'), '{ broken');
+});
+
+test('Windows installer and uninstaller embed the exact same modelSettings JS blocks as Unix', async () => {
+  const unixInstall = await readFile(join(repoRoot, 'scripts', 'install-aw-unix.sh'), 'utf8');
+  const winInstall = await readFile(join(repoRoot, 'scripts', 'install-aw-windows.ps1'), 'utf8');
+  const unixUninstall = await readFile(join(repoRoot, 'scripts', 'uninstall-aw-unix.sh'), 'utf8');
+  const winUninstall = await readFile(join(repoRoot, 'scripts', 'uninstall-aw-windows.ps1'), 'utf8');
+
+  const unixInstallJs = extractScriptBlock(unixInstall, "<<'MODEL_SETTINGS_JS'", '\nMODEL_SETTINGS_JS');
+  const winInstallJs = extractScriptBlock(winInstall, "$modelSettingsJs = @'", "\n'@");
+  assert.equal(winInstallJs, unixInstallJs);
+  assert.match(winInstall, /\$modelSettingsJs \| & node - /);
+
+  const unixUninstallJs = extractScriptBlock(unixUninstall, "<<'UNINSTALL_MODEL_SETTINGS_JS'", '\nUNINSTALL_MODEL_SETTINGS_JS');
+  const winUninstallJs = extractScriptBlock(winUninstall, "$uninstallModelSettingsJs = @'", "\n'@");
+  assert.equal(winUninstallJs, unixUninstallJs);
+  assert.match(winUninstall, /\$uninstallModelSettingsJs \| & node - /);
+});
+
+const hasPwsh = spawnSync('pwsh', ['--version'], { stdio: 'ignore' }).status === 0;
+test('pwsh executes Windows modelSettings install and uninstall JS blocks identically when pwsh is available', { skip: hasPwsh ? false : 'pwsh is not installed' }, async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'aw-pwsh-model-settings-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const settingsPath = join(root, '.claude', 'settings.json');
+  const addedPath = join(root, '.claude', 'aw-added-settings.json');
+  const winInstall = await readFile(join(repoRoot, 'scripts', 'install-aw-windows.ps1'), 'utf8');
+  const winUninstall = await readFile(join(repoRoot, 'scripts', 'uninstall-aw-windows.ps1'), 'utf8');
+  const installJs = extractScriptBlock(winInstall, "$modelSettingsJs = @'", "\n'@");
+  const uninstallJs = extractScriptBlock(winUninstall, "$uninstallModelSettingsJs = @'", "\n'@");
+
+  const psScript = `
+$installJs = @'
+${installJs}
+'@
+$uninstallJs = @'
+${uninstallJs}
+'@
+$installJs | & node - '${settingsPath.replaceAll("'", "''")}'
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+`;
+  const res1 = spawnSync('pwsh', ['-NoProfile', '-Command', psScript], { encoding: 'utf8' });
+  assert.equal(res1.status, 0, res1.stderr);
+  assert.deepEqual(JSON.parse(await readFile(addedPath, 'utf8')).modelSettings, EXPECTED_WINDOWS);
+
+  const psUninstall = `
+$uninstallJs = @'
+${uninstallJs}
+'@
+$uninstallJs | & node - '${settingsPath.replaceAll("'", "''")}'
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+`;
+  const res2 = spawnSync('pwsh', ['-NoProfile', '-Command', psUninstall], { encoding: 'utf8' });
+  assert.equal(res2.status, 0, res2.stderr);
+  await assert.rejects(readFile(addedPath, 'utf8'), { code: 'ENOENT' });
+  assert.equal(JSON.parse(await readFile(settingsPath, 'utf8')).modelSettings, undefined);
 });

@@ -224,14 +224,14 @@ Run by Claude Code, not by hand: the hook `aw-model-split install --user` adds.
 
 `node --test scripts/installer-setup.test.mjs`
 
-- **Checks**: the installers exist and print the MCP server path and the MCP docs page without registering anything, the instruction source exists, and the README documents clone-and-run usage for both platforms.
+- **Checks**: the installers exist and print the MCP server path and the MCP docs page without registering anything, the instruction source exists, the README documents clone-and-run usage for both platforms, and both Unix and Windows installers/uninstallers manage `300,000`/`200,000` `autoCompactWindow` defaults, one-time `400,000`->`300,000` migration, user-edit preservation, and `aw-added-settings.json` cleanup cleanly.
 - **When**: after changing an installer, the README install section, or the MCP docs page.
 
 ### `installer-team.test.mjs`
 
 `node --test scripts/installer-team.test.mjs`
 
-- **Checks**: the team-sharing setup: the hook command resolution chain and the "not installed" notice, the committed `.aw/memory/.gitignore` and `.gitattributes` lines, and that the installers add `autoCompactWindow` per model only when absent.
+- **Checks**: the team-sharing setup: the hook command resolution chain and the "not installed" notice, the committed `.aw/memory/.gitignore` and `.gitattributes` lines, and that the installers set `300,000`/`200,000` `autoCompactWindow` per model while preserving user-set values.
 - **When**: after changing the installers or `scripts/lib/memory/hook-install.mjs`.
 
 ### `validate-skill-quality.mjs`
@@ -330,7 +330,7 @@ Measures `aw-memory import docs` on the fixture in `packages/mnema/test/fixtures
 
 | Path | What it is |
 | --- | --- |
-| `scripts/lib/` | Shared modules: `paths.mjs` (repository paths), `registry.mjs` (registry loading, `MIRROR_CATEGORIES`, mirror slugs), `mirror.mjs` (mirror contents, `SKILL_PHASES`, link rewriting), `rules.mjs` (manifest validation and the digest), `quality.mjs` (the skill rubric checks), `markdown.mjs` (frontmatter, headings, links), `neutrality.mjs` (neutrality patterns), `reporting.mjs` (report tables and paths), `docs-catalog.mjs` (the docs generator), `docs-impact.mjs` (the docs impact map, trailer, and reference checks), `hook-health.mjs` (cross-app hook validation and `--fix-safe`), `health-hook-install.mjs` (health hook settings and `aw-added-settings.json` helpers), and `rtk-wiring.mjs` (`rtk` `PATH` probe and fail-open `PreToolUse` hook merge/remove helpers). Project memory lives in `packages/mnema/lib/memory/`; `mnema-bridge.mjs` (with `realpathSync` broken-checkout hardening) and `mnema-preload.mjs` run it as AW memory, and `memory/` holds the six AW-owned modules Mnema loads in place of its own (`hook-install` with `DEFAULT_MCP_BIN`, `mcpLaunchCommand`, `stableNodePath`, Cursor helpers, and `isMnemaHookCommand`; `ai-config` with `agy-cli`/`lmstudio`/`ollama`, `ai.model`/`ai.agy_model`, and `updateUserConfig`; `mcp-install` with `aw-memory` MCP/Copilot entries and `.aw-memory-backup`; `setup-detect` checking `.aw/memory/events.jsonl` and `mcpServers['aw-memory']`; `schedule`; `keychain`). |
+| `scripts/lib/` | Shared modules: `paths.mjs` (repository paths), `registry.mjs` (registry loading, `MIRROR_CATEGORIES`, mirror slugs), `mirror.mjs` (mirror contents, `SKILL_PHASES`, link rewriting), `rules.mjs` (manifest validation and the digest), `quality.mjs` (the skill rubric checks), `markdown.mjs` (frontmatter, headings, links), `neutrality.mjs` (neutrality patterns), `reporting.mjs` (report tables and paths), `docs-catalog.mjs` (the docs generator), `docs-impact.mjs` (the docs impact map, trailer, and reference checks), `hook-health.mjs` (cross-app hook validation and `--fix-safe`), `health-hook-install.mjs` (health hook settings and `aw-added-settings.json` helpers, including `modelSettings` shape validation), and `rtk-wiring.mjs` (`rtk` `PATH` probe and fail-open `PreToolUse` hook merge/remove helpers). Project memory lives in `packages/mnema/lib/memory/`; `mnema-bridge.mjs` (with `realpathSync` broken-checkout hardening) and `mnema-preload.mjs` run it as AW memory, and `memory/` holds the six AW-owned modules Mnema loads in place of its own (`hook-install` with `DEFAULT_MCP_BIN`, `mcpLaunchCommand`, `stableNodePath`, Cursor helpers, and `isMnemaHookCommand`; `ai-config` with `agy-cli`/`lmstudio`/`ollama`, `ai.model`/`ai.agy_model`, and `updateUserConfig`; `mcp-install` with `aw-memory` MCP/Copilot entries and `.aw-memory-backup`; `setup-detect` checking `.aw/memory/events.jsonl` and `mcpServers['aw-memory']`; `schedule`; `keychain`). |
 | `scripts/codemods/remove-ponytail-lens-bullets.mjs` | A one-off codemod kept for history: it removed a restated bullet from every canonical skill when that guidance became a compiled rule. Running it again changes nothing. |
 | `scripts/fixtures/empty-target-repo/` | Documents the shape of the empty target repository the installability smoke test copies into. |
 

@@ -246,14 +246,31 @@ try {
   # overwrites the user's value). The same script runs in the Unix installer;
   # it goes through stdin so no argument quoting can change it.
   $modelSettingsJs = @'
-// Adds modelSettings.<model>.autoCompactWindow for each model below that has
-// none. A value the user set is never changed, other keys stay, and nothing
-// is written when nothing is missing, so a re-run is byte-stable.
+// Adds or migrates modelSettings.<model>.autoCompactWindow and tracks AW-owned
+// values in aw-added-settings.json. User-customized or deleted entries are never
+// overwritten, and a re-run with no changes writes nothing (byte-stable).
 const fs = require('node:fs');
 const path = require('node:path');
 const file = process.argv[process.argv.length - 1];
-const windows = { 'claude-opus-5-5': 400000, 'claude-sonnet-5-5': 400000, 'claude-fable-5-2': 400000, 'claude-haiku-5-5': 200000 };
+const addedFile = path.join(path.dirname(file), 'aw-added-settings.json');
+const windows = { 'claude-opus-5-5': 300000, 'claude-sonnet-5-5': 300000, 'claude-fable-5-2': 300000, 'claude-haiku-5-5': 200000 };
+const previousDefaults = { 'claude-opus-5-5': 400000, 'claude-sonnet-5-5': 400000, 'claude-fable-5-2': 400000 };
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const writeAtomic = (targetPath, doc, existed) => {
+  // Write through a symlink (dotfiles repos link settings.json) to its target,
+  // keeping the file's mode; the rename makes the write atomic.
+  let target = targetPath;
+  let mode = 0o644;
+  if (existed) {
+    target = fs.realpathSync(targetPath);
+    mode = fs.statSync(target).mode & 0o777;
+  }
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  const temp = `${target}.aw-tmp-${process.pid}`;
+  fs.writeFileSync(temp, `${JSON.stringify(doc, null, 2)}\n`, { mode });
+  fs.chmodSync(temp, mode);
+  fs.renameSync(temp, target);
+};
 let text = null;
 try {
   text = fs.readFileSync(file, 'utf8');
@@ -273,33 +290,77 @@ if (!isObject(settings) || (settings.modelSettings !== undefined && !isObject(se
   console.log(`Skipped modelSettings autoCompactWindow: ${file} has an unexpected shape; left as it is.`);
   process.exit(0);
 }
-const models = settings.modelSettings ?? {};
-const added = [];
-for (const [model, window] of Object.entries(windows)) {
-  if (models[model] === undefined) models[model] = {};
-  if (!isObject(models[model]) || models[model].autoCompactWindow !== undefined) continue;
-  models[model].autoCompactWindow = window;
-  added.push(model);
+let addedText = null;
+try {
+  addedText = fs.readFileSync(addedFile, 'utf8');
+} catch (error) {
+  if (error.code !== 'ENOENT') throw error;
 }
-if (added.length === 0) {
+let addedDoc = {};
+let corrupt = false;
+let addedExists = addedText !== null;
+if (addedText !== null) {
+  try {
+    const parsedAdded = JSON.parse(addedText);
+    if (!isObject(parsedAdded) || (parsedAdded.modelSettings !== undefined && !isObject(parsedAdded.modelSettings))) {
+      throw new Error('unexpected shape');
+    }
+    addedDoc = parsedAdded;
+  } catch (error) {
+    const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '');
+    const aside = `${addedFile}.corrupt-${stamp}`;
+    fs.renameSync(addedFile, aside);
+    console.error(`modelSettings: warning: ${addedFile} is corrupt (${error.message}); moved it to ${aside}`);
+    addedDoc = {};
+    corrupt = true;
+    addedExists = false;
+  }
+}
+const models = settings.modelSettings ?? {};
+const addedModels = { ...(addedDoc.modelSettings ?? {}) };
+const updated = [];
+let settingsChanged = false;
+let addedChanged = false;
+for (const [model, window] of Object.entries(windows)) {
+  const entry = models[model];
+  if (entry !== undefined && !isObject(entry)) continue;
+  const cur = entry ? entry.autoCompactWindow : undefined;
+  if (Object.prototype.hasOwnProperty.call(addedModels, model)) {
+    if (cur !== undefined && cur === addedModels[model] && cur !== window) {
+      entry.autoCompactWindow = window;
+      addedModels[model] = window;
+      updated.push(model);
+      settingsChanged = true;
+      addedChanged = true;
+    }
+  } else if (cur === undefined) {
+    if (!entry) models[model] = {};
+    models[model].autoCompactWindow = window;
+    addedModels[model] = window;
+    updated.push(model);
+    settingsChanged = true;
+    addedChanged = true;
+  } else if (!corrupt && previousDefaults[model] !== undefined && cur === previousDefaults[model]) {
+    entry.autoCompactWindow = window;
+    addedModels[model] = window;
+    updated.push(model);
+    settingsChanged = true;
+    addedChanged = true;
+  }
+}
+if (!settingsChanged && !addedChanged) {
   console.log('modelSettings autoCompactWindow: unchanged');
   process.exit(0);
 }
-settings.modelSettings = models;
-// Write through a symlink (dotfiles repos link settings.json) to its target,
-// keeping the file's mode; the rename makes the write atomic.
-let target = file;
-let mode = 0o644;
-if (text !== null) {
-  target = fs.realpathSync(file);
-  mode = fs.statSync(target).mode & 0o777;
+if (settingsChanged) {
+  settings.modelSettings = models;
+  writeAtomic(file, settings, text !== null);
 }
-fs.mkdirSync(path.dirname(target), { recursive: true });
-const temp = `${target}.aw-tmp-${process.pid}`;
-fs.writeFileSync(temp, `${JSON.stringify(settings, null, 2)}\n`, { mode });
-fs.chmodSync(temp, mode);
-fs.renameSync(temp, target);
-console.log(`modelSettings autoCompactWindow added for ${added.join(', ')}`);
+if (addedChanged) {
+  addedDoc.modelSettings = addedModels;
+  writeAtomic(addedFile, addedDoc, addedExists);
+}
+console.log(`modelSettings autoCompactWindow updated for ${updated.join(', ')}`);
 '@
   $modelSettingsJs | & node - (Join-Path $awHome '.claude/settings.json')
   if ($LASTEXITCODE -ne 0) { throw 'modelSettings update failed' }
