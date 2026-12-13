@@ -62,7 +62,7 @@ Order checked:
 
 Under `auto`, a provider that memory has recorded as unavailable (see [When A Provider Runs Out](#when-a-provider-runs-out)) is skipped, and `ai status` says why: `claude-cli: skipped (unavailable until <time> (quota); ...)`. If every usable provider is unavailable, the first one is still chosen, so callers defer instead of deciding without a reviewer; it is never resolved to `none`. If a provider runs out in the middle of a run, the reviewer switches once, to the next available provider, and retries that request there. The new provider uses its own configured or default model, never the old one's. Run summaries then report `ai_providers` (in order) and `ai_switch`, and print `AI: codex-cli unavailable until <time>; continued on claude-cli`. A provider set in the project policy (`auto_review.ai.provider`) or pinned with `AW_MEMORY_AI_PROVIDER` or the user config `ai.provider` is never replaced: it defers and stops as before. `aw-memory ai status` shows the choice `auto` makes now, such as `auto → claude-cli (codex-cli unavailable until <time> (quota))`.
 
-The Claude Code or Codex CLI uses your existing login, so no key is needed. The CLI is found through `AW_MEMORY_CLAUDE_BIN` / `AW_MEMORY_CODEX_BIN` (a path, or `none` to disable), then `PATH` and common install directories, then on macOS the newest Claude Code build bundled with the Claude desktop app (`~/Library/Application Support/Claude/claude-code/<version>/<build-hash>/claude.app/Contents/MacOS/claude`; within a version, a hash directory holding a `.verified` file wins, then the newest binary, and the older `<version>/claude.app` layout is a fallback). A CLI that reports itself signed out is skipped; sign it in with `claude auth login` (or `claude setup-token` for a long-lived token) or `codex login`. `ANTHROPIC_API_KEY` on its own selects nothing.
+The Claude Code or Codex CLI uses your existing login, so no key is needed. The CLI is found through `AW_MEMORY_CLAUDE_BIN` / `AW_MEMORY_CODEX_BIN` (a path, or `none` to disable), then `PATH` and common install directories, and on macOS the Claude Code builds bundled with the Claude desktop app (`~/Library/Application Support/Claude/claude-code/<version>/<build-hash>/claude.app/Contents/MacOS/claude`; within a version, a hash directory holding a `.verified` file wins, then the newest binary, and the older `<version>/claude.app` layout is a fallback). When multiple `claude` candidates exist across `PATH`/install locations or alongside a desktop bundle, `discoverCli('claude')` probes `--version` (`stdio: ['ignore', 'pipe', 'pipe']`, 2s timeout) and picks the highest semver (breaking ties by `PATH` order). A CLI that reports itself signed out is skipped; sign it in with `claude auth login` (or `claude setup-token` for a long-lived token) or `codex login`. `ANTHROPIC_API_KEY` on its own selects nothing.
 
 When a CLI reviewer runs, it runs headless in an empty temporary directory outside the project, with no tools, no MCP servers, no API keys in its environment, and `AW_MEMORY_HOOKS_DISABLED=1` so it cannot fire the project's hooks.
 
@@ -91,7 +91,7 @@ Configure tier 1 and user-level defaults in `~/.aw-memory/config.json`. It holds
     "provider": "auto",
     "codex_model": "gpt-5-codex",
     "agy_model": "gemini-2.5-flash",
-    "endpoint": { "base_url": "https://api.anthropic.com/v1", "model": "claude-haiku-4-5", "escalation_model": "claude-opus-5" }
+    "endpoint": { "base_url": "https://api.anthropic.com/v1", "model": "claude-haiku-4-5", "escalation_model": "claude-opus-4-6" }
   },
   "embeddings": { "endpoint": { "base_url": "https://api.openai.com/v1", "model": "text-embedding-3-small" } }
 }
@@ -138,7 +138,7 @@ Hooks inherit the harness environment. The nightly job does not read your shell 
 </TabItem>
 <TabItem value="windows" label="Windows">
 
-`ai set-key` is macOS-only, and there is no scheduler support. Set the key as an environment variable for the shell (Git Bash or WSL) that starts your harness.
+`ai set-key` is macOS-only. Set the key as an environment variable for the shell (Git Bash or WSL) that starts your harness; like Linux, scheduled Task Scheduler runs (`AW Memory Upkeep` via `schtasks`) do not read your shell profile, so signed-in CLIs or local servers work best there.
 
 </TabItem>
 </Tabs>
@@ -152,12 +152,12 @@ Hooks inherit the harness environment. The nightly job does not read your shell 
 | `none` (default without the section) | Machine checks only; high-risk candidates escalate. |
 | `auto` | The first available of `openai`, `claude-cli`, `codex-cli`, `lmstudio`, `ollama`, then `none`. |
 | `openai` | An OpenAI-compatible `POST <base_url>/chat/completions` endpoint (OpenAI, DeepSeek, Anthropic's OpenAI-compatible endpoint, OpenRouter, LM Studio, and similar), with the endpoint's model and escalation model, a per-call timeout, retries, and a response cap. |
-| `claude-cli` | `claude -p --output-format json` headless on the owner's login, in an empty temporary directory, with no tools, no MCP servers, hooks disabled, and `claude-haiku-4-5-20251001` / `claude-opus-5` (configurable). |
+| `claude-cli` | `claude -p --output-format json` headless on the owner's login, in an empty temporary directory, with no tools, no MCP servers, hooks disabled, and `haiku` / `opus` (configurable). When multiple `claude` binaries exist across `PATH`/install locations and the macOS Claude Desktop bundle, `discoverCli('claude')` probes `--version` and picks the highest semver (`PATH` order breaks ties). |
 | `codex-cli` | `codex exec --sandbox read-only` headless on the owner's login, in an empty temporary directory, reading the final message from `--output-last-message`. |
 | `agy-cli` | Antigravity CLI (`agy`) using `ai.agy_model` when named explicitly (never selected automatically by `auto`). |
 | `lmstudio` | Local LM Studio server (`http://127.0.0.1:1234/v1`) with a loaded chat model, no API key required. |
 | `ollama` | Local Ollama server with a loaded chat model, no API key required. |
-| `anthropic` (explicit only) | Messages API with `ANTHROPIC_API_KEY`, `claude-haiku-4-5-20251001` for low risk and `claude-opus-5` for high risk (both configurable), a per-call timeout, up to 2 retries on 408/409/429/5xx/529 and network errors, and a 64 KB response cap. |
+| `anthropic` (explicit only) | Messages API with `ANTHROPIC_API_KEY`, `haiku` (mapped to `claude-haiku-4-5-20251001`) for low risk and `opus` (mapped to `claude-opus-4-6`) for high risk (both configurable), a per-call timeout, up to 2 retries on 408/409/429/5xx/529 and network errors, and a 64 KB response cap. |
 | `command` | Runs a local argv without a shell: JSON on stdin (`instructions`, `input`, and the structured `request`), one `{"verdict", "confidence", "reason"}` object on stdout. |
 
 `retrieval.adapters.embeddings.provider` accepts `auto`, `openai`, `lmstudio`, `ollama`, `voyage`, `local`, or `command`. Every field is listed in [Memory configuration](../reference/memory-config.md), and the [`workspace:project-memory-policy`](../catalog/references/workspace/project-memory-policy.md) reference explains them in its Auto Review, Retrieval, and Which AI It Uses sections.

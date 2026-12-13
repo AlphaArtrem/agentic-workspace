@@ -2,7 +2,7 @@
 // git setup, the schedule, and the user config on AW's names (gaps 1 and 3),
 // and turns a missing submodule into one clear fix line (gap 2).
 import { execFile as execFileCallback, spawnSync } from 'node:child_process';
-import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { promisify } from 'node:util';
@@ -99,16 +99,33 @@ test('AW-owned modules export every name Mnema imports from the module they repl
     'DEFAULT_MCP_BIN', 'mcpLaunchCommand', 'cursorUserSettingsPath', 'stableNodePath',
     'mergeCursorSettings', 'removeCursorSettings', 'applyCursorExtras', 'cursorProjectCommand',
     'CURSOR_HOOKS_PATH', 'CURSOR_MCP_PATH', 'CURSOR_RULE_PATH', 'isMnemaHookCommand',
+    'ensureProjectSetup', 'ensureTeamFiles',
   ]) {
     assert.ok(symbol in hookInstall, `scripts/lib/memory/hook-install.mjs must export ${symbol}`);
   }
   assert.ok(hookInstall.HOOK_TARGETS.includes('cursor'), 'HOOK_TARGETS must include cursor');
 
   const aiConfig = await import('./lib/memory/ai-config.mjs');
-  assert.ok('updateUserConfig' in aiConfig, 'scripts/lib/memory/ai-config.mjs must export updateUserConfig');
+  for (const symbol of ['updateUserConfig', 'USER_PROJECTS_FILENAME', 'projectsRegistryPath', 'machineContext']) {
+    assert.ok(symbol in aiConfig, `scripts/lib/memory/ai-config.mjs must export ${symbol}`);
+  }
   for (const provider of ['agy-cli', 'lmstudio', 'ollama']) {
     assert.ok(aiConfig.USER_AI_PROVIDERS.includes(provider), `USER_AI_PROVIDERS must include ${provider}`);
   }
+
+  const schedule = await import('./lib/memory/schedule.mjs');
+  for (const symbol of [
+    'GLOBAL_LABEL', 'GLOBAL_UNIT', 'GLOBAL_CRON_MARKER', 'GLOBAL_WINDOWS_TASK', 'GLOBAL_TIME',
+    'SCHEDULERS', 'runScheduledUpkeepAll', 'installSchedule', 'uninstallSchedule', 'scheduleStatus',
+    'renderUpkeepScript', 'renderLaunchdPlist', 'renderSystemdUnits', 'renderCronLine',
+  ]) {
+    assert.ok(symbol in schedule, `scripts/lib/memory/schedule.mjs must export ${symbol}`);
+  }
+  assert.ok(schedule.SCHEDULERS.includes('schtasks'), 'SCHEDULERS must include schtasks');
+  assert.equal(schedule.GLOBAL_LABEL, 'com.aw-memory.upkeep');
+  assert.equal(schedule.GLOBAL_UNIT, 'aw-memory-upkeep');
+  assert.equal(schedule.GLOBAL_CRON_MARKER, '# aw-memory-upkeep');
+  assert.equal(schedule.GLOBAL_WINDOWS_TASK, 'AW Memory Upkeep');
 });
 
 test('only the AW-owned Mnema modules are redirected, and the preload flag is added once', () => {
@@ -204,14 +221,17 @@ test('schedule and the user config use ~/.aw-memory and AW job names', async (t)
   const { dir, home, run } = await memoryProject(t);
   const status = run(['schedule', 'status']);
   assert.equal(status.status, 0, status.stderr);
-  assert.match(status.stdout, new RegExp(`${join(home, '.aw-memory', 'schedule').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/[0-9a-f]{12}\\.sh`));
-  if (process.platform === 'darwin') assert.match(status.stdout, /com\.aw-memory\.upkeep\.[0-9a-f]{12}/);
+  assert.match(status.stdout, new RegExp(`${join(home, '.aw-memory', 'schedule', 'upkeep.sh').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+  if (process.platform === 'darwin') {
+    assert.match(status.stdout, /com\.aw-memory\.upkeep\.plist/);
+    assert.doesNotMatch(status.stdout, /com\.aw-memory\.upkeep\.[0-9a-f]{12}/);
+  }
   assert.doesNotMatch(status.stdout, /\.mnema|com\.mnema/);
 
   const dry = run(['schedule', 'install', '--dry-run']);
   assert.equal(dry.status, 0, dry.stderr);
-  assert.match(dry.stdout, /\.aw-memory\/schedule\//);
-  assert.doesNotMatch(dry.stdout, /\.mnema/);
+  assert.match(dry.stdout, /\.aw-memory\/schedule\/upkeep\.sh/);
+  assert.doesNotMatch(dry.stdout, /\.mnema|com\.mnema/);
   await assert.rejects(readdir(join(home, '.aw-memory')), { code: 'ENOENT' }, 'a dry run writes nothing');
 
   // The user config is read from ~/.aw-memory/config.json.
@@ -1051,4 +1071,266 @@ test('unmerged branch B record shows [branch: B] (branch only) on aw-memory boot
   assert.equal(bootAfter.status, 0, bootAfter.stderr);
   assert.match(bootAfter.stdout, /branch-b trap/);
   assert.doesNotMatch(bootAfter.stdout, /\[branch: feat\/branch-b\] \(branch only\)/);
+});
+
+test('single global com.aw-memory.upkeep installs, replaces, uninstalls, and migrates 3 legacy plists', async (t) => {
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'aw-global-sched-')));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const home = join(base, 'home');
+  const fakeBin = join(base, 'fake-bin');
+  const repoA = join(base, 'repo-a');
+  const repoB = join(base, 'repo-b');
+  const goneRepo = join(base, 'repo-gone');
+  const launchAgents = join(home, 'Library', 'LaunchAgents');
+  const schedDir = join(home, '.aw-memory', 'schedule');
+  const launchctlLog = join(base, 'launchctl.log');
+  const loadedDir = join(base, 'launchctl-loaded');
+  await mkdir(home, { recursive: true });
+  await mkdir(fakeBin, { recursive: true });
+  await mkdir(repoA, { recursive: true });
+  await mkdir(repoB, { recursive: true });
+  await mkdir(launchAgents, { recursive: true });
+  await mkdir(schedDir, { recursive: true });
+  await mkdir(loadedDir, { recursive: true });
+
+  // Fake launchctl tracks loaded labels in a state dir and records invocations.
+  const fakeLaunchctl = join(fakeBin, 'launchctl');
+  await writeFile(fakeLaunchctl, `#!/bin/sh
+echo "$*" >> "${launchctlLog}"
+case "$1" in
+  print)
+    label="\${2##*/}"
+    [ -f "${loadedDir}/\${label}" ] && exit 0
+    exit 1
+    ;;
+  bootout)
+    label="\${2##*/}"
+    rm -f "${loadedDir}/\${label}"
+    exit 0
+    ;;
+  bootstrap)
+    name=$(basename "$3" .plist)
+    touch "${loadedDir}/\${name}"
+    exit 0
+    ;;
+esac
+exit 0
+`, 'utf8');
+  await chmod(fakeLaunchctl, 0o755);
+
+  const preload = fromRepoRoot('scripts', 'lib', 'mnema-preload.mjs');
+  const scheduleMod = fromRepoRoot('scripts', 'lib', 'memory', 'schedule.mjs');
+  const aiConfigMod = fromRepoRoot('scripts', 'lib', 'memory', 'ai-config.mjs');
+  const projectsMod = fromRepoRoot('packages', 'mnema', 'lib', 'memory', 'projects.mjs');
+
+  const script = `
+    import assert from 'node:assert/strict';
+    import { readdir, readFile, writeFile } from 'node:fs/promises';
+    import { join } from 'node:path';
+    import { installSchedule, scheduleId, scheduleStatus, uninstallSchedule } from ${JSON.stringify(scheduleMod)};
+    import { readProjectsRegistry } from ${JSON.stringify(projectsMod)};
+    import { machineContext } from ${JSON.stringify(aiConfigMod)};
+
+    const home = ${JSON.stringify(home)};
+    const repoA = ${JSON.stringify(repoA)};
+    const repoB = ${JSON.stringify(repoB)};
+    const goneRepo = ${JSON.stringify(goneRepo)};
+    const launchAgents = ${JSON.stringify(launchAgents)};
+    const schedDir = ${JSON.stringify(schedDir)};
+    const loadedDir = ${JSON.stringify(loadedDir)};
+    const launchctlLog = ${JSON.stringify(launchctlLog)};
+    const fakeLaunchctl = ${JSON.stringify(fakeLaunchctl)};
+
+    for (const [id, rootPath] of [[scheduleId(repoA), repoA], [scheduleId(repoB), repoB], [scheduleId(goneRepo), goneRepo]]) {
+      await writeFile(join(schedDir, id + '.sh'), "#!/bin/sh\\nroot='" + rootPath + "'\\n", 'utf8');
+      await writeFile(join(schedDir, id + '.log'), 'legacy log\\n', 'utf8');
+      await writeFile(join(launchAgents, 'com.aw-memory.upkeep.' + id + '.plist'), '<plist/>\\n', 'utf8');
+      await writeFile(join(loadedDir, 'com.aw-memory.upkeep.' + id), '', 'utf8');
+    }
+    await writeFile(join(launchAgents, 'com.example.unrelated.plist'), '<plist>keep</plist>\\n', 'utf8');
+
+    const env = { ...process.env, AW_HOME: home, HOME: home, AW_MEMORY_DISCOVERY: 'off' };
+    const ctxOverrides = { platform: 'darwin', home, uid: 501, env, bins: { launchctl: fakeLaunchctl } };
+
+    const installed = await installSchedule(null, { context: ctxOverrides });
+    assert.equal(installed.ok, true);
+    assert.equal(installed.scheduler, 'launchd');
+    assert.equal(installed.load, 'loaded');
+
+    const reg = await readProjectsRegistry(machineContext({ env, home }));
+    assert.equal(reg.path, join(home, '.aw-memory', 'projects.json'));
+    assert.deepEqual(reg.projects.map((p) => p.root).sort(), [repoA, repoB].sort());
+
+    assert.deepEqual((await readdir(launchAgents)).sort(), ['com.aw-memory.upkeep.plist', 'com.example.unrelated.plist']);
+    assert.deepEqual((await readdir(schedDir)).sort(), ['upkeep.sh']);
+    const scriptText = await readFile(join(schedDir, 'upkeep.sh'), 'utf8');
+    assert.match(scriptText, /upkeep --all --background/);
+    assert.match(scriptText, /AW_HOME=/);
+    assert.doesNotMatch(scriptText, /MNEMA_HOME/);
+
+    const calls = await readFile(launchctlLog, 'utf8');
+    assert.match(calls, new RegExp('bootout gui/501/com\\\\.aw-memory\\\\.upkeep\\\\.' + scheduleId(repoA)));
+    assert.match(calls, new RegExp('bootstrap gui/501 ' + join(launchAgents, 'com.aw-memory.upkeep.plist').replace(/[.*+?^$()|[\\]\\\\]/g, '\\\\$&')));
+
+    const again = await installSchedule(null, { context: ctxOverrides });
+    assert.equal(again.load, 'already loaded');
+
+    await writeFile(join(launchAgents, 'com.aw-memory.upkeep.plist'), '<plist>stale</plist>\\n', 'utf8');
+    const replaced = await installSchedule(null, { context: ctxOverrides });
+    assert.equal(replaced.load, 'reloaded');
+
+    const status = await scheduleStatus(null, { context: ctxOverrides });
+    assert.equal(status.installed, true);
+    assert.equal(status.projects.length, 2);
+
+    const uninstalled = await uninstallSchedule(null, { context: ctxOverrides });
+    assert.equal(uninstalled.ok, true);
+    assert.deepEqual(await readdir(launchAgents), ['com.example.unrelated.plist']);
+    assert.deepEqual(await readdir(schedDir), []);
+    assert.equal((await readProjectsRegistry(machineContext({ env, home }))).projects.length, 2);
+  `;
+
+  const env = { ...process.env, AW_HOME: home, HOME: home, PATH: `${fakeBin}:${process.env.PATH}`, AW_MEMORY_DISCOVERY: 'off' };
+  delete env.MNEMA_HOME;
+  const run = spawnSync(process.execPath, ['--import', preload, '--input-type=module', '-e', script], {
+    cwd: fromRepoRoot(),
+    encoding: 'utf8',
+    env,
+    timeout: 60_000,
+  });
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(await mnemaNamedPaths(home), []);
+});
+
+test('runScheduledUpkeepAll prunes stale paths, repairs .aw/memory & .mnema repos, skips 0-byte stores, and isolates errors', async (t) => {
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'aw-upkeep-all-')));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const home = join(base, 'home');
+  const awRepo = join(base, 'aw-repo');
+  const mnemaRepo = join(base, 'mnema-repo');
+  const emptyRepo = join(base, 'empty-repo');
+  const failRepo = join(base, 'fail-repo');
+  const missingRepo = join(base, 'missing-repo');
+  await mkdir(home, { recursive: true });
+  for (const dir of [awRepo, mnemaRepo, emptyRepo, failRepo]) {
+    await mkdir(dir, { recursive: true });
+    await execFile('git', ['init', '-q'], { cwd: dir });
+  }
+  await mkdir(join(awRepo, '.aw', 'memory'), { recursive: true });
+  await writeFile(join(awRepo, '.aw', 'memory', 'events.jsonl'), '{"id":"r1","type":"decision","subject":"s","statement":"t","created_at":"2026-01-01T00:00:00Z"}\n');
+  await mkdir(join(mnemaRepo, '.mnema'), { recursive: true });
+  await writeFile(join(mnemaRepo, '.mnema', 'events.jsonl'), '{"id":"r2","type":"decision","subject":"s","statement":"t","created_at":"2026-01-01T00:00:00Z"}\n');
+  await mkdir(join(emptyRepo, '.aw', 'memory'), { recursive: true });
+  await writeFile(join(emptyRepo, '.aw', 'memory', 'events.jsonl'), '');
+  await mkdir(join(failRepo, '.aw', 'memory'), { recursive: true });
+  await writeFile(join(failRepo, '.aw', 'memory', 'events.jsonl'), '{"id":"r3","type":"decision","subject":"s","statement":"t","created_at":"2026-01-01T00:00:00Z"}\n');
+
+  const preload = fromRepoRoot('scripts', 'lib', 'mnema-preload.mjs');
+  const scheduleMod = fromRepoRoot('scripts', 'lib', 'memory', 'schedule.mjs');
+  const aiConfigMod = fromRepoRoot('scripts', 'lib', 'memory', 'ai-config.mjs');
+  const projectsMod = fromRepoRoot('packages', 'mnema', 'lib', 'memory', 'projects.mjs');
+
+  const script = `
+    import assert from 'node:assert/strict';
+    import { mkdir, readFile, rm } from 'node:fs/promises';
+    import { join } from 'node:path';
+    import { machineContext } from ${JSON.stringify(aiConfigMod)};
+    import { registerProject, readProjectsRegistry } from ${JSON.stringify(projectsMod)};
+    import { runScheduledUpkeepAll } from ${JSON.stringify(scheduleMod)};
+
+    const home = ${JSON.stringify(home)};
+    const awRepo = ${JSON.stringify(awRepo)};
+    const mnemaRepo = ${JSON.stringify(mnemaRepo)};
+    const emptyRepo = ${JSON.stringify(emptyRepo)};
+    const failRepo = ${JSON.stringify(failRepo)};
+    const missingRepo = ${JSON.stringify(missingRepo)};
+    const cli = ${JSON.stringify(CLI)};
+
+    const env = { ...process.env, AW_HOME: home, MNEMA_HOME: home, HOME: home, AW_MEMORY_DISCOVERY: 'off', MNEMA_STORE_DIR: '.aw/memory' };
+    const regCtx = machineContext({ env, home });
+    await mkdir(missingRepo, { recursive: true });
+    for (const dir of [awRepo, mnemaRepo, emptyRepo, failRepo, missingRepo]) {
+      await registerProject(dir, regCtx);
+    }
+    await rm(missingRepo, { recursive: true, force: true });
+
+    const ranCalls = [];
+    const summary = await runScheduledUpkeepAll({
+      context: { home, env, bin: cli },
+      runProject: async (root, opts) => {
+        ranCalls.push({ root, storeDir: opts.env.MNEMA_STORE_DIR });
+        if (root === failRepo) throw new Error('boom-upkeep');
+        return { ok: true, summary: 'ok ' + opts.env.MNEMA_STORE_DIR };
+      },
+    });
+
+    assert.equal(summary.registry_path, join(home, '.aw-memory', 'projects.json'));
+    assert.equal(summary.ok, false, 'one failed project sets overall ok: false');
+    assert.deepEqual(summary.pruned, [missingRepo]);
+    assert.equal(summary.total, 4);
+    assert.equal(summary.ran, 2);
+    assert.equal(summary.skipped, 1);
+    assert.equal(summary.failed, 1);
+    assert.deepEqual(ranCalls.map((c) => [c.root, c.storeDir]), [
+      [awRepo, '.aw/memory'],
+      [mnemaRepo, '.mnema'],
+      [failRepo, '.aw/memory'],
+    ]);
+
+    assert.equal((await readFile(join(awRepo, '.git', 'aw-memory-bin'), 'utf8')).trim(), cli);
+    assert.match(await readFile(join(awRepo, '.gitattributes'), 'utf8'), /^\\.aw\\/memory\\/\\*\\.jsonl merge=aw-ledger$/m);
+    await readFile(join(awRepo, '.aw', 'memory', '.gitignore'), 'utf8');
+    assert.match(await readFile(join(awRepo, '.git', 'hooks', 'post-commit'), 'utf8'), /aw-memory/);
+
+    assert.equal((await readFile(join(mnemaRepo, '.git', 'aw-memory-bin'), 'utf8')).trim(), cli);
+    assert.match(await readFile(join(mnemaRepo, '.gitattributes'), 'utf8'), /^\\.mnema\\/\\*\\.jsonl merge=aw-ledger$/m);
+    await readFile(join(mnemaRepo, '.mnema', '.gitignore'), 'utf8');
+    assert.match(await readFile(join(mnemaRepo, '.git', 'hooks', 'post-commit'), 'utf8'), /aw-memory/);
+
+    const afterReg = await readProjectsRegistry(regCtx);
+    assert.equal(afterReg.projects.some((p) => p.root === missingRepo), false);
+  `;
+
+  const cleanEnv = { ...process.env, AW_HOME: home, HOME: home, AW_MEMORY_DISCOVERY: 'off' };
+  delete cleanEnv.MNEMA_HOME;
+  const run = spawnSync(process.execPath, ['--import', preload, '--input-type=module', '-e', script], {
+    cwd: fromRepoRoot(),
+    encoding: 'utf8',
+    env: cleanEnv,
+    timeout: 60_000,
+  });
+  assert.equal(run.status, 0, run.stderr);
+
+  const awDriver = await execFile('git', ['config', '--local', '--get', 'merge.aw-ledger.driver'], { cwd: awRepo });
+  assert.match(awDriver.stdout, /aw-memory-bin/);
+  const mnemaDriver = await execFile('git', ['config', '--local', '--get', 'merge.aw-ledger.driver'], { cwd: mnemaRepo });
+  assert.match(mnemaDriver.stdout, /aw-memory-bin/);
+});
+
+test('discoverCli("claude") prefers highest-semver desktop bundle over older PATH binary', async (t) => {
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'aw-discover-claude-')));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const home = join(base, 'home');
+  const pathDir = join(base, 'bin');
+  const pathClaude = join(pathDir, 'claude');
+  const desktopBuild = join(home, 'Library', 'Application Support', 'Claude', 'claude-code', '2.9.10', 'abc123', 'claude.app', 'Contents', 'MacOS', 'claude');
+  await mkdir(pathDir, { recursive: true });
+  await mkdir(join(desktopBuild, '..'), { recursive: true });
+  await writeFile(pathClaude, '#!/bin/sh\necho "2.1.10 (Claude Code)"\n', 'utf8');
+  await writeFile(desktopBuild, '#!/bin/sh\necho "2.9.10 (Claude Code)"\n', 'utf8');
+  await chmod(pathClaude, 0o755);
+  await chmod(desktopBuild, 0o755);
+
+  const { machineContext } = await import('./lib/memory/ai-config.mjs');
+  const { discoverCli } = await import('../packages/mnema/lib/memory/ai-cli.mjs');
+  const ctx = machineContext({
+    platform: 'darwin',
+    home,
+    systemDirs: [],
+    env: { HOME: home, PATH: `${pathDir}:/usr/bin:/bin`, AW_MEMORY_DISCOVERY: 'on', MNEMA_DISCOVERY: 'on' },
+  });
+  const found = await discoverCli('claude', ctx);
+  assert.equal(found.found, true);
+  assert.equal(found.path, desktopBuild);
+  assert.equal(found.source, 'desktop');
 });

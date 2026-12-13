@@ -166,6 +166,18 @@ if (Get-Command node -ErrorAction SilentlyContinue) {
   if ($LASTEXITCODE -ne 0) { throw 'aw-memory Codex hooks uninstall failed' }
   & node (Join-Path $repoRoot 'scripts/aw-memory.mjs') 'hooks' 'uninstall' '--user' '--targets' 'antigravity' '--settings' (Join-Path $awGeminiConfigDir 'hooks.json')
   if ($LASTEXITCODE -ne 0) { throw 'aw-memory Antigravity hooks uninstall failed' }
+  $prevAwHome = $env:AW_HOME
+  $prevMnemaHome = $env:MNEMA_HOME
+  $env:AW_HOME = $awHome
+  $env:MNEMA_HOME = $awHome
+  try {
+    & node (Join-Path $repoRoot 'scripts/aw-memory.mjs') 'schedule' 'uninstall' '--global' | Out-Null
+  } catch {
+    # Fail-open: never block uninstall if scheduler cleanup fails.
+  } finally {
+    if ($null -eq $prevAwHome) { Remove-Item Env:AW_HOME -ErrorAction SilentlyContinue } else { $env:AW_HOME = $prevAwHome }
+    if ($null -eq $prevMnemaHome) { Remove-Item Env:MNEMA_HOME -ErrorAction SilentlyContinue } else { $env:MNEMA_HOME = $prevMnemaHome }
+  }
   & node (Join-Path $repoRoot 'scripts/aw-skills.mjs') 'hooks' 'uninstall' '--user' '--settings' (Join-Path $awHome '.claude/settings.json')
   if ($LASTEXITCODE -ne 0) { throw 'aw-skills hooks uninstall failed' }
   & node (Join-Path $repoRoot 'scripts/aw-skills.mjs') 'hooks' 'uninstall' '--user' '--target' 'antigravity' '--settings' (Join-Path $awGeminiConfigDir 'hooks.json')

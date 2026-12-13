@@ -244,6 +244,38 @@ try {
   # Antigravity user-level memory hooks across App, CLI, and IDE.
   & node 'scripts/aw-memory.mjs' 'hooks' 'install' '--user' '--targets' 'antigravity' '--settings' (Join-Path $awGeminiConfigDir 'hooks.json')
   if ($LASTEXITCODE -ne 0) { throw 'aw-memory Antigravity hooks install failed' }
+  # Single global nightly upkeep schedule (migrating any legacy per-repo schedules).
+  # Skipped on CI runners where no user scheduler exists; fail-open so a scheduler
+  # issue never aborts installing links, hooks, or shims.
+  if (-not $env:CI) {
+    $prevAwHome = $env:AW_HOME
+    $prevMnemaHome = $env:MNEMA_HOME
+    $env:AW_HOME = $awHome
+    $env:MNEMA_HOME = $awHome
+    try {
+      $scheduleOut = (& node (Join-Path $repoRoot 'scripts/aw-memory.mjs') 'schedule' 'install' '--global' '--json' | Out-String).Trim()
+      if ($LASTEXITCODE -ne 0) {
+        Write-Warning "Failed to install global upkeep schedule (exit $LASTEXITCODE); run 'aw-memory schedule install --global' to retry."
+      } else {
+        $scheduleData = $scheduleOut | ConvertFrom-Json
+        if (-not $scheduleData -or ($scheduleData.ok -eq $false) -or $scheduleData.error) {
+          $errMsg = if ($scheduleData -and $scheduleData.error) { $scheduleData.error } else { 'unknown error' }
+          Write-Warning "Global upkeep schedule install reported an error ($errMsg); run 'aw-memory schedule install --global' to retry."
+        } elseif ($scheduleData.skipped) {
+          Write-Host "Global upkeep schedule: skipped ($($scheduleData.skipped))"
+        } elseif ($scheduleData.scheduler -and $scheduleData.load) {
+          Write-Host "Global upkeep schedule: $($scheduleData.scheduler) ($($scheduleData.load))"
+        } else {
+          Write-Host 'Global upkeep schedule: ready'
+        }
+      }
+    } catch {
+      Write-Warning "Failed to install global upkeep schedule: $_"
+    } finally {
+      if ($null -eq $prevAwHome) { Remove-Item Env:AW_HOME -ErrorAction SilentlyContinue } else { $env:AW_HOME = $prevAwHome }
+      if ($null -eq $prevMnemaHome) { Remove-Item Env:MNEMA_HOME -ErrorAction SilentlyContinue } else { $env:MNEMA_HOME = $prevMnemaHome }
+    }
+  }
   # Per-model auto-compact windows, only for models with none set (never
   # overwrites the user's value). The same script runs in the Unix installer;
   # it goes through stdin so no argument quoting can change it.

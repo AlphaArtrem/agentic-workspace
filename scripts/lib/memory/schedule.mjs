@@ -5,77 +5,88 @@
 // aw-ledger, aw-memory-bin, ~/.aw-memory, com.aw-memory.upkeep.*, and the
 // aw-memory keychain service. Keep its exports a superset of what Mnema
 // imports from the module it replaces (scripts/mnema-bridge.test.mjs checks).
+//
 // Local scheduling for `aw-memory upkeep`: `aw-memory schedule
 // install|uninstall|status [--ci github]`, also called by the scaffold.
 //
-// No external service is involved. The job is a small shell script,
-// `<home>/.aw-memory/schedule/<id>.sh`, run nightly by the user's own
-// scheduler:
+// One global nightly schedule per machine runs `aw-memory upkeep --all
+// --background` across every project registered in `~/.aw-memory/projects.json`.
+// No external service is involved. The job is a small script
+// (`<home>/.aw-memory/schedule/upkeep.sh` on Unix, `upkeep.cmd` on Windows) run
+// nightly at 03:15 local time (or `upkeep.time` when configured) by the
+// user's own scheduler:
 //
-// - macOS: a per-user launchd agent,
-//   `<home>/Library/LaunchAgents/com.aw-memory.upkeep.<id>.plist`, loaded with
+// - macOS: one per-user launchd agent,
+//   `<home>/Library/LaunchAgents/com.aw-memory.upkeep.plist`, loaded with
 //   `launchctl bootstrap gui/<uid>`. launchd runs a calendar job missed during
 //   sleep when the machine wakes.
-// - Linux: a systemd user timer (`<config>/systemd/user/aw-memory-upkeep-<id>.
+// - Linux: one systemd user timer (`<config>/systemd/user/aw-memory-upkeep.
 //   {service,timer}`, `Persistent=true`) when `systemctl --user` works, else
-//   one line in the user crontab ending with the marker `# aw-memory-upkeep:<id>`.
+//   one line in the user crontab ending with the marker `# aw-memory-upkeep`.
+// - Windows: one Task Scheduler entry (`AW Memory Upkeep`) via `schtasks`.
 //
-// `<id>` is the first 12 hex characters of sha256 of the absolute project
-// path, so every project gets its own entry and a re-install finds its own.
-// Ownership is by that id: install replaces only our files or our crontab
-// line, uninstall removes only them, and every other entry is left untouched.
-// Files are rewritten only when their content changes, so a re-run is
-// idempotent.
+// Installing or uninstalling also migrates any legacy per-repo schedules
+// (`com.aw-memory.upkeep.<12hex>`, `aw-memory-upkeep-<12hex>`,
+// `# aw-memory-upkeep:<12hex>`, and `~/.aw-memory/schedule/<12hex>.sh`): valid
+// project roots are registered into `projects.json` before the legacy entries
+// are unloaded and removed.
 //
 // The script calls node on `${AW_MEMORY_BIN:-<absolute path of this
-// workspace's scripts/aw-memory.mjs>}`, the same resolution the Phase 12 hooks
-// use, and exits 0 when that file or the project's `.aw/memory/` is gone, so a
-// moved workspace or a deleted project never produces scheduler errors.
-//
-// node (pilot bug B8): a versioned Homebrew Cellar path such as
-// /opt/homebrew/Cellar/node/23.7.0/bin/node disappears on `brew upgrade`, so
-// the script uses the stable symlink instead (<prefix>/bin/node, or
-// <prefix>/opt/node@N/bin/node), and otherwise the installing node's path.
-// When that path is gone at run time it falls back to `command -v node` on a
-// PATH the script sets itself (launchd and cron start jobs with only
-// /usr/bin:/bin:/usr/sbin:/sbin), and the launchd agent sets the same PATH.
+// workspace's scripts/aw-memory.mjs>}` and exits 0 when that file is gone.
 // Each run appends a start line, its output, and its exit status to
-// `<project>/.aw/memory/cache/schedule.log` (rotated past 256 KB), so a
-// broken job is visible instead of going to /dev/null.
+// `<home>/.aw-memory/schedule/upkeep.log` (rotated past 256 KB).
 //
-// Everything that touches the user's environment goes through the `context`
-// argument (home, env, uid, platform, and the launchctl, crontab, and
-// systemctl binaries), so tests point it at a temporary HOME and fake
-// binaries and never reach the real user crontab or LaunchAgents.
+// Everything that touches the user's environment goes through `context`, so
+// tests point it at a temporary HOME and fake binaries and never reach the
+// real user scheduler.
 //
-// `--ci github` instead writes `.github/workflows/aw-memory-upkeep.yml` into
-// the project, only when that file is absent (see renderGithubWorkflow).
+// `--ci github` writes `.github/workflows/aw-memory-upkeep.yml` into a project
+// only when that file is absent (see renderGithubWorkflow).
 import { execFile as execFileCallback } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { binShellWord, DEFAULT_MEMORY_BIN } from './hook-install.mjs';
+import { machineContext } from './ai-config.mjs';
+import { binShellWord, DEFAULT_MEMORY_BIN, ensureProjectSetup } from './hook-install.mjs';
 import { loadPolicy } from '../../../packages/mnema/lib/memory/policy.mjs';
+import { isNonEmptyStore, listRegisteredProjects, pruneProjectsRegistry, registerProject } from '../../../packages/mnema/lib/memory/projects.mjs';
+import { runBackgroundUpkeep } from '../../../packages/mnema/lib/memory/upkeep.mjs';
 import { normalizeUpkeepConfig, parseUpkeepTime } from '../../../packages/mnema/lib/memory/upkeep-config.mjs';
 
-export const SCHEDULERS = Object.freeze(['launchd', 'systemd', 'cron']);
+export const SCHEDULERS = Object.freeze(['launchd', 'systemd', 'cron', 'schtasks']);
 export const SCHEDULE_MODES = Object.freeze(['local', 'none']);
 export const CI_PROVIDERS = Object.freeze(['github']);
 export const GITHUB_WORKFLOW_PATH = '.github/workflows/aw-memory-upkeep.yml';
 export const CRON_MARKER_PREFIX = '# aw-memory-upkeep:';
 export const LABEL_PREFIX = 'com.aw-memory.upkeep.';
 export const UNIT_PREFIX = 'aw-memory-upkeep-';
+export const GLOBAL_LABEL = 'com.aw-memory.upkeep';
+export const GLOBAL_UNIT = 'aw-memory-upkeep';
+export const GLOBAL_CRON_MARKER = '# aw-memory-upkeep';
+export const GLOBAL_WINDOWS_TASK = 'AW Memory Upkeep';
+export const GLOBAL_TIME = Object.freeze({ hour: 3, minute: 15 });
+
+const LEGACY_SCRIPT_PATTERN = /^([0-9a-f]{12})\.sh$/i;
+const LEGACY_LOG_PATTERN = /^([0-9a-f]{12})\.log$/i;
+const LEGACY_PLIST_PATTERN = /^com\.aw-memory\.upkeep\.([0-9a-f]{12})\.plist$/i;
+const LEGACY_UNIT_PATTERN = /^aw-memory-upkeep-([0-9a-f]{12})\.(service|timer)$/i;
+const LEGACY_CRON_PATTERN = /# aw-memory-upkeep:([0-9a-f]{12})\s*$/i;
 
 const COMMAND_TIMEOUT_MS = 10000;
 export const SCHEDULE_LOG_FILENAME = 'schedule.log';
+const GLOBAL_LOG_FILENAME = 'upkeep.log';
 // Directories where node usually lives, ahead of the scheduler's own PATH.
 const NODE_DIRS = Object.freeze(['/opt/homebrew/bin', '/usr/local/bin']);
 const BASE_PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
 
 function diagnostic(code, path, message) {
   return { code, path, message };
+}
+
+function nonEmpty(value) {
+  return typeof value === 'string' && value.trim() !== '';
 }
 
 // ---------------------------------------------------------------------------
@@ -85,48 +96,74 @@ function diagnostic(code, path, message) {
 // replaced (tests); defaults are this process's user.
 export function scheduleContext(overrides = {}) {
   const env = overrides.env ?? process.env;
+  const home = overrides.home
+    ?? (nonEmpty(env.MNEMA_HOME) ? env.MNEMA_HOME : null)
+    ?? (nonEmpty(env.AW_HOME) ? env.AW_HOME : null)
+    ?? (nonEmpty(env.HOME) ? env.HOME : null)
+    ?? (nonEmpty(env.USERPROFILE) ? env.USERPROFILE : null)
+    ?? homedir();
   return {
     env,
-    home: overrides.home ?? env.HOME ?? homedir(),
+    home,
     uid: overrides.uid ?? (typeof process.getuid === 'function' ? process.getuid() : 0),
     platform: overrides.platform ?? process.platform,
     node: overrides.node ?? process.execPath,
     bin: overrides.bin ?? DEFAULT_MEMORY_BIN,
-    bins: { launchctl: 'launchctl', crontab: 'crontab', systemctl: 'systemctl', ...overrides.bins },
+    bins: { launchctl: 'launchctl', crontab: 'crontab', systemctl: 'systemctl', schtasks: 'schtasks', ...overrides.bins },
   };
+}
+
+function registryContext(context) {
+  return machineContext({ env: context.env, home: context.home, platform: context.platform });
 }
 
 export function scheduleId(root) {
   return createHash('sha256').update(resolve(root)).digest('hex').slice(0, 12);
 }
 
-// The nightly time: upkeep.time, else a fixed time between 02:00 and 04:59
-// derived from the project id, so projects on one machine do not all start
-// together.
-export function scheduleTime(root, config) {
-  const parsed = config.time ? parseUpkeepTime(config.time) : null;
+// Per-project time helper (used by CI workflow): upkeep.time, else a fixed
+// time between 02:00 and 04:59 derived from the project id.
+export function scheduleTime(root, config = {}) {
+  const parsed = config?.time ? parseUpkeepTime(config.time) : null;
   if (parsed) return { ...parsed, source: 'upkeep.time' };
   const id = scheduleId(root);
   return { hour: 2 + (Number.parseInt(id.slice(0, 4), 16) % 3), minute: Number.parseInt(id.slice(4, 8), 16) % 60, source: 'derived from the project path' };
+}
+
+function globalScheduleTime(config = null) {
+  const parsed = config?.time ? parseUpkeepTime(config.time) : null;
+  if (parsed) return { ...parsed, source: 'upkeep.time' };
+  return { hour: GLOBAL_TIME.hour, minute: GLOBAL_TIME.minute, source: 'global schedule (03:15)' };
 }
 
 function clock({ hour, minute }) {
   return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
 }
 
-function paths(root, context) {
-  const id = scheduleId(root);
-  const config = context.env.XDG_CONFIG_HOME && context.env.XDG_CONFIG_HOME.startsWith('/') ? context.env.XDG_CONFIG_HOME : join(context.home, '.config');
+function xdgConfigHome(context) {
+  const raw = context.env?.XDG_CONFIG_HOME;
+  if (nonEmpty(raw) && (raw.startsWith('/') || /^[A-Za-z]:[\\/]/.test(raw))) return raw;
+  return join(context.home, '.config');
+}
+
+function globalPaths(context) {
+  const scheduleDir = join(context.home, '.aw-memory', 'schedule');
+  const isWin = context.platform === 'win32';
+  const systemdDir = join(xdgConfigHome(context), 'systemd', 'user');
   return {
-    id,
-    label: `${LABEL_PREFIX}${id}`,
-    script: join(context.home, '.aw-memory', 'schedule', `${id}.sh`),
-    launchdLog: join(context.home, '.aw-memory', 'schedule', `${id}.log`),
-    plist: join(context.home, 'Library', 'LaunchAgents', `${LABEL_PREFIX}${id}.plist`),
-    service: join(config, 'systemd', 'user', `${UNIT_PREFIX}${id}.service`),
-    timer: join(config, 'systemd', 'user', `${UNIT_PREFIX}${id}.timer`),
-    unit: `${UNIT_PREFIX}${id}.timer`,
-    marker: `${CRON_MARKER_PREFIX}${id}`,
+    scheduleDir,
+    label: GLOBAL_LABEL,
+    script: join(scheduleDir, isWin ? 'upkeep.cmd' : 'upkeep.sh'),
+    log: join(scheduleDir, GLOBAL_LOG_FILENAME),
+    launchdLog: join(scheduleDir, 'launchd.log'),
+    launchAgentsDir: join(context.home, 'Library', 'LaunchAgents'),
+    plist: join(context.home, 'Library', 'LaunchAgents', `${GLOBAL_LABEL}.plist`),
+    systemdDir,
+    service: join(systemdDir, `${GLOBAL_UNIT}.service`),
+    timer: join(systemdDir, `${GLOBAL_UNIT}.timer`),
+    unit: `${GLOBAL_UNIT}.timer`,
+    marker: GLOBAL_CRON_MARKER,
+    windowsTask: GLOBAL_WINDOWS_TASK,
   };
 }
 
@@ -164,30 +201,88 @@ function xmlEscape(value) {
   return String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
-// Project paths go into shell comments and scheduler files, so control
-// characters are refused.
+function cmdValue(value) {
+  return String(value).replace(/"/g, '').replace(/%/g, '%%');
+}
+
+// Project paths go into diagnostics and registry, so control characters are refused.
 function checkRoot(root) {
   return /[\u0000-\u001f\u007f]/.test(root)
     ? [diagnostic('schedule.root', 'root', 'the project path contains a control character; install the schedule by hand')]
     : [];
 }
 
-export function renderUpkeepScript(root, context) {
-  return [
+function renderWindowsUpkeepScript(context) {
+  const scheduleDir = join(context.home, '.aw-memory', 'schedule');
+  const nodePath = stableNodePath(context.node);
+  const lines = [
+    '@echo off',
+    'setlocal',
+    'set "f=%AW_MEMORY_BIN%"',
+    `if "%f%"=="" set "f=${cmdValue(context.bin)}"`,
+    'if not exist "%f%" exit /b 0',
+  ];
+  const awHome = nonEmpty(context.env?.AW_HOME) ? context.env.AW_HOME : null;
+  const mnemaHome = nonEmpty(context.env?.MNEMA_HOME) ? context.env.MNEMA_HOME : null;
+  if (awHome) {
+    lines.push(`set "AW_HOME=${cmdValue(awHome)}"`);
+  }
+  if (mnemaHome && mnemaHome !== awHome) {
+    lines.push(`set "MNEMA_HOME=${cmdValue(mnemaHome)}"`);
+  }
+  lines.push(
+    `set "log_dir=${cmdValue(scheduleDir)}"`,
+    'if not exist "%log_dir%" mkdir "%log_dir%"',
+    `set "log=%log_dir%\\${GLOBAL_LOG_FILENAME}"`,
+    'for %%A in ("%log%") do if %%~zA GTR 262144 move /y "%log%" "%log%.1" >nul 2>&1',
+    `set "n=${cmdValue(nodePath)}"`,
+    'if not exist "%n%" (',
+    '  for /f "delims=" %%P in (\'where node 2^>nul\') do if not defined found_node (',
+    '    set "n=%%P"',
+    '    set "found_node=1"',
+    '  )',
+    ')',
+    'if not exist "%n%" (',
+    '  echo upkeep skipped: node not found >> "%log%"',
+    '  exit /b 0',
+    ')',
+    'echo upkeep start (%n%) >> "%log%"',
+    '"%n%" "%f%" upkeep --all --background >> "%log%" 2>&1',
+    'echo upkeep exit %ERRORLEVEL% >> "%log%"',
+    'exit /b 0',
+    '',
+  );
+  return lines.join('\r\n');
+}
+
+export function renderUpkeepScript(contextOrRoot, maybeContext) {
+  const context = maybeContext ?? (contextOrRoot && typeof contextOrRoot === 'object' ? contextOrRoot : scheduleContext());
+  if (context.platform === 'win32') return renderWindowsUpkeepScript(context);
+  const scheduleDir = join(context.home, '.aw-memory', 'schedule');
+  const lines = [
     '#!/bin/sh',
-    `# aw-memory nightly upkeep for ${root}`,
-    '# Installed by `aw-memory schedule install`; remove with `aw-memory schedule uninstall --root <project>`.',
-    '# Exits quietly when the project memory or the aw-memory CLI is gone. Each run is logged to',
-    `# .aw/memory/cache/${SCHEDULE_LOG_FILENAME} in the project.`,
-    `root=${singleQuote(root)}`,
-    '[ -d "$root/.aw/memory" ] || exit 0',
+    '# aw-memory global nightly upkeep',
+    '# Installed by `aw-memory schedule install`; remove with `aw-memory schedule uninstall`.',
+    '# Exits quietly when the CLI is gone. Each run is logged to',
+    `# ~/.aw-memory/schedule/${GLOBAL_LOG_FILENAME} (rotated past 256 KB).`,
     `f=${binShellWord(context.bin)}`,
     '[ -f "$f" ] || exit 0',
     '# Schedulers start jobs with a minimal PATH; add the usual node locations.',
     `PATH=${singleQuote(jobPath(context))}:"$PATH"`,
     'export PATH',
-    `log="$root/.aw/memory/cache/${SCHEDULE_LOG_FILENAME}"`,
-    'mkdir -p "$root/.aw/memory/cache"',
+  ];
+  const awHome = nonEmpty(context.env?.AW_HOME) ? context.env.AW_HOME : null;
+  const mnemaHome = nonEmpty(context.env?.MNEMA_HOME) ? context.env.MNEMA_HOME : null;
+  if (awHome) {
+    lines.push(`AW_HOME=${singleQuote(awHome)}`, 'export AW_HOME');
+  }
+  if (mnemaHome && mnemaHome !== awHome) {
+    lines.push(`MNEMA_HOME=${singleQuote(mnemaHome)}`, 'export MNEMA_HOME');
+  }
+  lines.push(
+    `log_dir=${singleQuote(scheduleDir)}`,
+    'mkdir -p "$log_dir"',
+    `log="$log_dir/${GLOBAL_LOG_FILENAME}"`,
     'if [ -f "$log" ] && [ "$(wc -c < "$log")" -gt 262144 ]; then mv -f "$log" "$log.1"; fi',
     `n=${singleQuote(stableNodePath(context.node))}`,
     '[ -x "$n" ] || n=$(command -v node 2>/dev/null)',
@@ -196,16 +291,17 @@ export function renderUpkeepScript(root, context) {
     '  exit 0',
     'fi',
     'echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) upkeep start ($n)" >> "$log"',
-    '"$n" "$f" upkeep --root "$root" --background >> "$log" 2>&1',
+    '"$n" "$f" upkeep --all --background >> "$log" 2>&1',
     'status=$?',
     'echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) upkeep exit $status" >> "$log"',
     'exit 0',
     '',
-  ].join('\n');
+  );
+  return lines.join('\n');
 }
 
 // `path` sets the agent's PATH; `log` receives launchd-level output (the
-// script logs its own runs in the project cache).
+// script logs its own runs to ~/.aw-memory/schedule/upkeep.log).
 export function renderLaunchdPlist(label, script, time, { path = BASE_PATH, log = '/dev/null' } = {}) {
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
@@ -255,8 +351,19 @@ function systemdQuote(value) {
   return `"${String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/%/g, '%%').replace(/\$/g, '$$$$')}"`;
 }
 
-export function renderSystemdUnits(root, script, time) {
-  const description = `aw-memory nightly upkeep for ${root.replace(/%/g, '%%')}`;
+export function renderSystemdUnits(scriptOrRoot, timeOrScript, maybeTime) {
+  let root = null;
+  let script;
+  let time;
+  if (maybeTime !== undefined) {
+    root = scriptOrRoot;
+    script = timeOrScript;
+    time = maybeTime;
+  } else {
+    script = scriptOrRoot;
+    time = timeOrScript;
+  }
+  const description = root ? `aw-memory nightly upkeep for ${String(root).replace(/%/g, '%%')}` : 'aw-memory global nightly upkeep';
   return {
     service: [
       '[Unit]',
@@ -283,7 +390,7 @@ export function renderSystemdUnits(root, script, time) {
   };
 }
 
-export function renderCronLine(script, time, marker) {
+export function renderCronLine(script, time, marker = GLOBAL_CRON_MARKER) {
   // `%` ends a crontab command, so it is escaped.
   return `${time.minute} ${time.hour} * * * /bin/sh ${singleQuote(script).replace(/%/g, '\\%')} ${marker}`;
 }
@@ -355,8 +462,8 @@ async function systemdAvailable(context) {
 }
 
 // The scheduler for this platform: launchd on macOS; on Linux a systemd user
-// timer when the user manager answers, else cron. Returns { scheduler } or
-// { scheduler: null, reason }.
+// timer when the user manager answers, else cron; on Windows Task Scheduler
+// (`schtasks`). Returns { scheduler } or { scheduler: null, reason }.
 export async function selectScheduler(context, requested = 'auto') {
   if (requested !== 'auto') {
     if (!SCHEDULERS.includes(requested)) return { scheduler: null, reason: `unknown scheduler ${requested}; use one of: ${SCHEDULERS.join(', ')}` };
@@ -364,6 +471,7 @@ export async function selectScheduler(context, requested = 'auto') {
   }
   if (context.platform === 'darwin') return { scheduler: 'launchd' };
   if (context.platform === 'linux') return { scheduler: await systemdAvailable(context) ? 'systemd' : 'cron' };
+  if (context.platform === 'win32') return { scheduler: 'schtasks' };
   return { scheduler: null, reason: `no local scheduler is supported on ${context.platform}; run aw-memory upkeep from your own scheduler` };
 }
 
@@ -378,7 +486,7 @@ async function launchdLoaded(context, label) {
   return (await run(context, 'launchctl', ['print', `gui/${context.uid}/${label}`])).ok;
 }
 
-async function installLaunchd(root, context, p, time, { dryRun }) {
+async function installLaunchd(context, p, time, { dryRun }) {
   const changes = [];
   const plist = await writeIfChanged(p.plist, launchdPlistFor(p, time, context), { dryRun });
   changes.push({ path: p.plist, result: plist, reason: `launchd agent ${p.label}, nightly at ${clock(time)} local time` });
@@ -403,8 +511,8 @@ async function uninstallLaunchd(context, p, { dryRun }) {
 // ---------------------------------------------------------------------------
 // systemd
 
-async function installSystemd(root, context, p, time, { dryRun }) {
-  const units = renderSystemdUnits(root, p.script, time);
+async function installSystemd(context, p, time, { dryRun }) {
+  const units = renderSystemdUnits(p.script, time);
   const changes = [
     { path: p.service, result: await writeIfChanged(p.service, units.service, { dryRun }), reason: 'systemd user service (oneshot)' },
     { path: p.timer, result: await writeIfChanged(p.timer, units.timer, { dryRun }), reason: `systemd user timer, nightly at ${clock(time)} local time, catches up after downtime` },
@@ -452,7 +560,7 @@ function isOurCronLine(line, marker) {
   return line.trimEnd().endsWith(marker);
 }
 
-async function installCron(root, context, p, time, { dryRun }) {
+async function installCron(context, p, time, { dryRun }) {
   const table = await readCrontab(context);
   if (table.error) return { changes: [], load: 'not installed', error: table.error };
   const wanted = renderCronLine(p.script, time, p.marker);
@@ -489,6 +597,174 @@ async function uninstallCron(context, p, { dryRun }) {
 }
 
 // ---------------------------------------------------------------------------
+// Windows Task Scheduler (schtasks)
+
+function schtasksMatches(stdout, script, time) {
+  const text = String(stdout ?? '');
+  const hasRun = /Task To Run:/i.test(text);
+  const hasTime = /Start Time:/i.test(text);
+  if (!hasRun && !hasTime) return true;
+  if (hasRun && !text.includes(script)) return false;
+  if (hasTime) {
+    const hhmm = clock(time);
+    const shortHour = `${time.hour}:${String(time.minute).padStart(2, '0')}`;
+    if (!text.includes(hhmm) && !text.includes(shortHour)) return false;
+  }
+  return true;
+}
+
+async function installSchtasks(context, p, time, { dryRun }) {
+  const query = await run(context, 'schtasks', ['/Query', '/TN', p.windowsTask, '/V', '/FO', 'LIST']);
+  const existsAlready = query.ok;
+  const matches = existsAlready && schtasksMatches(query.stdout, p.script, time);
+  const path = `schtasks:${p.windowsTask}`;
+  if (existsAlready && matches) {
+    return { changes: [{ path, result: 'unchanged', reason: `Windows scheduled task ${p.windowsTask}` }], load: 'installed' };
+  }
+  const result = existsAlready ? 'updated' : 'created';
+  const change = { path, result, reason: `Windows scheduled task ${p.windowsTask}, nightly at ${clock(time)} local time` };
+  if (dryRun) return { changes: [change], load: existsAlready ? 'would be updated' : 'would be installed' };
+  const tr = /\s/.test(p.script) ? `"${p.script}"` : p.script;
+  const create = await run(context, 'schtasks', ['/Create', '/TN', p.windowsTask, '/TR', tr, '/SC', 'DAILY', '/ST', clock(time), '/F']);
+  if (!create.ok) return { changes: [], load: 'not installed', error: commandError('schtasks /Create', create) };
+  return { changes: [change], load: 'installed' };
+}
+
+async function uninstallSchtasks(context, p, { dryRun }) {
+  const query = await run(context, 'schtasks', ['/Query', '/TN', p.windowsTask]);
+  if (!query.ok) return { changes: [] };
+  const path = `schtasks:${p.windowsTask}`;
+  if (!dryRun) {
+    const del = await run(context, 'schtasks', ['/Delete', '/TN', p.windowsTask, '/F']);
+    if (!del.ok) return { changes: [], error: commandError('schtasks /Delete', del) };
+  }
+  return { changes: [{ path, result: 'removed', reason: `Windows scheduled task ${p.windowsTask}` }] };
+}
+
+// ---------------------------------------------------------------------------
+// Legacy per-repo migration
+
+async function listDirSafe(dir) {
+  try {
+    return await readdir(dir, { withFileTypes: true });
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return [];
+    throw error;
+  }
+}
+
+function unquoteShellValue(raw) {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2) {
+    return trimmed.slice(1, -1).replace(/'\\''/g, "'");
+  }
+  if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
+    return trimmed.slice(1, -1).replace(/\\(.)/g, '$1');
+  }
+  return trimmed;
+}
+
+function extractRootFromLegacyScript(text) {
+  const match = String(text ?? '').match(/^root=(.+)$/m);
+  if (!match) return null;
+  const root = unquoteShellValue(match[1]);
+  return root || null;
+}
+
+// Migrates legacy per-repo schedules (`com.aw-memory.upkeep.<12hex>`,
+// `aw-memory-upkeep-<12hex>`, `# aw-memory-upkeep:<12hex>`, and `<12hex>.sh`).
+// Registers valid extracted project roots in `projects.json` BEFORE unloading
+// or deleting legacy entries.
+async function migrateLegacySchedules(context, { dryRun = false } = {}) {
+  const p = globalPaths(context);
+  const changes = [];
+  const errors = [];
+
+  const scheduleEntries = await listDirSafe(p.scheduleDir);
+  const legacyScripts = [];
+  const legacyLogs = [];
+  for (const entry of scheduleEntries) {
+    if (!entry.isFile()) continue;
+    if (LEGACY_SCRIPT_PATTERN.test(entry.name)) legacyScripts.push(join(p.scheduleDir, entry.name));
+    else if (LEGACY_LOG_PATTERN.test(entry.name)) legacyLogs.push(join(p.scheduleDir, entry.name));
+  }
+
+  // Register valid roots before touching any legacy scheduler entry.
+  if (!dryRun) {
+    const regCtx = registryContext(context);
+    for (const scriptPath of legacyScripts) {
+      const text = await readText(scriptPath);
+      const extracted = extractRootFromLegacyScript(text);
+      if (extracted) await registerProject(extracted, regCtx);
+    }
+  }
+
+  if (context.platform === 'darwin') {
+    for (const entry of await listDirSafe(p.launchAgentsDir)) {
+      const match = LEGACY_PLIST_PATTERN.exec(entry.name);
+      if (!match) continue;
+      const plistPath = join(p.launchAgentsDir, entry.name);
+      const label = `${LABEL_PREFIX}${match[1]}`;
+      const loaded = await launchdLoaded(context, label);
+      if (loaded && !dryRun) await run(context, 'launchctl', ['bootout', `gui/${context.uid}/${label}`]);
+      if (await removeIfPresent(plistPath, { dryRun })) {
+        changes.push({ path: plistPath, result: 'removed', reason: `legacy launchd agent ${label}${loaded ? ' unloaded' : ''}` });
+      }
+    }
+  }
+
+  if (context.platform === 'linux') {
+    const legacyUnitIds = new Set();
+    for (const entry of await listDirSafe(p.systemdDir)) {
+      const match = LEGACY_UNIT_PATTERN.exec(entry.name);
+      if (match) legacyUnitIds.add(match[1]);
+    }
+    let removedSystemd = false;
+    for (const id of legacyUnitIds) {
+      const unit = `${UNIT_PREFIX}${id}.timer`;
+      const timerPath = join(p.systemdDir, `${UNIT_PREFIX}${id}.timer`);
+      const servicePath = join(p.systemdDir, `${UNIT_PREFIX}${id}.service`);
+      if (!dryRun && await exists(timerPath)) {
+        await run(context, 'systemctl', ['--user', 'disable', '--now', unit]);
+      }
+      for (const unitPath of [timerPath, servicePath]) {
+        if (await removeIfPresent(unitPath, { dryRun })) {
+          changes.push({ path: unitPath, result: 'removed', reason: 'legacy systemd user unit' });
+          removedSystemd = true;
+        }
+      }
+    }
+    if (removedSystemd && !dryRun) await run(context, 'systemctl', ['--user', 'daemon-reload']);
+
+    const table = await readCrontab(context);
+    if (table.error) {
+      if (!/was not found/.test(table.error)) errors.push(table.error);
+    } else {
+      const next = table.lines.filter((line) => !LEGACY_CRON_PATTERN.test(line.trimEnd()));
+      const removedCount = table.lines.length - next.length;
+      if (removedCount > 0) {
+        if (!dryRun) {
+          const error = await writeCrontab(context, next);
+          if (error) errors.push(error);
+        }
+        changes.push({ path: 'crontab', result: 'removed', reason: `legacy per-project cron entries (${removedCount})` });
+      }
+    }
+  }
+
+  for (const scriptPath of legacyScripts) {
+    if (await removeIfPresent(scriptPath, { dryRun })) {
+      changes.push({ path: scriptPath, result: 'removed', reason: 'legacy per-project upkeep script' });
+    }
+  }
+  for (const logPath of legacyLogs) {
+    await removeIfPresent(logPath, { dryRun });
+  }
+
+  return { changes, errors };
+}
+
+// ---------------------------------------------------------------------------
 // Entry points
 
 async function upkeepConfig(root) {
@@ -497,54 +773,67 @@ async function upkeepConfig(root) {
   return { ok: true, config: normalizeUpkeepConfig(policy.policy.upkeep) };
 }
 
-function removalHint(root, scheduler, p, context) {
-  const cli = `aw-memory schedule uninstall --root ${singleQuote(root)}`;
+function removalHint(scheduler, p, context) {
+  const cli = 'aw-memory schedule uninstall';
   if (scheduler === 'launchd') return `${cli}, or by hand: launchctl bootout gui/${context.uid}/${p.label}; rm ${singleQuote(p.plist)} ${singleQuote(p.script)}`;
   if (scheduler === 'systemd') return `${cli}, or by hand: systemctl --user disable --now ${p.unit}; rm ${singleQuote(p.timer)} ${singleQuote(p.service)} ${singleQuote(p.script)}`;
+  if (scheduler === 'schtasks') return `${cli}, or by hand: schtasks /Delete /TN "${p.windowsTask}" /F`;
   return `${cli}, or by hand: crontab -e and delete the line ending in ${p.marker}; rm ${singleQuote(p.script)}`;
 }
 
-// Installs the nightly schedule for `root`. Options: dryRun, scheduler
-// ('auto' or one of SCHEDULERS), and `context` (scheduleContext overrides).
-// Returns { ok: true, action, scheduler, time, changes, load, error?, remove }
-// or { ok: false, diagnostics } for an invalid policy or root. A scheduler
-// command that fails is reported in `error` with ok still true.
-export async function installSchedule(root, { dryRun = false, scheduler = 'auto', context: overrides } = {}) {
-  const projectRoot = resolve(root);
-  const rootIssues = checkRoot(projectRoot);
-  if (rootIssues.length > 0) return { ok: false, diagnostics: rootIssues };
-  const loaded = await upkeepConfig(projectRoot);
-  if (!loaded.ok) return loaded;
+// Installs the global nightly schedule (and registers `root` when provided).
+// Options: dryRun, scheduler ('auto' or one of SCHEDULERS), and `context`
+// (scheduleContext overrides). Returns { ok: true, action, scheduler, time,
+// changes, load, error?, remove } or { ok: false, diagnostics }.
+export async function installSchedule(root = null, { dryRun = false, scheduler = 'auto', context: overrides } = {}) {
+  const projectRoot = root !== null && root !== undefined ? resolve(root) : null;
+  let loaded = null;
+  if (projectRoot !== null) {
+    const rootIssues = checkRoot(projectRoot);
+    if (rootIssues.length > 0) return { ok: false, diagnostics: rootIssues };
+    loaded = await upkeepConfig(projectRoot);
+    if (!loaded.ok) return loaded;
+  }
+
   const context = scheduleContext(overrides);
   const selected = await selectScheduler(context, scheduler);
   const base = { ok: true, action: 'install', dry_run: dryRun, scheduler: selected.scheduler };
   if (!selected.scheduler) return { ...base, changes: [], load: 'not installed', skipped: selected.reason };
-  if (!loaded.config.enabled) return { ...base, changes: [], load: 'not installed', skipped: 'upkeep.enabled is false in the policy' };
+  if (loaded && !loaded.config.enabled) return { ...base, changes: [], load: 'not installed', skipped: 'upkeep.enabled is false in the policy' };
 
-  const p = paths(projectRoot, context);
-  const time = scheduleTime(projectRoot, loaded.config);
-  const script = await writeIfChanged(p.script, renderUpkeepScript(projectRoot, context), { dryRun, mode: 0o755 });
-  const installers = { launchd: installLaunchd, systemd: installSystemd, cron: installCron };
-  const installed = await installers[selected.scheduler](projectRoot, context, p, time, { dryRun });
+  if (projectRoot !== null && !dryRun) {
+    await registerProject(projectRoot, registryContext(context));
+  }
+  const migrated = await migrateLegacySchedules(context, { dryRun });
+
+  const p = globalPaths(context);
+  const time = globalScheduleTime(loaded?.config);
+  const scriptMode = context.platform === 'win32' ? undefined : 0o755;
+  const script = await writeIfChanged(p.script, renderUpkeepScript(context), { dryRun, mode: scriptMode });
+  const installers = { launchd: installLaunchd, systemd: installSystemd, cron: installCron, schtasks: installSchtasks };
+  const installed = await installers[selected.scheduler](context, p, time, { dryRun });
+  const error = installed.error ?? (migrated.errors.length > 0 ? migrated.errors.join('; ') : undefined);
+
   return {
     ...base,
-    id: p.id,
     time: { ...time, local: clock(time) },
-    changes: [{ path: p.script, result: script, reason: 'upkeep job script' }, ...installed.changes],
+    changes: [...migrated.changes, { path: p.script, result: script, reason: 'upkeep job script' }, ...installed.changes],
     load: installed.load,
-    ...(installed.error ? { error: installed.error } : {}),
-    remove: removalHint(projectRoot, selected.scheduler, p, context),
+    ...(error ? { error } : {}),
+    remove: removalHint(selected.scheduler, p, context),
   };
 }
 
-// Removes our schedule for `root` from every scheduler this platform could
-// have used, and the job script. Other entries are never touched.
-export async function uninstallSchedule(root, { dryRun = false, context: overrides } = {}) {
-  const projectRoot = resolve(root);
+// Removes our global schedule and any legacy per-repo schedules on this
+// machine. Valid legacy project roots are registered into `projects.json`
+// before legacy entries are removed. Other entries are never touched.
+export async function uninstallSchedule(_root = null, { dryRun = false, context: overrides } = {}) {
   const context = scheduleContext(overrides);
-  const p = paths(projectRoot, context);
-  const changes = [];
-  const errors = [];
+  const p = globalPaths(context);
+  const migrated = await migrateLegacySchedules(context, { dryRun });
+  const changes = [...migrated.changes];
+  const errors = [...migrated.errors];
+
   if (context.platform === 'darwin') changes.push(...await uninstallLaunchd(context, p, { dryRun }));
   if (context.platform === 'linux') {
     changes.push(...await uninstallSystemd(context, p, { dryRun }));
@@ -552,29 +841,41 @@ export async function uninstallSchedule(root, { dryRun = false, context: overrid
     changes.push(...cron.changes);
     if (cron.error && !/was not found/.test(cron.error)) errors.push(cron.error);
   }
+  if (context.platform === 'win32') {
+    const win = await uninstallSchtasks(context, p, { dryRun });
+    changes.push(...win.changes);
+    if (win.error && !/was not found/.test(win.error)) errors.push(win.error);
+  }
   if (await removeIfPresent(p.script, { dryRun })) changes.push({ path: p.script, result: 'removed', reason: 'upkeep job script' });
   await removeIfPresent(p.launchdLog, { dryRun });
-  return { ok: true, action: 'uninstall', dry_run: dryRun, id: p.id, changes, ...(errors.length > 0 ? { error: errors.join('; ') } : {}) };
+  return { ok: true, action: 'uninstall', dry_run: dryRun, changes, ...(errors.length > 0 ? { error: errors.join('; ') } : {}) };
 }
 
-// Reports the schedule, the CI workflow, and the last run. Read-only.
-export async function scheduleStatus(root, { context: overrides, lastRun = null } = {}) {
-  const projectRoot = resolve(root);
+// Reports the global schedule, registered projects, optional CI workflow, and
+// the last run. Read-only.
+export async function scheduleStatus(root = null, { context: overrides, lastRun = null } = {}) {
+  const projectRoot = root !== null && root !== undefined ? resolve(root) : null;
   const context = scheduleContext(overrides);
-  const p = paths(projectRoot, context);
-  const loaded = await upkeepConfig(projectRoot);
-  const time = loaded.ok ? scheduleTime(projectRoot, loaded.config) : null;
+  const p = globalPaths(context);
+  const loaded = projectRoot ? await upkeepConfig(projectRoot) : null;
+  const time = globalScheduleTime(loaded?.ok ? loaded.config : null);
   const script = await readText(p.script);
+  const registry = await listRegisteredProjects(registryContext(context));
+  const bin = context.env.AW_MEMORY_BIN || context.env.MNEMA_BIN || context.bin;
   const status = {
     ok: true,
-    id: p.id,
     platform: context.platform,
-    time: time ? { ...time, local: clock(time) } : null,
-    script: { path: p.script, installed: script !== null, current: script === renderUpkeepScript(projectRoot, context) },
-    bin: context.env.AW_MEMORY_BIN || context.bin,
-    bin_exists: await exists(context.env.AW_MEMORY_BIN || context.bin),
+    time: { ...time, local: clock(time) },
+    script: { path: p.script, installed: script !== null, current: script === renderUpkeepScript(context) },
+    bin,
+    bin_exists: await exists(bin),
     schedulers: [],
-    ci: { path: GITHUB_WORKFLOW_PATH, installed: await exists(join(projectRoot, GITHUB_WORKFLOW_PATH)) },
+    projects_path: registry.path,
+    projects: registry.projects,
+    ci: {
+      path: GITHUB_WORKFLOW_PATH,
+      installed: projectRoot ? await exists(join(projectRoot, GITHUB_WORKFLOW_PATH)) : false,
+    },
     last_run: lastRun,
   };
   if (context.platform === 'darwin') {
@@ -583,7 +884,7 @@ export async function scheduleStatus(root, { context: overrides, lastRun = null 
       scheduler: 'launchd',
       path: p.plist,
       installed: plist !== null,
-      current: time !== null && plist === launchdPlistFor(p, time, context),
+      current: plist === launchdPlistFor(p, time, context),
       loaded: plist !== null && await launchdLoaded(context, p.label),
     });
   }
@@ -593,7 +894,7 @@ export async function scheduleStatus(root, { context: overrides, lastRun = null 
       scheduler: 'systemd',
       path: p.timer,
       installed: timer !== null,
-      current: time !== null && timer === renderSystemdUnits(projectRoot, p.script, time).timer,
+      current: timer === renderSystemdUnits(p.script, time).timer,
       loaded: timer !== null && (await run(context, 'systemctl', ['--user', 'is-enabled', p.unit])).ok,
     });
     const table = await readCrontab(context);
@@ -602,13 +903,150 @@ export async function scheduleStatus(root, { context: overrides, lastRun = null 
       scheduler: 'cron',
       path: 'crontab',
       installed: line !== null,
-      current: time !== null && line === renderCronLine(p.script, time, p.marker),
+      current: line === renderCronLine(p.script, time, p.marker),
       loaded: line !== null,
       ...(table.error ? { detail: table.error } : {}),
     });
   }
+  if (context.platform === 'win32') {
+    const query = await run(context, 'schtasks', ['/Query', '/TN', p.windowsTask, '/V', '/FO', 'LIST']);
+    const installed = query.ok;
+    status.schedulers.push({
+      scheduler: 'schtasks',
+      path: `schtasks:${p.windowsTask}`,
+      installed,
+      current: installed && schtasksMatches(query.stdout, p.script, time),
+      loaded: installed,
+      ...(!installed && query.missing ? { detail: 'schtasks was not found' } : {}),
+    });
+  }
   status.installed = status.script.installed && status.schedulers.some((entry) => entry.installed);
   return status;
+}
+
+// Detects `.aw/memory` first, then `.mnema`, for a registered project so
+// `upkeep --all` handles both AW and legacy Mnema repositories on one machine.
+async function detectProjectStore(projRoot, env) {
+  const explicit = typeof env?.MNEMA_STORE_DIR === 'string' ? env.MNEMA_STORE_DIR.trim() : '';
+  const candidates = explicit && explicit !== '.aw/memory' && explicit !== '.mnema'
+    ? [explicit, '.aw/memory', '.mnema']
+    : ['.aw/memory', '.mnema'];
+  let firstExistingDir = null;
+  for (const candidate of candidates) {
+    const projectEnv = { ...env, MNEMA_STORE_DIR: candidate };
+    if (await isNonEmptyStore(projRoot, projectEnv)) {
+      return { storeDir: candidate, nonEmpty: true };
+    }
+    if (firstExistingDir === null && await exists(join(projRoot, candidate))) {
+      firstExistingDir = candidate;
+    }
+  }
+  return { storeDir: firstExistingDir ?? '.aw/memory', nonEmpty: false };
+}
+
+// Runs scheduled upkeep across every non-empty registered project in
+// `projects.json`. Prunes missing paths first, repairs pin/team-files/
+// post-commit hook on each active project, and runs `runProject` without
+// letting one project's failure block the rest.
+export async function runScheduledUpkeepAll({
+  context: overrides,
+  dryRun = false,
+  now = new Date(),
+  repair = ensureProjectSetup,
+  runProject = runBackgroundUpkeep,
+} = {}) {
+  const context = scheduleContext(overrides);
+  const regCtx = registryContext(context);
+  const registry = dryRun ? await listRegisteredProjects(regCtx) : await pruneProjectsRegistry(regCtx);
+  const results = [];
+  let ran = 0;
+  let skipped = 0;
+  let failed = 0;
+
+  for (const entry of registry.projects) {
+    const projRoot = entry.root;
+    let detected;
+    try {
+      detected = await detectProjectStore(projRoot, context.env);
+    } catch (error) {
+      failed += 1;
+      results.push({
+        root: projRoot,
+        ok: false,
+        status: 'error',
+        error: error instanceof Error ? error.message : String(error),
+      });
+      continue;
+    }
+    if (!detected.nonEmpty) {
+      skipped += 1;
+      results.push({ root: projRoot, ok: true, status: 'skipped', reason: 'empty memory store' });
+      continue;
+    }
+
+    const { storeDir } = detected;
+    const projectEnv = { ...context.env, MNEMA_STORE_DIR: storeDir };
+
+    let repairResult = null;
+    let repairError = null;
+    try {
+      repairResult = await repair(projRoot, { bin: context.bin, dryRun, storeDir });
+    } catch (error) {
+      repairError = error instanceof Error ? error.message : String(error);
+    }
+
+    if (dryRun) {
+      results.push({
+        root: projRoot,
+        ok: !repairError,
+        status: repairError ? 'error' : 'dry-run',
+        store_dir: storeDir,
+        ...(repairResult ? { repair: repairResult } : {}),
+        ...(repairError ? { repair_error: repairError } : {}),
+      });
+      if (repairError) failed += 1;
+      continue;
+    }
+
+    let runResult = null;
+    let runError = null;
+    const prevStoreDir = process.env.MNEMA_STORE_DIR;
+    process.env.MNEMA_STORE_DIR = storeDir;
+    try {
+      runResult = await runProject(projRoot, { now, env: projectEnv });
+    } catch (error) {
+      runError = error instanceof Error ? error.message : String(error);
+    } finally {
+      if (prevStoreDir === undefined) delete process.env.MNEMA_STORE_DIR;
+      else process.env.MNEMA_STORE_DIR = prevStoreDir;
+    }
+
+    const projectOk = !repairError && !runError && (runResult?.ok !== false);
+    if (projectOk) ran += 1;
+    else failed += 1;
+    results.push({
+      root: projRoot,
+      ok: projectOk,
+      status: projectOk ? 'ok' : 'error',
+      store_dir: storeDir,
+      ...(repairResult ? { repair: repairResult } : {}),
+      ...(repairError ? { repair_error: repairError } : {}),
+      ...(runResult ? { upkeep: runResult } : {}),
+      ...(runError ? { error: runError } : {}),
+    });
+  }
+
+  return {
+    ok: failed === 0,
+    dry_run: dryRun,
+    registry_path: registry.path,
+    pruned: registry.pruned,
+    total: registry.projects.length,
+    ran,
+    skipped,
+    failed,
+    results,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -778,6 +1216,10 @@ export function renderScheduleStatus(status) {
   if (status.schedulers.length === 0) lines.push(`- no local scheduler is supported on ${status.platform}`);
   if (status.time) lines.push(`- time: ${status.time.local} local (${status.time.source})`);
   lines.push(`- CLI: ${status.bin}${status.bin_exists ? '' : ' (MISSING: scheduled runs do nothing until AW_MEMORY_BIN or a reinstall fixes it)'}`);
+  if (Array.isArray(status.projects)) {
+    lines.push(`- registered projects (${status.projects.length}):${status.projects.length === 0 ? ' none' : ''}`);
+    for (const project of status.projects) lines.push(`  - ${project.root}`);
+  }
   lines.push(`- CI workflow \`${status.ci.path}\`: ${status.ci.installed ? 'present' : 'not installed (opt-in: aw-memory schedule install --ci github)'}`);
   const last = status.last_run;
   lines.push(last
