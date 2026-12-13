@@ -72,10 +72,17 @@ test('canonical agents are mirrored verbatim into .agents/claude-agents, with re
     '.agents/claude-agents/runner.md',
     '.agents/claude-agents/scout.md',
   ]);
+  const expectedMaxTurns = {
+    '.agents/claude-agents/scout.md': 30,
+    '.agents/claude-agents/runner.md': 20,
+    '.agents/claude-agents/implementer.md': 150,
+    '.agents/claude-agents/advisor.md': 50,
+  };
   for (const [path, text] of Object.entries(mirrors)) {
     const frontmatter = text.split('---')[1];
     assert.match(frontmatter, /^model: \w+$/m, path);
     assert.match(frontmatter, /^tools: .+$/m, path);
+    assert.match(frontmatter, new RegExp(`^maxTurns: ${expectedMaxTurns[path]}$`, 'm'), path);
     // implementer and advisor keep CLAUDE.md: they need the project's rules and memory to work or judge.
     if (!path.endsWith('implementer.md') && !path.endsWith('advisor.md')) {
       assert.match(frontmatter, /^omitClaudeMd: true$/m, path);
@@ -83,6 +90,11 @@ test('canonical agents are mirrored verbatim into .agents/claude-agents, with re
       assert.doesNotMatch(frontmatter, /^omitClaudeMd:/m, path);
     }
   }
+  assert.doesNotMatch(
+    mirrors['.agents/claude-agents/implementer.md'].split('---')[1],
+    /^omitClaudeMd:/m,
+    'implementer.md must not set omitClaudeMd',
+  );
 
   await sync();
   const scout = fromRepoRoot('.agents', 'claude-agents', 'scout.md');

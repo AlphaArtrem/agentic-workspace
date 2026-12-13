@@ -95,3 +95,5 @@ The `scout`, `runner`, `implementer`, and `advisor` (Opus, for hard judgement fr
 | `haiku` | `gpt-6-luna` | `flash` |
 
 An agent's `codexSandbox` frontmatter key (`read-only` or `workspace-write`) sets its Codex sandbox; `scout` uses `read-only`. Without it, an agent that can run shell commands or edit files gets `workspace-write`, the same reach it has in Claude Code, and any other gets `read-only`. Claude Code ignores the key. A new Claude tier fails the sync until it is added to the map.
+
+Each Claude agent also sets `maxTurns` frontmatter (`scout: 30`, `runner: 20`, `implementer: 150`, `advisor: 50`) to cap runaway loops without blocking normal slices. `scout` and `runner` set `omitClaudeMd: true` to save startup context, whereas `implementer` and `advisor` omit `omitClaudeMd` so they keep `CLAUDE.md` and project memory rules when editing code or reviewing decisions.

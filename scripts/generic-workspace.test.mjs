@@ -270,6 +270,9 @@ test('registry schema exists and declares the required registry contract', async
 test('registry entries point to existing files and all canonical registry files are registered', async () => {
   const registry = await loadRegistry();
   const registeredPaths = new Set(registry.entries.map((entry) => entry.path));
+  const registeredSkillDirs = registry.entries
+    .filter((entry) => entry.path.endsWith('/SKILL.md'))
+    .map((entry) => `${dirname(entry.path)}/`);
   const canonicalFiles = (await collectFiles(registryRoot))
     .map((file) => relative(registryRoot, file))
     .filter((file) => !['registry.json', 'registry.schema.json', 'fidelity-map.json', 'AW-PROTOCOL.md'].includes(file))
@@ -277,8 +280,8 @@ test('registry entries point to existing files and all canonical registry files 
     .filter((file) => !file.startsWith('evals/'))
     // Subagent definitions are mirrored by sync-instructions into .agents/agents, not the registry.
     .filter((file) => !file.startsWith('workspace/agents/'))
-    // Sibling files (launchers, templates) travel with a registered skill.
-    .filter((file) => !registeredPaths.has(`${dirname(file)}/SKILL.md`) || file.endsWith('/SKILL.md'));
+    // Sibling files (launchers, templates, nested references) travel with a registered skill.
+    .filter((file) => file.endsWith('/SKILL.md') || !registeredSkillDirs.some((dir) => file.startsWith(dir)));
 
   const missingRegisteredFiles = [];
   for (const entry of registry.entries) {
@@ -780,4 +783,23 @@ test('restored fidelity concepts remain present in canonical skills', async () =
       assert.match(contents, new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'), `${file} should mention ${term}`);
     }
   }
+});
+
+test('subagent-orchestration skill stays within character budget and mirrors brief-template.md', async () => {
+  const skillText = await readFile(
+    join(root, '.aw_registry', 'workspace', 'skills', 'subagent-orchestration', 'SKILL.md'),
+    'utf8',
+  );
+  assert.ok(
+    skillText.length <= 8001,
+    `subagent-orchestration SKILL.md should be <= 8001 chars, got ${skillText.length}`,
+  );
+
+  const canonicalTemplate = await readFile(
+    join(root, '.aw_registry', 'workspace', 'skills', 'subagent-orchestration', 'references', 'brief-template.md'),
+  );
+  const mirroredTemplate = await readFile(
+    join(root, '.agents', 'skills', 'aw-workspace-subagent-orchestration', 'references', 'brief-template.md'),
+  );
+  assert.equal(Buffer.compare(canonicalTemplate, mirroredTemplate), 0);
 });

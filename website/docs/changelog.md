@@ -8,6 +8,15 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-13: Subagent orchestration v2, brief template, and S0-grounded agent maxTurns
+
+Spawning a subagent costs ~13K input tokens on its first turn, and unbudgeted subagent runs risk reading too broadly, running past useful context, or hitting runaway turn loops. The `workspace:subagent-orchestration` skill (`aw-workspace-subagent-orchestration`) is tightened to stay compact, gains a copy-pasteable brief template sibling file, and adds explicit `maxTurns` caps to all four canonical subagents while keeping `CLAUDE.md` loaded for `implementer` and `advisor`.
+
+- **Added:** `.aw_registry/workspace/skills/subagent-orchestration/references/brief-template.md` (mirrored byte-for-byte into `.agents/skills/aw-workspace-subagent-orchestration/references/brief-template.md` by `scripts/sync-skills.mjs`) covering goal and disjoint slice ownership, read budgets, the `80K` subagent context ceiling with early checkpoints, parallel tool-call batching, done-when commands, `<= 250`-word structured reports, and `aw-memory handoff --check`.
+- **Improved:** `.aw_registry/workspace/skills/subagent-orchestration/SKILL.md` drops from `8,001` to `6,197` characters while adding the `~40K` direct-work threshold, read budgets, `80K` ceiling, parallel tool-call guidance, structured report contract, and S6 `200K` handoff rule.
+- **Improved:** `.aw_registry/workspace/agents/{scout,runner,implementer,advisor}.md` declare `maxTurns` (`scout: 30`, `runner: 20`, `implementer: 150`, `advisor: 50`) while preserving full `CLAUDE.md` loading on `implementer` and `advisor`, verified by `scripts/global-instructions.test.mjs`, `scripts/generic-workspace.test.mjs`, and `scripts/aw-skills.test.mjs` and documented in `website/docs/contributing/edit-instructions.md` and `website/docs/guides/find-and-use-skills.md`.
+- **How to use:** nothing to run by hand; after pulling and running the installer, Claude subagents automatically pick up their `maxTurns` limits and agents using `aw-workspace-subagent-orchestration` follow the ~40K threshold and `references/brief-template.md` automatically.
+
 ## 2026-12-13: Context-window watchdog (150K/200K), checked handoffs, and Antigravity PreInvocation turn-0 gating
 
 Long sessions that grow past the practical context window risk losing in-flight state to compaction or truncation before a handoff is written, while Antigravity's `PreInvocation` hook fires on every model step inside a turn. The `packages/mnema` submodule moves to `bf796ff` to add a tail-only `UserPromptSubmit` context watchdog (`150K` warn / `200K` handoff prompt / completeness check), a standalone `aw-memory handoff --check` command, and turn-0 gating for Antigravity `PreInvocation`.

@@ -3,6 +3,7 @@ name: scout
 description: Cheap read-only code search. Use to find where something lives, how a pattern is used, or what a file does, when only the conclusion is needed back.
 model: haiku
 effort: low
+maxTurns: 30
 tools: Read, Grep, Glob, Bash
 omitClaudeMd: true
 codexSandbox: read-only

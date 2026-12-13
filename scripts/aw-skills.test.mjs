@@ -311,15 +311,28 @@ test('aw-skills find rejects an empty query', () => {
 });
 
 test('sync-skills mirrors sibling files byte for byte and --check sees drift', async (t) => {
-  const mirrored = join(repo, '.agents', 'skills', 'aw-workspace-skill-find', 'find.mjs');
-  const canonical = join(repo, '.aw_registry', 'workspace', 'skills', 'skill-find', 'find.mjs');
-  assert.equal(await readFile(mirrored, 'utf8'), await readFile(canonical, 'utf8'));
+  const siblingPairs = [
+    [
+      join(repo, '.aw_registry', 'workspace', 'skills', 'skill-find', 'find.mjs'),
+      join(repo, '.agents', 'skills', 'aw-workspace-skill-find', 'find.mjs'),
+      'aw-workspace-skill-find/find.mjs',
+    ],
+    [
+      join(repo, '.aw_registry', 'workspace', 'skills', 'subagent-orchestration', 'references', 'brief-template.md'),
+      join(repo, '.agents', 'skills', 'aw-workspace-subagent-orchestration', 'references', 'brief-template.md'),
+      'aw-workspace-subagent-orchestration/references/brief-template.md',
+    ],
+  ];
+  for (const [canonical, mirrored] of siblingPairs) {
+    assert.equal(Buffer.compare(await readFile(mirrored), await readFile(canonical)), 0);
+  }
+  const [, mirrored, label] = siblingPairs[0];
   const original = await readFile(mirrored, 'utf8');
   t.after(() => writeFile(mirrored, original));
   await writeFile(mirrored, `${original}\n// drift\n`);
   const check = spawnSync('node', [join(repo, 'scripts', 'sync-skills.mjs'), '--check'], { encoding: 'utf8' });
   assert.notEqual(check.status, 0);
-  assert.match(check.stderr, /mismatch for aw-workspace-skill-find\/find\.mjs/);
+  assert.match(check.stderr, new RegExp(`mismatch for ${label.replace('.', '\\.')}`));
 });
 
 test('routing eval: top-3 recall over the fixture prompts', async () => {
