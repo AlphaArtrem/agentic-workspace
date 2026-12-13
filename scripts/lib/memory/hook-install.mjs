@@ -221,7 +221,7 @@ export const USER_GATE = 'd="${CLAUDE_PROJECT_DIR:-$PWD}"; if [ ! -d "$d/.aw/mem
 
 // The user-level Claude settings file; AW_USER_SETTINGS overrides it (tests).
 export function userSettingsPath(env = process.env, home) {
-  const baseHome = home || env.HOME || env.USERPROFILE || homedir();
+  const baseHome = home || env.AW_HOME || env.HOME || env.USERPROFILE || homedir();
   return env.AW_USER_SETTINGS || join(baseHome, '.claude', 'settings.json');
 }
 
@@ -1597,7 +1597,7 @@ async function binExists(path) {
 // exists), `aw-memory` on PATH, then ~/.agents/bin/aw-memory; null when none.
 async function chainedCli(pin, env, home) {
   const dirs = String(env.PATH ?? '').split(delimiter).filter(Boolean);
-  const resolvedHome = home || env.HOME || env.USERPROFILE || homedir();
+  const resolvedHome = home || env.AW_HOME || env.HOME || env.USERPROFILE || homedir();
   const candidates = [...(pin ? [pin] : []), ...dirs.map((dir) => join(dir, 'aw-memory')), join(resolvedHome, '.agents', 'bin', 'aw-memory')];
   for (const candidate of candidates) {
     if (await binExists(candidate)) return candidate;

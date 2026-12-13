@@ -28,7 +28,7 @@ async function memoryProject(t) {
   await mkdir(dir);
   await mkdir(home);
   await execFile('git', ['init', '-q'], { cwd: dir });
-  const env = { ...process.env, HOME: home, AW_MEMORY_DISCOVERY: 'off' };
+  const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: join(home, '.config'), AW_MEMORY_DISCOVERY: 'off' };
   for (const key of Object.keys(env)) {
     if (/^(AW_MEMORY_BIN|AW_MEMORY_STORE_DIR|AW_MEMORY_HOOKS_DISABLED|MNEMA_|AW_USER_SETTINGS|AW_HOME|CLAUDE_PROJECT_DIR|CLAUDE_SESSION_ID)/.test(key)) {
       delete env[key];
@@ -1387,4 +1387,275 @@ test('hooks status and setup --status report user-level hooks for claude, codex,
     assert.equal(entry.scope, 'user');
   }
   assert.ok(dir);
+});
+
+async function createFakeSchedulerBin(base) {
+  const fakeBin = join(base, 'fake-bin');
+  const loadedDir = join(base, 'sched-loaded');
+  await mkdir(fakeBin, { recursive: true });
+  await mkdir(loadedDir, { recursive: true });
+
+  const fakeLaunchctl = join(fakeBin, 'launchctl');
+  await writeFile(fakeLaunchctl, `#!/bin/sh
+case "$1" in
+  print)
+    label="\${2##*/}"
+    [ -f "${loadedDir}/\${label}" ] && exit 0
+    exit 1
+    ;;
+  bootout)
+    label="\${2##*/}"
+    rm -f "${loadedDir}/\${label}"
+    exit 0
+    ;;
+  bootstrap)
+    name=$(basename "$3" .plist)
+    touch "${loadedDir}/\${name}"
+    exit 0
+    ;;
+esac
+exit 0
+`, 'utf8');
+  await chmod(fakeLaunchctl, 0o755);
+
+  const fakeSystemctl = join(fakeBin, 'systemctl');
+  await writeFile(fakeSystemctl, `#!/bin/sh
+[ "$1" = "--user" ] && shift
+case "$1" in
+  show-environment|daemon-reload) exit 0 ;;
+  is-enabled)
+    [ -f "${loadedDir}/$2" ] && exit 0
+    exit 1
+    ;;
+  enable)
+    unit="$2"
+    [ "$unit" = "--now" ] && unit="$3"
+    touch "${loadedDir}/\${unit}"
+    exit 0
+    ;;
+  disable)
+    unit="$2"
+    [ "$unit" = "--now" ] && unit="$3"
+    rm -f "${loadedDir}/\${unit}"
+    exit 0
+    ;;
+esac
+exit 0
+`, 'utf8');
+  await chmod(fakeSystemctl, 0o755);
+
+  const fakeCrontab = join(fakeBin, 'crontab');
+  await writeFile(fakeCrontab, `#!/bin/sh
+[ "$1" = "-l" ] && { echo "no crontab for user" >&2; exit 1; }
+exit 0
+`, 'utf8');
+  await chmod(fakeCrontab, 0o755);
+
+  return fakeBin;
+}
+
+test('aw-memory doctor --harness claude reports healthy across user hooks, settings, scheduler, global links, and store', async (t) => {
+  const { dir, home, env, run } = await memoryProject(t);
+  const claudeDir = join(home, '.claude');
+  const settingsPath = join(claudeDir, 'settings.json');
+  const agentsRoot = join(home, '.agents');
+  const fakeBin = await createFakeSchedulerBin(home);
+  await mkdir(claudeDir, { recursive: true });
+  await mkdir(join(claudeDir, 'agents'), { recursive: true });
+  await mkdir(join(claudeDir, 'rules'), { recursive: true });
+  await mkdir(join(agentsRoot, 'global'), { recursive: true });
+  await mkdir(join(agentsRoot, 'claude-agents'), { recursive: true });
+  await mkdir(join(agentsRoot, 'rules'), { recursive: true });
+
+  const extraEnv = {
+    AW_HOME: home,
+    XDG_CONFIG_HOME: join(home, '.config'),
+    AW_USER_SETTINGS: settingsPath,
+    AW_MEMORY_BIN: CLI,
+    PATH: `${fakeBin}:${env.PATH ?? ''}`,
+  };
+
+  const hooksRes = run(['hooks', 'install', '--user', '--targets', 'claude'], { extraEnv });
+  assert.equal(hooksRes.status, 0, hooksRes.stderr);
+
+  const installedSettings = JSON.parse(await readFile(settingsPath, 'utf8'));
+  installedSettings.autoMemoryEnabled = false;
+  installedSettings.autoDreamEnabled = false;
+  installedSettings.modelSettings = {
+    'claude-sonnet-4-6': { autoCompactWindow: 300000 },
+  };
+  await writeFile(settingsPath, `${JSON.stringify(installedSettings, null, 2)}\n`, 'utf8');
+
+  const globalMd = join(agentsRoot, 'global', 'CLAUDE.md');
+  const agentMd = join(agentsRoot, 'claude-agents', 'scout.md');
+  const ruleMd = join(agentsRoot, 'rules', 'aw-always.md');
+  await writeFile(globalMd, '# Global Rules\nSee ~/.agents/skills for workflows.\n', 'utf8');
+  await writeFile(agentMd, '# Scout\n', 'utf8');
+  await writeFile(ruleMd, '# Always\n', 'utf8');
+  await symlink(globalMd, join(claudeDir, 'CLAUDE.md'));
+  await symlink(agentMd, join(claudeDir, 'agents', 'scout.md'));
+  await symlink(ruleMd, join(claudeDir, 'rules', 'aw-always.md'));
+
+  await writeFile(join(dir, 'sample.txt'), 'sample\n', 'utf8');
+  const recordRes = run(
+    ['record', 'decision', '--subject', 'doctor-baseline', '--statement', 'Use AW memory.', '--evidence', 'file:sample.txt'],
+    { extraEnv },
+  );
+  assert.equal(recordRes.status, 0, recordRes.stderr);
+
+  const schedRes = run(['schedule', 'install'], { extraEnv });
+  assert.equal(schedRes.status, 0, schedRes.stderr);
+
+  const cacheDir = join(dir, '.aw', 'memory', 'cache');
+  await mkdir(cacheDir, { recursive: true });
+  await writeFile(
+    join(cacheDir, 'upkeep-last.json'),
+    `${JSON.stringify({ schema: 'mnema.upkeep-run.v1', finished_at: new Date().toISOString(), status: 'ok' }, null, 2)}\n`,
+    'utf8',
+  );
+
+  const jsonRes = run(['doctor', '--harness', 'claude', '--json'], { extraEnv });
+  assert.equal(jsonRes.status, 0, jsonRes.stderr);
+  const report = JSON.parse(jsonRes.stdout);
+  assert.equal(report.ok, true);
+  assert.equal(report.harness, 'claude');
+  assert.equal(report.healthy, true, JSON.stringify(report.issues));
+  assert.equal(report.checks.hooks.ok, true);
+  assert.equal(report.checks.hooks.bin, CLI);
+  assert.equal(report.checks.auto_memory.ok, true);
+  assert.equal(report.checks.auto_compact_window.ok, true);
+  assert.equal(report.checks.scheduler.ok, true);
+  assert.equal(report.checks.unmigrated_notes.ok, true);
+  assert.equal(report.checks.global_files.ok, true);
+  assert.equal(report.checks.hook_errors.ok, true);
+
+  const textRes = run(['doctor', '--harness', 'claude'], { extraEnv });
+  assert.equal(textRes.status, 0, textRes.stderr);
+  assert.match(textRes.stdout, /Harness doctor \(claude\): healthy \(7\/7 checks passed\)/);
+  assert.match(textRes.stdout, /\[pass\] hooks:/);
+  assert.match(textRes.stdout, /\[pass\] auto_compact_window:/);
+});
+
+test('aw-memory doctor --harness claude flags settings, leak, note, and hook.log failures while skipping off-limits slugs', async (t) => {
+  const { dir, home, env, run } = await memoryProject(t);
+  const claudeDir = join(home, '.claude');
+  const settingsPath = join(claudeDir, 'settings.json');
+  const fakeBin = await createFakeSchedulerBin(home);
+  await mkdir(claudeDir, { recursive: true });
+
+  const extraEnv = {
+    AW_HOME: home,
+    XDG_CONFIG_HOME: join(home, '.config'),
+    AW_USER_SETTINGS: settingsPath,
+    PATH: `${fakeBin}:${env.PATH ?? ''}`,
+  };
+
+  assert.equal(run(['hooks', 'install', '--user', '--targets', 'claude'], { extraEnv }).status, 0);
+  const settings = JSON.parse(await readFile(settingsPath, 'utf8'));
+  settings.autoMemoryEnabled = true;
+  settings.autoDreamEnabled = false;
+  delete settings.modelSettings;
+  delete settings.autoCompactWindow;
+  await writeFile(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, 'utf8');
+
+  await writeFile(
+    join(claudeDir, 'CLAUDE.md'),
+    '# Global\nDo not edit /Users/example/work/private-repo/src/index.ts directly.\n',
+    'utf8',
+  );
+
+  const slug = dir.replace(/[^a-zA-Z0-9]/g, '-');
+  const noteDir = join(claudeDir, 'projects', slug, 'memory');
+  await mkdir(noteDir, { recursive: true });
+  await writeFile(join(claudeDir, 'projects', slug, 'session.jsonl'), `${JSON.stringify({ cwd: dir })}\n`, 'utf8');
+  await writeFile(
+    join(noteDir, 'note.md'),
+    '---\nname: sample-note\ndescription: pending auto-memory note\ntype: feedback\n---\nPrefer running unit tests before merging.\n',
+    'utf8',
+  );
+
+  const offLimitsDir = join(claudeDir, 'projects', '-Users-vault-secret', 'memory');
+  await mkdir(offLimitsDir, { recursive: true });
+  await writeFile(join(offLimitsDir, 'secret.md'), 'DO_NOT_READ_VAULT_SECRET\n', 'utf8');
+
+  const cacheDir = join(dir, '.aw', 'memory', 'cache');
+  await mkdir(cacheDir, { recursive: true });
+  await writeFile(
+    join(cacheDir, 'hook.log'),
+    `${new Date().toISOString()} session-start error simulated hook failure\n`,
+    'utf8',
+  );
+
+  const jsonRes = run(['doctor', '--harness', 'claude', '--json'], { extraEnv });
+  assert.equal(jsonRes.status, 0, jsonRes.stderr);
+  assert.doesNotMatch(jsonRes.stdout, /DO_NOT_READ_VAULT_SECRET|secret\.md/);
+  const report = JSON.parse(jsonRes.stdout);
+  assert.equal(report.ok, true);
+  assert.equal(report.harness, 'claude');
+  assert.equal(report.healthy, false);
+  assert.equal(report.checks.scheduler.ok, false);
+  assert.equal(report.checks.auto_memory.ok, false);
+  assert.equal(report.checks.auto_compact_window.ok, false);
+  assert.equal(report.checks.global_files.ok, false);
+  assert.ok(report.checks.global_files.findings.some((f) => f.kind === 'project_path_leak'));
+  assert.equal(report.checks.unmigrated_notes.ok, false);
+  assert.equal(report.checks.unmigrated_notes.total_notes, 1);
+  assert.ok(report.checks.unmigrated_notes.off_limits_skipped >= 1);
+  assert.equal(report.checks.hook_errors.ok, false);
+  assert.equal(report.checks.hook_errors.hook_log_errors.length, 1);
+});
+
+test('AW_HOME !== HOME resolves ~/.claude/settings.json and ~/.aw-memory/projects.json under AW_HOME', async (t) => {
+  const { home, env, run } = await memoryProject(t);
+  const awHome = join(home, 'aw-home');
+  const otherHome = join(home, 'other-home');
+  const subRepo = join(home, 'sub-repo');
+  const fakeBin = await createFakeSchedulerBin(home);
+  await mkdir(awHome, { recursive: true });
+  await mkdir(otherHome, { recursive: true });
+  await mkdir(subRepo, { recursive: true });
+  await execFile('git', ['init', '-q'], { cwd: subRepo });
+
+  const { userSettingsPath } = await import('./lib/memory/hook-install.mjs');
+  assert.equal(
+    userSettingsPath({ AW_HOME: awHome, HOME: otherHome }),
+    join(awHome, '.claude', 'settings.json'),
+  );
+
+  const extraEnv = {
+    AW_HOME: awHome,
+    HOME: otherHome,
+    XDG_CONFIG_HOME: join(awHome, '.config'),
+    AW_MEMORY_DISCOVERY: 'on',
+    PATH: `${fakeBin}:${env.PATH ?? ''}`,
+  };
+  const hooksRes = run(['hooks', 'install', '--user', '--targets', 'claude'], { cwd: subRepo, extraEnv });
+  assert.equal(hooksRes.status, 0, hooksRes.stderr);
+
+  const initRes = run(['init'], { cwd: subRepo, extraEnv });
+  assert.equal(initRes.status, 0, initRes.stderr);
+
+  const awSettingsPath = join(awHome, '.claude', 'settings.json');
+  const settings = JSON.parse(await readFile(awSettingsPath, 'utf8'));
+  assert.ok(settings.hooks?.SessionStart?.length > 0);
+  const missingHookPath = join(awHome, 'missing', 'aw-health-hook.mjs');
+  settings.hooks.SessionStart.push({
+    hooks: [{ type: 'command', command: `f="\${AW_HEALTH_HOOK:-${missingHookPath}}"; [ -f "$f" ] && node "$f" || true`, timeout: 5 }],
+  });
+  await writeFile(awSettingsPath, `${JSON.stringify(settings, null, 2)}\n`, 'utf8');
+
+  const registry = JSON.parse(await readFile(join(awHome, '.aw-memory', 'projects.json'), 'utf8'));
+  assert.ok(registry.projects.some((p) => p.root === subRepo));
+
+  const doctorRes = run(['doctor', '--harness', 'claude', '--json'], { cwd: subRepo, extraEnv });
+  assert.equal(doctorRes.status, 0, doctorRes.stderr);
+  const report = JSON.parse(doctorRes.stdout);
+  assert.equal(report.checks.hooks.path, awSettingsPath);
+  assert.equal(report.checks.hooks.ok, false);
+  assert.ok(
+    report.checks.hooks.broken_targets.some((item) => item.event === 'SessionStart' && item.path === missingHookPath),
+    JSON.stringify(report.checks.hooks.broken_targets),
+  );
+  assert.equal(report.checks.global_files.claude_dir, join(awHome, '.claude'));
+  assert.deepEqual(await readdir(otherHome), []);
 });
