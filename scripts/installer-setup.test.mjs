@@ -1,15 +1,17 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  chmod, copyFile, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, stat, symlink, utimes, writeFile,
+  chmod, copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, stat, symlink, utimes, writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseAddedSettingsDoc } from './lib/health-hook-install.mjs';
+import { stableNodePath as stableHookNodePath } from './lib/memory/hook-install.mjs';
 import { stableNodePath } from './lib/memory/schedule.mjs';
 import { repoRoot } from './lib/paths.mjs';
+import { antigravityNudgeCommand, mergeAntigravityNudgeHook } from './lib/skill-nudge-install.mjs';
 
 async function fileExists(path) {
   try {
@@ -1971,4 +1973,154 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     'settings.json.aw-backup-20260104T000000Z',
     'settings.json.aw-backup-20260105T000000Z',
   ]);
+});
+
+test('install-aw-unix.sh E2E idempotently migrates Cellar Node in Antigravity aw-skill-nudge while preserving sibling keys, Codex roles/hooks, and Antigravity parity', unixOnly, async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'aw-unix-e2e-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const repoCopy = join(root, 'repo');
+  const home = join(root, 'home');
+  const stableBinDir = join(root, 'stable-bin');
+  await mkdir(repoCopy, { recursive: true });
+  await mkdir(home, { recursive: true });
+  await mkdir(stableBinDir, { recursive: true });
+
+  const stableNode = join(stableBinDir, 'node');
+  await symlink(process.execPath, stableNode);
+
+  // Copy real workspace sources into an isolated repoCopy without .git so
+  // install-aw-unix.sh runs real sync/hooks scripts without mutating the source checkout.
+  const noGitFilter = (src) => !src.endsWith(`${sep}.git`) && !src.includes(`${sep}.git${sep}`);
+  for (const rel of ['scripts', '.aw_registry', '.aw_rules']) {
+    await cp(join(repoRoot, rel), join(repoCopy, rel), { recursive: true, filter: noGitFilter });
+  }
+  await mkdir(join(repoCopy, 'packages'), { recursive: true });
+  await cp(join(repoRoot, 'packages', 'mnema'), join(repoCopy, 'packages', 'mnema'), { recursive: true, filter: noGitFilter });
+
+  const env = {
+    ...process.env,
+    HOME: home,
+    AW_HOME: home,
+    CODEX_HOME: '',
+    GEMINI_CONFIG_DIR: '',
+    CI: 'true',
+    PATH: `${stableBinDir}:/usr/bin:/bin`,
+  };
+  for (const key of Object.keys(env)) {
+    if (/^(AW_MEMORY_|AW_USER_SETTINGS|MNEMA_)/.test(key)) delete env[key];
+  }
+  const expectedNode = stableHookNodePath({ env });
+  assert.equal(expectedNode, stableNode);
+
+  const geminiDir = join(home, '.gemini', 'config');
+  const codexDir = join(home, '.codex');
+  await mkdir(geminiDir, { recursive: true });
+  await mkdir(codexDir, { recursive: true });
+
+  // Seed broken Cellar Node path in ~/.gemini/config/hooks.json aw-skill-nudge + sibling user keys.
+  const brokenCellar = '/opt/homebrew/Cellar/node/23.7.0/bin/node';
+  const brokenNudgeCmd = antigravityNudgeCommand(join(repoCopy, 'scripts', 'skill-nudge-hook.mjs'), {
+    platform: 'darwin',
+    runtime: brokenCellar,
+  });
+  const initialGeminiHooks = mergeAntigravityNudgeHook(
+    {
+      'user-custom': { PostInvocation: [{ type: 'command', command: 'echo keep-user-agy', timeout: 5 }] },
+    },
+    brokenNudgeCmd,
+  );
+  await writeFile(join(geminiDir, 'hooks.json'), `${JSON.stringify(initialGeminiHooks, null, 2)}\n`, 'utf8');
+  await writeFile(join(geminiDir, 'skills.json'), `${JSON.stringify({ entries: [{ path: '/tmp/user-custom-skills' }] }, null, 2)}\n`, 'utf8');
+
+  const initialCodexHooks = {
+    hooks: {
+      Stop: [{ hooks: [{ type: 'command', command: 'echo keep-user-codex', timeout: 5 }] }],
+    },
+  };
+  await writeFile(join(codexDir, 'hooks.json'), `${JSON.stringify(initialCodexHooks, null, 2)}\n`, 'utf8');
+
+  const runInstaller = () => spawnSync('bash', [join(repoCopy, 'scripts', 'install-aw-unix.sh')], {
+    cwd: home,
+    encoding: 'utf8',
+    env,
+    timeout: 60_000,
+  });
+
+  const first = runInstaller();
+  assert.equal(first.status, 0, first.stderr || first.stdout);
+
+  // 1. ~/.gemini/config/hooks.json migrated aw-skill-nudge away from Cellar Node to stableNodePath() and kept sibling user keys.
+  const geminiHooksAfter = JSON.parse(await readFile(join(geminiDir, 'hooks.json'), 'utf8'));
+  assert.deepEqual(geminiHooksAfter['user-custom'], initialGeminiHooks['user-custom']);
+  const nudgeCmds = [
+    geminiHooksAfter['aw-skill-nudge'].PostToolUse[0].hooks[0].command,
+    geminiHooksAfter['aw-skill-nudge'].PostInvocation[0].command,
+  ];
+  for (const cmd of nudgeCmds) {
+    assert.doesNotMatch(cmd, /\/Cellar\/node\//);
+    assert.equal(cmd.split(expectedNode).length - 1, 2, `expected 2 occurrences of ${expectedNode} in ${cmd}`);
+  }
+  assert.ok(geminiHooksAfter['aw-memory']?.SessionStart, 'Antigravity aw-memory hooks installed');
+  assert.ok(geminiHooksAfter['aw-health']?.SessionStart, 'Antigravity aw-health hook installed');
+
+  // 2. Antigravity global files, agents, rules, references, and skills.json parity.
+  assert.equal(await readlink(join(geminiDir, 'AGENTS.md')), join(repoCopy, '.agents', 'global', 'GEMINI.md'));
+  assert.equal(await readlink(join(geminiDir, 'references')), join(repoCopy, '.agents', 'references'));
+  for (const role of ['advisor', 'implementer', 'runner', 'scout']) {
+    assert.equal(
+      await readlink(join(geminiDir, 'agents', `${role}.md`)),
+      join(repoCopy, '.agents', 'agents', `${role}.md`),
+    );
+  }
+  const geminiRules = await readdir(join(geminiDir, 'rules'));
+  assert.ok(geminiRules.some((name) => /^aw-.*\.md$/.test(name)), 'expected aw-*.md Antigravity rule symlinks');
+  for (const ruleName of geminiRules.filter((name) => /^aw-.*\.md$/.test(name))) {
+    assert.equal(
+      await readlink(join(geminiDir, 'rules', ruleName)),
+      join(repoCopy, '.agents', 'antigravity-rules', ruleName),
+    );
+  }
+  const skillsJson = JSON.parse(await readFile(join(geminiDir, 'skills.json'), 'utf8'));
+  assert.ok(skillsJson.entries.some((entry) => entry.path === '/tmp/user-custom-skills'));
+  assert.ok(skillsJson.entries.some((entry) => entry.path === join(repoCopy, '.agents', 'skills')));
+
+  // 3. Codex role copies, AGENTS.md, and hooks.json parity.
+  assert.equal(await readlink(join(codexDir, 'AGENTS.md')), join(repoCopy, '.agents', 'global', 'AGENTS.md'));
+  const roleInodes = {};
+  for (const role of ['advisor', 'implementer', 'runner', 'scout']) {
+    const dest = join(codexDir, 'agents', `${role}.toml`);
+    const st = await lstat(dest);
+    assert.equal(st.isSymbolicLink(), false, `${role}.toml must be a regular copy`);
+    assert.equal(st.isFile(), true);
+    assert.equal(await readFile(dest, 'utf8'), await readFile(join(repoCopy, '.agents', 'codex-agents', `${role}.toml`), 'utf8'));
+    roleInodes[role] = st.ino;
+  }
+  const codexHooksAfter = JSON.parse(await readFile(join(codexDir, 'hooks.json'), 'utf8'));
+  assert.ok(
+    codexHooksAfter.hooks.Stop.some((g) => g.hooks?.some((h) => h.command === 'echo keep-user-codex')),
+    'Codex sibling user hook preserved',
+  );
+  assert.ok(
+    codexHooksAfter.hooks.SessionStart.some((g) => g.hooks?.some((h) => h.command.includes('hook session-start --codex-user') && h.command.includes(expectedNode))),
+    'Codex user memory hook uses stableNodePath()',
+  );
+
+  // 4. Re-running install-aw-unix.sh is idempotent (byte-stable hooks/skills JSON, unchanged role inodes, no new backups).
+  const geminiHooksBytes = await readFile(join(geminiDir, 'hooks.json'), 'utf8');
+  const geminiSkillsBytes = await readFile(join(geminiDir, 'skills.json'), 'utf8');
+  const codexHooksBytes = await readFile(join(codexDir, 'hooks.json'), 'utf8');
+  const geminiBackupsBefore = (await readdir(geminiDir)).filter((n) => n.includes('.aw-backup-'));
+  const codexBackupsBefore = (await readdir(codexDir)).filter((n) => n.includes('.aw-backup-'));
+
+  const second = runInstaller();
+  assert.equal(second.status, 0, second.stderr || second.stdout);
+  assert.equal(await readFile(join(geminiDir, 'hooks.json'), 'utf8'), geminiHooksBytes);
+  assert.equal(await readFile(join(geminiDir, 'skills.json'), 'utf8'), geminiSkillsBytes);
+  assert.equal(await readFile(join(codexDir, 'hooks.json'), 'utf8'), codexHooksBytes);
+  assert.deepEqual((await readdir(geminiDir)).filter((n) => n.includes('.aw-backup-')), geminiBackupsBefore);
+  assert.deepEqual((await readdir(codexDir)).filter((n) => n.includes('.aw-backup-')), codexBackupsBefore);
+  for (const role of ['advisor', 'implementer', 'runner', 'scout']) {
+    assert.equal((await lstat(join(codexDir, 'agents', `${role}.toml`))).ino, roleInodes[role]);
+  }
 });
