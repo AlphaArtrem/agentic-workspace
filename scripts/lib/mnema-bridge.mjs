@@ -20,9 +20,10 @@
 //    jobs (upkeep, freshness, auto-review) as `node packages/mnema/bin/mnema.mjs`
 //    with this process's environment, so NODE_OPTIONS carries a preload
 //    (mnema-preload.mjs) that installs the same redirect in those children.
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import * as nodeModule from 'node:module';
-import { dirname, join } from 'node:path';
+import { homedir } from 'node:os';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const AW_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -41,8 +42,92 @@ export function submoduleFixCommand(awRoot = AW_ROOT) {
   return `git -C ${/\s/.test(awRoot) ? `"${awRoot}"` : awRoot} submodule update --init packages/mnema`;
 }
 
+function parseRootArg(argv = []) {
+  let rootArg = null;
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (arg === '--') break;
+    if (arg === '--root' && index + 1 < argv.length) {
+      const next = argv[index + 1];
+      if (typeof next === 'string' && next.trim() !== '') rootArg = next.trim();
+      index += 1;
+    } else if (typeof arg === 'string' && arg.startsWith('--root=')) {
+      const value = arg.slice('--root='.length).trim();
+      if (value !== '') rootArg = value;
+    }
+  }
+  return rootArg;
+}
+
+function detectStoreInDir(dir) {
+  if (existsSync(join(dir, '.aw', 'memory', 'events.jsonl')) || existsSync(join(dir, '.aw', 'memory', 'policy.yaml'))) {
+    return STORE_DIR;
+  }
+  if (existsSync(join(dir, '.mnema', 'events.jsonl')) || existsSync(join(dir, '.mnema', 'policy.yaml'))) {
+    return '.mnema';
+  }
+  return null;
+}
+
+function resolveGitBoundaryRoot(dir) {
+  const gitPath = join(dir, '.git');
+  try {
+    if (!statSync(gitPath).isFile()) return null;
+    const pointer = readFileSync(gitPath, 'utf8').match(/^gitdir:\s*(.+?)\s*$/m);
+    if (!pointer) return null;
+    const gitDir = resolve(dir, pointer[1]);
+    const commondirPath = join(gitDir, 'commondir');
+    if (existsSync(commondirPath)) {
+      const common = resolve(gitDir, readFileSync(commondirPath, 'utf8').trim());
+      return basename(common) === '.git' ? dirname(common) : null;
+    }
+    const parts = gitDir.split(sep);
+    const at = parts.indexOf('.git');
+    if (at > 0 && parts[at + 1] === 'modules') return parts.slice(0, at).join(sep) || sep;
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+// Picks `.aw/memory` first, else `.mnema`, walking up to the `.git` boundary
+// (or stopping before `env.HOME || homedir()` outside git), and checking the main
+// checkout / superproject for linked worktrees and submodules. Never creates `.mnema`.
+export function resolveStoreDir({ argv = [], env = process.env, cwd = process.cwd() } = {}) {
+  const rootArg = parseRootArg(argv);
+  const useClaudeProjectDir = argv[0] === 'hook' && !argv.includes('--codex-user');
+  const rawStart = rootArg ?? (
+    useClaudeProjectDir && typeof env.CLAUDE_PROJECT_DIR === 'string' && env.CLAUDE_PROJECT_DIR.trim() !== ''
+      ? env.CLAUDE_PROJECT_DIR.trim()
+      : null
+  );
+  const start = rawStart ? resolve(cwd, rawStart) : resolve(cwd);
+  const home = resolve((typeof env.HOME === 'string' && env.HOME.trim()) || homedir());
+  let dir = start;
+  for (;;) {
+    const hasGit = existsSync(join(dir, '.git'));
+    if (!hasGit && dir === home && dir !== start) break;
+    const found = detectStoreInDir(dir);
+    if (found) return found;
+    if (hasGit) {
+      const linkedRoot = resolveGitBoundaryRoot(dir);
+      if (linkedRoot) {
+        const linkedFound = detectStoreInDir(linkedRoot);
+        if (linkedFound) return linkedFound;
+      }
+      break;
+    }
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return STORE_DIR;
+}
+
 // Maps AW variable names onto the ones Mnema reads. Mutates and returns env.
-export function mapEnvironment(env = process.env, { awRoot = AW_ROOT } = {}) {
+export function mapEnvironment(env = process.env, { awRoot = AW_ROOT, argv = [], cwd = process.cwd() } = {}) {
+  const explicitMnema = typeof env.MNEMA_STORE_DIR === 'string' ? env.MNEMA_STORE_DIR.trim() : '';
+  const explicitAw = typeof env.AW_MEMORY_STORE_DIR === 'string' ? env.AW_MEMORY_STORE_DIR.trim() : '';
   for (const [key, value] of Object.entries(env)) {
     if (key.startsWith('AW_MEMORY_') && value !== undefined) {
       env[`MNEMA_${key.slice('AW_MEMORY_'.length)}`] ??= value;
@@ -50,7 +135,8 @@ export function mapEnvironment(env = process.env, { awRoot = AW_ROOT } = {}) {
   }
   if (env.AW_HOME !== undefined) env.MNEMA_HOME ??= env.AW_HOME;
   if (env.AW_USER_SETTINGS !== undefined) env.MNEMA_USER_SETTINGS ??= env.AW_USER_SETTINGS;
-  env.MNEMA_STORE_DIR ??= STORE_DIR;
+  env.MNEMA_CLI_NAME ??= 'aw-memory';
+  env.MNEMA_STORE_DIR = explicitMnema || explicitAw || resolveStoreDir({ argv, env, cwd });
   // AW's default shared lesson store (federation.mjs on main) lived in the
   // workspace checkout; Mnema's default is ~/.mnema/shared-memory.
   env.MNEMA_SHARED_STORE ??= join(awRoot, '.aw', 'shared-memory');
@@ -137,7 +223,7 @@ export function installModuleRedirect() {
 // The shims import the entry themselves, with a literal path, so tools that
 // follow a script's imports (docs-impact --references) still reach Mnema.
 export function prepareMnema(entry, { argv = process.argv.slice(2) } = {}) {
-  mapEnvironment(process.env);
+  mapEnvironment(process.env, { argv });
   if (!existsSync(MNEMA_CLI) || !existsSync(join(MNEMA_DIR, 'bin', entry)) || !installModuleRedirect()) {
     const fix = submoduleFixCommand();
     const notice = `AW memory is off: the Mnema submodule (packages/mnema) is missing. Run: ${fix}`;

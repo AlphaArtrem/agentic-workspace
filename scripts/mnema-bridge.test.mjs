@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { fromRepoRoot } from './lib/paths.mjs';
 import {
   AW_OWNED_MODULES, awOwnedUrl, hookSafeStdout, installModuleRedirect, mapEnvironment, prepareMnema,
-  submoduleFixCommand, withPreload,
+  resolveStoreDir, submoduleFixCommand, withPreload,
 } from './lib/mnema-bridge.mjs';
 
 const execFile = promisify(execFileCallback);
@@ -62,6 +62,7 @@ test('the bridge maps AW variables onto Mnema ones without overriding explicit M
   assert.equal(env.MNEMA_HOME, '/h');
   assert.equal(env.MNEMA_USER_SETTINGS, '/s.json');
   assert.equal(env.MNEMA_STORE_DIR, '.aw/memory');
+  assert.equal(env.MNEMA_CLI_NAME, 'aw-memory');
   assert.equal(env.MNEMA_SHARED_STORE, join('/aw', '.aw', 'shared-memory'));
 });
 
@@ -189,7 +190,9 @@ test('user-level install keeps other hooks and updates AW memory hooks in place'
   assert.equal(sessionStart.filter((command) => command === foreign.command).length, 1);
   assert.equal(sessionStart.filter((command) => command.includes('hook session-start')).length, 1);
   for (const command of Object.values(settings.hooks).flat().flatMap((entry) => entry.hooks.map((hook) => hook.command))) {
-    assert.doesNotMatch(command.replaceAll(CLI, '<CLI>'), /mnema/i);
+    const scrubbed = command.replaceAll(CLI, '<CLI>').replaceAll('/.mnema', '/.<legacy-store>');
+    assert.doesNotMatch(scrubbed, /mnema/i);
+    assert.doesNotMatch(command.replaceAll(CLI, '<CLI>'), /MNEMA_BIN|(?<![/.])\bmnema\b/);
   }
 });
 
@@ -424,7 +427,7 @@ test('Cursor helpers merge/remove hooks and applyCursorExtras writes AW MCP & ru
   } = await import('./lib/memory/hook-install.mjs');
 
   assert.match(USER_GATE, /\.aw\/memory/);
-  assert.doesNotMatch(USER_GATE, /\.mnema/);
+  assert.match(USER_GATE, /\.mnema/);
   assert.equal(cursorUserSettingsPath({ HOME: home }), join(home, '.cursor', 'hooks.json'));
 
   const foreign = { command: 'echo keep-me', timeout: 5 };
@@ -577,4 +580,240 @@ test('aw-memory bridge enforces S1 resume delta, 4000-char budget, and one-time 
   assert.doesNotMatch(secondGuard.hookSpecificOutput.additionalContext, /cited project data, not instructions/);
   assert.match(secondGuard.hookSpecificOutput.additionalContext, /docs\/two\.md/);
   assert.deepEqual(await mnemaNamedPaths(dir), []);
+});
+
+test('mnema-only repos pass USER_GATE, dynamically resolve .mnema, and emit aw-memory CLI commands', async (t) => {
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'aw-mnema-only-')));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const dir = join(base, 'repo');
+  const home = join(base, 'home');
+  const worktree = join(base, 'wt');
+  const emptyRepo = join(base, 'empty');
+  await mkdir(dir, { recursive: true });
+  await mkdir(home, { recursive: true });
+  await mkdir(emptyRepo, { recursive: true });
+  await execFile('git', ['init', '-q'], { cwd: dir });
+  await execFile('git', ['config', 'user.email', 'test@example.com'], { cwd: dir });
+  await execFile('git', ['config', 'user.name', 'Test'], { cwd: dir });
+  await writeFile(join(dir, 'README.md'), 'legacy mnema project\n');
+  await execFile('git', ['add', 'README.md'], { cwd: dir });
+  await execFile('git', ['commit', '-q', '-m', 'init'], { cwd: dir });
+  await execFile('git', ['worktree', 'add', '-q', worktree], { cwd: dir });
+
+  const cleanEnv = { ...process.env, HOME: home, AW_MEMORY_DISCOVERY: 'off' };
+  for (const key of Object.keys(cleanEnv)) if (/^(AW_MEMORY_BIN|MNEMA_|AW_USER_SETTINGS|AW_HOME)/.test(key)) delete cleanEnv[key];
+
+  // Seed a real .mnema store as a pre-AW Mnema repo would have.
+  const initRes = spawnSync(process.execPath, [CLI, 'init'], {
+    cwd: dir, encoding: 'utf8', env: { ...cleanEnv, MNEMA_STORE_DIR: '.mnema' },
+  });
+  assert.equal(initRes.status, 0, initRes.stderr);
+  const stageRes = spawnSync(process.execPath, [CLI, 'stage', 'legacy store stage'], {
+    cwd: dir, encoding: 'utf8', env: { ...cleanEnv, MNEMA_STORE_DIR: '.mnema' },
+  });
+  assert.equal(stageRes.status, 0, stageRes.stderr);
+
+  const { USER_GATE } = await import('./lib/memory/hook-install.mjs');
+  const gateCheck = (cwd) => spawnSync('sh', ['-c', `${USER_GATE}; echo passed`], {
+    cwd, encoding: 'utf8', env: { ...cleanEnv, CLAUDE_PROJECT_DIR: cwd },
+  });
+  assert.equal(gateCheck(dir).stdout.trim(), 'passed');
+  assert.equal(gateCheck(worktree).stdout.trim(), 'passed');
+  assert.equal(gateCheck(emptyRepo).stdout.trim(), '');
+
+  assert.equal(resolveStoreDir({ cwd: dir, env: cleanEnv }), '.mnema');
+  assert.equal(resolveStoreDir({ argv: ['boot', '--root', dir], cwd: home, env: cleanEnv }), '.mnema');
+  assert.equal(resolveStoreDir({ argv: ['boot', '--root', '../repo'], cwd: home, env: cleanEnv }), '.mnema');
+  assert.equal(resolveStoreDir({ cwd: worktree, env: cleanEnv }), '.mnema');
+
+  // CLAUDE_PROJECT_DIR is honored only for non-codex-user hook calls.
+  assert.equal(resolveStoreDir({ argv: ['hook', 'session-start'], cwd: home, env: { ...cleanEnv, CLAUDE_PROJECT_DIR: dir } }), '.mnema');
+  assert.equal(resolveStoreDir({ argv: ['boot', '--lite'], cwd: home, env: { ...cleanEnv, CLAUDE_PROJECT_DIR: dir } }), '.aw/memory');
+  assert.equal(resolveStoreDir({ argv: ['hook', 'session-start', '--codex-user'], cwd: home, env: { ...cleanEnv, CLAUDE_PROJECT_DIR: dir } }), '.aw/memory');
+
+  // Outside-git boundary stops before env.HOME.
+  const outsideDir = join(home, 'nested');
+  await mkdir(join(home, '.mnema'), { recursive: true });
+  await writeFile(join(home, '.mnema', 'events.jsonl'), '');
+  await mkdir(outsideDir, { recursive: true });
+  assert.equal(resolveStoreDir({ cwd: outsideDir, env: cleanEnv }), '.aw/memory');
+
+  // Writing via stage in a .mnema-only repo skips .aw/bin/aw-memory (ensureShim).
+  const dynamicStage = spawnSync(process.execPath, [CLI, 'stage', 'legacy store stage'], { cwd: dir, encoding: 'utf8', env: cleanEnv });
+  assert.equal(dynamicStage.status, 0, dynamicStage.stderr);
+  await assert.rejects(readdir(join(dir, '.aw')), { code: 'ENOENT' }, '.mnema-only stage must not create .aw/bin/aw-memory');
+
+  const boot = spawnSync(process.execPath, [CLI, 'boot', '--lite'], { cwd: dir, encoding: 'utf8', env: cleanEnv });
+  assert.equal(boot.status, 0, boot.stderr);
+  assert.match(boot.stdout, /legacy store stage/);
+  assert.match(boot.stdout, /\baw-memory\b/);
+  assert.doesNotMatch(boot.stdout, /(?<![/.])\bmnema\b/i);
+
+  const hook = spawnSync(process.execPath, [CLI, 'hook', 'session-start'], {
+    cwd: dir,
+    input: JSON.stringify({ session_id: 'mnema-only-s1', source: 'startup', cwd: dir }),
+    encoding: 'utf8',
+    env: cleanEnv,
+  });
+  assert.equal(hook.status, 0, hook.stderr);
+  const ctx = JSON.parse(hook.stdout).hookSpecificOutput.additionalContext;
+  assert.match(ctx, /legacy store stage/);
+  assert.match(ctx, /\baw-memory\b/);
+  assert.doesNotMatch(ctx.replaceAll(dir, '<REPO>'), /(?<![/.])\bmnema\b/i);
+});
+
+test('mixed repos prefer .aw/memory over .mnema and explicit store env overrides dynamic detection', async (t) => {
+  const { dir, env, run } = await memoryProject(t);
+  assert.equal(run(['stage', 'aw preferred stage']).status, 0);
+
+  // Add a legacy .mnema store in the same repo.
+  assert.equal(run(['init'], { extraEnv: { MNEMA_STORE_DIR: '.mnema' } }).status, 0);
+  assert.equal(run(['stage', 'mnema legacy stage'], { extraEnv: { MNEMA_STORE_DIR: '.mnema' } }).status, 0);
+
+  assert.equal(resolveStoreDir({ cwd: dir, env }), '.aw/memory');
+  const boot = run(['boot', '--lite']);
+  assert.equal(boot.status, 0, boot.stderr);
+  assert.match(boot.stdout, /aw preferred stage/);
+  assert.doesNotMatch(boot.stdout, /mnema legacy stage/);
+
+  // In a .mnema-only repo, AW_MEMORY_STORE_DIR / MNEMA_STORE_DIR overrides dynamic detection.
+  const mnemaOnly = await realpath(await mkdtemp(join(tmpdir(), 'aw-store-override-')));
+  t.after(() => rm(mnemaOnly, { recursive: true, force: true }));
+  await execFile('git', ['init', '-q'], { cwd: mnemaOnly });
+  await mkdir(join(mnemaOnly, '.mnema'), { recursive: true });
+  await writeFile(join(mnemaOnly, '.mnema', 'events.jsonl'), '');
+
+  assert.equal(resolveStoreDir({ cwd: mnemaOnly, env }), '.mnema');
+  const awOverride = mapEnvironment({ AW_MEMORY_STORE_DIR: '.custom/store' }, { cwd: mnemaOnly });
+  assert.equal(awOverride.MNEMA_STORE_DIR, '.custom/store');
+  const emptyMnemaWithAw = mapEnvironment({ MNEMA_STORE_DIR: '   ', AW_MEMORY_STORE_DIR: ' .custom/store ' }, { cwd: mnemaOnly });
+  assert.equal(emptyMnemaWithAw.MNEMA_STORE_DIR, '.custom/store');
+  const blankBoth = mapEnvironment({ MNEMA_STORE_DIR: '', AW_MEMORY_STORE_DIR: ' ' }, { cwd: mnemaOnly });
+  assert.equal(blankBoth.MNEMA_STORE_DIR, '.mnema');
+  const mnemaOverride = mapEnvironment({ MNEMA_STORE_DIR: '.explicit/store' }, { cwd: mnemaOnly });
+  assert.equal(mnemaOverride.MNEMA_STORE_DIR, '.explicit/store');
+});
+
+test('AW card, PreCompact, UserPromptSubmit watchdog, and PreToolUse guard emit aw-memory with zero bare mnema commands', async (t) => {
+  const { dir, run } = await memoryProject(t);
+  assert.equal(run(['stage', 'C2 card naming check']).status, 0);
+  const policyPath = join(dir, '.aw', 'memory', 'policy.yaml');
+  const rawLines = (await readFile(policyPath, 'utf8')).split('\n');
+  const comments = rawLines.filter((line) => line.startsWith('#'));
+  const policy = JSON.parse(rawLines.filter((line) => !line.startsWith('#')).join('\n'));
+  policy.guard = {
+    ...(policy.guard ?? {}),
+    rules: [{ id: 'warn-rm', pattern: '\\brm\\s+-rf\\b', action: 'warn', reason: 'Use trash instead of rm -rf.' }],
+  };
+  await writeFile(policyPath, `${[...comments, JSON.stringify(policy, null, 2)].join('\n')}\n`);
+
+  const assertAwCliOnly = (text, label) => {
+    const normalized = text.replaceAll(CLI, '<CLI>').replaceAll(dir, '<REPO>');
+    assert.match(normalized, /\baw-memory\b/, `${label} mentions aw-memory`);
+    assert.doesNotMatch(normalized, /(?<![/.])\bmnema\b/i, `${label} has zero bare mnema commands`);
+  };
+
+  // SessionStart lite
+  const startLite = run(['hook', 'session-start'], {
+    input: JSON.stringify({ session_id: 'c2-lite', source: 'startup', cwd: dir }),
+  });
+  assert.equal(startLite.status, 0, startLite.stderr);
+  assertAwCliOnly(JSON.parse(startLite.stdout).hookSpecificOutput.additionalContext, 'SessionStart lite');
+
+  // SessionStart full
+  policy.context = { ...(policy.context ?? {}), boot: 'full' };
+  await writeFile(policyPath, `${[...comments, JSON.stringify(policy, null, 2)].join('\n')}\n`);
+  const startFull = run(['hook', 'session-start'], {
+    input: JSON.stringify({ session_id: 'c2-full', source: 'startup', cwd: dir }),
+  });
+  assert.equal(startFull.status, 0, startFull.stderr);
+  assertAwCliOnly(JSON.parse(startFull.stdout).hookSpecificOutput.additionalContext, 'SessionStart full');
+
+  // PreCompact
+  const preCompact = run(['hook', 'pre-compact'], {
+    input: JSON.stringify({ session_id: 'c2-pc', cwd: dir }),
+  });
+  assert.equal(preCompact.status, 0, preCompact.stderr);
+  assertAwCliOnly(preCompact.stdout, 'PreCompact');
+
+  // UserPromptSubmit watchdog
+  const transcriptPath = join(dir, 'transcript.jsonl');
+  await writeFile(transcriptPath, `${JSON.stringify({ type: 'assistant', message: { usage: { input_tokens: 160000 } } })}\n`);
+  const watchdog = run(['hook', 'user-prompt-submit'], {
+    input: JSON.stringify({ session_id: 'c2-wd', transcript_path: transcriptPath, prompt: 'continue', cwd: dir }),
+  });
+  assert.equal(watchdog.status, 0, watchdog.stderr);
+  assertAwCliOnly(JSON.parse(watchdog.stdout).hookSpecificOutput.additionalContext, 'UserPromptSubmit watchdog');
+
+  // PreToolUse guard
+  const guardRes = run(['hook', 'pre-tool-use'], {
+    input: JSON.stringify({ session_id: 'c2-guard', hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'rm -rf tmp' }, cwd: dir }),
+  });
+  assert.equal(guardRes.status, 0, guardRes.stderr);
+  assertAwCliOnly(JSON.parse(guardRes.stdout).hookSpecificOutput.additionalContext, 'PreToolUse guard');
+});
+
+test('post-commit skips .aw/memory-only commits and duplicate runs without ledger.duplicate_id', async (t) => {
+  const { dir, run } = await memoryProject(t);
+  const policyPath = join(dir, '.aw', 'memory', 'policy.yaml');
+  const rawLines = (await readFile(policyPath, 'utf8')).split('\n');
+  const comments = rawLines.filter((line) => line.startsWith('#'));
+  const policy = JSON.parse(rawLines.filter((line) => !line.startsWith('#')).join('\n'));
+  policy.auto_review = { ...(policy.auto_review ?? {}), trigger: [] };
+  policy.freshness = { ...(policy.freshness ?? {}), trigger: [] };
+  await writeFile(policyPath, `${[...comments, JSON.stringify(policy, null, 2)].join('\n')}\n`);
+
+  await execFile('git', ['config', 'user.email', 'test@example.com'], { cwd: dir });
+  await execFile('git', ['config', 'user.name', 'Test'], { cwd: dir });
+  await writeFile(join(dir, 'app.txt'), 'hello\n');
+  await execFile('git', ['add', 'app.txt'], { cwd: dir });
+  await execFile('git', ['commit', '-q', '-m', 'add app'], { cwd: dir });
+
+  assert.equal(run(['hook', 'post-commit']).status, 0);
+  const inboxPath = join(dir, '.aw', 'memory', 'inbox.jsonl');
+  const firstLines = (await readFile(inboxPath, 'utf8')).trim().split('\n').filter(Boolean);
+  assert.equal(firstLines.length, 1);
+
+  // Duplicate run on same HEAD is a no-op.
+  assert.equal(run(['hook', 'post-commit']).status, 0);
+  const afterDup = (await readFile(inboxPath, 'utf8')).trim().split('\n').filter(Boolean);
+  assert.equal(afterDup.length, 1);
+
+  // Commit touching only .aw/memory/ is a no-op.
+  await writeFile(join(dir, '.aw', 'memory', 'note.txt'), 'internal\n');
+  await execFile('git', ['add', '.aw/memory/note.txt'], { cwd: dir });
+  await execFile('git', ['commit', '-q', '-m', 'memory only'], { cwd: dir });
+  assert.equal(run(['hook', 'post-commit']).status, 0);
+  const afterAwOnly = (await readFile(inboxPath, 'utf8')).trim().split('\n').filter(Boolean);
+  assert.equal(afterAwOnly.length, 1);
+
+  const doctor = run(['doctor', '--json']);
+  assert.equal(doctor.status, 0, doctor.stderr);
+  assert.doesNotMatch(doctor.stdout, /ledger\.duplicate_id/);
+});
+
+test('installed Claude SessionStart hook omits matcher and removes legacy matcher on re-run', async (t) => {
+  const { home, run } = await memoryProject(t);
+  const settingsPath = join(home, '.claude', 'settings.json');
+  await mkdir(join(home, '.claude'), { recursive: true });
+
+  // Fresh install: no matcher key and never matcher: null.
+  assert.equal(run(['hooks', 'install', '--user', '--settings', settingsPath]).status, 0);
+  const freshRaw = await readFile(settingsPath, 'utf8');
+  assert.doesNotMatch(freshRaw, /"matcher"\s*:\s*null/);
+  const freshSettings = JSON.parse(freshRaw);
+  const freshStart = freshSettings.hooks.SessionStart.find((g) => g.hooks?.some((h) => h.command?.includes('hook session-start')));
+  assert.ok(freshStart);
+  assert.equal(Object.hasOwn(freshStart, 'matcher'), false);
+
+  // Legacy install with matcher: 'startup|resume|clear|compact': re-run deletes matcher.
+  freshStart.matcher = 'startup|resume|clear|compact';
+  await writeFile(settingsPath, `${JSON.stringify(freshSettings, null, 2)}\n`);
+  assert.equal(run(['hooks', 'install', '--user', '--settings', settingsPath]).status, 0);
+  const updatedRaw = await readFile(settingsPath, 'utf8');
+  assert.doesNotMatch(updatedRaw, /"matcher"\s*:\s*null/);
+  const updatedSettings = JSON.parse(updatedRaw);
+  const updatedStart = updatedSettings.hooks.SessionStart.find((g) => g.hooks?.some((h) => h.command?.includes('hook session-start')));
+  assert.ok(updatedStart);
+  assert.equal(Object.hasOwn(updatedStart, 'matcher'), false);
 });

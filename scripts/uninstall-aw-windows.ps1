@@ -369,7 +369,7 @@ console.log(settingsChanged ? 'claude auto-memory: restored' : 'claude auto-memo
 }
 
 # Remove the command shims the installer wrote (only files carrying its marker).
-foreach ($tool in 'aw-memory', 'aw-skills', 'token-bench') {
+foreach ($tool in 'aw-memory', 'aw-skills', 'token-bench', 'mnema') {
   $shim = Join-Path $awHome ".agents/bin/$tool.cmd"
   if ((Test-Path $shim) -and (Select-String -Path $shim -Pattern 'aw command shim' -Quiet)) {
     Remove-PathIfPresent $shim
