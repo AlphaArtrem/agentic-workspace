@@ -16,6 +16,7 @@ import {
 } from './health-hook-install.mjs';
 import { hookCommandBin, isAwHookCommand, stableNodePath } from './memory/hook-install.mjs';
 import { MODEL_SPLIT_MARKER } from './model-split.mjs';
+import { isAwRtkHookCommand } from './rtk-wiring.mjs';
 import { isNudgeCommand } from './skill-nudge-install.mjs';
 import { addedSettingsPath } from './skill-overrides.mjs';
 
@@ -161,6 +162,7 @@ export function isAwOwnedCommand(command, addedHooks = {}) {
     || isNudgeCommand(command)
     || command.includes(MODEL_SPLIT_MARKER)
     || isHealthHookCommand(command)
+    || isAwRtkHookCommand(command)
   ) {
     return true;
   }
@@ -1286,8 +1288,15 @@ export async function applySafeFixes(report, options = {}) {
         continue;
       }
 
+      const interpBase = basename(String(issue.details?.interpreter ?? '')).toLowerCase();
       const runtime = issue.details?.runtime
-        ?? (String(issue.details?.interpreter ?? '').toLowerCase().startsWith('python') ? 'python' : 'node');
+        ?? (/^python(?:\d+(?:\.\d+)*)?(?:\.exe)?$/.test(interpBase)
+          ? 'python'
+          : (/^node(?:js)?(?:\.exe)?$/.test(interpBase) ? 'node' : null));
+      if (!runtime) {
+        skipped.push({ issue, reason: `no safe auto-fix for missing ${issue.details?.interpreter || 'interpreter'}` });
+        continue;
+      }
       const minVersion = issue.details?.minVersion ?? (runtime === 'python' ? '3.10.0' : '22.5.0');
       const found = findCandidateInterpreter(runtime, minVersion, { env });
       if (!found) {

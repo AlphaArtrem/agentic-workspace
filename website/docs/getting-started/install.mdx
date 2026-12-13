@@ -56,7 +56,9 @@ The installer also runs `node scripts/aw-memory.mjs hooks install --user`, which
 
 Both installers also add AW memory hooks to `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`). Codex asks for a review in `/hooks` for new or changed hook definitions. Once reviewed, the same hooks cover every AW memory project. If you set `CODEX_HOME`, the installer places the Codex instruction link and role copies there too.
 
-For Google Antigravity (`$GEMINI_CONFIG_DIR`, default `~/.gemini/config`), both installers register `.agents/skills` in `skills.json` (`aw-skills apply --user --target antigravity`) and merge the `aw-memory` and `aw-skill-nudge` hook bundles into `hooks.json` without touching your own skills, rules, agents, or `mcp_config.json`.
+For Google Antigravity (`$GEMINI_CONFIG_DIR`, default `~/.gemini/config`), both installers register `.agents/skills` in `skills.json` (`aw-skills apply --user --target antigravity`) and merge the `aw-memory`, `aw-skill-nudge`, `aw-health`, and (when `rtk` is on `PATH`) `aw-rtk` hook bundles into `hooks.json` without touching your own skills, rules, agents, or `mcp_config.json`.
+
+When `rtk` is available on `PATH`, the installers also call `aw-skills hooks install --user --rtk` to add a fail-open `PreToolUse` command-rewrite hook for Codex (`Bash`) and Antigravity (`run_command`, plus Claude `Bash` only if you do not already have an `rtk` hook). Existing user-added `rtk` entries (including `~/.claude/settings.json` or `~/.gemini/config/plugins/rtk/hooks.json`) are left untouched, AW-added entries are tracked in `aw-added-settings.json` for clean uninstall, and OpenCode/Copilot are left untouched.
 
 The installer also adds `modelSettings.<model>.autoCompactWindow` to `~/.claude/settings.json` for each model that has none: 400,000 for the Opus, Sonnet, and Fable models, 200,000 for Haiku. A value you set is never changed, and a `settings.json` that is not valid JSON is skipped with a message.
 

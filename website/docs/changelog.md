@@ -8,6 +8,14 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-13: Conditional RTK PreToolUse wiring across Antigravity and Codex
+
+Verbose shell command outputs bloat context across turns unless filtered before entering the transcript. When `rtk` is already installed on `PATH`, the workspace installers now wire fail-open `PreToolUse` command-rewrite hooks for Antigravity and Codex (and Claude only if no user `rtk` hook exists), while leaving existing user `rtk` hooks untouched and skipping a separate Claude `PostToolUse` `Bash` trimmer because `token-bench` showed `Bash` `tool_result` p95 at 9,259 chars (68,257 samples, well below the 20,000-char threshold).
+
+- **Added:** `scripts/lib/rtk-wiring.mjs` and `scripts/rtk-wiring.test.mjs`, implementing `PATH` detection (`findRtkOnPath`), fail-open `PreToolUse` hook wrappers for Claude (`Bash`), Codex (`Bash`), and Antigravity (`run_command`, returning `{"decision":"allow"}` if `rtk` is unavailable), preservation of existing user `rtk` hooks (including `~/.gemini/config/plugins/rtk/hooks.json`), and clean `aw-added-settings.json` tracking (`aw-rtk`).
+- **Improved:** `scripts/aw-skills.mjs` (`hooks install|uninstall|status --user --rtk`), `scripts/lib/hook-health.mjs` (`isAwOwnedCommand` awareness for `AW_RTK_HOOK`), `scripts/install-aw-unix.sh`, `scripts/uninstall-aw-unix.sh`, `scripts/install-aw-windows.ps1`, `scripts/uninstall-aw-windows.ps1`, `.github/workflows/validate.yml`, and `scripts/installer-setup.test.mjs`. OpenCode and Copilot remain untouched pending cross-app adapter support.
+- **How to use:** nothing to run by hand; when `rtk` is on `PATH`, pulling and running the installer automatically adds `aw-rtk` to Antigravity and Codex `hooks.json` while leaving your existing Claude `rtk` setup untouched (Codex reviews the new hook in `/hooks`).
+
 ## 2026-12-13: Hook health doctor and zero-token SessionStart check
 
 Silently broken hooks (missing scripts, outdated Python/Node interpreters, invalid JSON, or unknown event names) previously went unnoticed or surfaced only as scattered transcript errors. The workspace now includes `aw-skills doctor hooks` and a cached `SessionStart` health check that notifies the user once per day without adding any model input tokens.

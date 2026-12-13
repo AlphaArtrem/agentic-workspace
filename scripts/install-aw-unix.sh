@@ -269,6 +269,11 @@ node scripts/aw-skills.mjs hooks install --user --health --target claude --setti
 node scripts/aw-skills.mjs hooks install --user --health --target codex --settings "${AW_CODEX_HOME}/hooks.json"
 node scripts/aw-skills.mjs hooks install --user --health --target antigravity --settings "${AW_GEMINI_CONFIG_DIR}/hooks.json"
 
+# RTK output filter: optional PreToolUse hook when rtk is on PATH (preserves existing user rtk hooks).
+node scripts/aw-skills.mjs hooks install --user --rtk --target claude --settings "${AW_HOME}/.claude/settings.json"
+node scripts/aw-skills.mjs hooks install --user --rtk --target codex --settings "${AW_CODEX_HOME}/hooks.json"
+node scripts/aw-skills.mjs hooks install --user --rtk --target antigravity --settings "${AW_GEMINI_CONFIG_DIR}/hooks.json"
+
 # Model split: Sonnet runs the main session (CLI default when no model is set), and in Sonnet
 # sessions a hook asks Opus first on review and decision prompts. Opus sessions are left alone.
 node scripts/aw-model-split.mjs install --user --settings "${AW_HOME}/.claude/settings.json"

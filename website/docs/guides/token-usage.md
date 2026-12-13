@@ -56,3 +56,14 @@ For custom transcript locations or tests, you can also pass `--claude-dir <dir>`
 ## Compaction cap simulation
 
 The report simulates `restart_cap` thresholds at `150000`, `200000`, `300000`, and `400000` context tokens (with Claude main sessions as the primary baseline). Whenever a turn's `ctxTokens` crosses a cap, the simulation resets to a post-compaction baseline and replays subsequent per-turn growth deltas, reporting `triggeredCompactions`, `sessionsAffected`, `simulatedTotalCtx`, `deltaVsUncappedPct`, and the direct `300000` vs `400000` comparison (`cap300kVs400k`).
+
+## Output filtering (`rtk`)
+
+When `rtk` is installed on `PATH`, the AW installers register a fail-open `PreToolUse` rewrite hook (`aw-skills hooks install --user --rtk`) across verified transparent-rewrite surfaces:
+
+- **Antigravity (`~/.gemini/config/hooks.json`):** wires `aw-rtk` (`matcher: "run_command"`) invoking `rtk hook antigravity`, which returns `{"decision":"allow","overwrite":{"CommandLine":"rtk ..."}}` on rewritable shell calls and falls back to `{"decision":"allow"}` if `rtk` is missing. Skips automatically if `plugins/rtk/hooks.json` or an unowned `rtk` entry already exists.
+- **Codex (`$CODEX_HOME/hooks.json`):** wires `rtk hook codex` (`matcher: "Bash"`). Verified on `codex-cli 0.173.0-alpha.4.1`: Codex natively applies `hookSpecificOutput.updatedInput` with `permissionDecision: "allow"`, rewriting commands transparently without deny-and-retry.
+- **Claude Code (`~/.claude/settings.json`):** preserves any existing user-added `rtk hook claude` entry untouched (never overwriting or recording it in `aw-added-settings.json`), and wires AW's entry only when none exists.
+- **OpenCode and Copilot:** left untouched (`rtk init --opencode` writes a TypeScript plugin and prompts interactively for telemetry; Copilot hook schema and VS Code config path remain unverified).
+
+No separate Claude `PostToolUse` `Bash` trimmer is installed: `token-bench` baseline measurements across 68,257 Claude `Bash` tool results showed a p95 length of 9,259 characters (well below the 20,000-character threshold, with only 635 results over 20,000 chars).

@@ -144,6 +144,9 @@ if command -v node >/dev/null 2>&1; then
   node "${REPO_ROOT}/scripts/aw-skills.mjs" hooks uninstall --user --health --target claude --settings "${AW_HOME}/.claude/settings.json"
   node "${REPO_ROOT}/scripts/aw-skills.mjs" hooks uninstall --user --health --target codex --settings "${AW_CODEX_HOME}/hooks.json"
   node "${REPO_ROOT}/scripts/aw-skills.mjs" hooks uninstall --user --health --target antigravity --settings "${AW_GEMINI_CONFIG_DIR}/hooks.json"
+  node "${REPO_ROOT}/scripts/aw-skills.mjs" hooks uninstall --user --rtk --target claude --settings "${AW_HOME}/.claude/settings.json"
+  node "${REPO_ROOT}/scripts/aw-skills.mjs" hooks uninstall --user --rtk --target codex --settings "${AW_CODEX_HOME}/hooks.json"
+  node "${REPO_ROOT}/scripts/aw-skills.mjs" hooks uninstall --user --rtk --target antigravity --settings "${AW_GEMINI_CONFIG_DIR}/hooks.json"
   node "${REPO_ROOT}/scripts/aw-model-split.mjs" uninstall --user --settings "${AW_HOME}/.claude/settings.json"
 else
   echo "Skipped skill override cleanup: node not found"

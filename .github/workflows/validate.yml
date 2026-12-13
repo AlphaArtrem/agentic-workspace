@@ -80,6 +80,9 @@ jobs:
       - name: Run hook health tests
         run: node --test scripts/hook-health.test.mjs
 
+      - name: Run rtk wiring tests
+        run: node --test scripts/rtk-wiring.test.mjs
+
       # sqlite3 and git are preinstalled on ubuntu-latest; the memory index and
       # git-based importers use them and fall back gracefully when absent.
       - name: Run project memory tests
