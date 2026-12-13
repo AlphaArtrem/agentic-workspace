@@ -8,6 +8,16 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-13: SessionStart resume delta, 4,000-character memory budget, and one-time advisory guard notice
+
+The `packages/mnema` submodule advances to `f38c73c` (Mnema PR #2) so resumed sessions avoid re-injecting unchanged memory cards, `SessionStart` memory context stays capped at 4,000 characters across all harnesses, and advisory `PreToolUse` warnings omit repeated cited-data notice boilerplate within a session.
+
+- **Improved:** `sessionStartHook` hashes source-independent card inputs (`card_hash` in `.aw/memory/cache/hook-state.json`); on `resume` with an unchanged hash it emits an 89-character pointer line instead of repeating the card, while `startup`, `clear`, `compact`, or any memory change emits the full card.
+- **Improved:** `MEMORY_CONTEXT_BUDGET` (`4000` chars) is enforced across Claude Code, Codex, Antigravity, and Cursor (`lite` and `full` boot modes, including any notice or post-compaction note), keeping at least 5,900 characters free under the 10,000-character harness limit.
+- **Improved:** Advisory `preToolUseHook` outputs (Codex, Antigravity, Cursor) record `notice_shown` in hook-state and include the cited-data notice only on the first advisory output of a session.
+- **Fixed:** Hook-state reads and writes in `SessionStart` and `PreToolUse` fail open on missing, corrupt, locked, or unwritable state files, and `clip()` accounts for the full truncation marker length.
+- **How to use:** nothing to run; after pulling and running the installer, resumed sessions with unchanged project memory automatically receive the short pointer line and repeated advisory guard warnings omit the notice header.
+
 ## 2026-12-13: Token benchmark harness (token-bench)
 
 To measure input-token, cache, hook, skill-listing, and compaction behaviour across coding agents without leaking prompt or message text, the workspace now includes a privacy-safe local benchmark CLI (`token-bench`) wired into the user shims.
