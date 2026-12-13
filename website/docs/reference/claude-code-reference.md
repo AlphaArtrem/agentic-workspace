@@ -1,7 +1,7 @@
 ---
 title: Claude Code reference
-description: Verified Claude Code baseline contract (hooks, settings, global links, upkeep, health checks) and per-app parity matrix across Codex, Antigravity, Cursor, Gemini CLI, OpenCode, and VS Code Copilot.
-keywords: [claude code, reference, hooks, settings, model split, autoCompactWindow, upkeep, parity, codex, antigravity, cursor, gemini cli, opencode, copilot]
+description: Verified Claude Code baseline contract (hooks, settings, global links, upkeep, health checks) and per-app parity matrix across Codex, Antigravity, Cursor, OpenCode, and VS Code Copilot.
+keywords: [claude code, reference, hooks, settings, model split, autoCompactWindow, upkeep, parity, codex, antigravity, cursor, opencode, copilot]
 ---
 
 # Claude Code reference
@@ -60,20 +60,20 @@ AW-managed setting changes are tracked in `~/.claude/aw-added-settings.json` (an
 
 Status key: **Implemented** (wired by AW installer/CLIs), **Partial** (subset wired or manual setup required), **Planned** (target for cross-app parity ahead of the cross-app-resume-plan), **N/A** (no corresponding app feature).
 
-| Contract item | Claude Code (baseline) | Codex (CLI / IDE) | Antigravity (App / CLI / IDE) | Cursor | Gemini CLI | OpenCode | VS Code Copilot |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| **Global instructions & rules** | Implemented (`~/.claude/CLAUDE.md`, `~/.claude/rules`) | Implemented (`~/.codex/AGENTS.md`) | Implemented (`~/.gemini/config/AGENTS.md` linked from `.agents/global/GEMINI.md`, `rules/*.md`) | Partial (project `AGENTS.md` / manual rules) | Partial (manual `GEMINI.md` / `AGENTS.md`) | Partial (manual `AGENTS.md`) | Partial (`aw-memory setup` Copilot instructions / project `AGENTS.md`) |
-| **Skill tiers & links** | Implemented (symlinks + `skillOverrides`) | Partial (shared `~/.agents/skills`, no tiering) | Implemented (symlinks + `skills.json` tiering) | Partial (`~/.cursor/skills` & `references`, no tiering) | Partial (shared `~/.agents/skills`, manual) | Partial (shared `~/.agents/skills`, manual) | Partial (manual skills link, no tiering) |
-| **Subagent roles** | Implemented (`~/.claude/agents/*.md`) | Implemented (`~/.codex/agents/*.toml`) | Implemented (`~/.gemini/config/agents/*.md`) | Planned | Planned | Planned | Planned |
-| **Memory hooks / MCP** | Implemented (user hooks + optional `.mcp.json`) | Implemented (user `~/.codex/hooks.json` + manual `~/.codex/config.toml` MCP) | Implemented (user `~/.gemini/config/hooks.json` + manual `mcp_config.json`) | Partial (opt-in project `.cursor/hooks.json` + `aw-memory setup cursor --mcp`) | Partial (automated `aw-memory setup` stdio MCP) | Partial (manual stdio MCP via `scripts/aw-memory-mcp.mjs`) | Partial (automated `aw-memory setup` user `mcp.json` + instructions) |
-| **Context watchdog & PreCompact** | Implemented (`UserPromptSubmit` watchdog + `PreCompact`) | Implemented (`UserPromptSubmit` watchdog + `PreCompact` capture) | Partial (`PreInvocation` turn-0 watchdog; no `PreCompact`) | Partial (project `preCompact` hook; no prompt watchdog) | Planned | Planned | Planned |
-| **Worktree store sharing** | Implemented | Implemented (CLI/hooks resolve main store) | Implemented (CLI/hooks resolve main store) | Implemented (CLI/MCP/project hooks resolve main store) | Implemented (via `aw-memory` CLI/MCP) | Implemented (via `aw-memory` CLI/MCP) | Implemented (via `aw-memory` CLI/MCP) |
-| **Auto-memory disable / import** | Implemented (`autoMemoryEnabled` / `autoDreamEnabled` + `import claude-auto`) | N/A | N/A | N/A | N/A | N/A | N/A |
-| **Compact window / model split** | Implemented (`autoCompactWindow` + `aw-model-split`) | Planned | Planned | Planned | Planned | Planned | Planned |
-| **Hook health & doctor** | Implemented (`SessionStart` health + `aw-skills doctor hooks` + `aw-memory doctor --harness claude --json`) | Implemented (`SessionStart` health + `PreToolUse` RTK + `aw-skills doctor hooks`) | Implemented (`SessionStart` health + `PostInvocation` nudge + RTK + `aw-skills doctor hooks`) | Partial (`aw-memory hooks status` for project hooks) | Planned | Planned | Planned |
+| Contract item | Claude Code (baseline) | Codex (CLI / IDE) | Antigravity (App / CLI / IDE) | Cursor | OpenCode | VS Code Copilot |
+| --- | --- | --- | --- | --- | --- | --- |
+| **Global instructions & rules** | Implemented (`~/.claude/CLAUDE.md`, `~/.claude/rules`) | Implemented (`~/.codex/AGENTS.md`) | Implemented (`~/.gemini/config/AGENTS.md` linked from `.agents/global/GEMINI.md`, `rules/*.md`) | Partial (project `AGENTS.md` / manual rules) | Partial (manual `AGENTS.md`) | Partial (`aw-memory setup` Copilot instructions / project `AGENTS.md`) |
+| **Skill tiers & links** | Implemented (symlinks + `skillOverrides`) | Partial (shared `~/.agents/skills`, no tiering) | Implemented (symlinks + `skills.json` tiering) | Partial (`~/.cursor/skills` & `references`, no tiering) | Partial (shared `~/.agents/skills`, manual) | Partial (manual skills link, no tiering) |
+| **Subagent roles** | Implemented (`~/.claude/agents/*.md`) | Implemented (`~/.codex/agents/*.toml`) | Implemented (`~/.gemini/config/agents/*.md`) | Planned | Planned | Planned |
+| **Memory hooks / MCP** | Implemented (user hooks + optional `.mcp.json`) | Implemented (user `~/.codex/hooks.json` + manual `~/.codex/config.toml` MCP) | Implemented (user `~/.gemini/config/hooks.json` + manual `mcp_config.json`) | Partial (opt-in project `.cursor/hooks.json` + `aw-memory setup cursor --mcp`) | Partial (manual stdio MCP via `scripts/aw-memory-mcp.mjs`) | Partial (automated `aw-memory setup` user `mcp.json` + instructions) |
+| **Context watchdog & PreCompact** | Implemented (`UserPromptSubmit` watchdog + `PreCompact`) | Implemented (`UserPromptSubmit` watchdog + `PreCompact` capture) | Partial (`PreInvocation` turn-0 watchdog; no `PreCompact`) | Partial (project `preCompact` hook; no prompt watchdog) | Planned | Planned |
+| **Worktree store sharing** | Implemented | Implemented (CLI/hooks resolve main store) | Implemented (CLI/hooks resolve main store) | Implemented (CLI/MCP/project hooks resolve main store) | Implemented (via `aw-memory` CLI/MCP) | Implemented (via `aw-memory` CLI/MCP) |
+| **Auto-memory disable / import** | Implemented (`autoMemoryEnabled` / `autoDreamEnabled` + `import claude-auto`) | N/A | N/A | N/A | N/A | N/A |
+| **Compact window / model split** | Implemented (`autoCompactWindow` + `aw-model-split`) | Planned | Planned | Planned | Planned | Planned |
+| **Hook health & doctor** | Implemented (`SessionStart` health + `aw-skills doctor hooks` + `aw-memory doctor --harness claude --json`) | Implemented (`SessionStart` health + `PreToolUse` RTK + `aw-skills doctor hooks`) | Implemented (`SessionStart` health + `PostInvocation` nudge + RTK + `aw-skills doctor hooks`) | Partial (`aw-memory hooks status` for project hooks) | Planned | Planned |
 
 ### Cross-app parity notes
 
 - **Unified CLI & MCP foundation:** All six target apps share the same `.aw/memory/` store, worktree resolution (`main` checkout store), and 12-tool stdio MCP server (`scripts/aw-memory-mcp.mjs`).
 - **Installer-wired user hooks:** Beyond Claude Code, `scripts/install-aw-unix.sh` installs user-level `aw-memory` and `aw-skills` hooks for **Codex** (`~/.codex/hooks.json`) and **Antigravity** (`~/.gemini/config/hooks.json`).
-- **Current gaps ahead of cross-app resume:** Cursor lacks user-level installer wiring, prompt-time watchdog hooks, and subagent role files; Gemini CLI, OpenCode, and VS Code Copilot rely on manual instructions/MCP setup with no native lifecycle hooks, model-split advisor, or hook-doctor coverage yet.
+- **Current gaps ahead of cross-app resume:** Cursor lacks user-level installer wiring, prompt-time watchdog hooks, and subagent role files; OpenCode and VS Code Copilot rely on manual instructions/MCP setup with no native lifecycle hooks, model-split advisor, or hook-doctor coverage yet.

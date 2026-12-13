@@ -9,6 +9,7 @@
 // 0 when the file is missing, so a moved workspace never breaks the harness.
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { stableNodePath } from './memory/hook-install.mjs';
 
 export const NUDGE_EVENT = 'PostToolBatch';
 export const NUDGE_MARKER = 'AW_SKILLS_NUDGE_HOOK';
@@ -30,7 +31,7 @@ export function nudgeCommand(path = NUDGE_HOOK_PATH) {
 // requires valid JSON (`{}`) on stdout when the script is missing or fails.
 // Pin both the Node runtime and the hook path so user-level hooks cannot be
 // redirected via PATH or broken by environment variable expansion.
-export function antigravityNudgeCommand(path = NUDGE_HOOK_PATH, { platform = process.platform, runtime = process.execPath } = {}) {
+export function antigravityNudgeCommand(path = NUDGE_HOOK_PATH, { platform = process.platform, runtime = stableNodePath({ platform }) } = {}) {
   const resolvedPath = /^[A-Za-z]:[\\/]/.test(String(path)) ? String(path) : resolve(String(path));
   if (platform === 'win32') {
     const winRuntime = String(runtime).replace(/["%]/g, '');

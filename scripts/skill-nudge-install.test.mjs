@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { hookCommand, mergeHookSettings, removeHookSettings } from '../packages/mnema/lib/memory/hook-install.mjs';
+import { stableNodePath } from './lib/memory/hook-install.mjs';
 import {
   ANTIGRAVITY_NUDGE_BUNDLE,
   ANTIGRAVITY_NUDGE_MATCHER,
@@ -232,4 +233,49 @@ test('CLI hooks --target antigravity round-trips hooks.json and honours GEMINI_C
   });
   assert.equal(viaEnv.status, 0, viaEnv.stderr);
   assert.equal(antigravityNudgeHookInstalled(JSON.parse(await readFile(join(geminiDir, 'hooks.json'), 'utf8'))), true);
+});
+
+test('antigravityNudgeCommand defaults runtime to stableNodePath and respects explicit runtime', () => {
+  const expectedRuntime = stableNodePath({ platform: 'darwin' });
+  const posix = antigravityNudgeCommand('/missing/skill-nudge-hook.mjs', { platform: 'darwin' });
+  assert.equal(posix, antigravityNudgeCommand('/missing/skill-nudge-hook.mjs', { platform: 'darwin', runtime: expectedRuntime }));
+  assert.ok(posix.includes(`'${expectedRuntime}'`));
+  if (!expectedRuntime.includes('/Cellar/')) {
+    assert.equal(posix.includes('/Cellar/'), false);
+  }
+
+  const custom = antigravityNudgeCommand('/missing/skill-nudge-hook.mjs', { platform: 'darwin', runtime: '/custom/bin/node' });
+  assert.ok(custom.includes("'/custom/bin/node'"));
+});
+
+test('CLI hooks install --target antigravity rewrites broken Cellar command while preserving aw-memory', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'aw-nudge-ag-cellar-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const hooksJson = join(dir, 'hooks.json');
+  const brokenCmd = "[ -f '/repo/scripts/skill-nudge-hook.mjs' ] && [ -x '/opt/homebrew/Cellar/node/99.0.0/bin/node' ] || { printf '{}\\n'; exit 0; }; '/opt/homebrew/Cellar/node/99.0.0/bin/node' '/repo/scripts/skill-nudge-hook.mjs' --antigravity || { printf '{}\\n'; exit 0; } # AW_SKILLS_NUDGE_HOOK";
+  const memoryBundle = { Stop: [{ type: 'command', command: 'mem-stop', timeout: 30 }] };
+  await writeFile(
+    hooksJson,
+    `${JSON.stringify({
+      'aw-memory': memoryBundle,
+      'aw-skill-nudge': {
+        PostToolUse: [{ matcher: ANTIGRAVITY_NUDGE_MATCHER, hooks: [{ type: 'command', command: brokenCmd, timeout: 5 }] }],
+        PostInvocation: [{ type: 'command', command: brokenCmd, timeout: 5 }],
+      },
+    }, null, 2)}\n`,
+  );
+
+  const res = run(['hooks', 'install', '--user', '--target', 'antigravity', '--settings', hooksJson]);
+  assert.equal(res.status, 0, res.stderr);
+  const updated = JSON.parse(await readFile(hooksJson, 'utf8'));
+  assert.deepEqual(updated['aw-memory'], memoryBundle);
+  const expected = antigravityNudgeCommand();
+  assert.equal(updated['aw-skill-nudge'].PostToolUse[0].hooks[0].command, expected);
+  assert.equal(updated['aw-skill-nudge'].PostInvocation[0].command, expected);
+  const stable = stableNodePath();
+  assert.ok(expected.includes(stable));
+  assert.equal(expected.includes('/Cellar/node/99.0.0/'), false);
+  if (!stable.includes('/Cellar/')) {
+    assert.equal(expected.includes('/Cellar/'), false);
+  }
 });

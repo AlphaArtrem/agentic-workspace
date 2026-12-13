@@ -8,6 +8,14 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-14: Retire Gemini CLI and fix Antigravity Cellar Node hook path (P0)
+
+Antigravity skill-nudge hooks previously baked `process.execPath`, which resolves to a versioned Homebrew Cellar `node` binary that `brew upgrade` and `brew cleanup` delete, while `gemini-cli` remained listed in AW's MCP client and setup app detection registries despite retiring standalone Gemini CLI support in favor of Antigravity. This update switches `antigravityNudgeCommand` to the stable `PATH` Node symlink and retires `gemini-cli` from AW's setup and MCP bridges.
+
+- **Fixed:** `antigravityNudgeCommand` in `scripts/lib/skill-nudge-install.mjs` now defaults its `runtime` option to `stableNodePath({ platform })` from `scripts/lib/memory/hook-install.mjs`, keeping Antigravity `aw-skill-nudge` hook commands pinned to the stable `node` symlink (for example `/opt/homebrew/bin/node`) across `aw-skills hooks install --user --target antigravity` upgrades while preserving sibling bundles such as `aw-memory`.
+- **Removed:** `gemini-cli` from `MCP_CLIENTS`, `LABELS`, `USER_CLI_CLIENTS`, and `mcpConfigPath` in `scripts/lib/memory/mcp-install.mjs` (which now throws an explicit retirement error pointing to `antigravity`), from `APP_IDS` and `APPS` in `scripts/lib/memory/setup-detect.mjs`, and from the per-app parity matrix in `website/docs/reference/claude-code-reference.md` and `website/docs/reference/index.md`, while keeping `antigravity` and `GEMINI_API_KEY` detection untouched; verified by `scripts/skill-nudge-install.test.mjs` and `scripts/mnema-bridge.test.mjs`.
+- **How to use:** nothing to configure by hand; future `aw-skills` hook installs for Antigravity automatically write the stable `node` path and rewrite existing Cellar `node` nudge commands, and `aw-memory setup` / MCP helpers no longer offer `gemini-cli`.
+
 ## 2026-12-13: Claude Code reference contract, per-app parity checklist, and doctor --harness claude (Claude Reference C8)
 
 The Claude Code baseline across hooks, settings, global links, upkeep, and health diagnostics had no single reference specification or automated user-level configuration audit, leaving parity across other harnesses and drift detection manual. This milestone publishes the canonical Claude Code reference contract and per-app parity matrix, updates `packages/mnema` (`5104c80`, PRs #10 and #11) with `doctor --harness claude`, and verifies the AW bridge end to end.

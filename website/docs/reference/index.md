@@ -23,7 +23,7 @@ These pages are rebuilt by `node scripts/sync-docs.mjs` on every docs build, so 
 | Page | Contents |
 | --- | --- |
 | [Memory configuration](./memory-config.md) | Every file under `.aw/memory/`, every `policy.yaml` section with keys, types, defaults, and validation rules, the user config file, and the environment variables. A test compares its defaults with the code. |
-| [Claude Code reference](./claude-code-reference.md) | Exact Claude Code baseline contract (hooks, settings, global links, upkeep, health checks) and the per-app parity matrix across Codex, Antigravity, Cursor, Gemini CLI, OpenCode, and VS Code Copilot. |
+| [Claude Code reference](./claude-code-reference.md) | Exact Claude Code baseline contract (hooks, settings, global links, upkeep, health checks) and the per-app parity matrix across Codex, Antigravity, Cursor, OpenCode, and VS Code Copilot. |
 | [Scripts](./scripts.md) | Every script in `scripts/` and `.githooks/`: what it does, when to run it, and what it reads and writes. |
 | [Generated outputs](./generated-outputs.md) | Every generated file with its source, generator, whether it is committed, and its check command. |
 
