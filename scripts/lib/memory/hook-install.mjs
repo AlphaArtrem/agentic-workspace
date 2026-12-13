@@ -91,7 +91,7 @@ export const DEFAULT_MCP_BIN = fileURLToPath(new URL('../../aw-memory-mcp.mjs', 
 
 // Harness hook entries: event, matcher (null for none), hook event, timeout (s).
 const CLAUDE_ENTRIES = Object.freeze([
-  ['SessionStart', 'startup|resume|clear|compact', 'session-start', 10],
+  ['SessionStart', null, 'session-start', 10],
   ['UserPromptSubmit', null, 'user-prompt-submit', 10],
   ['PreToolUse', 'Bash|Edit|Write|MultiEdit|NotebookEdit|Read|Grep|Glob', 'pre-tool-use', 10],
   ['Stop', null, 'stop', 30],
@@ -212,12 +212,12 @@ export function hookCommand(event, bin = DEFAULT_MEMORY_BIN, { gate = false, ext
 }
 
 // User-level hooks run for every project, so a cheap shell gate comes first:
-// node starts only when the session's directory has `.aw/memory` (checked
-// first, with no process started), else its git root, or, in a linked
+// node starts only when the session's directory has `.aw/memory` or `.mnema`
+// (checked first, with no process started), else its git root, or, in a linked
 // worktree, the main checkout (a worktree usually has no `.aw/` of its own;
 // the hooks then read the main checkout's memory and never write it from the
 // worktree). git runs only when the direct check fails.
-export const USER_GATE = 'd="${CLAUDE_PROJECT_DIR:-$PWD}"; if [ ! -d "$d/.aw/memory" ]; then r=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null || printf \'%s\' "$d"); c=$(git -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); [ -d "$r/.aw/memory" ] || [ -d "${c%/.git}/.aw/memory" ] || exit 0; fi';
+export const USER_GATE = 'd="${CLAUDE_PROJECT_DIR:-$PWD}"; if [ ! -d "$d/.aw/memory" ] && [ ! -d "$d/.mnema" ]; then r=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null || printf \'%s\' "$d"); c=$(git -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); [ -d "$r/.aw/memory" ] || [ -d "$r/.mnema" ] || [ -d "${c%/.git}/.aw/memory" ] || [ -d "${c%/.git}/.mnema" ] || exit 0; fi';
 
 // The user-level Claude settings file; AW_USER_SETTINGS overrides it (tests).
 export function userSettingsPath(env = process.env) {
@@ -1145,10 +1145,14 @@ async function applyShim(root, { action, bin, dryRun }) {
 // A file that cannot be written safely is skipped, never thrown, and
 // SessionStart (hooks.mjs ensureTeamFilesQuietly) logs why.
 export async function ensureShim(root, { bin = DEFAULT_MEMORY_BIN } = {}) {
-  await applyPin(resolve(root), { action: 'install', bin, dryRun: false, overwrite: false });
+  const projectRoot = resolve(root);
+  if (await fileKind(join(projectRoot, '.aw', 'memory')) === null) {
+    return { path: SHIM_PATH, result: 'skipped', reason: 'no .aw/memory directory' };
+  }
+  await applyPin(projectRoot, { action: 'install', bin, dryRun: false, overwrite: false });
   // The shim (for people) names the same CLI as the pin.
-  const shim = await applyShim(resolve(root), { action: 'install', bin: await readPin(root) ?? bin, dryRun: false });
-  await ensureTeamFiles(root);
+  const shim = await applyShim(projectRoot, { action: 'install', bin: await readPin(projectRoot) ?? bin, dryRun: false });
+  await ensureTeamFiles(projectRoot);
   return shim;
 }
 

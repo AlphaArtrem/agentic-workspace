@@ -25,6 +25,8 @@ test('scripts/aw-memory.mjs shim preserves .aw/memory layout and delegates to pa
 
   const boot = await execFile(process.execPath, [cli, 'boot', '--lite', '--root', dir]);
   assert.match(boot.stdout, /shim stage works/);
+  assert.match(boot.stdout, /\baw-memory\b/);
+  assert.doesNotMatch(boot.stdout, /(?<![/.])\bmnema\b/i);
 
   const mcp = await execFile(process.execPath, [fromRepoRoot('scripts', 'aw-memory-mcp.mjs'), '--help']);
   assert.match(mcp.stdout, /Usage:/);

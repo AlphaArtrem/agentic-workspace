@@ -486,7 +486,7 @@ Precedence for the non-secret settings is environment, then this file, then the 
 
 ### Project memory
 
-Memory runs on the Mnema engine (`packages/mnema`). `scripts/aw-memory.mjs` copies every `AW_MEMORY_<NAME>` to `MNEMA_<NAME>`, `AW_HOME` to `MNEMA_HOME`, and `AW_USER_SETTINGS` to `MNEMA_USER_SETTINGS` (a `MNEMA_` value you set yourself wins), so the `AW_MEMORY_` names below keep working. It also sets `NODE_OPTIONS` to preload `scripts/lib/mnema-preload.mjs`, which Mnema's background runs inherit.
+Memory runs on the Mnema engine (`packages/mnema`). `scripts/aw-memory.mjs` copies every `AW_MEMORY_<NAME>` to `MNEMA_<NAME>`, `AW_HOME` to `MNEMA_HOME`, and `AW_USER_SETTINGS` to `MNEMA_USER_SETTINGS` (a `MNEMA_` value you set yourself wins), defaults `MNEMA_CLI_NAME` to `'aw-memory'`, and sets `MNEMA_STORE_DIR` dynamically via `resolveStoreDir` (preferring `.aw/memory` and falling back to `.mnema` when only `.mnema` exists up to the `.git` boundary, including linked worktrees and submodules) unless `AW_MEMORY_STORE_DIR` or `MNEMA_STORE_DIR` is explicitly set. It also sets `NODE_OPTIONS` to preload `scripts/lib/mnema-preload.mjs`, which Mnema's background runs inherit.
 
 | Variable | Effect |
 | --- | --- |
@@ -507,6 +507,8 @@ Memory runs on the Mnema engine (`packages/mnema`). `scripts/aw-memory.mjs` copi
 | `AW_MEMORY_BIN` | Path of `aw-memory.mjs` that installed hooks and the schedule run instead of the path baked in at install time. |
 | `AW_MEMORY_HOOKS_DISABLED` | `1`, `true`, or `yes` makes every hook a no-op. Set for headless AI reviewer runs so they cannot recurse. |
 | `AW_MEMORY_ROOT` | Project root for `aw-memory-mcp.mjs` when `--root` is not given. |
+| `AW_MEMORY_STORE_DIR` / `MNEMA_STORE_DIR` | Overrides the relative store directory (default `.aw/memory`, or `.mnema` when dynamically detected in a `.mnema`-only repository). |
+| `MNEMA_CLI_NAME` | CLI command name shown in cards, guards, and hook messages (`scripts/lib/mnema-bridge.mjs` defaults this to `aw-memory`). |
 | `AW_MEMORY_TEST_CRASH` | Test hook only: `<op>:<point>` kills the process at a named journal step. |
 
 Every key variable can also be stored in the macOS login Keychain with `aw-memory ai set-key <ENV_NAME>` (service `aw-memory`, account = the variable name). The scheduled CI workflow written by `schedule install --ci github` reads the repository variables `AW_WORKSPACE_REPOSITORY` (required) and `AW_WORKSPACE_REF` (default `main`).

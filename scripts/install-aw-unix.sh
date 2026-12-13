@@ -567,13 +567,15 @@ CLAUDE_AUTO_MEMORY_JS
   esac
 fi
 
-# Command shims so `aw-memory`, `aw-skills`, and `token-bench` run without editing shell rc files.
+# Command shims so `aw-memory`, `aw-skills`, `token-bench`, and `mnema` run without editing shell rc files.
 BIN_DIR="${AW_HOME}/.agents/bin"
 mkdir -p "${BIN_DIR}"
 for tool in aw-memory aw-skills token-bench; do
   printf '#!/bin/sh\n# aw command shim (agentic-workspace)\nexec node "%s/scripts/%s.mjs" "$@"\n' "${REPO_ROOT}" "${tool}" > "${BIN_DIR}/${tool}"
   chmod +x "${BIN_DIR}/${tool}"
 done
+printf '#!/bin/sh\n# aw command shim (agentic-workspace)\nexec node "%s/scripts/aw-memory.mjs" "$@"\n' "${REPO_ROOT}" > "${BIN_DIR}/mnema"
+chmod +x "${BIN_DIR}/mnema"
 case ":${PATH}:" in
   *":${BIN_DIR}:"*) ;;
   *) echo "Add to your shell profile to use aw-memory, aw-skills, and token-bench: export PATH=\"${BIN_DIR}:\$PATH\"" ;;

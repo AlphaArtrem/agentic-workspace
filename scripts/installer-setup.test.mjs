@@ -542,6 +542,14 @@ test('unix installer runs the user-level hook install and writes ~/.agents/bin s
     );
     assert.ok(((await stat(shim)).mode & 0o111) !== 0, `${tool} shim is executable`);
   }
+  const mnemaShim = join(home, '.agents', 'bin', 'mnema');
+  assert.equal(
+    await readFile(mnemaShim, 'utf8'),
+    `#!/bin/sh\n# aw command shim (agentic-workspace)\nexec node "${repo}/scripts/aw-memory.mjs" "$@"\n`,
+  );
+  assert.ok(((await stat(mnemaShim)).mode & 0o111) !== 0, 'mnema shim is executable');
+  const mnemaRun = spawnSync(mnemaShim, ['boot', '--lite'], { encoding: 'utf8' });
+  assert.equal(mnemaRun.status, 0, mnemaRun.stderr);
 
   run('uninstall-aw-unix.sh');
   assert.equal(
@@ -549,11 +557,12 @@ test('unix installer runs the user-level hook install and writes ~/.agents/bin s
     `hooks install --user --settings ${settings}\n`
     + `hooks install --user --targets codex --settings ${codexHooks}\n`
     + `hooks install --user --targets antigravity --settings ${geminiHooks}\n`
+    + `boot --lite\n`
     + `hooks uninstall --user --settings ${settings}\n`
     + `hooks uninstall --user --targets codex --settings ${codexHooks}\n`
     + `hooks uninstall --user --targets antigravity --settings ${geminiHooks}\n`,
   );
-  for (const tool of ['aw-memory', 'aw-skills', 'token-bench']) {
+  for (const tool of ['aw-memory', 'aw-skills', 'token-bench', 'mnema']) {
     await assert.rejects(stat(join(home, '.agents', 'bin', tool)));
   }
 });
@@ -589,11 +598,14 @@ test('windows installers wire the user-level hooks and .cmd shims', async () => 
   assert.match(install, /'install' '--user' '--targets' 'antigravity' '--settings' \(Join-Path \$awGeminiConfigDir 'hooks\.json'\)/);
   assert.match(install, /\.cmd/);
   assert.match(install, /'token-bench'/);
+  assert.match(install, /'mnema\.cmd'/);
+  assert.match(install, /aw-memory\.mjs.*%\*/);
   assert.match(uninstall, /aw-memory\.mjs'\)\s+'hooks'\s+'uninstall'\s+'--user'/);
   assert.match(uninstall, /'uninstall' '--user' '--targets' 'codex' '--settings' \(Join-Path \$awCodexHome 'hooks\.json'\)/);
   assert.match(uninstall, /'uninstall' '--user' '--targets' 'antigravity' '--settings' \(Join-Path \$awGeminiConfigDir 'hooks\.json'\)/);
   assert.match(uninstall, /\.cmd/);
   assert.match(uninstall, /'token-bench'/);
+  assert.match(uninstall, /'mnema'/);
 });
 
 test('unix installer links each agent file and leaves the user\'s other agents alone', unixOnly, async (t) => {
