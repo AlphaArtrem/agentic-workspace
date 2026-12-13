@@ -37,6 +37,7 @@
       "docs": [
         "website/docs/project-memory/**",
         "website/docs/reference/memory-config.md",
+        "website/docs/reference/claude-code-reference.md",
         "website/docs/guides/onboard-a-project.md"
       ]
     },
@@ -51,7 +52,26 @@
         "website/docs/concepts/skills-and-naming.md",
         "website/docs/guides/find-and-use-skills.md",
         "website/docs/contributing/add-a-skill.md",
-        "website/docs/reference/scripts.md"
+        "website/docs/reference/scripts.md",
+        "website/docs/reference/claude-code-reference.md"
+      ]
+    },
+    {
+      "id": "claude-hooks",
+      "title": "Claude Code model-split, hook health, and skill hook installers",
+      "paths": [
+        "scripts/aw-model-split.mjs",
+        "scripts/model-split-hook.mjs",
+        "scripts/lib/model-split.mjs",
+        "scripts/lib/hook-health.mjs",
+        "scripts/lib/skill-nudge-install.mjs",
+        "scripts/lib/health-hook-install.mjs",
+        "scripts/lib/rtk-wiring.mjs"
+      ],
+      "docs": [
+        "website/docs/reference/claude-code-reference.md",
+        "website/docs/reference/scripts.md",
+        "website/docs/guides/claude-code.md"
       ]
     },
     {
@@ -65,6 +85,7 @@
         "website/docs/getting-started/install.mdx",
         "website/docs/getting-started/update.md",
         "website/docs/getting-started/uninstall.mdx",
+        "website/docs/reference/claude-code-reference.md",
         "website/docs/reference/scripts.md",
         "README.md"
       ]

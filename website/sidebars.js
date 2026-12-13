@@ -111,6 +111,7 @@ const sidebars = {
     { type: 'doc', id: 'reference/generated/memory-cli', label: 'Memory CLI' },
     { type: 'doc', id: 'reference/generated/memory-mcp-tools', label: 'Memory MCP tools' },
     'reference/memory-config',
+    'reference/claude-code-reference',
     'reference/scripts',
     'reference/generated-outputs',
     // Optional generated reports appear here beside the tracked index page.

@@ -1,0 +1,79 @@
+---
+title: Claude Code reference
+description: Verified Claude Code baseline contract (hooks, settings, global links, upkeep, health checks) and per-app parity matrix across Codex, Antigravity, Cursor, Gemini CLI, OpenCode, and VS Code Copilot.
+keywords: [claude code, reference, hooks, settings, model split, autoCompactWindow, upkeep, parity, codex, antigravity, cursor, gemini cli, opencode, copilot]
+---
+
+# Claude Code reference
+
+Exact baseline contract for the workspace's Claude Code integration, followed by the per-app parity matrix used to plan cross-app parity ahead of the cross-app-resume-plan. For setup walkthroughs and user-facing explanations, see [Claude Code](../guides/claude-code.md), [Hooks And The Guard](../project-memory/hooks-and-guard.md), and [Memory configuration](./memory-config.md).
+
+## Claude Code reference contract
+
+### Hooks in `~/.claude/settings.json`
+
+| Component & entrypoint | Hook event | Matcher / trigger | Timeout | Key budgets, thresholds, and contract |
+| --- | --- | --- | --- | --- |
+| `aw-memory` (`scripts/aw-memory.mjs`, marker `AW_MEMORY_BIN`) | `SessionStart` | No matcher (`startup`, `resume`, `clear`, `compact`) | `10s` | Total context capped at `MEMORY_CONTEXT_BUDGET=4000` chars (`BOOT_CARD_CHARS=2000` for default `lite` boot, `bootBudget=3000` for `context.boot: full`, `SESSION_ATTEMPT_BUDGET=1500`). On `resume` with unchanged `card_hash`, emits a single pointer line (`<= 120` chars), plus a second `shadowNotice` line when in a shadowed worktree. |
+| `aw-memory` (`scripts/aw-memory.mjs`, marker `AW_MEMORY_BIN`) | `UserPromptSubmit` | Every user prompt | `10s` | Context-window watchdog (`warn=150000`, `handoff=200000`, reads trailing `256 KiB` of transcript) plus docs-access intent tracking. |
+| `aw-memory` (`scripts/aw-memory.mjs`, marker `AW_MEMORY_BIN`) | `PreToolUse` | `Bash\|Edit\|Write\|MultiEdit\|NotebookEdit\|Read\|Grep\|Glob` | `10s` | Docs-access guard (`context.docs_access`) and pre-action command/path guard (`block` / `needs_human` exit `2`). (`notice_shown` is used only on advisory `PreToolUse` targets such as Codex, Antigravity, and Cursor.) |
+| `aw-memory` (`scripts/aw-memory.mjs`, marker `AW_MEMORY_BIN`) | `Stop` | Agent turn stop | `30s` | Incremental transcript capture into candidates (`auto-capture`), background auto-review, in-session review offer, and once-per-session `docs-impact` reminder. Always exits `0`. |
+| `aw-memory` (`scripts/aw-memory.mjs`, marker `AW_MEMORY_BIN`) | `SessionEnd` | Session exit | `30s` | Final incremental transcript capture (`close-session`, non-strict) and background auto-review. Always exits `0`. |
+| `aw-memory` (`scripts/aw-memory.mjs`, marker `AW_MEMORY_BIN`) | `PreCompact` | `manual\|auto` | `30s` | Captures transcript before compaction and prints summariser instructions (`<1200` chars). Always exits `0` (exit `2` would block compaction). |
+| `aw-memory` (`scripts/aw-memory.mjs`, marker `AW_MEMORY_BIN`) | `SubagentStart` | Subagent spawn | `10s` | Compact subagent card (`800` chars card + `600` chars attempts focused on task/branch); prints nothing when memory has no stage, traps, or ruled-out attempts. |
+| `aw-skills` nudge (`scripts/skill-nudge-hook.mjs`, installed by `scripts/aw-skills.mjs hooks install`, marker `AW_SKILLS_NUDGE_HOOK`) | `PostToolBatch` | Tool batch completion | `5s` | Subagent orchestration nudge (`researchReads=12`, `wideFiles=6`, `deepLines=200`) and subagent transcript wrap-up threshold (`80000` tokens). |
+| `aw-skills` health (`scripts/aw-health-hook.mjs`, installed by `scripts/aw-skills.mjs hooks install --health`, marker `AW_HEALTH_HOOK`) | `SessionStart` | Session startup | `5s` | Cached hook health check with `24h` TTL (`86400000` ms) stored in `~/.cache/aw-skills/health.json`; reports broken hooks via user-only `systemMessage`. |
+| `aw-skills` RTK (`rtk hook claude`, installed by `scripts/aw-skills.mjs hooks install --rtk`, marker `AW_RTK_HOOK`) | `PreToolUse` | `Bash` | `10s` | Optional RTK command-output filter when `rtk` is on `PATH` (preserves existing user RTK hooks). |
+| `aw-model-split` (`scripts/model-split-hook.mjs`, installed by `scripts/aw-model-split.mjs install`, marker `AW_MODEL_SPLIT_HOOK`) | `SessionStart` | Session startup | `10s` | Injects Sonnet-with-Opus-advisor routing guide on `startup`, `clear`, and `compact` (skipped on `resume`). |
+| `aw-model-split` (`scripts/model-split-hook.mjs`, installed by `scripts/aw-model-split.mjs install`, marker `AW_MODEL_SPLIT_HOOK`) | `UserPromptSubmit` | Interactive Sonnet decision prompts | `85s` | Cooldown `3` prompts, max `8` advisor calls/session, history `8` msgs / `1500` chars, prompt max `60000` chars, advisor timeout `75000` ms + `5000` ms watchdog grace, `--max-budget-usd 2`, `--tools Read Grep Glob`, active on Sonnet interactive runs (`CLAUDE_CODE_ENTRYPOINT` unset/`cli`, `claude-desktop`, `claude-vscode`, `claude-jetbrains`, excluding `-p`/`--print`), logging advisor runs to `~/.cache/aw-model-split/runs.jsonl`. |
+
+### Settings in `~/.claude/settings.json`
+
+AW-managed setting changes are tracked in `~/.claude/aw-added-settings.json` (and `~/.claude/aw-model-split.json` for `model`) so user customizations and deletions stay intact across updates and uninstalls.
+
+| Setting key | Baseline value / rule | Ownership & installer behavior |
+| --- | --- | --- |
+| `autoMemoryEnabled`, `autoDreamEnabled` | `false`, `false` | Prompted interactively on install when `~/.claude` exists, or set via `--claude-auto-memory off` after importing notes with `aw-memory import claude-auto`; tracked in `~/.claude/aw-added-settings.json`. |
+| `modelSettings.<model>.autoCompactWindow` | `300000` (`claude-opus-5-5`, `claude-sonnet-5-5`, `claude-fable-5-2`), `200000` (`claude-haiku-5-5`) | Applied only when unset or matching an unrecorded `400000` legacy default; tracked per model in `~/.claude/aw-added-settings.json`. |
+| `model` | `"sonnet"` | Set only if unset at install time; `modelSetByAw` / `declined` tracked in `~/.claude/aw-model-split.json`. Deleting it opts out permanently across future updates. |
+| `skillOverrides` | Core skills `'on'`, standard skills `'name-only'`, deprecated `'off'`, plus 7 bundled skills (`claude-api`, `dataviz`, `loop`, `plugin-authoring`, `run`, `schedule`, `workflow-authoring`) `'name-only'` | Managed via `scripts/aw-skills.mjs apply --user --settings ~/.claude/settings.json`; user overrides are preserved and bundled defaults are tracked in `~/.claude/aw-added-settings.json`. |
+
+### Global files, symlinks, and store isolation in `~/.claude/`
+
+| Path | Target / invariant | Notes |
+| --- | --- | --- |
+| `~/.claude/CLAUDE.md` | Symlink to `.agents/global/CLAUDE.md` | Compiled workspace instructions and engineering rules; no project-specific content. |
+| `~/.claude/rules` | Symlink to `.agents/rules` | Domain-scoped `aw-*.md` rule files loaded by path pattern. |
+| `~/.claude/agents/*.md` | File-by-file symlinks to `.agents/claude-agents/{advisor,implementer,runner,scout}.md` | Preserves user-defined agents in `~/.claude/agents/`; contains only generic workspace roles. |
+| `~/.claude/skills`, `~/.claude/references` | Symlinks to `.agents/skills` and `.agents/references` | Kept as siblings so relative `../../references/<name>.md` links resolve. |
+| `~/.claude/projects/*/memory/*.md` | Zero unmigrated notes for valid git repos | Off-limits paths/slugs are skipped during `aw-memory import claude-auto`. Linked git worktrees always share the main checkout's `.aw/memory/` store and never create separate `.aw/memory/` stores. |
+
+### Nightly upkeep, idle worker monitoring, and verification
+
+| Area | Contract | Verification command |
+| --- | --- | --- |
+| Global upkeep scheduler | Single machine-wide schedule (`com.aw-memory.upkeep` launchd at `03:15` local time on macOS; systemd/cron on Linux; Task Scheduler on Windows) running `aw-memory upkeep --all --background` over `~/.aw-memory/projects.json` with a `36`-hour catch-up threshold. | `aw-memory doctor --harness claude --json` |
+| Idle Claude worker monitoring | `aw-skills doctor hooks` reports read-only idle Claude worker processes exceeding `elapsedSeconds > 7200` (`>2h`) and `rssKb > 153600` (`>150 MB`). | `aw-skills doctor hooks --json` |
+| Token usage & session telemetry | Summarizes local session token usage, cache-read metrics, and compaction simulation across Claude Code, Codex, Antigravity, OpenCode, and Copilot status (`scripts/token-bench.mjs`). | `node scripts/token-bench.mjs report --days 7 --json` |
+
+## Per-app parity checklist
+
+Status key: **Implemented** (wired by AW installer/CLIs), **Partial** (subset wired or manual setup required), **Planned** (target for cross-app parity ahead of the cross-app-resume-plan), **N/A** (no corresponding app feature).
+
+| Contract item | Claude Code (baseline) | Codex (CLI / IDE) | Antigravity (App / CLI / IDE) | Cursor | Gemini CLI | OpenCode | VS Code Copilot |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **Global instructions & rules** | Implemented (`~/.claude/CLAUDE.md`, `~/.claude/rules`) | Implemented (`~/.codex/AGENTS.md`) | Implemented (`~/.gemini/config/AGENTS.md` linked from `.agents/global/GEMINI.md`, `rules/*.md`) | Partial (project `AGENTS.md` / manual rules) | Partial (manual `GEMINI.md` / `AGENTS.md`) | Partial (manual `AGENTS.md`) | Partial (`aw-memory setup` Copilot instructions / project `AGENTS.md`) |
+| **Skill tiers & links** | Implemented (symlinks + `skillOverrides`) | Partial (shared `~/.agents/skills`, no tiering) | Implemented (symlinks + `skills.json` tiering) | Partial (`~/.cursor/skills` & `references`, no tiering) | Partial (shared `~/.agents/skills`, manual) | Partial (shared `~/.agents/skills`, manual) | Partial (manual skills link, no tiering) |
+| **Subagent roles** | Implemented (`~/.claude/agents/*.md`) | Implemented (`~/.codex/agents/*.toml`) | Implemented (`~/.gemini/config/agents/*.md`) | Planned | Planned | Planned | Planned |
+| **Memory hooks / MCP** | Implemented (user hooks + optional `.mcp.json`) | Implemented (user `~/.codex/hooks.json` + manual `~/.codex/config.toml` MCP) | Implemented (user `~/.gemini/config/hooks.json` + manual `mcp_config.json`) | Partial (opt-in project `.cursor/hooks.json` + `aw-memory setup cursor --mcp`) | Partial (automated `aw-memory setup` stdio MCP) | Partial (manual stdio MCP via `scripts/aw-memory-mcp.mjs`) | Partial (automated `aw-memory setup` user `mcp.json` + instructions) |
+| **Context watchdog & PreCompact** | Implemented (`UserPromptSubmit` watchdog + `PreCompact`) | Implemented (`UserPromptSubmit` watchdog + `PreCompact` capture) | Partial (`PreInvocation` turn-0 watchdog; no `PreCompact`) | Partial (project `preCompact` hook; no prompt watchdog) | Planned | Planned | Planned |
+| **Worktree store sharing** | Implemented | Implemented (CLI/hooks resolve main store) | Implemented (CLI/hooks resolve main store) | Implemented (CLI/MCP/project hooks resolve main store) | Implemented (via `aw-memory` CLI/MCP) | Implemented (via `aw-memory` CLI/MCP) | Implemented (via `aw-memory` CLI/MCP) |
+| **Auto-memory disable / import** | Implemented (`autoMemoryEnabled` / `autoDreamEnabled` + `import claude-auto`) | N/A | N/A | N/A | N/A | N/A | N/A |
+| **Compact window / model split** | Implemented (`autoCompactWindow` + `aw-model-split`) | Planned | Planned | Planned | Planned | Planned | Planned |
+| **Hook health & doctor** | Implemented (`SessionStart` health + `aw-skills doctor hooks` + `aw-memory doctor --harness claude --json`) | Implemented (`SessionStart` health + `PreToolUse` RTK + `aw-skills doctor hooks`) | Implemented (`SessionStart` health + `PostInvocation` nudge + RTK + `aw-skills doctor hooks`) | Partial (`aw-memory hooks status` for project hooks) | Planned | Planned | Planned |
+
+### Cross-app parity notes
+
+- **Unified CLI & MCP foundation:** All six target apps share the same `.aw/memory/` store, worktree resolution (`main` checkout store), and 12-tool stdio MCP server (`scripts/aw-memory-mcp.mjs`).
+- **Installer-wired user hooks:** Beyond Claude Code, `scripts/install-aw-unix.sh` installs user-level `aw-memory` and `aw-skills` hooks for **Codex** (`~/.codex/hooks.json`) and **Antigravity** (`~/.gemini/config/hooks.json`).
+- **Current gaps ahead of cross-app resume:** Cursor lacks user-level installer wiring, prompt-time watchdog hooks, and subagent role files; Gemini CLI, OpenCode, and VS Code Copilot rely on manual instructions/MCP setup with no native lifecycle hooks, model-split advisor, or hook-doctor coverage yet.
