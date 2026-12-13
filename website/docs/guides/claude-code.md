@@ -77,6 +77,17 @@ To keep Claude sessions from accumulating long, expensive contexts before auto-c
 
 To give Claude Code a project's memory through MCP (`.mcp.json` or `claude mcp add`) see [Project Memory MCP Server](../project-memory/project-memory-mcp.md#claude-code). The installer never registers the MCP server. It does install gated user-level memory hooks that run only in projects with `.aw/memory`; see [Hooks And The Guard](../project-memory/hooks-and-guard.md#user-level-hooks).
 
+### Migrating Claude Code private auto-memory
+
+AW keeps project memory in `.aw/memory/` so Claude Code, Codex, and Antigravity share the same project facts, decisions, and traps. Claude Code's built-in private auto-memory stores separate notes that only Claude Code can see.
+
+When `~/.claude` already exists and `autoMemoryEnabled` is not already `false`, interactive installer and update runs ask whether to turn off Claude's separate `autoMemoryEnabled` and `autoDreamEnabled` settings and import existing notes into `.aw/memory/` (`--claude-auto-memory off|keep` on Unix or `-ClaudeAutoMemory off|keep` on Windows for non-interactive runs). Answering Yes runs `aw-memory import claude-auto`, importing eligible notes as reviewable candidate records instead of leaving a split memory store.
+
+Both the settings update and note migration are reversible:
+
+- AW tracks its settings changes under `claudeAutoMemory` in `~/.claude/aw-added-settings.json`, so uninstall restores your previous values or removes only unchanged AW-written keys.
+- Migrated note directories are renamed to `memory.migrated-to-aw-<YYYY-MM-DD>/` after a clean import rather than deleted.
+
 ## See also
 
 - [Tooling integration](./tool-integration.md#claude-code)

@@ -91,7 +91,7 @@ export async function runHealthHookSessionStart({
       && (now - cached.checkedAtMs < DAY_MS);
 
     if (hasFreshCache) {
-      if (cached.healthy) {
+      if (cached.healthy && !(typeof cached.notice === 'string' && cached.notice.length > 0)) {
         return { stdout: emptyOut, exitCode: 0 };
       }
       const lastNotified = typeof cached.lastNotifiedAtMs === 'number' ? cached.lastNotifiedAtMs : null;
@@ -113,7 +113,7 @@ export async function runHealthHookSessionStart({
     const report = await runHookHealth({ home, env, timeBudgetMs: 2000, ...healthOptions });
     const notice = formatHealthNotice(report);
     const notRecentlyNotified = !prevLastNotified || (now - prevLastNotified >= DAY_MS);
-    const shouldNotify = !report.healthy && notice.length > 0 && notRecentlyNotified;
+    const shouldNotify = notice.length > 0 && notRecentlyNotified;
 
     writeCacheBestEffort(cachePath, {
       checkedAtMs: now,

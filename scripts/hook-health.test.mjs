@@ -639,3 +639,205 @@ test('parseHookCommand handles Windows .exe interpreters and guarded bare CLIs w
   assert.equal(guardedBare.interpreter, 'rtk');
   assert.equal(guardedBare.scriptPath, null);
 });
+
+test('runHookHealth flags claude_auto_memory_enabled in notices without breaking healthy or applySafeFixes', async (t) => {
+  // 1. No ~/.claude dir -> no notice
+  {
+    const { home, project } = await makeSandbox(t);
+    const report = await runHookHealth({ home, projectDir: project, env: { HOME: home, PATH: process.env.PATH } });
+    assert.equal(report.healthy, true);
+    assert.deepEqual(report.notices, []);
+    assert.equal(report.summary.noticeCount, 0);
+    assert.equal(formatHealthNotice(report), '');
+  }
+
+  // 2. ~/.claude dir exists without settings.json -> notice present, healthy stays true
+  {
+    const { home, project } = await makeSandbox(t);
+    await mkdir(join(home, '.claude'), { recursive: true });
+    const report = await runHookHealth({ home, projectDir: project, env: { HOME: home, PATH: process.env.PATH } });
+    assert.equal(report.healthy, true);
+    assert.equal(report.summary.noticeCount, 1);
+    assert.equal(report.notices.length, 1);
+    assert.equal(report.notices[0].code, 'claude_auto_memory_enabled');
+    assert.equal(report.notices[0].severity, 'notice');
+    assert.equal(report.notices[0].app, 'claude');
+    assert.equal(report.notices[0].awOwned, false);
+    assert.equal(report.notices[0].path, join(home, '.claude', 'settings.json'));
+    const notice = formatHealthNotice(report);
+    assert.equal(notice.length > 0 && notice.length <= 300, true);
+    assert.match(notice, /claude_auto_memory_enabled/);
+    assert.match(formatHealthText(report), /Notices \(1\):/);
+    assert.match(formatHealthText(report), /claude_auto_memory_enabled/);
+  }
+
+  // 3. settings.json with autoMemoryEnabled absent or true -> notice present; applySafeFixes does NOT alter it
+  for (const settingObj of [{}, { autoMemoryEnabled: true }]) {
+    const { home, project, bin } = await makeSandbox(t);
+    await mkdir(join(home, '.claude'), { recursive: true });
+    const settingsPath = join(home, '.claude', 'settings.json');
+    const awScript = join(project, 'aw-script.py');
+    await copyFile(join(fixturesDir, 'x.py'), awScript);
+    await writeStubExec(bin, 'python3', 'echo "Python 3.9.18"');
+    await writeStubExec(bin, 'python3.12', 'echo "Python 3.12.4"');
+    await writeFile(settingsPath, JSON.stringify({
+      ...settingObj,
+      hooks: {
+        SessionStart: [{ hooks: [{ type: 'command', command: `python3 "${awScript}" # AW_HEALTH_HOOK` }] }],
+      },
+    }));
+
+    const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin` };
+    const report = await runHookHealth({ home, projectDir: project, env });
+    assert.equal(report.healthy, false);
+    assert.equal(report.notices.length, 1);
+    assert.equal(report.notices[0].code, 'claude_auto_memory_enabled');
+    assert.equal(report.summary.noticeCount, 1);
+
+    const fixResult = await applySafeFixes(report, { env });
+    assert.equal(fixResult.fixed.length, 1);
+    const afterDoc = JSON.parse(await readFile(settingsPath, 'utf8'));
+    if ('autoMemoryEnabled' in settingObj) {
+      assert.equal(afterDoc.autoMemoryEnabled, true);
+    } else {
+      assert.equal('autoMemoryEnabled' in afterDoc, false);
+    }
+  }
+
+  // 4. settings.json with autoMemoryEnabled: false -> no notice
+  {
+    const { home, project } = await makeSandbox(t);
+    await mkdir(join(home, '.claude'), { recursive: true });
+    await writeFile(join(home, '.claude', 'settings.json'), JSON.stringify({ autoMemoryEnabled: false }));
+    const report = await runHookHealth({ home, projectDir: project, env: { HOME: home, PATH: process.env.PATH } });
+    assert.equal(report.healthy, true);
+    assert.deepEqual(report.notices, []);
+    assert.equal(report.summary.noticeCount, 0);
+    assert.equal(formatHealthNotice(report), '');
+  }
+
+  // 5. settings.json with invalid JSON -> invalid_json issue only, no duplicate notice
+  {
+    const { home, project } = await makeSandbox(t);
+    await mkdir(join(home, '.claude'), { recursive: true });
+    await writeFile(join(home, '.claude', 'settings.json'), '{not-valid-json');
+    const report = await runHookHealth({ home, projectDir: project, env: { HOME: home, PATH: process.env.PATH } });
+    assert.equal(report.healthy, false);
+    assert.equal(report.issues.some((i) => i.code === 'invalid_json'), true);
+    assert.deepEqual(report.notices, []);
+  }
+});
+
+test('runHealthHookSessionStart emits claude_auto_memory_enabled user-only notice once per 24h on Claude/Codex and Antigravity', async (t) => {
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const { root, home, project } = await makeSandbox(t);
+  await mkdir(join(home, '.claude'), { recursive: true });
+  await writeFile(join(home, '.claude', 'settings.json'), JSON.stringify({}));
+  const now = Date.now();
+
+  // Claude/Codex: 1st call notifies, 2nd same-day call is silent, >24h call notifies again
+  const claudeCache = join(root, 'cache-claude', 'health.json');
+  const claudeFirst = await runHealthHookSessionStart({
+    argv: [],
+    env: { HOME: home, AW_HEALTH_CACHE_PATH: claudeCache },
+    stdinText: JSON.stringify({ session_id: 's1', hook_event_name: 'SessionStart' }),
+    now,
+    healthOptions: { home, projectDir: project },
+  });
+  assert.equal(claudeFirst.exitCode, 0);
+  const claudeOut = JSON.parse(claudeFirst.stdout);
+  assert.deepEqual(Object.keys(claudeOut), ['systemMessage']);
+  assert.equal(claudeOut.additionalContext, undefined);
+  assert.equal(claudeOut.hookSpecificOutput, undefined);
+  assert.equal(claudeOut.systemMessage.length <= 300, true);
+  assert.match(claudeOut.systemMessage, /claude_auto_memory_enabled/);
+
+  const claudeSecond = await runHealthHookSessionStart({
+    argv: [],
+    env: { HOME: home, AW_HEALTH_CACHE_PATH: claudeCache },
+    stdinText: JSON.stringify({ session_id: 's1', hook_event_name: 'SessionStart' }),
+    now: now + 60_000,
+    healthOptions: { home, projectDir: project },
+  });
+  assert.equal(claudeSecond.exitCode, 0);
+  assert.equal(claudeSecond.stdout, '');
+
+  const claudeNextDay = await runHealthHookSessionStart({
+    argv: [],
+    env: { HOME: home, AW_HEALTH_CACHE_PATH: claudeCache },
+    stdinText: JSON.stringify({ session_id: 's1', hook_event_name: 'SessionStart' }),
+    now: now + DAY_MS + 1000,
+    healthOptions: { home, projectDir: project },
+  });
+  assert.equal(claudeNextDay.exitCode, 0);
+  const claudeOut2 = JSON.parse(claudeNextDay.stdout);
+  assert.match(claudeOut2.systemMessage, /claude_auto_memory_enabled/);
+
+  // Antigravity: 1st call notifies with strict schema, 2nd same-day call is "{}\n", warm cache >24h notifies again
+  const agCache = join(root, 'cache-ag', 'health.json');
+  const agFirst = await runHealthHookSessionStart({
+    argv: ['--antigravity'],
+    env: { HOME: home, AW_HEALTH_CACHE_PATH: agCache },
+    stdinText: JSON.stringify({ conversationId: 'c1', hookEventName: 'SessionStart' }),
+    now,
+    healthOptions: { home, projectDir: project },
+  });
+  assert.equal(agFirst.exitCode, 0);
+  const agOut = JSON.parse(agFirst.stdout);
+  assert.deepEqual(Object.keys(agOut), ['injectSteps']);
+  assert.equal(agOut.injectSteps.length, 1);
+  assert.deepEqual(Object.keys(agOut.injectSteps[0]), ['systemMessage']);
+  assert.deepEqual(Object.keys(agOut.injectSteps[0].systemMessage).sort(), ['metadata', 'systemMessage']);
+  assert.equal(agOut.injectSteps[0].systemMessage.systemMessage, '');
+  assert.deepEqual(Object.keys(agOut.injectSteps[0].systemMessage.metadata), ['user_markdown']);
+  assert.equal(agOut.injectSteps[0].systemMessage.metadata.user_markdown.length <= 300, true);
+  assert.match(agOut.injectSteps[0].systemMessage.metadata.user_markdown, /claude_auto_memory_enabled/);
+
+  const agSecond = await runHealthHookSessionStart({
+    argv: ['--antigravity'],
+    env: { HOME: home, AW_HEALTH_CACHE_PATH: agCache },
+    stdinText: JSON.stringify({ conversationId: 'c1', hookEventName: 'SessionStart' }),
+    now: now + 60_000,
+    healthOptions: { home, projectDir: project },
+  });
+  assert.equal(agSecond.exitCode, 0);
+  assert.equal(agSecond.stdout, '{}\n');
+
+  const agNextDay = await runHealthHookSessionStart({
+    argv: ['--antigravity'],
+    env: { HOME: home, AW_HEALTH_CACHE_PATH: agCache },
+    stdinText: JSON.stringify({ conversationId: 'c1', hookEventName: 'SessionStart' }),
+    now: now + DAY_MS + 1000,
+    healthOptions: { home, projectDir: project },
+  });
+  assert.equal(agNextDay.exitCode, 0);
+  const agOut2 = JSON.parse(agNextDay.stdout);
+  assert.match(agOut2.injectSteps[0].systemMessage.metadata.user_markdown, /claude_auto_memory_enabled/);
+
+  // Warm cache fast path with healthy: true and non-empty notice notifies once per 24h
+  const warmCache = join(root, 'cache-warm', 'health.json');
+  await mkdir(dirname(warmCache), { recursive: true });
+  const warmNotice = 'AW notice: Claude auto-memory is enabled (claude_auto_memory_enabled). Run AW installer with --claude-auto-memory off to import & disable.';
+  await writeFile(warmCache, JSON.stringify({
+    checkedAtMs: now - 1000,
+    healthy: true,
+    notice: warmNotice,
+    lastNotifiedAtMs: null,
+  }));
+  const warmFirst = await runHealthHookSessionStart({
+    argv: [],
+    env: { HOME: home, AW_HEALTH_CACHE_PATH: warmCache },
+    stdinText: JSON.stringify({ session_id: 's1', hook_event_name: 'SessionStart' }),
+    now,
+  });
+  assert.equal(warmFirst.exitCode, 0);
+  assert.equal(JSON.parse(warmFirst.stdout).systemMessage, warmNotice);
+  const warmSecond = await runHealthHookSessionStart({
+    argv: [],
+    env: { HOME: home, AW_HEALTH_CACHE_PATH: warmCache },
+    stdinText: JSON.stringify({ session_id: 's1', hook_event_name: 'SessionStart' }),
+    now: now + 60_000,
+  });
+  assert.equal(warmSecond.exitCode, 0);
+  assert.equal(warmSecond.stdout, '');
+});

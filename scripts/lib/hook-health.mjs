@@ -1094,6 +1094,9 @@ export async function runHookHealth(options = {}) {
   });
   const activeTranscriptErrors = transcriptErrors.filter((item) => item.active);
   const healthy = issues.length === 0 && activeTranscriptErrors.length === 0;
+  const notices = [];
+  const claudeAutoMemoryNotice = await detectClaudeAutoMemoryNotice(home, options.claudeSettingsPath);
+  if (claudeAutoMemoryNotice) notices.push(claudeAutoMemoryNotice);
 
   return {
     healthy,
@@ -1101,13 +1104,40 @@ export async function runHookHealth(options = {}) {
     summary: {
       configsChecked: configs.length,
       issueCount: issues.length,
+      noticeCount: notices.length,
       transcriptErrorCount: transcriptErrors.length,
       activeTranscriptErrorCount: activeTranscriptErrors.length,
     },
     configs,
     issues,
+    notices,
     transcriptErrors,
     activeTranscriptErrors,
+  };
+}
+
+async function detectClaudeAutoMemoryNotice(home, claudeSettingsPath = null) {
+  const claudeDir = join(home, '.claude');
+  let dirExists = false;
+  try {
+    dirExists = (await stat(claudeDir)).isDirectory();
+  } catch {
+    return null;
+  }
+  if (!dirExists) return null;
+
+  const settingsPath = claudeSettingsPath ? resolve(claudeSettingsPath) : join(claudeDir, 'settings.json');
+  const parsed = await readJsonFile(settingsPath);
+  if (parsed.exists && parsed.invalid) return null;
+  if (parsed.exists && parsed.value.autoMemoryEnabled === false) return null;
+
+  return {
+    code: 'claude_auto_memory_enabled',
+    severity: 'notice',
+    app: 'claude',
+    path: settingsPath,
+    awOwned: false,
+    message: 'Claude Code private auto-memory is enabled; run the AW installer with --claude-auto-memory off to import notes and disable it.',
   };
 }
 
@@ -1330,8 +1360,19 @@ export async function applySafeFixes(report, options = {}) {
   return { fixed, skipped, backups };
 }
 
+const CLAUDE_AUTO_MEMORY_NOTICE =
+  'AW notice: Claude auto-memory is enabled (claude_auto_memory_enabled). Run AW installer with --claude-auto-memory off to import & disable.';
+
 export function formatHealthNotice(report) {
-  if (!report || report.healthy) return '';
+  const hasNotices = (report?.notices?.length ?? 0) > 0;
+  if (!report || (report.healthy && !hasNotices)) return '';
+  if (report.healthy && hasNotices) {
+    if (report.notices.some((n) => n.code === 'claude_auto_memory_enabled')) {
+      return CLAUDE_AUTO_MEMORY_NOTICE;
+    }
+    const codes = [...new Set(report.notices.map((n) => n.code))].join(', ');
+    return `AW notice: ${codes}. Run 'aw-skills doctor hooks' to inspect.`.replace(/\s+/g, ' ').slice(0, 300);
+  }
   const issueCount = (report.issues?.length ?? 0) + (report.activeTranscriptErrors?.length ?? 0);
   const codes = [...new Set([
     ...(report.issues ?? []).map((i) => i.code),
@@ -1356,6 +1397,12 @@ export function formatHealthText(report, fixResult = null) {
     for (const issue of report.issues) {
       const owner = issue.awOwned ? 'AW' : 'user';
       lines.push(`  - [${issue.code}] (${issue.app}, ${owner}) ${issue.message}`);
+    }
+  }
+  if ((report.notices?.length ?? 0) > 0) {
+    lines.push(`Notices (${report.notices.length}):`);
+    for (const notice of report.notices) {
+      lines.push(`  - [${notice.code}] (${notice.app}) ${notice.message}`);
     }
   }
   if (report.transcriptErrors.length > 0) {

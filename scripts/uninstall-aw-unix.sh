@@ -236,6 +236,94 @@ if (Object.keys(addedDoc).length === 0) {
 }
 console.log(settingsChanged ? 'modelSettings autoCompactWindow: removed' : 'modelSettings autoCompactWindow: unchanged');
 UNINSTALL_MODEL_SETTINGS_JS
+  node - "${AW_HOME}/.claude/settings.json" <<'UNINSTALL_CLAUDE_AUTO_MEMORY_JS'
+// Restores or removes only AW-owned Claude auto-memory settings recorded in
+// aw-added-settings.json, leaving user-modified values intact. Writes
+// settings.json before updating or deleting the record.
+const fs = require('node:fs');
+const path = require('node:path');
+const file = process.argv[process.argv.length - 1];
+const addedFile = path.join(path.dirname(file), 'aw-added-settings.json');
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const writeAtomic = (targetPath, doc, existed) => {
+  let target = targetPath;
+  let mode = 0o644;
+  if (existed) {
+    target = fs.realpathSync(targetPath);
+    mode = fs.statSync(target).mode & 0o777;
+  }
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  const temp = `${target}.aw-tmp-${process.pid}`;
+  fs.writeFileSync(temp, `${JSON.stringify(doc, null, 2)}\n`, { mode });
+  fs.chmodSync(temp, mode);
+  fs.renameSync(temp, target);
+};
+let addedText = null;
+try {
+  addedText = fs.readFileSync(addedFile, 'utf8');
+} catch (error) {
+  if (error.code !== 'ENOENT') throw error;
+}
+if (addedText === null) process.exit(0);
+let addedDoc;
+try {
+  addedDoc = JSON.parse(addedText);
+} catch (error) {
+  console.log(`Skipped claude auto-memory uninstall: ${addedFile} is not valid JSON (${error.message}); left as it is.`);
+  process.exit(0);
+}
+if (!isObject(addedDoc)) {
+  console.log(`Skipped claude auto-memory uninstall: ${addedFile} has an unexpected shape; left as it is.`);
+  process.exit(0);
+}
+if (addedDoc.claudeAutoMemory === undefined) process.exit(0);
+if (!isObject(addedDoc.claudeAutoMemory)) {
+  console.log(`Skipped claude auto-memory uninstall: ${addedFile} has an unexpected shape; left as it is.`);
+  process.exit(0);
+}
+let text = null;
+try {
+  text = fs.readFileSync(file, 'utf8');
+} catch (error) {
+  if (error.code !== 'ENOENT') throw error;
+}
+let settings = null;
+if (text !== null) {
+  try {
+    settings = JSON.parse(text);
+  } catch (error) {
+    console.log(`Skipped claude auto-memory uninstall: ${file} is not valid JSON (${error.message}); left as it is.`);
+    process.exit(0);
+  }
+  if (!isObject(settings)) {
+    console.log(`Skipped claude auto-memory uninstall: ${file} has an unexpected shape; left as it is.`);
+    process.exit(0);
+  }
+}
+let settingsChanged = false;
+if (settings) {
+  for (const [k, entry] of Object.entries(addedDoc.claudeAutoMemory)) {
+    if (!isObject(entry)) continue;
+    if (!Object.hasOwn(settings, k) || settings[k] !== entry.value) continue;
+    if (entry.hadPrevious === true) {
+      settings[k] = entry.previous;
+    } else {
+      delete settings[k];
+    }
+    settingsChanged = true;
+  }
+}
+if (settingsChanged) {
+  writeAtomic(file, settings, text !== null);
+}
+delete addedDoc.claudeAutoMemory;
+if (Object.keys(addedDoc).length === 0) {
+  fs.rmSync(addedFile, { force: true });
+} else {
+  writeAtomic(addedFile, addedDoc, true);
+}
+console.log(settingsChanged ? 'claude auto-memory: restored' : 'claude auto-memory: unchanged');
+UNINSTALL_CLAUDE_AUTO_MEMORY_JS
 else
   echo "Skipped skill override cleanup: node not found"
 fi

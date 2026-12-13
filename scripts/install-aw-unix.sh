@@ -1,9 +1,64 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+CLAUDE_AUTO_MEMORY_FLAG=""
+usage() {
+  cat <<EOF
+Usage: $(basename "$0") [--claude-auto-memory off|keep] [-h|--help]
+
+Options:
+  --claude-auto-memory off|keep  Disable Claude Code auto-memory and import notes (off),
+                                 or keep it enabled without prompting (keep).
+  -h, --help                     Show this help message.
+EOF
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --claude-auto-memory)
+      if [ "$#" -lt 2 ]; then
+        echo "Missing value for --claude-auto-memory (expected: off or keep)" >&2
+        exit 1
+      fi
+      case "$2" in
+        off|keep) CLAUDE_AUTO_MEMORY_FLAG="$2" ;;
+        *)
+          echo "Invalid value for --claude-auto-memory: $2 (expected: off or keep)" >&2
+          exit 1
+          ;;
+      esac
+      shift 2
+      ;;
+    --claude-auto-memory=*)
+      val="${1#--claude-auto-memory=}"
+      case "${val}" in
+        off|keep) CLAUDE_AUTO_MEMORY_FLAG="${val}" ;;
+        *)
+          echo "Invalid value for --claude-auto-memory: ${val} (expected: off or keep)" >&2
+          exit 1
+          ;;
+      esac
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $1" >&2
+      usage >&2
+      exit 1
+      ;;
+  esac
+done
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 AW_HOME="${AW_HOME:-${HOME}}"
+CLAUDE_DIR_EXISTED=0
+if [ -d "${AW_HOME}/.claude" ]; then
+  CLAUDE_DIR_EXISTED=1
+fi
 AW_CODEX_HOME="${CODEX_HOME:-${AW_HOME}/.codex}"
 case "${AW_CODEX_HOME}" in
   /*) ;;
@@ -338,6 +393,179 @@ node scripts/aw-skills.mjs hooks install --user --rtk --target antigravity --set
 # Model split: Sonnet runs the main session (CLI default when no model is set), and in Sonnet
 # sessions a hook asks Opus first on review and decision prompts. Opus sessions are left alone.
 node scripts/aw-model-split.mjs install --user --settings "${AW_HOME}/.claude/settings.json"
+
+# Claude Code auto-memory: when ~/.claude existed before install, ask interactively
+# whether to disable it and import its notes into AW memory (or honor --claude-auto-memory).
+if [ "${CLAUDE_DIR_EXISTED}" -eq 1 ]; then
+  claude_settings_file="${AW_HOME}/.claude/settings.json"
+  claude_auto_state="$(node - "${claude_settings_file}" <<'CLAUDE_AUTO_STATE_JS'
+const fs = require('node:fs');
+const file = process.argv[process.argv.length - 1];
+let text = null;
+try {
+  text = fs.readFileSync(file, 'utf8');
+} catch (error) {
+  if (error.code !== 'ENOENT') throw error;
+}
+if (text === null) {
+  console.log('not_false');
+  process.exit(0);
+}
+let doc;
+try {
+  doc = JSON.parse(text);
+} catch (error) {
+  console.log(`skip:Skipped claude auto-memory: ${file} is not valid JSON (${error.message}); left as it is.`);
+  process.exit(0);
+}
+if (doc === null || typeof doc !== 'object' || Array.isArray(doc)) {
+  console.log(`skip:Skipped claude auto-memory: ${file} has an unexpected shape; left as it is.`);
+  process.exit(0);
+}
+console.log(doc.autoMemoryEnabled === false ? 'already_false' : 'not_false');
+CLAUDE_AUTO_STATE_JS
+)"
+  case "${claude_auto_state}" in
+    skip:*)
+      printf '%s\n' "${claude_auto_state#skip:}"
+      ;;
+    already_false)
+      if [ "${CLAUDE_AUTO_MEMORY_FLAG}" = "off" ]; then
+        if ! node scripts/aw-memory.mjs import claude-auto --claude-dir "${AW_HOME}/.claude"; then
+          echo "Warning: claude-auto import failed; continuing install." >&2
+        fi
+      fi
+      ;;
+    not_false)
+      claude_auto_decision=""
+      if [ -n "${CLAUDE_AUTO_MEMORY_FLAG}" ]; then
+        claude_auto_decision="${CLAUDE_AUTO_MEMORY_FLAG}"
+      elif [ -t 0 ] && [ -t 1 ]; then
+        printf "AW keeps project memory in .aw/memory so every app shares it. Claude Code's private auto-memory keeps a separate copy only Claude can see. Turn it off and import its notes into project memory? [Y/n] "
+        answer=""
+        if IFS= read -r answer; then
+          answer="${answer%$'\r'}"
+          case "${answer}" in
+            ""|y|Y|yes|YES) claude_auto_decision="off" ;;
+            *) claude_auto_decision="keep" ;;
+          esac
+        else
+          claude_auto_decision="keep"
+        fi
+      else
+        claude_auto_decision="keep"
+        echo "Claude auto-memory: kept enabled (non-interactive run; pass --claude-auto-memory off to disable and import)."
+      fi
+      if [ "${claude_auto_decision}" = "off" ]; then
+        if node scripts/aw-memory.mjs import claude-auto --claude-dir "${AW_HOME}/.claude"; then
+          node - "${claude_settings_file}" <<'CLAUDE_AUTO_MEMORY_JS'
+// Disables Claude Code autoMemoryEnabled and autoDreamEnabled when not already
+// false, and tracks AW-owned changes in aw-added-settings.json so uninstall can
+// restore prior values. Never overwrites user-set false, and re-runs with no
+// changes write nothing (byte-stable).
+const fs = require('node:fs');
+const path = require('node:path');
+const file = process.argv[process.argv.length - 1];
+const addedFile = path.join(path.dirname(file), 'aw-added-settings.json');
+const keys = ['autoMemoryEnabled', 'autoDreamEnabled'];
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const writeAtomic = (targetPath, doc, existed) => {
+  // Write through a symlink (dotfiles repos link settings.json) to its target,
+  // keeping the file's mode; the rename makes the write atomic.
+  let target = targetPath;
+  let mode = 0o644;
+  if (existed) {
+    target = fs.realpathSync(targetPath);
+    mode = fs.statSync(target).mode & 0o777;
+  }
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  const temp = `${target}.aw-tmp-${process.pid}`;
+  fs.writeFileSync(temp, `${JSON.stringify(doc, null, 2)}\n`, { mode });
+  fs.chmodSync(temp, mode);
+  fs.renameSync(temp, target);
+};
+let text = null;
+try {
+  text = fs.readFileSync(file, 'utf8');
+} catch (error) {
+  if (error.code !== 'ENOENT') throw error;
+}
+let settings = {};
+if (text !== null) {
+  try {
+    settings = JSON.parse(text);
+  } catch (error) {
+    console.log(`Skipped claude auto-memory: ${file} is not valid JSON (${error.message}); left as it is.`);
+    process.exit(0);
+  }
+}
+if (!isObject(settings)) {
+  console.log(`Skipped claude auto-memory: ${file} has an unexpected shape; left as it is.`);
+  process.exit(0);
+}
+let addedText = null;
+try {
+  addedText = fs.readFileSync(addedFile, 'utf8');
+} catch (error) {
+  if (error.code !== 'ENOENT') throw error;
+}
+let addedDoc = {};
+let addedExists = addedText !== null;
+if (addedText !== null) {
+  try {
+    const parsedAdded = JSON.parse(addedText);
+    if (!isObject(parsedAdded) || (parsedAdded.claudeAutoMemory !== undefined && !isObject(parsedAdded.claudeAutoMemory))) {
+      throw new Error('unexpected shape');
+    }
+    addedDoc = parsedAdded;
+  } catch (error) {
+    const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '');
+    const aside = `${addedFile}.corrupt-${stamp}`;
+    fs.renameSync(addedFile, aside);
+    console.error(`claudeAutoMemory: warning: ${addedFile} is corrupt (${error.message}); moved it to ${aside}`);
+    addedDoc = {};
+    addedExists = false;
+  }
+}
+const addedClaude = { ...(addedDoc.claudeAutoMemory ?? {}) };
+const updated = [];
+let settingsChanged = false;
+let addedChanged = false;
+for (const k of keys) {
+  if (settings[k] === false) continue;
+  if (!Object.hasOwn(addedClaude, k) || !isObject(addedClaude[k])) {
+    addedClaude[k] = Object.hasOwn(settings, k)
+      ? { hadPrevious: true, previous: settings[k], value: false }
+      : { hadPrevious: false, value: false };
+    addedChanged = true;
+  } else if (addedClaude[k].value !== false) {
+    addedClaude[k] = { ...addedClaude[k], value: false };
+    addedChanged = true;
+  }
+  settings[k] = false;
+  updated.push(k);
+  settingsChanged = true;
+}
+if (!settingsChanged && !addedChanged) {
+  console.log('claude auto-memory: unchanged');
+  process.exit(0);
+}
+if (settingsChanged) {
+  writeAtomic(file, settings, text !== null);
+}
+if (addedChanged) {
+  addedDoc.claudeAutoMemory = addedClaude;
+  writeAtomic(addedFile, addedDoc, addedExists);
+}
+console.log(`claude auto-memory disabled (${updated.join(', ')})`);
+CLAUDE_AUTO_MEMORY_JS
+        else
+          echo "Warning: claude-auto import failed; keeping Claude auto-memory setting unchanged so you can retry." >&2
+        fi
+      fi
+      ;;
+  esac
+fi
 
 # Command shims so `aw-memory`, `aw-skills`, and `token-bench` run without editing shell rc files.
 BIN_DIR="${AW_HOME}/.agents/bin"
