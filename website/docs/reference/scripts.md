@@ -94,9 +94,9 @@ Run by Claude Code, Codex (`--codex`), and Antigravity (`--antigravity`) on `Ses
 
 Run by Claude Code (`PostToolBatch`) and Antigravity (`PostToolUse` + `PostInvocation` via `--antigravity`), not by hand: the hook that `aw-skills hooks install --user` adds.
 
-- **Does**: counts, per prompt in the main session, the files read and searches run before the first edit, the files edited, and the lines changed; the first time a task crosses 12 reads and searches before its first edit, 6 edited files, or about 200 changed lines, it adds one line telling the agent to load `aw-workspace-subagent-orchestration` (at most once per prompt, never after the skill is loaded or a subagent is invoked). Prints nothing (`{}` in Antigravity) otherwise. See [Routing nudge for big tasks](../concepts/skills-and-naming.md#routing-nudge-for-big-tasks).
-- **Reads**: the hook input on stdin. `AW_SKILLS_NUDGE=off` silences it.
-- **Writes**: per-session counts in `~/.cache/aw-skills/nudge/` (`AW_SKILLS_STATE_DIR` overrides), pruned after 7 days, and errors to `hook.log` there. Never exits non-zero.
+- **Does**: counts, per prompt in the main session, the files read and searches run before the first edit, the files edited, and the lines changed; the first time a task crosses 12 reads and searches before its first edit, 6 edited files, or about 200 changed lines, it adds one line telling the agent to load `aw-workspace-subagent-orchestration` (at most once per prompt, never after the skill is loaded or a subagent is invoked). In subagent calls carrying `agent_id`, it leaves main-session routing alone and instead reads the trailing `256 KiB` of the subagent transcript via `packages/mnema/lib/memory/context-usage.mjs` (including `isSidechain: true` Claude subagent transcripts); when context reaches `80,000` tokens it emits a one-time `<=200`-character wrap-up checkpoint reminder (`PostToolBatch` in Claude, `PostInvocation` in Antigravity when `agent_id` is present; live Antigravity subagents currently omit `agent_id`, so they rely on the `80K` brief ceiling fallback). Prints nothing (`{}` in Antigravity) otherwise. See [Routing nudge for big tasks](../concepts/skills-and-naming.md#routing-nudge-for-big-tasks).
+- **Reads**: the hook input on stdin and, when `agent_id` is set, the subagent transcript (`agent_transcript_path`, `transcript_path` / `transcriptPath`, or sibling `subagents/agent-<agent_id>.jsonl`). `AW_SKILLS_NUDGE=off` silences it.
+- **Writes**: per-session counts and per-subagent wrap-up markers (`subagent-*.json`, written only when fired and before stdout) in `~/.cache/aw-skills/nudge/` (`AW_SKILLS_STATE_DIR` overrides), pruned after 7 days, and errors to `hook.log` there. Never exits non-zero.
 
 ### `aw-model-split.mjs`
 
@@ -183,7 +183,7 @@ Run by Claude Code, not by hand: the hook `aw-model-split install --user` adds.
 
 `node --test scripts/skill-nudge.test.mjs scripts/skill-nudge-install.test.mjs`
 
-- **Does**: checks the nudge thresholds, once-per-prompt firing, the skill-loaded and subagent exclusions, the off switch, the hook's output shape and silent failure; and that installing and removing the hook keeps every other hook, including the aw-memory ones, against temporary settings files.
+- **Does**: checks the nudge thresholds, once-per-prompt firing, the skill-loaded and subagent exclusions, the `80,000`-token subagent wrap-up nudge (Claude `PostToolBatch` and Antigravity `PostInvocation` with `agent_id`, per-`agent_id` isolation, `isSidechain: true` transcripts, and fail-open handling on missing/corrupt transcripts or unwritable state dirs), the off switch, the hook's output shape and silent failure; and that installing and removing the hook keeps every other hook, including the aw-memory ones, against temporary settings files.
 - **When**: after changing `skill-nudge-hook.mjs`, `scripts/lib/skill-nudge*.mjs`, or the `hooks` command in `aw-skills.mjs`. CI runs both.
 
 ### `hook-health.test.mjs`

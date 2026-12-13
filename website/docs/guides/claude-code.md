@@ -32,7 +32,7 @@ Type `/` followed by the skill's mirror name, then your request:
 /aw-workspace-codebase-discovery Where is the retry policy for outgoing webhooks decided?
 ```
 
-For a task that turns out to need research, many files, or a large change, a small hook reminds Claude Code to load `aw-workspace-subagent-orchestration`; see [Routing nudge for big tasks](../concepts/skills-and-naming.md#routing-nudge-for-big-tasks). Claude Code also picks a skill on its own when your request matches the skill's `description`, so "find where the retry policy for webhooks is decided" may load the same skill without the slash command. Typing `/aw-` lists every workspace skill in the command menu; `/aw-review-` narrows it to one [category](../concepts/skills-and-naming.md#categories).
+For a task that turns out to need research, many files, or a large change, a small hook reminds Claude Code to load `aw-workspace-subagent-orchestration`; see [Routing nudge for big tasks](../concepts/skills-and-naming.md#routing-nudge-for-big-tasks). Inside subagent calls (`agent_id`), the same `PostToolBatch` hook checks the subagent transcript tail and injects a one-time wrap-up reminder at `80,000` tokens so the subagent stops exploring, writes a checkpoint, and reports back. Claude Code also picks a skill on its own when your request matches the skill's `description`, so "find where the retry policy for webhooks is decided" may load the same skill without the slash command. Typing `/aw-` lists every workspace skill in the command menu; `/aw-review-` narrows it to one [category](../concepts/skills-and-naming.md#categories).
 
 ## Confirm it loaded
 

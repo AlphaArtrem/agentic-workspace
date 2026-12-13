@@ -8,6 +8,15 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-13: Subagent 80K wrap-up nudge in skill-nudge hook
+
+Subagents that keep exploring past `80,000` tokens risk hitting turn limits without leaving a checkpoint. `skill-nudge-hook.mjs` now checks subagent transcript context usage when `agent_id` is present and injects a one-time `<=200`-character wrap-up reminder at `80,000` tokens, while keeping main-session routing behavior untouched.
+
+- **Added:** `SUBAGENT_WRAPUP_THRESHOLD` (`80_000`), `SUBAGENT_WRAPUP_MAX_CHARS` (`200`), `SUBAGENT_WRAPUP_NUDGE`, `agentIdOf`, `subagentKey`, `subagentWrapupNudgeFor`, `resolveSubagentTranscriptPath`, and `readSubagentContextUsage` in `scripts/lib/skill-nudge.mjs`, reusing `packages/mnema/lib/memory/context-usage.mjs` (`CONTEXT_TAIL_BYTES`, `parseContextUsageTail`) with single-read `isSidechain: true` Claude subagent fallback and parent-transcript isolation.
+- **Improved:** `scripts/skill-nudge-hook.mjs` makes `main()` async with fail-open exit `0`, stores per-subagent state in `subagent-*.json` (written only when triggered and before stdout), and emits the one-time wrap-up nudge on Claude `PostToolBatch` and Antigravity `PostInvocation` when `agent_id` is supplied; live Antigravity subagents omit `agent_id` on `PostToolUse`/`PostInvocation` (and `PreInvocation` skips wrapper-only subagent prompts), so they continue using the S7 `80K` brief ceiling fallback unless `agent_id` is supplied.
+- **Improved:** `scripts/skill-nudge.test.mjs` adds 8 tests covering `<80K` silence, `>=80K` one-time wrap-up (`isSidechain: true` and sibling subagent paths), `agent_id` isolation, parent-transcript isolation, Claude payload routing with Antigravity field names, fail-open handling on missing/directory/corrupt transcripts and unwritable state dirs, and Antigravity `PostInvocation`/`PostToolUse`; docs updated in `website/docs/reference/scripts.md`, `website/docs/guides/claude-code.md`, `website/docs/concepts/skills-and-naming.md`, and `website/docs/contributing/validation-and-ci.md`.
+- **How to use:** nothing to run by hand; after pulling and running the installer, Claude subagents (and Antigravity subagents when `agent_id` is present) automatically receive the one-time wrap-up checkpoint reminder at `80,000` tokens.
+
 ## 2026-12-13: Subagent orchestration v2, brief template, and S0-grounded agent maxTurns
 
 Spawning a subagent costs ~13K input tokens on its first turn, and unbudgeted subagent runs risk reading too broadly, running past useful context, or hitting runaway turn loops. The `workspace:subagent-orchestration` skill (`aw-workspace-subagent-orchestration`) is tightened to stay compact, gains a copy-pasteable brief template sibling file, and adds explicit `maxTurns` caps to all four canonical subagents while keeping `CLAUDE.md` loaded for `implementer` and `advisor`.
