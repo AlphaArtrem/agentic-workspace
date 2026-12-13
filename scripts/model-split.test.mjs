@@ -1,13 +1,15 @@
 // Tests for the Sonnet-main + Opus-advisor split: pure lib, settings CLI, and the hook (with a stub claude).
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import {
-  SONNET_GUIDE, buildBrief, isDecisionPrompt, isHeadless, isInteractive, isSonnet, mergeModelSplit, modelFromArgs, modelFromTranscript,
-  modelSplitCommand, modelSplitStatus, packetContext, removeModelSplit, resolveModel,
+  ADVISOR_COOLDOWN_PROMPTS, ADVISOR_MAX_CALLS_PER_SESSION, MODEL_SPLIT_EVENTS, SONNET_GUIDE, buildBrief,
+  canInvokeAdvisor, isDecisionPrompt, isHeadless, isInteractive, isSonnet, mergeModelSplit, modelFromArgs,
+  modelFromTranscript, modelSplitCommand, modelSplitStatus, packetContext, recordAdvisorCall, recordPrompt,
+  removeModelSplit, resolveModel, sanitizeSessionId,
 } from './lib/model-split.mjs';
 
 const CLI = new URL('./aw-model-split.mjs', import.meta.url).pathname;
@@ -80,6 +82,35 @@ describe('lib', () => {
     assert.equal(mergeModelSplit({ model: 'opus' }).model, 'opus');
     assert.equal(removeModelSplit({ model: 'opus' }, { modelSetByAw: 'sonnet' }).model, 'opus');
   });
+  test('hook timeouts are 10s for SessionStart and 85s for UserPromptSubmit', () => {
+    assert.deepEqual(MODEL_SPLIT_EVENTS, [
+      { event: 'SessionStart', timeout: 10 },
+      { event: 'UserPromptSubmit', timeout: 85 },
+    ]);
+  });
+  test('sanitizeSessionId strips path traversal and unsafe characters', () => {
+    assert.equal(sanitizeSessionId('sess-123_abc'), 'sess-123_abc');
+    const escaped = sanitizeSessionId('../../etc/passwd');
+    assert.ok(!escaped.includes('/') && !escaped.includes('..'));
+    assert.equal(sanitizeSessionId(''), 'default');
+    assert.equal(sanitizeSessionId(null), 'default');
+  });
+  test('cooldown and per-session cap helpers enforce 1 per 3 prompts and max 8 calls', () => {
+    assert.equal(ADVISOR_COOLDOWN_PROMPTS, 3);
+    assert.equal(ADVISOR_MAX_CALLS_PER_SESSION, 8);
+    let state = {};
+    const calledAt = [];
+    for (let prompt = 1; prompt <= 28; prompt += 1) {
+      state = recordPrompt(state);
+      if (canInvokeAdvisor(state)) {
+        calledAt.push(prompt);
+        state = recordAdvisorCall(state);
+      }
+    }
+    assert.deepEqual(calledAt, [1, 4, 7, 10, 13, 16, 19, 22]);
+    assert.equal(state.calls, 8);
+    assert.equal(canInvokeAdvisor(recordPrompt(state)), false);
+  });
 });
 
 describe('cli', () => {
@@ -93,6 +124,8 @@ describe('cli', () => {
     assert.equal(run(['install', '--user', '--settings', file]).status, 0);
     const installed = JSON.parse(readFileSync(file, 'utf8'));
     assert.equal(installed.model, 'sonnet');
+    assert.equal(installed.hooks.SessionStart.find((g) => g.hooks.some((h) => h.command.includes('AW_MODEL_SPLIT_HOOK'))).hooks[0].timeout, 10);
+    assert.equal(installed.hooks.UserPromptSubmit.find((g) => g.hooks.some((h) => h.command.includes('AW_MODEL_SPLIT_HOOK'))).hooks[0].timeout, 85);
     assert.ok(installed.hooks.UserPromptSubmit.some((g) => g.hooks.some((h) => h.command === 'keep-me')));
     assert.ok(readdirSync(dir).some((name) => name.includes('.aw-backup-')));
     assert.deepEqual(JSON.parse(readFileSync(join(dir, 'aw-model-split.json'), 'utf8')), { modelSetByAw: 'sonnet' });
@@ -193,8 +226,9 @@ if (process.env.STUB_MODE === 'hang') {
     }
   });
 
-  function runHook(input, { env = {}, parentArgs = 'claude --model=claude-sonnet-5-5', rawInput } = {}) {
+  function runHook(input, { env = {}, parentArgs = 'claude --model=claude-sonnet-5-5', rawInput, stateDir } = {}) {
     const state = temp();
+    const effectiveStateDir = stateDir ?? join(state, 'st');
     const log = join(state, 'stub.log');
     const cwd = temp();
     const result = spawnSync(process.execPath, [HOOK], {
@@ -203,13 +237,13 @@ if (process.env.STUB_MODE === 'hang') {
       timeout: 20000,
       env: {
         ...process.env, HOME: state, CLAUDE_CODE_ENTRYPOINT: 'cli', ANTHROPIC_MODEL: '', AW_MODEL_SPLIT: '', AW_MODEL_SPLIT_INNER: '',
-        AW_MODEL_SPLIT_PARENT_ARGS: parentArgs, AW_MODEL_SPLIT_STATE_DIR: join(state, 'st'),
+        AW_MODEL_SPLIT_PARENT_ARGS: parentArgs, AW_MODEL_SPLIT_STATE_DIR: effectiveStateDir,
         AW_MODEL_SPLIT_CLAUDE_BIN: stub, STUB_LOG: log, ...env,
       },
     });
     if (existsSync(`${log}.pid`)) pids.push(...readFileSync(`${log}.pid`, 'utf8').split('\n').filter(Boolean).map(Number));
     const calls = existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
-    return { ...result, calls, state: join(state, 'st'), cwd };
+    return { ...result, calls, state: effectiveStateDir, cwd };
   }
   const additional = (result) => JSON.parse(result.stdout).hookSpecificOutput.additionalContext;
   const start = { hook_event_name: 'SessionStart' };
@@ -343,6 +377,10 @@ if (process.env.STUB_MODE === 'hang') {
     assert.equal(call.args[call.args.indexOf('--permission-mode') + 1], 'default');
     assert.ok(!call.args.some((arg) => /bash/i.test(arg)) && !call.args.includes('--allowedTools'));
     assert.ok(call.args[0] === '-p' && call.args.every((arg) => !arg.includes('please review')), 'brief is on stdin, not argv');
+    assert.ok(call.args.includes('--no-session-persistence'));
+    assert.ok(call.args.includes('--disable-slash-commands'));
+    assert.equal(call.args[call.args.indexOf('--setting-sources') + 1], 'user');
+    assert.equal(call.args[call.args.indexOf('--settings') + 1], '{"disableAllHooks":true}');
     assert.ok(call.stdin.includes('please review this patch') && call.stdin.includes('earlier answer'));
     const text = additional(result);
     assert.match(text, /Advisor decision packet/);
@@ -380,5 +418,69 @@ if (process.env.STUB_MODE === 'hang') {
       env: { ...process.env, AW_MODEL_SPLIT_PARENT_ARGS: 'claude', AW_MODEL_SPLIT_STATE_DIR: join(temp(), 'st') },
     });
     assert.deepEqual([result.status, result.stdout], [0, '']);
+  });
+
+  test('hook advisor timeout default is 75s', () => {
+    const src = readFileSync(HOOK, 'utf8');
+    assert.match(src, /ADVISOR_TIMEOUT_MS\s*=\s*75_000\b/);
+  });
+
+  test('per-session cooldown allows 1 advisor call per 3 prompts', () => {
+    const stateDir = join(temp(), 'st');
+    const p1 = runHook({ ...submit('please review patch 1'), session_id: 'sess-cool' }, { stateDir });
+    const p2 = runHook({ ...submit('please review patch 2'), session_id: 'sess-cool' }, { stateDir });
+    const p3 = runHook({ ...submit('please review patch 3'), session_id: 'sess-cool' }, { stateDir });
+    const p4 = runHook({ ...submit('please review patch 4'), session_id: 'sess-cool' }, { stateDir });
+    assert.deepEqual([p1.calls.length, p2.calls.length, p3.calls.length, p4.calls.length], [1, 0, 0, 1]);
+    assert.deepEqual([p2.stdout, p3.stdout], ['', '']);
+    assert.ok(p4.stdout.includes('Verdict: ship it'));
+    // Non-decision prompts also count toward the 3-prompt cooldown window.
+    const p5 = runHook({ ...submit('what time is it'), session_id: 'sess-cool' }, { stateDir });
+    const p6 = runHook({ ...submit('list files'), session_id: 'sess-cool' }, { stateDir });
+    const p7 = runHook({ ...submit('please review patch 7'), session_id: 'sess-cool' }, { stateDir });
+    assert.deepEqual([p5.calls.length, p6.calls.length, p7.calls.length], [0, 0, 1]);
+    assert.ok(existsSync(join(stateDir, 'sessions', 'sess-cool.json')));
+  });
+
+  test('per-session cap stops at 8 advisor calls and isolates sessions', () => {
+    const stateDir = join(temp(), 'st');
+    let callsA = 0;
+    for (let i = 1; i <= 25; i += 1) {
+      const res = runHook({ ...submit(`please review ${i}`), session_id: 'sess-a' }, { stateDir });
+      assert.equal(res.status, 0);
+      callsA += res.calls.length;
+    }
+    assert.equal(callsA, 8);
+    // A second session in the same state dir is independent and starts unthrottled.
+    const resB = runHook({ ...submit('please review in session b'), session_id: 'sess-b' }, { stateDir });
+    assert.equal(resB.calls.length, 1);
+    assert.ok(resB.stdout.includes('Verdict: ship it'));
+    // Path traversal in session_id stays confined to sessions/.
+    const traversal = runHook({ ...submit('please review'), session_id: '../../escape' }, { stateDir });
+    assert.equal(traversal.calls.length, 1);
+    assert.equal(readdirSync(join(stateDir, 'sessions')).filter((n) => n.endsWith('.json')).length, 3);
+  });
+
+  test('corrupt session JSON fails open and stale sessions older than 7 days are pruned', () => {
+    const stateDir = join(temp(), 'st');
+    const sessionsDir = join(stateDir, 'sessions');
+    mkdirSync(sessionsDir, { recursive: true });
+    writeFileSync(join(sessionsDir, 'sess-corrupt.json'), '{not valid json');
+    const staleFile = join(sessionsDir, 'stale.json');
+    const freshFile = join(sessionsDir, 'fresh.json');
+    writeFileSync(staleFile, '{"prompts":1}');
+    writeFileSync(freshFile, '{"prompts":1}');
+    const eightDaysAgo = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
+    utimesSync(staleFile, eightDaysAgo, eightDaysAgo);
+
+    const res = runHook({ ...submit('please review this patch'), session_id: 'sess-corrupt' }, { stateDir });
+    assert.equal(res.status, 0);
+    assert.equal(res.calls.length, 1);
+    assert.ok(res.stdout.includes('Verdict: ship it'));
+    assert.deepEqual(JSON.parse(readFileSync(join(sessionsDir, 'sess-corrupt.json'), 'utf8')), {
+      prompts: 1, calls: 1, lastCallPrompt: 1,
+    });
+    assert.ok(!existsSync(staleFile));
+    assert.ok(existsSync(freshFile));
   });
 });
