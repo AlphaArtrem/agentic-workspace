@@ -8,6 +8,13 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-13: Read-only idle Claude worker process reporter in doctor hooks (Claude Reference C7)
+
+Long-lived Claude Code sessions can leave idle `claude` worker processes holding memory in the background without an obvious signal during hook checks. `hook-health.mjs` (`doctor hooks` and the `SessionStart` health hook) now inspects running processes in read-only mode on macOS and Linux and surfaces an advisory `idle_claude_processes` notice when any `claude` worker has run longer than 2 hours and uses more than 150 MB RSS, without modifying configs or killing processes.
+
+- **Added:** `parsePsElapsedSeconds` and `detectIdleClaudeProcesses` in `scripts/lib/hook-health.mjs`, wired into `runHookHealth` (`idle_claude_processes` notice, `summary.idleClaudeProcessCount`, and `idleClaudeProcesses` report list) and `formatHealthText` (per-process `PID`, `etime`, and MB details), skipping gracefully on Windows or when `ps` is unavailable and matching only the exact `claude` executable basename (excluding desktop/helper apps); verified by `scripts/hook-health.test.mjs` and documented in `website/docs/reference/scripts.md`.
+- **How to use:** nothing to configure by hand; `SessionStart` surfaces the advisory notice at most once every 24 hours when matching processes are present, and running `node scripts/aw-skills.mjs doctor hooks` prints each matching process's `PID`, elapsed time, and RSS MB so you can inspect or stop unused sessions yourself.
+
 ## 2026-12-13: Prune installer backups to the 3 newest per target
 
 Repeated installs and updates that run `aw-skills`, `aw-memory hooks`, `aw-model-split`, or path replacements previously accumulated unbounded `<path>.aw-backup-*` files and directories across `~/.claude`, `~/.codex`, `~/.gemini/config`, `~/.cursor`, and `~/.agents`. Both installers now automatically prune older `.aw-backup-*` entries so each target path keeps at most its 3 newest backups while custom backups stay untouched.

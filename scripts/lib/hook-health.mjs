@@ -2,7 +2,7 @@
 // Antigravity (plus best-effort Copilot/OpenCode JSON presence), bounded Claude
 // transcript error aggregation (never exposing prompt/stderr text), and safe
 // auto-fix strictly scoped to AW-owned entries.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { accessSync, constants as fsConstants, realpathSync } from 'node:fs';
 import {
   copyFile, mkdir, open, readdir, readFile, rename, rm, stat, writeFile,
@@ -1109,6 +1109,26 @@ export async function runHookHealth(options = {}) {
   const healthy = issues.length === 0 && activeTranscriptErrors.length === 0;
   const claudeAutoMemoryNotice = await detectClaudeAutoMemoryNotice(home, options.claudeSettingsPath);
   if (claudeAutoMemoryNotice) notices.push(claudeAutoMemoryNotice);
+  const psBudget = Math.max(100, timeBudgetMs - (Date.now() - startMs));
+  const idleClaudeProcesses = detectIdleClaudeProcesses({
+    platform: options.platform ?? process.platform,
+    psRunner: options.psRunner ?? null,
+    env,
+    timeBudgetMs: Math.min(1000, psBudget),
+  });
+  if (idleClaudeProcesses.length > 0) {
+    const totalMb = idleClaudeProcesses.reduce((sum, proc) => sum + proc.rssMb, 0);
+    notices.push({
+      code: 'idle_claude_processes',
+      severity: 'notice',
+      app: 'claude',
+      path: null,
+      awOwned: false,
+      count: idleClaudeProcesses.length,
+      processes: idleClaudeProcesses,
+      message: `${idleClaudeProcesses.length} idle claude worker process(es) running >2h and >150 MB (~${totalMb} MB total); inspect with ps or stop unused sessions manually.`,
+    });
+  }
 
   return {
     healthy,
@@ -1119,13 +1139,121 @@ export async function runHookHealth(options = {}) {
       noticeCount: notices.length,
       transcriptErrorCount: transcriptErrors.length,
       activeTranscriptErrorCount: activeTranscriptErrors.length,
+      idleClaudeProcessCount: idleClaudeProcesses.length,
     },
     configs,
     issues,
     notices,
     transcriptErrors,
     activeTranscriptErrors,
+    idleClaudeProcesses,
   };
+}
+
+const IDLE_CLAUDE_MIN_SECONDS = 7200; // > 2h
+const IDLE_CLAUDE_MIN_RSS_KB = 153600; // > 150 MB
+
+export function parsePsElapsedSeconds(etime) {
+  if (typeof etime !== 'string') return null;
+  const raw = etime.trim();
+  if (!raw) return null;
+  if (raw.includes('-')) {
+    const dayMatch = /^(\d+)-(\d{1,2}):(\d{2}):(\d{2})$/.exec(raw);
+    if (!dayMatch) return null;
+    const days = Number(dayMatch[1]);
+    const hours = Number(dayMatch[2]);
+    const minutes = Number(dayMatch[3]);
+    const seconds = Number(dayMatch[4]);
+    if (hours >= 24 || minutes >= 60 || seconds >= 60) return null;
+    return (((days * 24 + hours) * 60 + minutes) * 60) + seconds;
+  }
+  const hmsMatch = /^(\d+):(\d{2}):(\d{2})$/.exec(raw);
+  if (hmsMatch) {
+    const hours = Number(hmsMatch[1]);
+    const minutes = Number(hmsMatch[2]);
+    const seconds = Number(hmsMatch[3]);
+    if (minutes >= 60 || seconds >= 60) return null;
+    return ((hours * 60 + minutes) * 60) + seconds;
+  }
+  const msMatch = /^(\d+):(\d{2})$/.exec(raw);
+  if (msMatch) {
+    const minutes = Number(msMatch[1]);
+    const seconds = Number(msMatch[2]);
+    if (seconds >= 60) return null;
+    return (minutes * 60) + seconds;
+  }
+  return null;
+}
+
+export function detectIdleClaudeProcesses({
+  platform = process.platform,
+  psRunner = null,
+  env = process.env,
+  timeBudgetMs = 1000,
+} = {}) {
+  if (platform === 'win32') return [];
+
+  const timeoutMs = Math.max(100, Math.min(1000, Number.isFinite(timeBudgetMs) ? timeBudgetMs : 1000));
+  let result;
+  try {
+    if (typeof psRunner === 'function') {
+      result = psRunner({ platform, env, timeBudgetMs });
+    } else {
+      const args = typeof process.getuid === 'function'
+        ? ['-u', String(process.getuid()), '-o', 'pid=,ppid=,etime=,rss=,comm=']
+        : ['-axo', 'pid=,ppid=,etime=,rss=,comm='];
+      result = spawnSync('ps', args, {
+        encoding: 'utf8',
+        timeout: timeoutMs,
+        env,
+      });
+    }
+  } catch {
+    return [];
+  }
+
+  let stdout = '';
+  if (typeof result === 'string') {
+    stdout = result;
+  } else if (isPlainObject(result)) {
+    if (result.error || result.signal) return [];
+    if ('status' in result && result.status !== undefined && result.status !== 0) return [];
+    if (typeof result.stdout !== 'string') return [];
+    stdout = result.stdout;
+  } else {
+    return [];
+  }
+
+  const matches = [];
+  for (const line of stdout.split(/\r?\n/)) {
+    const match = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\d+)\s+(.+?)\s*$/.exec(line);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    const ppid = Number(match[2]);
+    const etime = match[3];
+    const rssKb = Number(match[4]);
+    const command = match[5];
+    if (!Number.isSafeInteger(pid) || pid <= 0 || !Number.isSafeInteger(ppid) || ppid < 0 || !Number.isSafeInteger(rssKb)) {
+      continue;
+    }
+    if (command.split('/').pop().trim() !== 'claude') continue;
+    const elapsedSeconds = parsePsElapsedSeconds(etime);
+    if (elapsedSeconds === null || elapsedSeconds <= IDLE_CLAUDE_MIN_SECONDS) continue;
+    if (rssKb <= IDLE_CLAUDE_MIN_RSS_KB) continue;
+
+    matches.push({
+      pid,
+      ppid,
+      etime,
+      elapsedSeconds,
+      rssKb,
+      rssMb: Math.round(rssKb / 1024),
+      command,
+    });
+  }
+
+  matches.sort((a, b) => (b.rssKb - a.rssKb) || (a.pid - b.pid));
+  return matches;
 }
 
 const EXTERNAL_RTK_GUARD_RE =
@@ -1424,6 +1552,12 @@ export function formatHealthText(report, fixResult = null) {
     lines.push(`Notices (${report.notices.length}):`);
     for (const notice of report.notices) {
       lines.push(`  - [${notice.code}] (${notice.app}) ${notice.message}`);
+    }
+  }
+  if ((report.idleClaudeProcesses?.length ?? 0) > 0) {
+    lines.push(`Idle Claude worker processes (${report.idleClaudeProcesses.length}, >2h & >150 MB):`);
+    for (const proc of report.idleClaudeProcesses) {
+      lines.push(`  - PID ${proc.pid} (ppid ${proc.ppid}): etime ${proc.etime}, ${proc.rssMb} MB — ${proc.command}`);
     }
   }
   if (report.transcriptErrors.length > 0) {
