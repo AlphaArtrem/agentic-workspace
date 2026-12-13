@@ -38,22 +38,245 @@ function Get-LinkAwareItem {
 
 # Moves an existing path aside instead of deleting it. The suffix counter only
 # matters when two runs land in the same second.
+function Invoke-PruneBackups {
+  param(
+    [Parameter(Mandatory = $true)]
+    [string[]]$Arguments
+  )
+
+  $pruneBackupsJs = @'
+// Prunes .aw-backup-* entries per target prefix, keeping at most the 3 newest.
+// Supports --target <path> (single prefix) or --dirs <dir1> [<dir2> ...].
+const fs = require('node:fs');
+const path = require('node:path');
+
+const MAX_BACKUPS = 3;
+const MARKER = '.aw-backup-';
+const ISO_BASIC = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z(?:-(.+))?$/;
+const ISO_EXTENDED = /^(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z(?:-(.+))?$/;
+
+const parseTimestamp = (year, month, day, hour, minute, second, ms) => {
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+    return null;
+  }
+  const ts = Date.UTC(year, month - 1, day, hour, minute, second, ms);
+  return Number.isFinite(ts) ? ts : null;
+};
+
+const parseCollisionSeq = (remainder) => {
+  if (!remainder) return 0;
+  const match = /^(?:.*-)?(\d+)$/.exec(remainder);
+  return match ? Number(match[1]) : 0;
+};
+
+const parseBackupEntry = (fullPath, name, suffix) => {
+  let stat;
+  try {
+    stat = fs.lstatSync(fullPath);
+  } catch (error) {
+    if (error && error.code === 'ENOENT') return null;
+    throw error;
+  }
+  const mtimeMs = stat.mtimeMs;
+
+  let ts = null;
+  let seq = 0;
+  const basic = ISO_BASIC.exec(suffix);
+  if (basic) {
+    ts = parseTimestamp(
+      Number(basic[1]), Number(basic[2]), Number(basic[3]),
+      Number(basic[4]), Number(basic[5]), Number(basic[6]), 0,
+    );
+    if (ts !== null) seq = parseCollisionSeq(basic[7]);
+  } else {
+    const ext = ISO_EXTENDED.exec(suffix);
+    if (ext) {
+      ts = parseTimestamp(
+        Number(ext[1]), Number(ext[2]), Number(ext[3]),
+        Number(ext[4]), Number(ext[5]), Number(ext[6]), Number(ext[7]),
+      );
+      if (ts !== null) seq = parseCollisionSeq(ext[8]);
+    }
+  }
+
+  return {
+    fullPath,
+    name,
+    ts: ts !== null ? ts : mtimeMs,
+    seq,
+    mtimeMs,
+  };
+};
+
+const compareNewestFirst = (a, b) => {
+  if (b.ts !== a.ts) return b.ts - a.ts;
+  if (b.seq !== a.seq) return b.seq - a.seq;
+  if (b.mtimeMs !== a.mtimeMs) return b.mtimeMs - a.mtimeMs;
+  if (b.name !== a.name) return b.name > a.name ? 1 : -1;
+  return 0;
+};
+
+const removeBackup = (entry) => {
+  fs.rmSync(entry.fullPath, { recursive: true, force: true });
+};
+
+const pruneGroups = (groups) => {
+  let pruned = 0;
+  for (const entries of groups.values()) {
+    if (entries.length <= MAX_BACKUPS) continue;
+    entries.sort(compareNewestFirst);
+    for (const stale of entries.slice(MAX_BACKUPS)) {
+      removeBackup(stale);
+      pruned += 1;
+    }
+  }
+  return pruned;
+};
+
+const readDirSafe = (dir) => {
+  try {
+    return fs.readdirSync(dir);
+  } catch (error) {
+    if (error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) return null;
+    throw error;
+  }
+};
+
+const args = process.argv.slice(2);
+let totalPruned = 0;
+
+if (args[0] === '--target') {
+  const targetPath = args[1];
+  if (targetPath) {
+    const dir = path.dirname(targetPath);
+    const prefix = path.basename(targetPath);
+    const names = prefix ? readDirSafe(dir) : null;
+    if (names) {
+      const expectedStart = `${prefix}${MARKER}`;
+      const groups = new Map();
+      const bucket = [];
+      for (const name of names) {
+        if (!name.startsWith(expectedStart) || name.length === expectedStart.length) continue;
+        const suffix = name.slice(expectedStart.length);
+        const parsed = parseBackupEntry(path.join(dir, name), name, suffix);
+        if (parsed) bucket.push(parsed);
+      }
+      if (bucket.length > MAX_BACKUPS) {
+        groups.set(prefix, bucket);
+        totalPruned += pruneGroups(groups);
+      }
+    }
+  }
+} else if (args[0] === '--dirs') {
+  const seenDirs = new Set();
+  for (const rawDir of args.slice(1)) {
+    if (!rawDir) continue;
+    let resolved;
+    try {
+      resolved = fs.realpathSync(rawDir);
+    } catch (error) {
+      if (error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) continue;
+      throw error;
+    }
+    if (seenDirs.has(resolved)) continue;
+    seenDirs.add(resolved);
+
+    const names = readDirSafe(resolved);
+    if (!names) continue;
+    const groups = new Map();
+    for (const name of names) {
+      const idx = name.lastIndexOf(MARKER);
+      if (idx <= 0 || idx + MARKER.length >= name.length) continue;
+      const prefix = name.slice(0, idx);
+      const suffix = name.slice(idx + MARKER.length);
+      const parsed = parseBackupEntry(path.join(resolved, name), name, suffix);
+      if (!parsed) continue;
+      let bucket = groups.get(prefix);
+      if (!bucket) {
+        bucket = [];
+        groups.set(prefix, bucket);
+      }
+      bucket.push(parsed);
+    }
+    totalPruned += pruneGroups(groups);
+  }
+}
+
+if (totalPruned > 0) {
+  console.log(`Pruned ${totalPruned} old backup(s) (keeping at most ${MAX_BACKUPS} per target)`);
+}
+'@
+  $pruneBackupsJs | & node - @Arguments
+  if ($LASTEXITCODE -ne 0) { throw 'backup pruning failed' }
+}
+
+function Remove-OldBackups {
+  param(
+    [Parameter(Mandatory = $true)]
+    [string]$TargetPath
+  )
+
+  Invoke-PruneBackups -Arguments @('--target', $TargetPath)
+}
+
+function Invoke-ManagedBackupPrune {
+  Invoke-PruneBackups -Arguments @(
+    '--dirs',
+    (Join-Path $awHome '.agents'),
+    (Join-Path $awHome '.cursor'),
+    (Join-Path $awHome '.claude'),
+    $claudeAgentsTarget,
+    $awCodexHome,
+    $codexAgentsTarget,
+    $awGeminiConfigDir,
+    $geminiRulesTarget,
+    $geminiAgentsTarget
+  )
+}
+
 function Backup-ExistingPath {
   param(
     [Parameter(Mandatory = $true)]
     [string]$TargetPath
   )
 
-  $backupPath = "$TargetPath.aw-backup-$backupStamp"
-  $suffix = 1
+  $prefixName = "$(Split-Path -Leaf $TargetPath).aw-backup-$backupStamp"
+  $parentDir = Split-Path -Parent $TargetPath
+  if (-not $parentDir) { $parentDir = '.' }
+  $maxSuffix = -1
+  if (Get-LinkAwareItem -Path (Join-Path $parentDir $prefixName)) {
+    $maxSuffix = 0
+  }
+  $dashPrefix = "$prefixName-"
+  if (Test-Path -LiteralPath $parentDir -PathType Container) {
+    foreach ($item in (Get-ChildItem -LiteralPath $parentDir -Force -ErrorAction SilentlyContinue)) {
+      if ($item.Name.StartsWith($dashPrefix, [StringComparison]::Ordinal)) {
+        $rest = $item.Name.Substring($dashPrefix.Length)
+        $parsed = 0
+        if ($rest -match '^\d+$' -and [int]::TryParse($rest, [ref]$parsed) -and $parsed -gt $maxSuffix) {
+          $maxSuffix = $parsed
+        }
+      }
+    }
+  }
+
+  $prefix = "$TargetPath.aw-backup-$backupStamp"
+  if ($maxSuffix -ge 0) {
+    $suffix = $maxSuffix + 1
+    $backupPath = "$prefix-$suffix"
+  } else {
+    $suffix = 1
+    $backupPath = $prefix
+  }
   while (Get-LinkAwareItem -Path $backupPath) {
-    $backupPath = "$TargetPath.aw-backup-$backupStamp-$suffix"
+    $backupPath = "$prefix-$suffix"
     $suffix++
   }
 
   Move-Item -LiteralPath $TargetPath -Destination $backupPath
   $script:backupCount++
   Write-Host "Backed up $TargetPath -> $backupPath"
+  Remove-OldBackups -TargetPath $TargetPath
 }
 
 # Links TargetPath to SourcePath. A link that already points at SourcePath is
@@ -596,6 +819,8 @@ console.log(`claude auto-memory disabled (${updated.join(', ')})`);
 } finally {
   Pop-Location
 }
+
+Invoke-ManagedBackupPrune
 
 # Command shims so aw-memory, aw-skills, token-bench, and mnema run without editing the PATH by hand.
 $binDir = Join-Path $awHome '.agents/bin'

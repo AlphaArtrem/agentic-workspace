@@ -50,7 +50,7 @@ Run the installer from the cloned repository.
 
 3. **Copies the Codex role files** from `.agents/codex-agents/` to `~/.codex/agents/`. Codex 0.173 can list symlinked roles and still fail to spawn them. The installer converts its old links to regular files, refreshes copies marked as generated, and backs up a custom file if it has the same name.
 
-The installer also runs `node scripts/aw-skills.mjs apply --user`, which adds `skillOverrides` for the `aw-*` skills to `~/.claude/settings.json` so Claude Code lists only the core skills in full, and lists seven bundled Claude Code skills (`claude-api`, `dataviz`, `loop`, `plugin-authoring`, `run`, `schedule`, `workflow-authoring`) name-only when you have no entry for them, noting what it added in `~/.claude/aw-added-settings.json`. It writes a `settings.json.aw-backup-<timestamp>` first, leaves your other settings alone, and changes nothing on a re-run. See [Skill tiers](../concepts/skills-and-naming.md#skill-tiers).
+The installer also runs `node scripts/aw-skills.mjs apply --user`, which adds `skillOverrides` for the `aw-*` skills to `~/.claude/settings.json` so Claude Code lists only the core skills in full, and lists seven bundled Claude Code skills (`claude-api`, `dataviz`, `loop`, `plugin-authoring`, `run`, `schedule`, `workflow-authoring`) name-only when you have no entry for them, noting what it added in `~/.claude/aw-added-settings.json`. It writes a `settings.json.aw-backup-<timestamp>` first (pruned to the 3 newest backups at the end of install), leaves your other settings alone, and changes nothing on a re-run. See [Skill tiers](../concepts/skills-and-naming.md#skill-tiers).
 
 The installer also runs `node scripts/aw-memory.mjs hooks install --user`, which adds gated project-memory hooks to the same `settings.json` (see [user-level hooks](../project-memory/hooks-and-guard.md#user-level-hooks)), and writes `aw-memory`, `aw-skills`, `token-bench`, and a `mnema` compatibility wrapper (delegating to `scripts/aw-memory.mjs`) to `~/.agents/bin`. It does not edit your shell profile; if `~/.agents/bin` is not on your `PATH` it prints the line to add: `export PATH="$HOME/.agents/bin:$PATH"`. On Windows the wrappers are `.cmd` files.
 
@@ -72,7 +72,7 @@ The installer does not register the optional project memory MCP server. It only 
 
 :::note The installer backs up custom files it needs to replace
 
-The installer keeps existing links to this clone at paths that still use links. When it needs to replace a custom file, folder, or link, it renames it to `<path>.aw-backup-<UTC timestamp>`, for example `~/.claude/CLAUDE.md.aw-backup-20260919T101500Z`. Each move prints a `Backed up <path> -> <backup>` line. See how to [restore a backup](./uninstall.mdx#restore-your-previous-files).
+The installer keeps existing links to this clone at paths that still use links. When it needs to replace a custom file, folder, or link, it renames it to `<path>.aw-backup-<UTC timestamp>`, for example `~/.claude/CLAUDE.md.aw-backup-20260919T101500Z`. Each move prints a `Backed up <path> -> <backup>` line. To prevent backups from accumulating across updates, the installer keeps at most the 3 newest `.aw-backup-*` entries per target path, automatically pruning older `.aw-backup-*` copies while leaving non-`.aw-backup-` backups (such as `.bak` or `.backup`) untouched. See how to [restore a backup](./uninstall.mdx#restore-your-previous-files).
 
 :::
 
@@ -202,7 +202,7 @@ The skill count matches the "Type `aw-` to see all ... workspace skills" line in
 | `Failed to create symlink at '...'` (Windows) | Turn on Developer Mode, or run PowerShell with permission to create symbolic links, then run the installer again. |
 | A link exists but the agent sees no skills | The clone moved or was deleted, so the link is dangling. Run the installer again from the clone's new location. |
 | The skills are there but old | Generated files only change when a sync script runs. See [Update](./update.md). |
-| My own `CLAUDE.md` or skills disappeared | The installer moved them to `<path>.aw-backup-<timestamp>` next to the original. See [Restore your previous files](./uninstall.mdx#restore-your-previous-files). |
+| My own `CLAUDE.md` or skills disappeared | The installer moved them to `<path>.aw-backup-<timestamp>` next to the original (keeping at most the 3 newest `.aw-backup-*` backups per target). See [Restore your previous files](./uninstall.mdx#restore-your-previous-files). |
 
 ## Next
 

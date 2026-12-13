@@ -60,13 +60,13 @@ The installers:
 - regenerate `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/agentic-workspace.mdc`, `.agents/global/`, `.agents/rules/`, `.agents/antigravity-rules/`, `.agents/agents/`, `.agents/claude-agents/`, and `.agents/codex-agents/` from the canonical instruction source
 - regenerate `.agents/skills/` and `.agents/references/`
 - create user-level links at `~/.agents/skills`, `~/.agents/references`, `~/.cursor/skills`, `~/.cursor/references`, `~/.claude/skills`, `~/.claude/references`, `~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md`, `~/.claude/rules`, `~/.claude/agents/<name>.md`, `~/.gemini/config/AGENTS.md`, `~/.gemini/config/references`, `~/.gemini/config/rules/aw-<domain>.md`, and `~/.gemini/config/agents/<name>.md`, plus register `.agents/skills` in `~/.gemini/config/skills.json` and install user-level hooks for Claude Code, Codex, and Antigravity
-- leave links that already point into the clone unchanged, and move anything else at those paths to `<path>.aw-backup-<UTC timestamp>` instead of deleting it
+- leave links that already point into the clone unchanged, move anything else at those paths to `<path>.aw-backup-<UTC timestamp>` instead of deleting it, and keep at most the 3 newest `.aw-backup-*` backups per target path (pruning older `.aw-backup-*` copies while leaving non-`.aw-backup-` backups untouched)
 - let Claude Code, Codex, Antigravity, and Cursor use the same generated mirror without any extra manual setup
 
 The uninstallers:
 
 - remove the same user-level links and AW config entries under `~/.agents`, `~/.cursor`, `~/.claude`, `~/.codex`, and `~/.gemini/config`, but only while they still point into the clone; anything else at those paths is left in place and reported
-- list any installer backups with the command to restore each (backups are never deleted)
+- list any retained installer backups with the command to restore each (the uninstaller never deletes backups)
 - delete repo-local generated outputs: `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/agentic-workspace.mdc`, `.agents/skills/`, `.agents/references/`, `.agents/global/`, `.agents/rules/`, `.agents/antigravity-rules/`, `.agents/agents/`, `.agents/claude-agents/`, and `.agents/codex-agents/`
 
 Generated tool-facing outputs are intentionally not committed to git. Run the installer, or run the sync scripts locally, whenever you need them in your working copy.
