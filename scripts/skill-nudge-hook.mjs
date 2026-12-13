@@ -5,11 +5,15 @@ import { appendFileSync, mkdirSync, readFileSync, readdirSync, renameSync, statS
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import {
+  agentIdOf,
   antigravityTaskKey,
   emptyTask,
   isSystemMessageWakeup,
   normalizeAntigravityToolCall,
   nudgeFor,
+  readSubagentContextUsage,
+  subagentKey,
+  subagentWrapupNudgeFor,
   taskKey,
   updateTask,
 } from './lib/skill-nudge.mjs';
@@ -77,14 +81,31 @@ function saveState(file, state, key, task) {
   renameSync(tmp, file);
 }
 
-function main() {
+async function evaluateSubagentWrapup(input, dir) {
+  const subKey = subagentKey(input);
+  if (!subKey) return null;
+  const subFile = join(dir, `subagent-${safeName(subKey)}.json`);
+  const state = loadState(subFile);
+  const entry = state[subKey];
+  if (entry?.wrapupNudged) return null;
+  const usage = await readSubagentContextUsage(input);
+  const nudge = subagentWrapupNudgeFor(entry, usage?.ctx);
+  if (!nudge) return null;
+  mkdirSync(dir, { recursive: true });
+  saveState(subFile, state, subKey, { wrapupNudged: true });
+  return nudge;
+}
+
+async function main() {
   let raw = '';
   try {
     raw = readFileSync(0, 'utf8');
   } catch {
     raw = '';
   }
-  const antigravityHint = process.argv.includes('--antigravity') || /"(?:conversationId|hookEventName|toolCall)"/.test(raw);
+  const isAntigravityFlag = process.argv.includes('--antigravity');
+  const antigravityHint = /"(?:conversationId|hookEventName|toolCall)"/.test(raw);
+  const likelyAntigravity = isAntigravityFlag || (antigravityHint && !/"(?:session_id|hook_event_name|tool_calls)"/.test(raw));
   let wrote = false;
   const writeOut = (text) => {
     wrote = true;
@@ -92,18 +113,46 @@ function main() {
   };
 
   if (process.env.AW_SKILLS_NUDGE === 'off') {
-    if (antigravityHint) writeOut('{}');
+    if (likelyAntigravity) writeOut('{}');
     return;
   }
 
   const dir = stateDir();
   try {
     const input = JSON.parse(raw);
-    const isAntigravity = antigravityHint || (input && typeof input === 'object' && !Array.isArray(input) && typeof input.conversationId === 'string');
+    const isPlainObj = input && typeof input === 'object' && !Array.isArray(input);
+    const isClaudeShape = isPlainObj && (
+      typeof input.session_id === 'string'
+      || typeof input.hook_event_name === 'string'
+      || Array.isArray(input.tool_calls)
+    );
+    const isAntigravity = isAntigravityFlag || (
+      !isClaudeShape
+      && isPlainObj
+      && (
+        typeof input.conversationId === 'string'
+        || typeof input.hookEventName === 'string'
+        || (input.toolCall !== null && typeof input.toolCall === 'object' && !Array.isArray(input.toolCall))
+      )
+    );
 
     if (isAntigravity) {
-      if (!input || typeof input !== 'object' || Array.isArray(input) || input.agent_id) {
+      if (!input || typeof input !== 'object' || Array.isArray(input)) {
         writeOut('{}');
+        return;
+      }
+      if (agentIdOf(input)) {
+        if (input.hookEventName !== 'PostInvocation') {
+          writeOut('{}');
+          return;
+        }
+        const nudge = await evaluateSubagentWrapup(input, dir);
+        if (nudge) {
+          writeOut(JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: nudge.text } }] }));
+          pruneOld(dir);
+        } else {
+          writeOut('{}');
+        }
         return;
       }
       if (typeof input.conversationId !== 'string' || input.conversationId.length === 0) {
@@ -149,7 +198,17 @@ function main() {
       return;
     }
 
-    if (!input || typeof input !== 'object' || input.agent_id) return;
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return;
+    if (agentIdOf(input)) {
+      const event = input.hook_event_name;
+      if (event && event !== 'PostToolBatch') return;
+      const nudge = await evaluateSubagentWrapup(input, dir);
+      if (nudge) {
+        writeOut(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolBatch', additionalContext: nudge.text } }));
+        pruneOld(dir);
+      }
+      return;
+    }
     if (!input.session_id || !Array.isArray(input.tool_calls)) return;
 
     mkdirSync(dir, { recursive: true });
@@ -169,9 +228,9 @@ function main() {
     }
     pruneOld(dir);
   } catch (error) {
-    if (antigravityHint && !wrote) writeOut('{}');
+    if (likelyAntigravity && !wrote) writeOut('{}');
     logError(dir, error);
   }
 }
 
-main();
+main().catch(() => {});

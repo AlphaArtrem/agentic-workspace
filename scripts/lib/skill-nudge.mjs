@@ -1,9 +1,15 @@
-// Pure detection logic for the skill-nudge hook. No I/O: the hook script owns state and stdin/stdout.
+// Detection and subagent context-usage helpers for the skill-nudge hook.
 // Invariant: tasks are plain JSON (sets are arrays) and updateTask never mutates its input.
 import { createHash } from 'node:crypto';
+import { statSync } from 'node:fs';
+import { open, stat } from 'node:fs/promises';
+import { basename, dirname, extname, join } from 'node:path';
 
 export const NUDGE_SKILL = 'aw-workspace-subagent-orchestration';
 export const THRESHOLDS = { researchReads: 12, wideFiles: 6, deepLines: 200 };
+export const SUBAGENT_WRAPUP_THRESHOLD = 80_000;
+export const SUBAGENT_WRAPUP_MAX_CHARS = 200;
+export const SUBAGENT_WRAPUP_NUDGE = '[aw-skills] Budget reached: stop exploring, write a checkpoint (path:line, done/not done, next step) and report now.';
 
 const EDIT_TOOLS = new Set(['Edit', 'MultiEdit', 'Write', 'NotebookEdit']);
 const SEARCH_TOOLS = new Set(['Grep', 'Glob']);
@@ -145,4 +151,130 @@ export function nudgeFor(task) {
     signal,
     text: `[aw-skills] This task ${reason}. Load the ${NUDGE_SKILL} skill and follow its fit check, or say in one line why this task does not need it.`,
   };
+}
+
+export function agentIdOf(input) {
+  if (!input || typeof input !== 'object') return null;
+  if (typeof input.agent_id !== 'string') return null;
+  const trimmed = input.agent_id.trim();
+  return trimmed || null;
+}
+
+export function subagentKey(input) {
+  const agentId = agentIdOf(input);
+  if (!agentId) return null;
+  const sessionOrConv = (typeof input?.session_id === 'string' && input.session_id.trim())
+    || (typeof input?.conversationId === 'string' && input.conversationId.trim())
+    || '';
+  return `${sessionOrConv || 'no-session'}::subagent::${agentId}`;
+}
+
+export function subagentWrapupNudgeFor(entry, usageTokens, threshold = SUBAGENT_WRAPUP_THRESHOLD) {
+  if (entry?.wrapupNudged) return null;
+  if (!Number.isFinite(usageTokens) || usageTokens < threshold) return null;
+  return { signal: 'subagent_wrapup', text: SUBAGENT_WRAPUP_NUDGE };
+}
+
+function resolveSubagentTranscriptTarget(input) {
+  if (!input || typeof input !== 'object') return { path: null, explicitSubagent: false };
+  const agentPath = typeof input.agent_transcript_path === 'string' ? input.agent_transcript_path.trim() : '';
+  if (agentPath) return { path: agentPath, explicitSubagent: true };
+  const rawCandidate = input.transcript_path ?? input.transcriptPath;
+  const candidate = typeof rawCandidate === 'string' ? rawCandidate.trim() : '';
+  if (!candidate) return { path: null, explicitSubagent: false };
+  let resolvedPath = candidate;
+  const agentId = agentIdOf(input);
+  if (
+    agentId
+    && !/[/\\]/.test(agentId)
+    && !agentId.includes('..')
+    && /\.jsonl$/i.test(candidate)
+    && !/[/\\]subagents[/\\]/i.test(candidate)
+  ) {
+    const dir = dirname(candidate);
+    const stem = basename(candidate, extname(candidate));
+    for (const filename of [`agent-${agentId}.jsonl`, `${agentId}.jsonl`]) {
+      const sibling = join(dir, stem, 'subagents', filename);
+      try {
+        if (statSync(sibling).isFile()) {
+          resolvedPath = sibling;
+          break;
+        }
+      } catch {
+        // Sibling subagent transcript absent or unreadable; keep candidate.
+      }
+    }
+  }
+  return { path: resolvedPath, explicitSubagent: /[/\\]subagents[/\\]/i.test(resolvedPath) };
+}
+
+export function resolveSubagentTranscriptPath(input) {
+  return resolveSubagentTranscriptTarget(input).path;
+}
+
+async function loadContextUsage() {
+  try {
+    return await import(new URL('../../packages/mnema/lib/memory/context-usage.mjs', import.meta.url).href);
+  } catch {
+    return null;
+  }
+}
+
+export async function readSubagentContextUsage(input) {
+  const { path: transcriptPath, explicitSubagent } = resolveSubagentTranscriptTarget(input);
+  if (!transcriptPath) return null;
+  const contextUsage = await loadContextUsage();
+  if (!contextUsage) return null;
+
+  const { CONTEXT_TAIL_BYTES, parseContextUsageTail } = contextUsage;
+  let handle = null;
+  try {
+    const info = await stat(transcriptPath);
+    if (!info.isFile() || info.size <= 0) return null;
+    const limit = Number.isFinite(CONTEXT_TAIL_BYTES) && CONTEXT_TAIL_BYTES > 0 ? CONTEXT_TAIL_BYTES : 256 * 1024;
+    const len = Math.min(info.size, limit);
+    const start = Math.max(0, info.size - len);
+    handle = await open(transcriptPath, 'r');
+    const buffer = Buffer.allocUnsafe(len);
+    const { bytesRead } = await handle.read(buffer, 0, len, start);
+    let text = buffer.subarray(0, bytesRead).toString('utf8');
+    if (start > 0) {
+      const newline = text.indexOf('\n');
+      text = newline >= 0 ? text.slice(newline + 1) : '';
+    }
+
+    const direct = parseContextUsageTail(text, { fileBytes: info.size });
+    if (direct && Number.isFinite(direct.ctx) && (direct.app !== 'claude' || explicitSubagent)) {
+      return direct;
+    }
+
+    const agentId = agentIdOf(input);
+    const lines = text.split(/\r?\n/);
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      const raw = lines[i].trim();
+      if (!raw) continue;
+      let parsed;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        continue;
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      const lineAgentId = typeof parsed.agentId === 'string' ? parsed.agentId.trim() : '';
+      if (
+        parsed.type === 'assistant'
+        && parsed.isSidechain === true
+        && parsed.message?.usage
+        && (!agentId || !lineAgentId || lineAgentId === agentId)
+      ) {
+        const usage = parseContextUsageTail(JSON.stringify({ ...parsed, isSidechain: false }));
+        if (usage && Number.isFinite(usage.ctx)) return usage;
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    if (handle) await handle.close().catch(() => {});
+  }
 }
