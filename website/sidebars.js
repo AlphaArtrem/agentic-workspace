@@ -57,6 +57,7 @@ const sidebars = {
         'guides/onboard-a-project',
         'guides/customize-the-template',
         'guides/tool-integration',
+        'guides/token-usage',
       ],
     },
     {

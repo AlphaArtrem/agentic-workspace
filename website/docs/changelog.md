@@ -8,6 +8,15 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-13: Token benchmark harness (token-bench)
+
+To measure input-token, cache, hook, skill-listing, and compaction behaviour across coding agents without leaking prompt or message text, the workspace now includes a privacy-safe local benchmark CLI (`token-bench`) wired into the user shims.
+
+- **Added:** `scripts/token-bench.mjs` (`report` and `--help`/`-h`) with modular readers and report builders for `claude`, `codex`, `antigravity` (probing `antigravity`, `antigravity-cli`, and `antigravity-ide` under `~/.gemini`), opt-in read-only `opencode` (`--app opencode`), and `copilot` (`not_measurable`), plus `restart_cap` compaction simulation (`150000`, `200000`, `300000`, `400000`, and `cap300kVs400k`), strict zero-text output, and git-repo `--out` refusal.
+- **Added:** [Measure token usage](./guides/token-usage.md) guide, `website/docs/reference/scripts.md` documentation for `token-bench.mjs`, and fixture-backed unit tests in `scripts/token-bench.test.mjs`.
+- **Improved:** `scripts/install-aw-unix.sh`, `scripts/install-aw-windows.ps1`, `scripts/uninstall-aw-unix.sh`, and `scripts/uninstall-aw-windows.ps1` now install and remove the `token-bench` command shim in `~/.agents/bin` alongside `aw-memory` and `aw-skills`, verified by `scripts/installer-setup.test.mjs`.
+- **How to use:** nothing to run by hand; after pulling and running the installer, `token-bench` is installed in `~/.agents/bin` alongside `aw-memory` and `aw-skills`, and `token-bench report` prints a summary table and updates `~/.cache/aw-token-bench/latest.json` automatically.
+
 ## 2026-12-13: Bump Mnema engine and update AW bridge parity
 
 The `packages/mnema` submodule moves to `a5bc92f` (from Mnema PR #1), adding native Cursor integration, expanded Codex hook events, local AI provider support, and MCP launch helpers. AW's bridge modules (`scripts/lib/mnema-bridge.mjs` and the six `AW_OWNED_MODULES` under `scripts/lib/memory/`: `hook-install.mjs`, `schedule.mjs`, `ai-config.mjs`, `keychain.mjs`, `mcp-install.mjs`, and `setup-detect.mjs`) export every symbol Mnema imports while keeping all `.aw/memory/` and `aw-memory` names.

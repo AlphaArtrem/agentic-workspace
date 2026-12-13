@@ -177,7 +177,7 @@ if (Get-Command node -ErrorAction SilentlyContinue) {
 }
 
 # Remove the command shims the installer wrote (only files carrying its marker).
-foreach ($tool in 'aw-memory', 'aw-skills') {
+foreach ($tool in 'aw-memory', 'aw-skills', 'token-bench') {
   $shim = Join-Path $awHome ".agents/bin/$tool.cmd"
   if ((Test-Path $shim) -and (Select-String -Path $shim -Pattern 'aw command shim' -Quiet)) {
     Remove-PathIfPresent $shim

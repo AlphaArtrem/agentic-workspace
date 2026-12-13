@@ -147,7 +147,7 @@ else
 fi
 
 # Remove the command shims the installer wrote (only files carrying its marker).
-for tool in aw-memory aw-skills; do
+for tool in aw-memory aw-skills token-bench; do
   shim="${AW_HOME}/.agents/bin/${tool}"
   if [ -f "${shim}" ] && grep -q "aw command shim" "${shim}"; then
     remove_path_if_present "${shim}"

@@ -268,16 +268,16 @@ node scripts/aw-skills.mjs hooks install --user --target antigravity --settings 
 # sessions a hook asks Opus first on review and decision prompts. Opus sessions are left alone.
 node scripts/aw-model-split.mjs install --user --settings "${AW_HOME}/.claude/settings.json"
 
-# Command shims so `aw-memory` and `aw-skills` run without editing shell rc files.
+# Command shims so `aw-memory`, `aw-skills`, and `token-bench` run without editing shell rc files.
 BIN_DIR="${AW_HOME}/.agents/bin"
 mkdir -p "${BIN_DIR}"
-for tool in aw-memory aw-skills; do
+for tool in aw-memory aw-skills token-bench; do
   printf '#!/bin/sh\n# aw command shim (agentic-workspace)\nexec node "%s/scripts/%s.mjs" "$@"\n' "${REPO_ROOT}" "${tool}" > "${BIN_DIR}/${tool}"
   chmod +x "${BIN_DIR}/${tool}"
 done
 case ":${PATH}:" in
   *":${BIN_DIR}:"*) ;;
-  *) echo "Add to your shell profile to use aw-memory and aw-skills: export PATH=\"${BIN_DIR}:\$PATH\"" ;;
+  *) echo "Add to your shell profile to use aw-memory, aw-skills, and token-bench: export PATH=\"${BIN_DIR}:\$PATH\"" ;;
 esac
 
 cat <<EOF

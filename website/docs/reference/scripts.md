@@ -23,7 +23,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install-aw-windows.ps1
 - **Does**: requires `node`, runs `sync-rules`, `sync-instructions`, and `sync-skills`, links the shared assets, Claude subagents, and Antigravity instructions/rules/subagents, and copies Codex role files into the Codex home `agents/` directory. It prints the installed paths and instructions for registering the optional memory MCP server.
 - **When**: first setup, and after pulling changes to skills or instructions. See [Install](../getting-started/install.mdx).
 - **Reads**: the canonical sources, `AW_HOME` (default `$HOME`, or `%USERPROFILE%` on Windows), `CODEX_HOME` (default `.codex/` under `AW_HOME`), and `GEMINI_CONFIG_DIR` (default `.gemini/config` under `AW_HOME`).
-- **Also**: runs `aw-skills.mjs apply --user` to merge the skill listing overrides into `~/.claude/settings.json` (backed up first) and `--target antigravity` to register `.agents/skills` in `~/.gemini/config/skills.json`, runs `aw-memory.mjs hooks install --user` across `claude`, `codex`, and `antigravity`, runs `aw-skills.mjs hooks install --user` across `claude` and `antigravity` to add the routing nudge hook, runs `aw-model-split.mjs install --user` to add the Sonnet-main and Opus-advisor hooks (and `"model": "sonnet"` when no model is set), and writes `aw-memory` and `aw-skills` wrappers to `~/.agents/bin` (it prints a PATH line if needed and never edits shell profiles). The uninstallers undo these.
+- **Also**: runs `aw-skills.mjs apply --user` to merge the skill listing overrides into `~/.claude/settings.json` (backed up first) and `--target antigravity` to register `.agents/skills` in `~/.gemini/config/skills.json`, runs `aw-memory.mjs hooks install --user` across `claude`, `codex`, and `antigravity`, runs `aw-skills.mjs hooks install --user` across `claude` and `antigravity` to add the routing nudge hook, runs `aw-model-split.mjs install --user` to add the Sonnet-main and Opus-advisor hooks (and `"model": "sonnet"` when no model is set), and writes `aw-memory`, `aw-skills`, and `token-bench` wrappers to `~/.agents/bin` (it prints a PATH line if needed and never edits shell profiles). The uninstallers undo these.
 - **Writes**: the generated instruction files and mirror, links to shared assets and Claude/Antigravity customizations, and regular Codex role files. A re-run leaves links to the clone unchanged at paths that still use links and updates copies with the generated role header. The installer moves custom files it needs to replace to `<path>.aw-backup-<UTC timestamp>` and reports the backup.
 - **Codex and Antigravity hooks**: the installers add user-level AW memory hooks to `$CODEX_HOME/hooks.json` and `$GEMINI_CONFIG_DIR/hooks.json` (plus `"aw-skill-nudge"` in Antigravity). The uninstallers remove those AW entries.
 
@@ -275,6 +275,17 @@ Runs `packages/mnema/bin/mnema-mcp.mjs` through the same bridge as `aw-memory.mj
 `node scripts/memory-doc-extract-eval.mjs [--ai auto|off] [--review] [--max-reviews <n>] [--json]`
 
 Measures `aw-memory import docs` on the fixture in `packages/mnema/test/fixtures/memory-doc-extract/`: facts per doc, quotes dropped by verification, AI calls, and time, scored against hand-labelled expected facts. It works on a temporary copy. `--ai auto` uses the same AI as auto-review and can spend model calls; `--ai off` measures the rules alone. With `--review` it also runs auto-review on the extracted candidates.
+
+## Token usage
+
+### `token-bench.mjs`
+
+`node scripts/token-bench.mjs report [--days <N>] [--app <claude|codex|antigravity|opencode|all>] [--json] [--out <dir>] [--no-write] [--claude-dir <dir>] [--codex-dir <dir>] [--antigravity-dir <dir>] [--gemini-dir <dir>] [--opencode-db <path>]`
+
+- **Does**: aggregates local transcript metrics (token counts, context growth percentiles, compactions, entrypoints, `hook_additional_context`, `skill_listing` sizes, Bash `tool_result` lengths, and compaction cap simulations across `150000`, `200000`, `300000`, and `400000` tokens) across `claude`, `codex`, `antigravity` (`antigravity`, `antigravity-cli`, `antigravity-ide`), optional `opencode`, and `copilot` (`not_measurable`), with zero prompt or message text in any output. Pass `--help` or `-h` for usage. See [Measure token usage](../guides/token-usage.md).
+- **When**: before and after token-optimization changes, or via the `token-bench` shim in `~/.agents/bin`.
+- **Reads**: `~/.claude/projects`, `~/.codex/sessions`, `~/.gemini` (`antigravity/brain`, `antigravity-cli/brain`, `antigravity-ide/brain`), and (only with `--app opencode`) numeric columns of `session_v2` in `~/.local/share/opencode/opencode.db`.
+- **Writes**: `~/.cache/aw-token-bench/latest.json` atomically unless `--no-write` is passed; refuses with exit code `1` if `--out` resolves inside a git working tree.
 
 ## Supporting files
 
