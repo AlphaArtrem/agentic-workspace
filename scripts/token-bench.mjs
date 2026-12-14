@@ -174,7 +174,7 @@ export async function main(argv = process.argv.slice(2)) {
       ...(flags['--opencode-db'] ? { dbPath: resolve(flags['--opencode-db']) } : {}),
       days,
       nowMs,
-      include: app === 'opencode',
+      include: true,
     }));
   }
   if (includeAll || app === 'cursor') {

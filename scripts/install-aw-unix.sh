@@ -69,6 +69,19 @@ case "${AW_GEMINI_CONFIG_DIR}" in
   /*) ;;
   *) AW_GEMINI_CONFIG_DIR="${PWD}/${AW_GEMINI_CONFIG_DIR}" ;;
 esac
+if [ -n "${AW_OPENCODE_CONFIG_DIR:-}" ]; then
+  AW_OPENCODE_CONFIG_DIR="${AW_OPENCODE_CONFIG_DIR}"
+elif [ -n "${OPENCODE_CONFIG_DIR:-}" ]; then
+  AW_OPENCODE_CONFIG_DIR="${OPENCODE_CONFIG_DIR}"
+elif [ "${AW_HOME}" != "${HOME:-}" ]; then
+  AW_OPENCODE_CONFIG_DIR="${AW_HOME}/.config/opencode"
+else
+  AW_OPENCODE_CONFIG_DIR="${XDG_CONFIG_HOME:-${AW_HOME}/.config}/opencode"
+fi
+case "${AW_OPENCODE_CONFIG_DIR}" in
+  /*) ;;
+  *) AW_OPENCODE_CONFIG_DIR="${PWD}/${AW_OPENCODE_CONFIG_DIR}" ;;
+esac
 
 require_command() {
   local command_name="$1"
@@ -264,7 +277,10 @@ prune_managed_backups() {
     "${CODEX_AGENTS_TARGET}" \
     "${AW_GEMINI_CONFIG_DIR}" \
     "${GEMINI_RULES_TARGET}" \
-    "${GEMINI_AGENTS_TARGET}"
+    "${GEMINI_AGENTS_TARGET}" \
+    "${AW_OPENCODE_CONFIG_DIR}" \
+    "${OPENCODE_AGENTS_TARGET}" \
+    "${OPENCODE_PLUGINS_TARGET}"
 }
 
 # Moves an existing path aside instead of deleting it. A caller can supply a
@@ -413,11 +429,16 @@ CLAUDE_RULES_TARGET="${AW_HOME}/.claude/rules"
 GEMINI_INSTRUCTIONS_TARGET="${AW_GEMINI_CONFIG_DIR}/AGENTS.md"
 GEMINI_REFERENCES_TARGET="${AW_GEMINI_CONFIG_DIR}/references"
 GEMINI_RULES_TARGET="${AW_GEMINI_CONFIG_DIR}/rules"
+OPENCODE_INSTRUCTIONS_TARGET="${AW_OPENCODE_CONFIG_DIR}/AGENTS.md"
+OPENCODE_REFERENCES_TARGET="${AW_OPENCODE_CONFIG_DIR}/references"
+OPENCODE_SKILLS_TARGET="${AW_OPENCODE_CONFIG_DIR}/skills"
 CLAUDE_AGENT_DEFS_SOURCE="${REPO_ROOT}/.agents/claude-agents"
 AGENT_DEFS_SOURCE="${REPO_ROOT}/.agents/agents"
 CLAUDE_AGENTS_TARGET="${AW_HOME}/.claude/agents"
 COPILOT_AGENTS_TARGET="${AW_HOME}/.copilot/agents"
 GEMINI_AGENTS_TARGET="${AW_GEMINI_CONFIG_DIR}/agents"
+OPENCODE_AGENTS_TARGET="${AW_OPENCODE_CONFIG_DIR}/agents"
+OPENCODE_PLUGINS_TARGET="${AW_OPENCODE_CONFIG_DIR}/plugins"
 CODEX_AGENTS_SOURCE="${REPO_ROOT}/.agents/codex-agents"
 CODEX_AGENTS_TARGET="${AW_CODEX_HOME}/agents"
 
@@ -434,6 +455,9 @@ link_path "${CLAUDE_INSTRUCTIONS_SOURCE}" "${CLAUDE_INSTRUCTIONS_TARGET}"
 link_path "${CLAUDE_RULES_SOURCE}" "${CLAUDE_RULES_TARGET}"
 link_path "${GEMINI_INSTRUCTIONS_SOURCE}" "${GEMINI_INSTRUCTIONS_TARGET}"
 link_path "${AGENTS_REFERENCES_SOURCE}" "${GEMINI_REFERENCES_TARGET}"
+link_path "${CODEX_INSTRUCTIONS_SOURCE}" "${OPENCODE_INSTRUCTIONS_TARGET}"
+link_path "${AGENTS_REFERENCES_SOURCE}" "${OPENCODE_REFERENCES_TARGET}"
+link_path "${AGENTS_SKILLS_SOURCE}" "${OPENCODE_SKILLS_TARGET}"
 
 # Antigravity rules link file by file so the user's own ~/.gemini/config/rules stay.
 for rule_source in "${ANTIGRAVITY_RULES_SOURCE}"/*.md; do
@@ -441,7 +465,7 @@ for rule_source in "${ANTIGRAVITY_RULES_SOURCE}"/*.md; do
   link_path "${rule_source}" "${GEMINI_RULES_TARGET}/$(basename "${rule_source}")"
 done
 
-# Subagents link file by file: ~/.claude/agents, ~/.copilot/agents, and ~/.gemini/config/agents may hold the user's own agents.
+# Subagents link file by file: ~/.claude/agents, ~/.copilot/agents, ~/.gemini/config/agents, and ~/.config/opencode/agents may hold the user's own agents.
 for agent_source in "${CLAUDE_AGENT_DEFS_SOURCE}"/*.md; do
   [ -e "${agent_source}" ] || continue
   agent_name="$(basename "${agent_source}")"
@@ -450,7 +474,9 @@ for agent_source in "${CLAUDE_AGENT_DEFS_SOURCE}"/*.md; do
 done
 for agent_source in "${AGENT_DEFS_SOURCE}"/*.md; do
   [ -e "${agent_source}" ] || continue
-  link_path "${agent_source}" "${GEMINI_AGENTS_TARGET}/$(basename "${agent_source}")"
+  agent_name="$(basename "${agent_source}")"
+  link_path "${agent_source}" "${GEMINI_AGENTS_TARGET}/${agent_name}"
+  link_path "${agent_source}" "${OPENCODE_AGENTS_TARGET}/${agent_name}"
 done
 
 # Install each Codex role without replacing the user's agents directory.
@@ -479,6 +505,9 @@ node scripts/aw-memory.mjs hooks install --user --targets cursor --settings "${A
 
 # Copilot user-level memory hooks.
 node scripts/aw-memory.mjs hooks install --user --targets copilot --settings "${AW_HOME}/.copilot/hooks/aw-hooks.json"
+
+# OpenCode user-level memory plugin.
+AW_OPENCODE_CONFIG_DIR="${AW_OPENCODE_CONFIG_DIR}" node scripts/aw-memory.mjs hooks install --user --targets opencode
 
 # Single global nightly upkeep schedule (migrating any legacy per-repo schedules).
 # Skipped on CI runners where no user scheduler exists; fail-open so a scheduler
@@ -637,6 +666,7 @@ node scripts/aw-skills.mjs hooks install --user --rtk --target codex --settings 
 node scripts/aw-skills.mjs hooks install --user --rtk --target antigravity --settings "${AW_GEMINI_CONFIG_DIR}/hooks.json"
 node scripts/aw-skills.mjs hooks install --user --rtk --target cursor --settings "${AW_HOME}/.cursor/hooks.json"
 node scripts/aw-skills.mjs hooks install --user --rtk --target copilot --settings "${AW_HOME}/.copilot/hooks/aw-hooks.json"
+AW_OPENCODE_CONFIG_DIR="${AW_OPENCODE_CONFIG_DIR}" node scripts/aw-skills.mjs hooks install --user --rtk --target opencode
 
 # VS Code Copilot: enable workspace/user AGENTS.md discovery without touching invalid JSONC or user false.
 AW_HOME="${AW_HOME}" node scripts/lib/vscode-jsonc.mjs install
@@ -853,6 +883,10 @@ Installed Agentic Workspace links:
   ${GEMINI_REFERENCES_TARGET} -> ${AGENTS_REFERENCES_SOURCE}
   ${GEMINI_RULES_TARGET}/aw-<domain>.md -> ${ANTIGRAVITY_RULES_SOURCE}/aw-<domain>.md
   ${GEMINI_AGENTS_TARGET}/<name>.md -> ${AGENT_DEFS_SOURCE}/<name>.md (scout, runner, implementer, advisor)
+  ${OPENCODE_INSTRUCTIONS_TARGET} -> ${CODEX_INSTRUCTIONS_SOURCE}
+  ${OPENCODE_REFERENCES_TARGET} -> ${AGENTS_REFERENCES_SOURCE}
+  ${OPENCODE_SKILLS_TARGET} -> ${AGENTS_SKILLS_SOURCE}
+  ${OPENCODE_AGENTS_TARGET}/<name>.md -> ${AGENT_DEFS_SOURCE}/<name>.md (scout, runner, implementer, advisor)
 Installed Codex role copies in ${CODEX_AGENTS_TARGET}/
 EOF
 

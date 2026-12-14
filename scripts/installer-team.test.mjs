@@ -427,12 +427,13 @@ async function installSandbox(t) {
   const root = await tmp(t, 'aw-team-install-');
   const repo = join(root, 'repo');
   const home = join(root, 'home');
-  await mkdir(join(repo, 'scripts'), { recursive: true });
+  await mkdir(join(repo, 'scripts', 'lib'), { recursive: true });
   await mkdir(home);
   await copyFile(join(repoRoot, 'scripts', 'install-aw-unix.sh'), join(repo, 'scripts', 'install-aw-unix.sh'));
   for (const script of ['sync-rules.mjs', 'sync-instructions.mjs', 'sync-skills.mjs', 'aw-skills.mjs', 'aw-memory.mjs', 'aw-model-split.mjs']) {
     await writeFile(join(repo, 'scripts', script), '// stub\n');
   }
+  await writeFile(join(repo, 'scripts', 'lib', 'vscode-jsonc.mjs'), '// stub\n');
   for (const dir of ['.agents/skills', '.agents/references', '.agents/global', '.agents/rules', '.agents/antigravity-rules', '.agents/claude-agents', '.agents/agents', '.agents/codex-agents']) {
     await mkdir(join(repo, dir), { recursive: true });
   }

@@ -47,7 +47,16 @@ import {
   scanClaudeTranscriptErrors,
 } from './lib/hook-health.mjs';
 import { runHealthHookSessionStart } from './aw-health-hook.mjs';
-import { applyUserHooks, copilotProjectCommand, hookCommand, stableNodePath } from './lib/memory/hook-install.mjs';
+import {
+  applyHooks,
+  applyUserHooks,
+  copilotProjectCommand,
+  hookCommand,
+  opencodeUserPluginDir,
+  renderOpenCodePluginIndex,
+  renderOpenCodePluginPackageJson,
+  stableNodePath,
+} from './lib/memory/hook-install.mjs';
 import { copilotRtkEntry } from './lib/rtk-wiring.mjs';
 import {
   NUDGE_HOOK_PATH,
@@ -1408,4 +1417,126 @@ test('hook-health parses PowerShell Copilot memory/RTK commands, validates Pasca
   for (const ev of ['SessionStart', 'SessionEnd', 'UserPromptSubmit', 'UserPromptTransformed', 'PreToolUse', 'PostToolUse', 'PreCompact', 'SubagentStart', 'SubagentStop', 'Stop', 'ErrorOccurred']) {
     assert.equal(VALID_EVENTS.copilot.has(ev), true, `missing PascalCase event ${ev}`);
   }
+});
+
+test('hook-health discovers and validates OpenCode user/project plugins and repairs broken/Cellar NODE_BIN with plugins/ backup', { skip: process.platform === 'win32' }, async (t) => {
+  const { home, project, bin } = await makeSandbox(t);
+  const stableDir = join(bin, 'stable-node');
+  await mkdir(stableDir, { recursive: true });
+  const stableNode = join(stableDir, 'node');
+  await symlink(process.execPath, stableNode);
+  const env = { ...process.env, HOME: home, AW_HOME: home, PATH: `${stableDir}:/usr/bin:/bin` };
+  const expectedStable = stableNodePath({ env });
+  assert.equal(expectedStable, stableNode);
+
+  const awMemoryCli = join(repo, 'scripts', 'aw-memory.mjs');
+  const userPlugin = opencodeUserPluginDir(env, home);
+  const projPlugin = join(project, '.opencode', 'plugins', 'aw-memory');
+
+  // 1. Valid user + project OpenCode plugins pass cleanly
+  await applyUserHooks({ action: 'install', target: 'opencode', bin: awMemoryCli, env, home });
+  await applyHooks(project, { action: 'install', targets: ['opencode'] });
+
+  const discovered = await discoverHookConfigs({ home, projectDir: project, env });
+  assert.equal(discovered.some((c) => c.app === 'opencode' && c.scope === 'user' && c.path === userPlugin), true);
+  assert.equal(discovered.some((c) => c.app === 'opencode' && c.scope === 'project' && c.path === projPlugin), true);
+
+  const healthy = await runHookHealth({ home, projectDir: project, env, psRunner: () => '' });
+  assert.equal(healthy.issues.some((i) => i.app === 'opencode'), false, JSON.stringify(healthy.issues));
+
+  // 2. Broken Cellar Node path (even if symlink exists) is flagged as missing_interpreter (awOwned: true) and repaired by applySafeFixes
+  const cellarNodeDir = join(home, 'opt', 'homebrew', 'Cellar', 'node', '23.7.0', 'bin');
+  await mkdir(cellarNodeDir, { recursive: true });
+  const cellarNode = join(cellarNodeDir, 'node');
+  await symlink(process.execPath, cellarNode);
+  await writeFile(join(userPlugin, 'index.mjs'), renderOpenCodePluginIndex({
+    bin: awMemoryCli,
+    user: true,
+    env,
+    runtime: cellarNode,
+  }), 'utf8');
+
+  const cellarReport = await runHookHealth({ home, projectDir: project, env, psRunner: () => '' });
+  const cellarIssue = cellarReport.issues.find((i) => i.app === 'opencode' && i.code === 'missing_interpreter' && i.details?.interpreter === cellarNode);
+  assert.ok(cellarIssue, `expected OpenCode Cellar issue, got: ${JSON.stringify(cellarReport.issues)}`);
+  assert.equal(cellarIssue.awOwned, true);
+
+  const fixCellar = await applySafeFixes(cellarReport, { home, projectDir: project, env });
+  assert.ok(fixCellar.fixed.some((f) => f.path === join(userPlugin, 'index.mjs') && f.action === 'pinned_interpreter'));
+  const parentFiles = await readdir(dirname(userPlugin));
+  assert.ok(parentFiles.some((f) => f.startsWith('aw-memory-index.mjs.aw-backup-')));
+  const userPluginFiles = await readdir(userPlugin);
+  assert.deepEqual(userPluginFiles.sort(), ['index.mjs', 'package.json']);
+  const fixedIdx = await readFile(join(userPlugin, 'index.mjs'), 'utf8');
+  assert.ok(fixedIdx.includes(`const NODE_BIN = ${JSON.stringify(expectedStable)};`));
+
+  // 3. Too-old Node version is flagged as interpreter_too_old (awOwned: true) and repaired
+  const oldNode = join(bin, 'node');
+  await writeFile(oldNode, '#!/bin/sh\necho "v20.11.0"\n', 'utf8');
+  await chmod(oldNode, 0o755);
+  await writeFile(join(userPlugin, 'index.mjs'), renderOpenCodePluginIndex({
+    bin: awMemoryCli,
+    user: true,
+    env,
+    runtime: oldNode,
+  }), 'utf8');
+
+  const oldReport = await runHookHealth({ home, projectDir: project, env, psRunner: () => '' });
+  const oldIssue = oldReport.issues.find((i) => i.app === 'opencode' && i.code === 'interpreter_too_old');
+  assert.ok(oldIssue, `expected interpreter_too_old, got: ${JSON.stringify(oldReport.issues)}`);
+  assert.equal(oldIssue.awOwned, true);
+
+  const fixOld = await applySafeFixes(oldReport, { home, projectDir: project, env });
+  assert.ok(fixOld.fixed.some((f) => f.path === join(userPlugin, 'index.mjs') && f.code === 'interpreter_too_old'));
+
+  // 4. Missing CLI_BIN, missing define({ id }), and invalid package.json exports emit awOwned: true issues
+  await writeFile(join(userPlugin, 'package.json'), JSON.stringify({ name: 'aw-memory-opencode-plugin', type: 'module', exports: {} }), 'utf8');
+  await writeFile(join(userPlugin, 'index.mjs'), renderOpenCodePluginIndex({
+    bin: join(home, 'missing-aw-memory.mjs'),
+    user: true,
+    env,
+    runtime: expectedStable,
+  }).replace(/id:\s*"aw-memory",\s*/, ''), 'utf8');
+
+  const brokenReport = await runHookHealth({ home, projectDir: project, env, psRunner: () => '' });
+  const ocIssues = brokenReport.issues.filter((i) => i.app === 'opencode');
+  assert.ok(ocIssues.some((i) => i.code === 'invalid_json' && i.awOwned === true));
+  assert.ok(ocIssues.some((i) => i.code === 'missing_script' && i.awOwned === true));
+
+  // Missing index.mjs emits missing_script
+  await rm(join(projPlugin, 'index.mjs'));
+  await writeFile(join(projPlugin, 'package.json'), renderOpenCodePluginPackageJson(), 'utf8');
+  const missingIdxReport = await runHookHealth({ home, projectDir: project, env, psRunner: () => '' });
+  assert.ok(missingIdxReport.issues.some((i) => i.app === 'opencode' && i.path === join(projPlugin, 'index.mjs') && i.code === 'missing_script' && i.awOwned === true));
+
+  // 5. Versioned Cellar formula (node@22), JSONC in opencode.json, and '$' in resolved NODE_BIN path
+  await rm(projPlugin, { recursive: true, force: true });
+  await writeFile(join(dirname(dirname(userPlugin)), 'opencode.json'), '{\n  // jsonc comment\n  "plugin": [],\n}\n', 'utf8');
+  const cellar22Path = '/opt/homebrew/Cellar/node@22/22.15.0/bin/node';
+  const dollarDir = join(bin, 'node$1dir');
+  await mkdir(dollarDir, { recursive: true });
+  const dollarNode = join(dollarDir, 'node');
+  await symlink(process.execPath, dollarNode);
+  const dollarEnv = { ...env, PATH: `${dollarDir}:/usr/bin:/bin` };
+
+  await writeFile(join(userPlugin, 'package.json'), renderOpenCodePluginPackageJson(), 'utf8');
+  await writeFile(join(userPlugin, 'index.mjs'), renderOpenCodePluginIndex({
+    bin: awMemoryCli,
+    user: true,
+    env: dollarEnv,
+    runtime: cellar22Path,
+  }), 'utf8');
+
+  const cellar22Report = await runHookHealth({ home, projectDir: project, env: dollarEnv, psRunner: () => '' });
+  assert.equal(cellar22Report.issues.some((i) => i.app === 'opencode' && i.path.endsWith('opencode.json')), false);
+  const cellar22Issue = cellar22Report.issues.find(
+    (i) => i.app === 'opencode' && i.code === 'missing_interpreter' && i.details?.interpreter === cellar22Path,
+  );
+  assert.ok(cellar22Issue, `expected Cellar node@22 issue, got: ${JSON.stringify(cellar22Report.issues)}`);
+  assert.equal(cellar22Issue.details?.cellarPath, true);
+
+  const fixDollar = await applySafeFixes(cellar22Report, { home, projectDir: project, env: dollarEnv });
+  assert.ok(fixDollar.fixed.some((f) => f.path === join(userPlugin, 'index.mjs') && f.action === 'pinned_interpreter'));
+  const fixedDollarIdx = await readFile(join(userPlugin, 'index.mjs'), 'utf8');
+  assert.ok(fixedDollarIdx.includes(`const NODE_BIN = ${JSON.stringify(dollarNode)};`));
 });

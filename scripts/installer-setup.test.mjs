@@ -67,6 +67,12 @@ test('installer scripts exist for Unix and Windows users', async () => {
     assert.match(contents, /\.claude[\\/]+CLAUDE\.md/);
     assert.match(contents, /(?:AW_GEMINI_CONFIG_DIR|awGeminiConfigDir)[^\n]*AGENTS\.md/);
     assert.match(contents, /(?:AW_GEMINI_CONFIG_DIR|awGeminiConfigDir)[^\n]*references/);
+    assert.match(contents, /(?:AW_OPENCODE_CONFIG_DIR|awOpencodeConfigDir)[^\n]*AGENTS\.md/);
+    assert.match(contents, /(?:AW_OPENCODE_CONFIG_DIR|awOpencodeConfigDir)[^\n]*references/);
+    assert.match(contents, /(?:AW_OPENCODE_CONFIG_DIR|awOpencodeConfigDir)[^\n]*skills/);
+    assert.match(contents, /(?:AW_OPENCODE_CONFIG_DIR|awOpencodeConfigDir)[^\n]*agents/);
+    assert.match(contents, /--targets['"]?\s+['"]?opencode/);
+    assert.match(contents, /--rtk['"]?\s+['"]?--target['"]?\s+['"]?opencode/);
   }
 
   for (const contents of [unixUninstallContents, windowsUninstallContents]) {
@@ -84,6 +90,12 @@ test('installer scripts exist for Unix and Windows users', async () => {
     assert.match(contents, /\.claude[\\/]+CLAUDE\.md/);
     assert.match(contents, /(?:AW_GEMINI_CONFIG_DIR|awGeminiConfigDir)[^\n]*AGENTS\.md/);
     assert.match(contents, /(?:AW_GEMINI_CONFIG_DIR|awGeminiConfigDir)[^\n]*references/);
+    assert.match(contents, /(?:AW_OPENCODE_CONFIG_DIR|awOpencodeConfigDir)[^\n]*AGENTS\.md/);
+    assert.match(contents, /(?:AW_OPENCODE_CONFIG_DIR|awOpencodeConfigDir)[^\n]*references/);
+    assert.match(contents, /(?:AW_OPENCODE_CONFIG_DIR|awOpencodeConfigDir)[^\n]*skills/);
+    assert.match(contents, /(?:AW_OPENCODE_CONFIG_DIR|awOpencodeConfigDir)[^\n]*agents/);
+    assert.match(contents, /--targets['"]?\s+['"]?opencode/);
+    assert.match(contents, /--rtk['"]?\s+['"]?--target['"]?\s+['"]?opencode/);
     assert.match(contents, /AGENTS\.md/);
     assert.match(contents, /CLAUDE\.md/);
     assert.match(contents, /AGENT\.md/);
@@ -152,6 +164,7 @@ const USER_LINK_TARGETS = [
   '.copilot/copilot-instructions.md', '.copilot/skills',
   '.claude/skills', '.claude/references', '.codex/AGENTS.md', '.claude/CLAUDE.md', '.claude/rules',
   '.gemini/config/AGENTS.md', '.gemini/config/references',
+  '.config/opencode/AGENTS.md', '.config/opencode/references', '.config/opencode/skills',
 ];
 
 function generatedCodexRole(name, contents = `name = "${name}"\n`) {
@@ -217,7 +230,7 @@ async function createInstallSandbox(t) {
   await writeFile(join(repo, '.agents', 'skills', 'aw-example', 'SKILL.md'), '# example\n');
 
   const vscodeUserDir = join(root, 'vscode-user');
-  const run = (script, codexHome = '', geminiConfigDir = '', args = []) => execFileSync('bash', [join(repo, 'scripts', script), ...args], {
+  const run = (script, codexHome = '', geminiConfigDir = '', args = [], opencodeConfigDir = '') => execFileSync('bash', [join(repo, 'scripts', script), ...args], {
     cwd: home,
     encoding: 'utf8',
     env: {
@@ -227,6 +240,10 @@ async function createInstallSandbox(t) {
       AW_VSCODE_USER_DIR: vscodeUserDir,
       CODEX_HOME: codexHome,
       GEMINI_CONFIG_DIR: geminiConfigDir,
+      OPENCODE_CONFIG_DIR: opencodeConfigDir,
+      AW_OPENCODE_CONFIG_DIR: '',
+      MNEMA_OPENCODE_CONFIG_DIR: '',
+      XDG_CONFIG_HOME: '',
     },
   });
 
@@ -290,6 +307,9 @@ test('unix installer backs up existing user paths instead of deleting them', uni
     '.claude/rules': '.agents/rules',
     '.gemini/config/AGENTS.md': '.agents/global/GEMINI.md',
     '.gemini/config/references': '.agents/references',
+    '.config/opencode/AGENTS.md': '.agents/global/AGENTS.md',
+    '.config/opencode/references': '.agents/references',
+    '.config/opencode/skills': '.agents/skills',
   };
   for (const [target, source] of Object.entries(expectedSources)) {
     assert.equal(await readlink(join(home, target)), join(repo, source), `${target} links into the clone`);
@@ -421,6 +441,7 @@ test('unix installer and uninstaller call aw-skills against Claude, Codex, Antig
     + `hooks install --user --rtk --target antigravity --settings ${geminiHooks}\n`
     + `hooks install --user --rtk --target cursor --settings ${cursorHooks}\n`
     + `hooks install --user --rtk --target copilot --settings ${copilotHooks}\n`
+    + `hooks install --user --rtk --target opencode\n`
     + `apply --user --remove --settings ${settings}\n`
     + `apply --user --remove --target antigravity --settings ${geminiSkills}\n`
     + `hooks uninstall --user --settings ${settings}\n`
@@ -432,7 +453,8 @@ test('unix installer and uninstaller call aw-skills against Claude, Codex, Antig
     + `hooks uninstall --user --rtk --target codex --settings ${codexHooks}\n`
     + `hooks uninstall --user --rtk --target antigravity --settings ${geminiHooks}\n`
     + `hooks uninstall --user --rtk --target cursor --settings ${cursorHooks}\n`
-    + `hooks uninstall --user --rtk --target copilot --settings ${copilotHooks}\n`,
+    + `hooks uninstall --user --rtk --target copilot --settings ${copilotHooks}\n`
+    + `hooks uninstall --user --rtk --target opencode\n`,
   );
 });
 
@@ -561,7 +583,7 @@ test('windows installer and uninstaller call aw-skills apply and hooks', async (
     assert.match(install, new RegExp(`aw-skills\\.mjs'\\s+'hooks'\\s+'install'\\s+'--user'\\s+'--health'\\s+'--target'\\s+'${target}'`));
     assert.match(uninstall, new RegExp(`aw-skills\\.mjs'\\)\\s+'hooks'\\s+'uninstall'\\s+'--user'\\s+'--health'\\s+'--target'\\s+'${target}'`));
   }
-  for (const target of ['claude', 'codex', 'antigravity', 'cursor']) {
+  for (const target of ['claude', 'codex', 'antigravity', 'cursor', 'copilot', 'opencode']) {
     assert.match(install, new RegExp(`aw-skills\\.mjs'\\s+'hooks'\\s+'install'\\s+'--user'\\s+'--rtk'\\s+'--target'\\s+'${target}'`));
     assert.match(uninstall, new RegExp(`aw-skills\\.mjs'\\)\\s+'hooks'\\s+'uninstall'\\s+'--user'\\s+'--rtk'\\s+'--target'\\s+'${target}'`));
   }
@@ -603,6 +625,7 @@ test('unix installer runs the user-level hook install and writes ~/.agents/bin s
       `hooks install --user --targets antigravity --settings ${geminiHooks}`,
       `hooks install --user --targets cursor --settings ${cursorHooks}`,
       `hooks install --user --targets copilot --settings ${copilotHooks}`,
+      'hooks install --user --targets opencode',
       ...(process.env.CI ? [] : ['schedule install --global --json']),
       'boot --lite',
       `hooks uninstall --user --settings ${settings}`,
@@ -610,6 +633,7 @@ test('unix installer runs the user-level hook install and writes ~/.agents/bin s
       `hooks uninstall --user --targets antigravity --settings ${geminiHooks}`,
       `hooks uninstall --user --targets cursor --settings ${cursorHooks}`,
       `hooks uninstall --user --targets copilot --settings ${copilotHooks}`,
+      'hooks uninstall --user --targets opencode',
       'schedule uninstall --global',
     ].join('\n') + '\n',
   );
@@ -649,6 +673,7 @@ test('windows installers wire the user-level hooks and .cmd shims', async () => 
   assert.match(install, /'install' '--user' '--targets' 'antigravity' '--settings' \(Join-Path \$awGeminiConfigDir 'hooks\.json'\)/);
   assert.match(install, /'install' '--user' '--targets' 'cursor' '--settings' \(Join-Path \$awHome '\.cursor\/hooks\.json'\)/);
   assert.match(install, /'install' '--user' '--targets' 'copilot' '--settings' \(Join-Path \$awHome '\.copilot\/hooks\/aw-hooks\.json'\)/);
+  assert.match(install, /'install' '--user' '--targets' 'opencode'/);
   assert.match(install, /vscode-jsonc\.mjs'\s+'install'/);
   assert.match(install, /\.cmd/);
   assert.match(install, /'token-bench'/);
@@ -659,6 +684,7 @@ test('windows installers wire the user-level hooks and .cmd shims', async () => 
   assert.match(uninstall, /'uninstall' '--user' '--targets' 'antigravity' '--settings' \(Join-Path \$awGeminiConfigDir 'hooks\.json'\)/);
   assert.match(uninstall, /'uninstall' '--user' '--targets' 'cursor' '--settings' \(Join-Path \$awHome '\.cursor\/hooks\.json'\)/);
   assert.match(uninstall, /'uninstall' '--user' '--targets' 'copilot' '--settings' \(Join-Path \$awHome '\.copilot\/hooks\/aw-hooks\.json'\)/);
+  assert.match(uninstall, /'uninstall' '--user' '--targets' 'opencode'/);
   assert.match(uninstall, /vscode-jsonc\.mjs'\)\s+'uninstall'/);
   assert.match(uninstall, /\.cmd/);
   assert.match(uninstall, /'token-bench'/);
@@ -741,7 +767,18 @@ test('unix installer fetches the Mnema submodule and warns, without failing, whe
   const result = spawnSync('bash', [join(repo, 'scripts', 'install-aw-unix.sh')], {
     cwd: home,
     encoding: 'utf8',
-    env: { ...process.env, HOME: home, AW_HOME: home, AW_VSCODE_USER_DIR: join(home, '.vscode-test-user'), CODEX_HOME: '', GEMINI_CONFIG_DIR: '' },
+    env: {
+      ...process.env,
+      HOME: home,
+      AW_HOME: home,
+      AW_VSCODE_USER_DIR: join(home, '.vscode-test-user'),
+      CODEX_HOME: '',
+      GEMINI_CONFIG_DIR: '',
+      OPENCODE_CONFIG_DIR: '',
+      AW_OPENCODE_CONFIG_DIR: '',
+      MNEMA_OPENCODE_CONFIG_DIR: '',
+      XDG_CONFIG_HOME: '',
+    },
   });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stderr, /could not fetch packages\/mnema; AW memory stays off until: git -C ".+" submodule update --init packages\/mnema/);
@@ -2049,6 +2086,10 @@ test('install-aw-unix.sh E2E idempotently migrates Cellar Node in Antigravity aw
     AW_HOME: home,
     CODEX_HOME: '',
     GEMINI_CONFIG_DIR: '',
+    OPENCODE_CONFIG_DIR: '',
+    AW_OPENCODE_CONFIG_DIR: '',
+    MNEMA_OPENCODE_CONFIG_DIR: '',
+    XDG_CONFIG_HOME: '',
     CI: 'true',
     PATH: `${stableBinDir}:/usr/bin:/bin`,
   };
@@ -2199,6 +2240,10 @@ test('install-aw-unix.sh and uninstall-aw-unix.sh E2E manage Cursor memory + RTK
     AW_HOME: home,
     CODEX_HOME: '',
     GEMINI_CONFIG_DIR: '',
+    OPENCODE_CONFIG_DIR: '',
+    AW_OPENCODE_CONFIG_DIR: '',
+    MNEMA_OPENCODE_CONFIG_DIR: '',
+    XDG_CONFIG_HOME: '',
     CI: 'true',
     PATH: `${stableBinDir}:/usr/bin:/bin`,
   };
@@ -2545,6 +2590,10 @@ test('install-aw-unix.sh and uninstall-aw-unix.sh E2E manage Copilot links, gate
     AW_VSCODE_USER_DIR: vscodeUserDir,
     CODEX_HOME: '',
     GEMINI_CONFIG_DIR: '',
+    OPENCODE_CONFIG_DIR: '',
+    AW_OPENCODE_CONFIG_DIR: '',
+    MNEMA_OPENCODE_CONFIG_DIR: '',
+    XDG_CONFIG_HOME: '',
     CI: 'true',
     PATH: `${stableBinDir}:/usr/bin:/bin`,
   };
@@ -2640,4 +2689,157 @@ test('install-aw-unix.sh and uninstall-aw-unix.sh E2E manage Copilot links, gate
     assert.equal(hooksAfterUninstall.hooks?.sessionStart ?? undefined, undefined);
     assert.equal(hooksAfterUninstall.hooks?.preToolUse ?? undefined, undefined);
   }
+});
+
+test('install-aw-unix.sh and uninstall-aw-unix.sh E2E manage OpenCode links, plugin, and RTK config without touching opencode.jsonc or MCP', unixOnly, async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'aw-opencode-e2e-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const repoCopy = join(root, 'repo');
+  const home = join(root, 'home');
+  const vscodeUserDir = join(root, 'vscode-user');
+  const stableBinDir = join(root, 'stable-bin');
+  await mkdir(repoCopy, { recursive: true });
+  await mkdir(home, { recursive: true });
+  await mkdir(vscodeUserDir, { recursive: true });
+  await mkdir(stableBinDir, { recursive: true });
+
+  const stableNode = join(stableBinDir, 'node');
+  await symlink(process.execPath, stableNode);
+  const stubRtk = join(stableBinDir, 'rtk');
+  await writeFile(stubRtk, '#!/bin/sh\nprintf \'{"continue":true,"permission":"allow"}\\n\'\n', { mode: 0o755 });
+
+  const noGitFilter = (src) => !src.endsWith(`${sep}.git`) && !src.includes(`${sep}.git${sep}`);
+  for (const rel of ['scripts', '.aw_registry', '.aw_rules']) {
+    await cp(join(repoRoot, rel), join(repoCopy, rel), { recursive: true, filter: noGitFilter });
+  }
+  await mkdir(join(repoCopy, 'packages'), { recursive: true });
+  await cp(join(repoRoot, 'packages', 'mnema'), join(repoCopy, 'packages', 'mnema'), { recursive: true, filter: noGitFilter });
+
+  const opencodeDir = join(home, '.config', 'opencode');
+  await mkdir(join(opencodeDir, 'agents'), { recursive: true });
+  const customAgentPath = join(opencodeDir, 'agents', 'custom.md');
+  await writeFile(customAgentPath, '# user custom opencode agent\n', 'utf8');
+
+  const opencodeJsoncPath = join(opencodeDir, 'opencode.jsonc');
+  const initialOpencodeJsonc = [
+    '{',
+    '  // Keep user OpenCode comment',
+    '  /* Keep block comment */',
+    '  "$schema": "https://opencode.ai/config.json",',
+    '  "model": "anthropic/claude-sonnet-4-5",',
+    '}',
+    '',
+  ].join('\n');
+  await writeFile(opencodeJsoncPath, initialOpencodeJsonc, 'utf8');
+
+  const env = {
+    ...process.env,
+    HOME: home,
+    AW_HOME: home,
+    AW_VSCODE_USER_DIR: vscodeUserDir,
+    CODEX_HOME: '',
+    GEMINI_CONFIG_DIR: '',
+    OPENCODE_CONFIG_DIR: '',
+    AW_OPENCODE_CONFIG_DIR: '',
+    MNEMA_OPENCODE_CONFIG_DIR: '',
+    XDG_CONFIG_HOME: '',
+    CI: 'true',
+    PATH: `${stableBinDir}:/usr/bin:/bin`,
+  };
+  for (const key of Object.keys(env)) {
+    if (/^(AW_MEMORY_|AW_USER_SETTINGS|CURSOR_HOOKS_PATH|MNEMA_)/.test(key)) delete env[key];
+  }
+
+  const runScript = (name) => spawnSync('bash', [join(repoCopy, 'scripts', name)], {
+    cwd: home,
+    encoding: 'utf8',
+    env,
+    timeout: 60_000,
+  });
+
+  const first = runScript('install-aw-unix.sh');
+  assert.equal(first.status, 0, first.stderr || first.stdout);
+
+  // 1. OpenCode user links created; user's agents/custom.md and opencode.jsonc untouched.
+  assert.equal(
+    await readlink(join(opencodeDir, 'AGENTS.md')),
+    join(repoCopy, '.agents', 'global', 'AGENTS.md'),
+  );
+  assert.equal(
+    await readlink(join(opencodeDir, 'references')),
+    join(repoCopy, '.agents', 'references'),
+  );
+  assert.equal(
+    await readlink(join(opencodeDir, 'skills')),
+    join(repoCopy, '.agents', 'skills'),
+  );
+  for (const role of ['advisor', 'implementer', 'runner', 'scout']) {
+    assert.equal(
+      await readlink(join(opencodeDir, 'agents', `${role}.md`)),
+      join(repoCopy, '.agents', 'agents', `${role}.md`),
+    );
+  }
+  assert.equal(await readFile(customAgentPath, 'utf8'), '# user custom opencode agent\n');
+  assert.equal(await readFile(opencodeJsoncPath, 'utf8'), initialOpencodeJsonc);
+
+  // 2. OpenCode plugin files and RTK config created.
+  const pluginDir = join(opencodeDir, 'plugins', 'aw-memory');
+  const pkgPath = join(pluginDir, 'package.json');
+  const indexPath = join(pluginDir, 'index.mjs');
+  const rtkPath = join(pluginDir, 'rtk.json');
+  const addedSettings = join(opencodeDir, 'aw-added-settings.json');
+
+  assert.equal(JSON.parse(await readFile(pkgPath, 'utf8')).name, 'aw-memory-opencode-plugin');
+  assert.match(await readFile(indexPath, 'utf8'), /AW_OPENCODE_USER_MEMORY_HOOK/);
+  const rtkDoc = JSON.parse(await readFile(rtkPath, 'utf8'));
+  assert.equal(rtkDoc.enabled, true);
+  assert.ok(JSON.parse(await readFile(addedSettings, 'utf8')).hooks?.['aw-rtk']);
+
+  // 3. Zero MCP entries created.
+  for (const absent of [
+    join(opencodeDir, 'opencode.json'),
+    join(opencodeDir, 'mcp.json'),
+    join(opencodeDir, 'mcp-config.json'),
+    join(home, '.mcp.json'),
+  ]) {
+    await assert.rejects(lstat(absent), { code: 'ENOENT' }, `${absent} must not be created`);
+  }
+
+  // 4. Re-run is byte-stable (unchanged) and produces no extra backups.
+  const pkgBytes = await readFile(pkgPath, 'utf8');
+  const indexBytes = await readFile(indexPath, 'utf8');
+  const rtkBytes = await readFile(rtkPath, 'utf8');
+  const addedBytes = await readFile(addedSettings, 'utf8');
+  const backupsBefore = (await readdir(opencodeDir)).filter((n) => n.includes('.aw-backup-'));
+
+  const second = runScript('install-aw-unix.sh');
+  assert.equal(second.status, 0, second.stderr || second.stdout);
+  assert.match(second.stdout, /unchanged|No change/);
+  assert.equal(await readFile(pkgPath, 'utf8'), pkgBytes);
+  assert.equal(await readFile(indexPath, 'utf8'), indexBytes);
+  assert.equal(await readFile(rtkPath, 'utf8'), rtkBytes);
+  assert.equal(await readFile(addedSettings, 'utf8'), addedBytes);
+  assert.equal(await readFile(opencodeJsoncPath, 'utf8'), initialOpencodeJsonc);
+  assert.deepEqual((await readdir(opencodeDir)).filter((n) => n.includes('.aw-backup-')), backupsBefore);
+
+  // 5. Uninstall removes AW links, plugin files, rtk.json, and aw-added-settings.json cleanly.
+  const uninstall = runScript('uninstall-aw-unix.sh');
+  assert.equal(uninstall.status, 0, uninstall.stderr || uninstall.stdout);
+
+  for (const removed of [
+    join(opencodeDir, 'AGENTS.md'),
+    join(opencodeDir, 'references'),
+    join(opencodeDir, 'skills'),
+    ...['advisor', 'implementer', 'runner', 'scout'].map((role) => join(opencodeDir, 'agents', `${role}.md`)),
+    pkgPath,
+    indexPath,
+    rtkPath,
+    pluginDir,
+    addedSettings,
+  ]) {
+    await assert.rejects(lstat(removed), { code: 'ENOENT' }, `${removed} should be removed on uninstall`);
+  }
+  assert.equal(await readFile(customAgentPath, 'utf8'), '# user custom opencode agent\n');
+  assert.equal(await readFile(opencodeJsoncPath, 'utf8'), initialOpencodeJsonc);
 });

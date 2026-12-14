@@ -7,6 +7,19 @@ $awCodexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $awHome
 $awCodexHome = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($awCodexHome)
 $awGeminiConfigDir = if ($env:GEMINI_CONFIG_DIR) { $env:GEMINI_CONFIG_DIR } else { Join-Path $awHome '.gemini/config' }
 $awGeminiConfigDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($awGeminiConfigDir)
+$defaultHome = if ($env:USERPROFILE) { $env:USERPROFILE } elseif ($env:HOME) { $env:HOME } else { [Environment]::GetFolderPath('UserProfile') }
+$awOpencodeConfigDir = if ($env:AW_OPENCODE_CONFIG_DIR) {
+  $env:AW_OPENCODE_CONFIG_DIR
+} elseif ($env:OPENCODE_CONFIG_DIR) {
+  $env:OPENCODE_CONFIG_DIR
+} elseif ($awHome -ne $defaultHome) {
+  Join-Path $awHome '.config/opencode'
+} elseif ($env:XDG_CONFIG_HOME) {
+  Join-Path $env:XDG_CONFIG_HOME 'opencode'
+} else {
+  Join-Path $awHome '.config/opencode'
+}
+$awOpencodeConfigDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($awOpencodeConfigDir)
 
 function Remove-PathIfPresent {
   param(
@@ -103,7 +116,10 @@ $userLinks = @(
   @{ Target = (Join-Path $awHome '.claude/CLAUDE.md'); Source = (Join-Path $repoRoot '.agents/global/CLAUDE.md') },
   @{ Target = (Join-Path $awHome '.claude/rules'); Source = (Join-Path $repoRoot '.agents/rules') },
   @{ Target = (Join-Path $awGeminiConfigDir 'AGENTS.md'); Source = (Join-Path $repoRoot '.agents/global/GEMINI.md') },
-  @{ Target = (Join-Path $awGeminiConfigDir 'references'); Source = $agentsReferencesSource }
+  @{ Target = (Join-Path $awGeminiConfigDir 'references'); Source = $agentsReferencesSource },
+  @{ Target = (Join-Path $awOpencodeConfigDir 'AGENTS.md'); Source = (Join-Path $repoRoot '.agents/global/AGENTS.md') },
+  @{ Target = (Join-Path $awOpencodeConfigDir 'references'); Source = $agentsReferencesSource },
+  @{ Target = (Join-Path $awOpencodeConfigDir 'skills'); Source = $agentsSkillsSource }
 )
 $userTargets = $userLinks | ForEach-Object { $_.Target }
 
@@ -141,6 +157,9 @@ if (Test-Path -LiteralPath $agentDefsSource) {
     $geminiAgentTarget = Join-Path $awGeminiConfigDir "agents/$($agentFile.Name)"
     Remove-WorkspaceLink -SourcePath $agentFile.FullName -TargetPath $geminiAgentTarget
     $userTargets += $geminiAgentTarget
+    $opencodeAgentTarget = Join-Path $awOpencodeConfigDir "agents/$($agentFile.Name)"
+    Remove-WorkspaceLink -SourcePath $agentFile.FullName -TargetPath $opencodeAgentTarget
+    $userTargets += $opencodeAgentTarget
   }
 }
 $codexAgentsSource = Join-Path $repoRoot '.agents/codex-agents'
@@ -176,6 +195,14 @@ if (Get-Command node -ErrorAction SilentlyContinue) {
   if ($LASTEXITCODE -ne 0) { throw 'aw-memory Cursor hooks uninstall failed' }
   & node (Join-Path $repoRoot 'scripts/aw-memory.mjs') 'hooks' 'uninstall' '--user' '--targets' 'copilot' '--settings' (Join-Path $awHome '.copilot/hooks/aw-hooks.json')
   if ($LASTEXITCODE -ne 0) { throw 'aw-memory Copilot hooks uninstall failed' }
+  $prevAwOpencodeConfigDir = $env:AW_OPENCODE_CONFIG_DIR
+  $env:AW_OPENCODE_CONFIG_DIR = $awOpencodeConfigDir
+  try {
+    & node (Join-Path $repoRoot 'scripts/aw-memory.mjs') 'hooks' 'uninstall' '--user' '--targets' 'opencode'
+    if ($LASTEXITCODE -ne 0) { throw 'aw-memory OpenCode hooks uninstall failed' }
+  } finally {
+    if ($null -eq $prevAwOpencodeConfigDir) { Remove-Item Env:AW_OPENCODE_CONFIG_DIR -ErrorAction SilentlyContinue } else { $env:AW_OPENCODE_CONFIG_DIR = $prevAwOpencodeConfigDir }
+  }
   $prevAwHome = $env:AW_HOME
   $prevMnemaHome = $env:MNEMA_HOME
   $env:AW_HOME = $awHome
@@ -208,6 +235,14 @@ if (Get-Command node -ErrorAction SilentlyContinue) {
   if ($LASTEXITCODE -ne 0) { throw 'aw-skills Cursor rtk hook uninstall failed' }
   & node (Join-Path $repoRoot 'scripts/aw-skills.mjs') 'hooks' 'uninstall' '--user' '--rtk' '--target' 'copilot' '--settings' (Join-Path $awHome '.copilot/hooks/aw-hooks.json')
   if ($LASTEXITCODE -ne 0) { throw 'aw-skills Copilot rtk hook uninstall failed' }
+  $prevAwOpencodeConfigDirRtk = $env:AW_OPENCODE_CONFIG_DIR
+  $env:AW_OPENCODE_CONFIG_DIR = $awOpencodeConfigDir
+  try {
+    & node (Join-Path $repoRoot 'scripts/aw-skills.mjs') 'hooks' 'uninstall' '--user' '--rtk' '--target' 'opencode'
+    if ($LASTEXITCODE -ne 0) { throw 'aw-skills OpenCode rtk hook uninstall failed' }
+  } finally {
+    if ($null -eq $prevAwOpencodeConfigDirRtk) { Remove-Item Env:AW_OPENCODE_CONFIG_DIR -ErrorAction SilentlyContinue } else { $env:AW_OPENCODE_CONFIG_DIR = $prevAwOpencodeConfigDirRtk }
+  }
   $prevAwHomeVscode = $env:AW_HOME
   $env:AW_HOME = $awHome
   try {

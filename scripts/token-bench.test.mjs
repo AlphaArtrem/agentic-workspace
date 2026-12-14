@@ -211,9 +211,10 @@ test('Report computes subagent p50/p95, Bash tool_result p50/p95, skillListings,
   assert.ok(human.includes('300k'));
 });
 
-test('CLI --json output contains ZERO fixture prompt/message/command/tool_result canary text and default --app all marks opencode not_read and missing copilot missing', async (t) => {
+test('CLI --json output contains ZERO fixture prompt/message/command/tool_result canary text and default --app all marks missing opencode/copilot missing', async (t) => {
   const outDir = await makeTempDir(t, 'aw-tb-out-');
   const missingCopilotDir = join(outDir, 'no-copilot-state');
+  const missingOpenCodeDb = join(outDir, 'no-opencode.db');
   const res = runCli([
     'report',
     '--days',
@@ -231,12 +232,14 @@ test('CLI --json output contains ZERO fixture prompt/message/command/tool_result
     missingCopilotDir,
     '--gemini-dir',
     antigravityFixture,
+    '--opencode-db',
+    missingOpenCodeDb,
   ]);
 
   assert.equal(res.status, 0, `CLI failed: ${res.stderr}`);
   const parsed = JSON.parse(res.stdout);
 
-  assert.equal(parsed.apps.opencode.status, 'not_read');
+  assert.equal(parsed.apps.opencode.status, 'missing');
   assert.equal(parsed.apps.copilot.status, 'missing');
   assert.equal(parsed.apps.cursor.status, 'not_measurable');
   assert.equal(parsed.apps.claude.requests.total, 9);
@@ -269,6 +272,8 @@ test('CLI --json output contains ZERO fixture prompt/message/command/tool_result
     missingCopilotDir,
     '--gemini-dir',
     antigravityFixture,
+    '--opencode-db',
+    missingOpenCodeDb,
   ]);
   assert.equal(humanRes.status, 0, `Human CLI failed: ${humanRes.stderr}`);
   for (const canary of CANARY_STRINGS) {
@@ -382,6 +387,29 @@ test('OpenCode reader reads only numeric columns when --app opencode is specifie
   assert.equal(parsed.apps.opencode.sessions.main, 1);
   assert.equal(parsed.apps.opencode.sessions.subagent, 1);
   assert.equal(parsed.apps.opencode.tokens.totalCtx, (1200 + 4000 + 500) + (200 + 800));
+
+  // --app all also reads opencode.db by default when present
+  const allRes = runCli([
+    'report',
+    '--app',
+    'all',
+    '--days',
+    '30',
+    '--json',
+    '--no-write',
+    '--claude-dir',
+    claudeFixture,
+    '--codex-dir',
+    codexFixture,
+    '--gemini-dir',
+    antigravityFixture,
+    '--opencode-db',
+    dbPath,
+  ]);
+  assert.equal(allRes.status, 0, `OpenCode --app all failed: ${allRes.stderr}`);
+  const allParsed = JSON.parse(allRes.stdout);
+  assert.equal(allParsed.apps.opencode.status, 'ok');
+  assert.equal(allParsed.apps.opencode.sessions.main, 1);
 });
 
 test('CLI refuses --out through a symlink pointing into a git working tree', async (t) => {

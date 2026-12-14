@@ -9,7 +9,7 @@ sidebar_position: 0
 
 AW project memory gives a repository a local, cited, reviewable record of what its sessions learned: decisions, traps, failed approaches, invariants, scripts, and open questions. Agents read it at the start of a session, it checks risky commands before they run, and new learning goes through review before anyone relies on it.
 
-AW project memory is powered by the standalone Mnema engine (`packages/mnema/`, commit `db6b458`), wired into this workspace through thin compatibility shims (`scripts/aw-memory.mjs` and `scripts/aw-memory-mcp.mjs`). Consuming projects using `aw-memory` keep their `.aw/memory/` store unchanged, while standalone `mnema` projects use `.mnema/`. The workspace installer registers user-level memory hooks for Claude Code, Codex CLI, Antigravity, Cursor (`~/.cursor/hooks.json`), and Copilot (`~/.copilot/hooks/aw-hooks.json`); `aw-memory setup cursor` also installs `.cursor/rules/aw-memory.mdc` and opt-in `.cursor/mcp.json` (`--mcp`).
+AW project memory is powered by the standalone Mnema engine (`packages/mnema/`, commit `fccef98`), wired into this workspace through thin compatibility shims (`scripts/aw-memory.mjs` and `scripts/aw-memory-mcp.mjs`). Consuming projects using `aw-memory` keep their `.aw/memory/` store unchanged, while standalone `mnema` projects use `.mnema/`. The workspace installer registers user-level memory hooks for Claude Code, Codex CLI, Antigravity, Cursor (`~/.cursor/hooks.json`), Copilot (`~/.copilot/hooks/aw-hooks.json`), and OpenCode (`~/.config/opencode/plugins/aw-memory/` v2 plugin); `aw-memory setup cursor` also installs `.cursor/rules/aw-memory.mdc` and opt-in `.cursor/mcp.json` (`--mcp`).
 
 :::tip[Start here]
 To try it on a project, follow the [Quickstart](./quickstart.mdx). It is one scaffold command plus a short review.
@@ -66,8 +66,8 @@ Memory addresses this with typed facts that carry evidence, a status, and supers
 | Review | `aw-memory review ...` | Accept, reject, edit, merge, or supersede candidates by hand, or let `review auto` triage them and send the rest to the digest. |
 | Freshness | `aw-memory freshness ...` | Flags accepted records whose cited files or commits changed after review, and rechecks them. |
 | Upkeep | `aw-memory upkeep`, nightly schedule | One unattended job that runs freshness, auto-review, embeddings, index, projections, drift, compaction, the digest, and the report. |
-| Hooks | `.claude/settings.json`, `.codex/hooks.json`, `.cursor/hooks.json`, `.github/hooks/aw-hooks.json`, `.agents/hooks.json`, git hooks | Call boot, guard, and capture automatically. See [Hooks And The Guard](./hooks-and-guard.md). |
-| MCP server | `scripts/aw-memory-mcp.mjs` | The same operations as tools for Claude Code, Codex, Cursor, Copilot, and other MCP clients. See [MCP Server](./project-memory-mcp.md). |
+| Hooks | `.claude/settings.json`, `.codex/hooks.json`, `.cursor/hooks.json`, `.github/hooks/aw-hooks.json`, `.opencode/plugins/aw-memory/`, `.agents/hooks.json`, git hooks | Call boot, guard, and capture automatically. See [Hooks And The Guard](./hooks-and-guard.md). |
+| MCP server | `scripts/aw-memory-mcp.mjs` | The same operations as tools for Claude Code, Codex, Cursor, Copilot, OpenCode, and other MCP clients. See [MCP Server](./project-memory-mcp.md). |
 
 ## How Data Flows
 

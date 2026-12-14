@@ -359,7 +359,7 @@ function extractContext(harness, stdout) {
   if (harness === 'cursor') {
     return parsed.additional_context ?? '';
   }
-  if (harness === 'copilot-cli') {
+  if (harness === 'copilot-cli' || harness === 'opencode') {
     return parsed.additionalContext ?? '';
   }
   return parsed.hookSpecificOutput?.additionalContext ?? '';
@@ -414,7 +414,7 @@ function heavyLedgerEvents() {
   return `${lines.join('\n')}\n`;
 }
 
-test('aw-memory hooks enforce SessionStart, resume, prompt compose, and non-git budgets across Claude, Codex, Cursor, Copilot, and Antigravity', async (t) => {
+test('aw-memory hooks enforce SessionStart, resume, prompt compose, and non-git budgets across Claude, Codex, Cursor, Copilot, OpenCode, and Antigravity', async (t) => {
   const base = await realpath(await mkdtemp(join(tmpdir(), 'aw-memory-contract-')));
   t.after(() => rm(base, { recursive: true, force: true }));
 
@@ -563,6 +563,21 @@ test('aw-memory hooks enforce SessionStart, resume, prompt compose, and non-git 
         prompt: 'Please read docs/guide.md and check status',
       },
       nonGitInput: { hookEventName: 'SessionStart', session_id: 'contract-copilot-vs-nongit', source: 'startup', cwd: nonGitDir },
+    },
+    {
+      name: 'opencode',
+      userHook: true,
+      flags: ['--opencode-user'],
+      sessionId: 'contract-opencode-1',
+      startupInput: { sessionID: 'contract-opencode-1', source: 'startup', cwd: repo },
+      resumeInput: { sessionID: 'contract-opencode-1', source: 'resume', cwd: repo },
+      promptInput: {
+        sessionID: 'contract-opencode-1',
+        transcript_path: claudeTx,
+        cwd: repo,
+        prompt: 'Please read docs/guide.md and check status',
+      },
+      nonGitInput: { sessionID: 'contract-opencode-nongit', source: 'startup', cwd: nonGitDir },
     },
   ];
 

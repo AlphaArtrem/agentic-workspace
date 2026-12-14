@@ -9,6 +9,19 @@ $awCodexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $awHome
 $awCodexHome = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($awCodexHome)
 $awGeminiConfigDir = if ($env:GEMINI_CONFIG_DIR) { $env:GEMINI_CONFIG_DIR } else { Join-Path $awHome '.gemini/config' }
 $awGeminiConfigDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($awGeminiConfigDir)
+$defaultHome = if ($env:USERPROFILE) { $env:USERPROFILE } elseif ($env:HOME) { $env:HOME } else { [Environment]::GetFolderPath('UserProfile') }
+$awOpencodeConfigDir = if ($env:AW_OPENCODE_CONFIG_DIR) {
+  $env:AW_OPENCODE_CONFIG_DIR
+} elseif ($env:OPENCODE_CONFIG_DIR) {
+  $env:OPENCODE_CONFIG_DIR
+} elseif ($awHome -ne $defaultHome) {
+  Join-Path $awHome '.config/opencode'
+} elseif ($env:XDG_CONFIG_HOME) {
+  Join-Path $env:XDG_CONFIG_HOME 'opencode'
+} else {
+  Join-Path $awHome '.config/opencode'
+}
+$awOpencodeConfigDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($awOpencodeConfigDir)
 
 function Require-Command {
   param(
@@ -232,7 +245,10 @@ function Invoke-ManagedBackupPrune {
     $codexAgentsTarget,
     $awGeminiConfigDir,
     $geminiRulesTarget,
-    $geminiAgentsTarget
+    $geminiAgentsTarget,
+    $awOpencodeConfigDir,
+    $opencodeAgentsTarget,
+    $opencodePluginsTarget
   )
 }
 
@@ -409,6 +425,9 @@ $claudeRulesTarget = Join-Path $awHome '.claude/rules'
 $geminiInstructionsTarget = Join-Path $awGeminiConfigDir 'AGENTS.md'
 $geminiReferencesTarget = Join-Path $awGeminiConfigDir 'references'
 $geminiRulesTarget = Join-Path $awGeminiConfigDir 'rules'
+$opencodeInstructionsTarget = Join-Path $awOpencodeConfigDir 'AGENTS.md'
+$opencodeReferencesTarget = Join-Path $awOpencodeConfigDir 'references'
+$opencodeSkillsTarget = Join-Path $awOpencodeConfigDir 'skills'
 
 New-WorkspaceLink -SourcePath $agentsSkillsSource -TargetPath $agentsSkillsTarget
 New-WorkspaceLink -SourcePath $agentsReferencesSource -TargetPath $agentsReferencesTarget
@@ -423,6 +442,9 @@ New-WorkspaceLink -SourcePath $claudeInstructionsSource -TargetPath $claudeInstr
 New-WorkspaceLink -SourcePath $claudeRulesSource -TargetPath $claudeRulesTarget
 New-WorkspaceLink -SourcePath $geminiInstructionsSource -TargetPath $geminiInstructionsTarget
 New-WorkspaceLink -SourcePath $agentsReferencesSource -TargetPath $geminiReferencesTarget
+New-WorkspaceLink -SourcePath $codexInstructionsSource -TargetPath $opencodeInstructionsTarget
+New-WorkspaceLink -SourcePath $agentsReferencesSource -TargetPath $opencodeReferencesTarget
+New-WorkspaceLink -SourcePath $agentsSkillsSource -TargetPath $opencodeSkillsTarget
 
 # Antigravity rules link file by file so the user's own ~/.gemini/config/rules stay.
 if (Test-Path -LiteralPath $antigravityRulesSource) {
@@ -431,12 +453,14 @@ if (Test-Path -LiteralPath $antigravityRulesSource) {
   }
 }
 
-# Subagents link file by file: ~/.claude/agents, ~/.copilot/agents, and ~/.gemini/config/agents may hold the user's own agents.
+# Subagents link file by file: ~/.claude/agents, ~/.copilot/agents, ~/.gemini/config/agents, and ~/.config/opencode/agents may hold the user's own agents.
 $claudeAgentDefsSource = Join-Path $repoRoot '.agents/claude-agents'
 $agentDefsSource = Join-Path $repoRoot '.agents/agents'
 $claudeAgentsTarget = Join-Path $awHome '.claude/agents'
 $copilotAgentsTarget = Join-Path $awHome '.copilot/agents'
 $geminiAgentsTarget = Join-Path $awGeminiConfigDir 'agents'
+$opencodeAgentsTarget = Join-Path $awOpencodeConfigDir 'agents'
+$opencodePluginsTarget = Join-Path $awOpencodeConfigDir 'plugins'
 if (Test-Path -LiteralPath $claudeAgentDefsSource) {
   foreach ($agentFile in Get-ChildItem -LiteralPath $claudeAgentDefsSource -Filter '*.md' -File) {
     New-WorkspaceLink -SourcePath $agentFile.FullName -TargetPath (Join-Path $claudeAgentsTarget $agentFile.Name) -LegacySourcePath (Join-Path $agentDefsSource $agentFile.Name)
@@ -446,6 +470,7 @@ if (Test-Path -LiteralPath $claudeAgentDefsSource) {
 if (Test-Path -LiteralPath $agentDefsSource) {
   foreach ($agentFile in Get-ChildItem -LiteralPath $agentDefsSource -Filter '*.md' -File) {
     New-WorkspaceLink -SourcePath $agentFile.FullName -TargetPath (Join-Path $geminiAgentsTarget $agentFile.Name)
+    New-WorkspaceLink -SourcePath $agentFile.FullName -TargetPath (Join-Path $opencodeAgentsTarget $agentFile.Name)
   }
 }
 
@@ -481,6 +506,15 @@ try {
   # Copilot user-level memory hooks.
   & node 'scripts/aw-memory.mjs' 'hooks' 'install' '--user' '--targets' 'copilot' '--settings' (Join-Path $awHome '.copilot/hooks/aw-hooks.json')
   if ($LASTEXITCODE -ne 0) { throw 'aw-memory Copilot hooks install failed' }
+  # OpenCode user-level memory plugin.
+  $prevAwOpencodeConfigDir = $env:AW_OPENCODE_CONFIG_DIR
+  $env:AW_OPENCODE_CONFIG_DIR = $awOpencodeConfigDir
+  try {
+    & node 'scripts/aw-memory.mjs' 'hooks' 'install' '--user' '--targets' 'opencode'
+    if ($LASTEXITCODE -ne 0) { throw 'aw-memory OpenCode hooks install failed' }
+  } finally {
+    if ($null -eq $prevAwOpencodeConfigDir) { Remove-Item Env:AW_OPENCODE_CONFIG_DIR -ErrorAction SilentlyContinue } else { $env:AW_OPENCODE_CONFIG_DIR = $prevAwOpencodeConfigDir }
+  }
   # Single global nightly upkeep schedule (migrating any legacy per-repo schedules).
   # Skipped on CI runners where no user scheduler exists; fail-open so a scheduler
   # issue never aborts installing links, hooks, or shims.
@@ -658,6 +692,14 @@ console.log(`modelSettings autoCompactWindow updated for ${updated.join(', ')}`)
   if ($LASTEXITCODE -ne 0) { throw 'aw-skills Cursor rtk hook install failed' }
   & node 'scripts/aw-skills.mjs' 'hooks' 'install' '--user' '--rtk' '--target' 'copilot' '--settings' (Join-Path $awHome '.copilot/hooks/aw-hooks.json')
   if ($LASTEXITCODE -ne 0) { throw 'aw-skills Copilot rtk hook install failed' }
+  $prevAwOpencodeConfigDirRtk = $env:AW_OPENCODE_CONFIG_DIR
+  $env:AW_OPENCODE_CONFIG_DIR = $awOpencodeConfigDir
+  try {
+    & node 'scripts/aw-skills.mjs' 'hooks' 'install' '--user' '--rtk' '--target' 'opencode'
+    if ($LASTEXITCODE -ne 0) { throw 'aw-skills OpenCode rtk hook install failed' }
+  } finally {
+    if ($null -eq $prevAwOpencodeConfigDirRtk) { Remove-Item Env:AW_OPENCODE_CONFIG_DIR -ErrorAction SilentlyContinue } else { $env:AW_OPENCODE_CONFIG_DIR = $prevAwOpencodeConfigDirRtk }
+  }
   # VS Code Copilot: enable workspace/user AGENTS.md discovery without touching invalid JSONC or user false.
   $prevAwHomeVscode = $env:AW_HOME
   $env:AW_HOME = $awHome
@@ -880,6 +922,10 @@ Write-Host "  $geminiInstructionsTarget -> $geminiInstructionsSource"
 Write-Host "  $geminiReferencesTarget -> $agentsReferencesSource"
 Write-Host "  $geminiRulesTarget\aw-<domain>.md -> $antigravityRulesSource\aw-<domain>.md"
 Write-Host "  $geminiAgentsTarget\<name>.md -> $agentDefsSource\<name>.md (scout, runner, implementer, advisor)"
+Write-Host "  $opencodeInstructionsTarget -> $codexInstructionsSource"
+Write-Host "  $opencodeReferencesTarget -> $agentsReferencesSource"
+Write-Host "  $opencodeSkillsTarget -> $agentsSkillsSource"
+Write-Host "  $opencodeAgentsTarget\<name>.md -> $agentDefsSource\<name>.md (scout, runner, implementer, advisor)"
 Write-Host "Installed Codex role copies in $codexAgentsTarget"
 
 if ($script:backupCount -gt 0) {

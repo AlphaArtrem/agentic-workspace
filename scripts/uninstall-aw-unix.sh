@@ -14,6 +14,19 @@ case "${AW_GEMINI_CONFIG_DIR}" in
   /*) ;;
   *) AW_GEMINI_CONFIG_DIR="${PWD}/${AW_GEMINI_CONFIG_DIR}" ;;
 esac
+if [ -n "${AW_OPENCODE_CONFIG_DIR:-}" ]; then
+  AW_OPENCODE_CONFIG_DIR="${AW_OPENCODE_CONFIG_DIR}"
+elif [ -n "${OPENCODE_CONFIG_DIR:-}" ]; then
+  AW_OPENCODE_CONFIG_DIR="${OPENCODE_CONFIG_DIR}"
+elif [ "${AW_HOME}" != "${HOME:-}" ]; then
+  AW_OPENCODE_CONFIG_DIR="${AW_HOME}/.config/opencode"
+else
+  AW_OPENCODE_CONFIG_DIR="${XDG_CONFIG_HOME:-${AW_HOME}/.config}/opencode"
+fi
+case "${AW_OPENCODE_CONFIG_DIR}" in
+  /*) ;;
+  *) AW_OPENCODE_CONFIG_DIR="${PWD}/${AW_OPENCODE_CONFIG_DIR}" ;;
+esac
 
 remove_path_if_present() {
   local target_path="$1"
@@ -76,6 +89,9 @@ USER_TARGETS=(
   "${AW_HOME}/.claude/rules"
   "${AW_GEMINI_CONFIG_DIR}/AGENTS.md"
   "${AW_GEMINI_CONFIG_DIR}/references"
+  "${AW_OPENCODE_CONFIG_DIR}/AGENTS.md"
+  "${AW_OPENCODE_CONFIG_DIR}/references"
+  "${AW_OPENCODE_CONFIG_DIR}/skills"
 )
 USER_SOURCES=(
   "${REPO_ROOT}/.agents/skills"
@@ -91,6 +107,9 @@ USER_SOURCES=(
   "${REPO_ROOT}/.agents/rules"
   "${REPO_ROOT}/.agents/global/GEMINI.md"
   "${REPO_ROOT}/.agents/references"
+  "${REPO_ROOT}/.agents/global/AGENTS.md"
+  "${REPO_ROOT}/.agents/references"
+  "${REPO_ROOT}/.agents/skills"
 )
 
 for index in "${!USER_TARGETS[@]}"; do
@@ -124,6 +143,8 @@ for agent_source in "${REPO_ROOT}/.agents/agents"/*.md; do
   fi
   remove_workspace_link "${agent_source}" "${AW_GEMINI_CONFIG_DIR}/agents/${agent_name}"
   USER_TARGETS+=("${AW_GEMINI_CONFIG_DIR}/agents/${agent_name}")
+  remove_workspace_link "${agent_source}" "${AW_OPENCODE_CONFIG_DIR}/agents/${agent_name}"
+  USER_TARGETS+=("${AW_OPENCODE_CONFIG_DIR}/agents/${agent_name}")
 done
 CODEX_AGENTS_SOURCE="${REPO_ROOT}/.agents/codex-agents"
 CODEX_AGENTS_TARGET="${AW_CODEX_HOME}/agents"
@@ -149,6 +170,7 @@ if command -v node >/dev/null 2>&1; then
   node "${REPO_ROOT}/scripts/aw-memory.mjs" hooks uninstall --user --targets antigravity --settings "${AW_GEMINI_CONFIG_DIR}/hooks.json"
   node "${REPO_ROOT}/scripts/aw-memory.mjs" hooks uninstall --user --targets cursor --settings "${AW_HOME}/.cursor/hooks.json"
   node "${REPO_ROOT}/scripts/aw-memory.mjs" hooks uninstall --user --targets copilot --settings "${AW_HOME}/.copilot/hooks/aw-hooks.json"
+  AW_OPENCODE_CONFIG_DIR="${AW_OPENCODE_CONFIG_DIR}" node "${REPO_ROOT}/scripts/aw-memory.mjs" hooks uninstall --user --targets opencode
   AW_HOME="${AW_HOME}" MNEMA_HOME="${AW_HOME}" node "${REPO_ROOT}/scripts/aw-memory.mjs" schedule uninstall --global >/dev/null || true
   node "${REPO_ROOT}/scripts/aw-skills.mjs" hooks uninstall --user --settings "${AW_HOME}/.claude/settings.json"
   node "${REPO_ROOT}/scripts/aw-skills.mjs" hooks uninstall --user --target antigravity --settings "${AW_GEMINI_CONFIG_DIR}/hooks.json"
@@ -160,6 +182,7 @@ if command -v node >/dev/null 2>&1; then
   node "${REPO_ROOT}/scripts/aw-skills.mjs" hooks uninstall --user --rtk --target antigravity --settings "${AW_GEMINI_CONFIG_DIR}/hooks.json"
   node "${REPO_ROOT}/scripts/aw-skills.mjs" hooks uninstall --user --rtk --target cursor --settings "${AW_HOME}/.cursor/hooks.json"
   node "${REPO_ROOT}/scripts/aw-skills.mjs" hooks uninstall --user --rtk --target copilot --settings "${AW_HOME}/.copilot/hooks/aw-hooks.json"
+  AW_OPENCODE_CONFIG_DIR="${AW_OPENCODE_CONFIG_DIR}" node "${REPO_ROOT}/scripts/aw-skills.mjs" hooks uninstall --user --rtk --target opencode
   AW_HOME="${AW_HOME}" node "${REPO_ROOT}/scripts/lib/vscode-jsonc.mjs" uninstall
   node "${REPO_ROOT}/scripts/aw-model-split.mjs" uninstall --user --settings "${AW_HOME}/.claude/settings.json"
   node - "${AW_HOME}/.claude/settings.json" <<'UNINSTALL_MODEL_SETTINGS_JS'
