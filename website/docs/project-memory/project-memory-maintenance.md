@@ -13,7 +13,7 @@ Everything here reads the JSONL ledger directly. SQLite is only a cache and is n
 
 ## What You Still Do
 
-Almost everything on this page runs by itself once a project is scaffolded: hooks capture and review, commits trigger freshness checks, and the nightly upkeep does the rest. The human part is small:
+Almost everything on this page runs by itself once a project is scaffolded: `record` and `close-session` accept verified agent facts directly (`accepted_by: 'agent-direct'`), hooks capture `auto-capture` items and review passive candidates, commits trigger freshness checks, and nightly upkeep does the rest. The human part is small:
 
 1. **Read the review digest when asked.** A session that starts with "N items need your review: see .aw/memory/projections/review-digest.md" means auto-review or a freshness recheck left something only a person can decide. Open the digest, or run `aw-memory review digest`.
 2. **Decide each item.** `aw-memory review accept <id> --reviewer human`, `review reject <id> --reviewer human`, or `review edit <id>` then `review auto`. The reviewer is always explicit: `accept`, `reject`, `supersede`, and `merge` without `--reviewer` are assumed human only at an interactive terminal, and are refused (`review.reviewer_required`, nothing written) from a script, a loop, or an agent's shell, so nothing is recorded as an agent by default. Candidates an agent was asked about and left for a human need `--reviewer human`. For a possibly stale record, record the fact again with current evidence and `review supersede <new id> --supersedes <old id>`.
@@ -483,8 +483,8 @@ Steps, in order (each listed with its status, duration, and counts):
 | auto-review | Auto-review of the whole inbox, in passes of 500 until none is left or the budget is spent. |
 | embeddings | Embeds every current accepted record into the cache, so the pre-tool-use hook's semantic guard has vectors. `off` when semantic judgement is off. |
 | index | Rebuilds the SQLite index (`skipped` without `sqlite3`). |
-| projections | Rewrites every projection. |
-| doc-blocks | Refreshes `aw-memory` marker blocks in the maintenance docs (`maintenance.docs`, else README, AGENTS, CLAUDE, `docs/`) that already contain markers. A doc without markers is never written; a doc with a malformed marker is left unchanged and reported. |
+| projections | Rewrites every projection (capping `current-state.md`, `retired-superseded.md`, `traps.md`, `session-checklist.md`, and `compacted-history.md` at `<= 64 KiB`). |
+| doc-blocks | Refreshes `aw-memory` and `mnema` marker blocks in the maintenance docs (`maintenance.docs`, else README, AGENTS, CLAUDE, `docs/`) that already contain markers. A doc without markers is never written; a doc with a malformed marker is left unchanged and reported. |
 | docs-drift | Checks the same docs for drift and paraphrase suggestions. |
 | compaction | Writes the compaction summary. |
 | retention | Archives long-inactive records, compacts the freshness log and prunes old caches, at most once a day (see [Retention](#retention)). |
@@ -495,7 +495,7 @@ Behaviour:
 
 - Routine findings never fail the run: drift, escalations, possibly stale records, a provider that is down, or a step that throws. A failed step is recorded with its error, the later steps still run, and the run status is `degraded`.
 - The time budget bounds freshness, doc import, and auto-review. They stop at the budget minus a reserve (10%, 5 to 60 s) and are skipped once it is spent (`time budget used up`); the reserve is for embeddings, so records accepted in a run are embedded in that run. The local steps after them always run, so projections, the digest, and the report always describe the current ledger.
-- The doc-import step continues docs already imported with `aw-memory import docs`: changed docs and AI extraction that an earlier run's cap stopped. It never starts on a doc nobody imported.
+- The `doc-import` step is skipped by default when `doc_import.upkeep` is `false` (memory is SSOT); when `doc_import.upkeep: true` is set, it continues docs already imported with `aw-memory import docs`. It never starts on a doc nobody imported.
 - A run holds `.aw/memory/cache/upkeep.lock`. An overlapping run skips with exit 0. The lock is kept alive by a heartbeat for as long as the run lives (up to the 3600-second budget), and a lock left by a dead run is taken over, so no age limit applies.
 - Every real run writes `.aw/memory/cache/upkeep-last.json` (`aw-memory.upkeep-run.v1`): start and finish times, duration, per-step status, duration, and counts, headline counts, errors, and `needs_review`.
 - `upkeep --background` (what the scheduler and the catch-up run) prints nothing, writes one summary line to `.aw/memory/cache/hook.log`, and always exits 0.
@@ -514,7 +514,7 @@ aw-memory schedule uninstall    # removes the global scheduler entry, script, an
 
 This writes user-level configuration outside any repository and uses no external service:
 
-- The machine-level registry `~/.aw-memory/projects.json` (populated fail-open by `init` and `SessionStart`; `AW_HOME` overrides the base home directory so registered projects stay isolated in tests). `aw-memory upkeep --all` and `aw-memory schedule prune` (`--dry-run`, `--json`) prune missing directories, broken git worktrees, and excluded temp paths; `upkeep --all` also skips empty stores, repairs each active project's plumbing (`.git/aw-memory-bin` pin without overwriting, `.aw/memory/.gitignore`, `.gitattributes` `merge=aw-ledger`, git merge driver, and `post-commit` hook), and runs `aw-memory upkeep --background` on each one without letting one project's failure block the rest.
+- The machine-level registry `~/.aw-memory/projects.json` (populated fail-open by `init` and `SessionStart`; `AW_HOME` overrides the base home directory so registered projects stay isolated in tests). `aw-memory upkeep --all` and `aw-memory schedule prune` (`--dry-run`, `--json`) prune missing directories, broken git worktrees, and excluded temp paths; `upkeep --all` also skips empty stores, runs `ensureSsotMigration` (upgrading legacy policies/instructions, freezing `doc-coverage.json`, refreshing `post-commit`, and compacting bloated ledgers), repairs each active project's plumbing (`.git/aw-memory-bin` pin without overwriting, `.aw/memory/.gitignore`, `.gitattributes` `merge=aw-ledger`, git merge driver, and `post-commit` hook), and runs `aw-memory upkeep --background` on each one without letting one project's failure block the rest.
 - One global job script (`~/.aw-memory/schedule/upkeep.sh` on Unix, `~/.aw-memory/schedule/upkeep.cmd` on Windows) runs `node "${AW_MEMORY_BIN:-<absolute path of scripts/aw-memory.mjs>}" upkeep --all --background`, exiting quietly when the CLI is gone. It omits `AW_HOME` / `MNEMA_HOME` exports when `AW_HOME` matches `HOME` (so plain `aw-memory schedule status` matches the installed script), uses a node path that survives upgrades (the Homebrew `bin/node` link rather than a versioned `Cellar` path), falls back to `node` on a minimal PATH it sets itself, and logs each run's start, output, and exit status to `~/.aw-memory/schedule/upkeep.log` (rotated past 256 KB). `aw-memory schedule status --global --json` reads `last_run` from `upkeep.log` combined with each registered project's `cache/upkeep-last.json`.
 - macOS: one per-user launchd agent `~/Library/LaunchAgents/com.aw-memory.upkeep.plist` (`com.aw-memory.upkeep`), loaded with `launchctl bootstrap gui/<uid>`. launchd runs a calendar job it missed during sleep when the machine wakes.
 - Linux: one systemd user timer (`~/.config/systemd/user/aw-memory-upkeep.{service,timer}`, `Persistent=true`) when `systemctl --user` works; otherwise one line in the user crontab ending with `# aw-memory-upkeep`.
@@ -577,18 +577,26 @@ If a command fails with "project memory is busy", another aw-memory process held
 ## Compaction
 
 ```bash
-aw-memory compact --dry-run   # show what would be summarized
-aw-memory compact             # write the summaries
+aw-memory compact --dry-run                    # show what would be summarized
+aw-memory compact                              # write the summary projections only
+aw-memory compact --apply --purge-doc-facts    # archive inactive records + unreferenced doc facts to events.archive.jsonl
 ```
 
-Compaction targets old, low-value records: superseded records, rejected records, and accepted records whose validity ended, once they have been inactive for `compact_after_days`. It never touches current accepted records, candidates, or retired scripts and workflows (those still drive retired-script warnings).
+Compaction targets old, low-value records: superseded records, rejected records, and accepted records whose validity ended, once they have been inactive for `compact_after_days` (default `180`; `--apply` uses the retention window of `30` days unless configured). It never touches current accepted records, candidates, or active retired-script warnings unless `--apply` moves eligible inactive records past the cutoff.
 
-It writes two regenerable files and never changes `events.jsonl` itself:
+Without `--apply`, `compact` writes two regenerable files (capped at `<= 64 KiB` for Markdown) and leaves `events.jsonl` untouched:
 
 - `.aw/memory/projections/compacted-history.jsonl`: one summary per type, scope, and subject, with every original id, the current records that replaced them, and every evidence pointer they carried
-- `.aw/memory/projections/compacted-history.md`: the same summaries for reading
+- `.aw/memory/projections/compacted-history.md`: the same summaries for reading (bounded to `<= 64 KiB`)
 
-The originals stay in the ledger, so `aw-memory show <id>`, `list --all`, and `search --historical` still reach them, and every supersession link keeps validating. Compaction alone never shrinks the ledger; [Retention](#retention) is what moves old records out of `events.jsonl`.
+With `--apply` (and optionally `--purge-doc-facts`), `compact` performs atomic journaled compaction under `memory.lock`:
+
+- Archives old inactive records (`superseded`, `rejected`, `retired`, expired `accepted` past the cutoff) — and with `--purge-doc-facts`, unreferenced pure importer `doc_fact` records (`created_by === "importer"`) — out of `events.jsonl` into `events.archive.jsonl`.
+- Migrates superseded predecessor IDs on surviving hot records into `archived_supersedes` so lineage and ledger validation remain intact while `events.jsonl` shrinks.
+- Rebuilds `.aw/memory/cache/archive-index.json` (byte-offset cold archive index), drops orphaned rows from `freshness.jsonl`, rebuilds bounded projections (`<= 64 KiB` for `current-state.md`, `retired-superseded.md`, `traps.md`, `session-checklist.md`, and `compacted-history.md`), and rebuilds `cache/memory.sqlite` when enabled.
+- `ensureSsotMigration` automatically spawns `compact --apply --purge-doc-facts --background` when a store has bloated `doc_fact` records or oversized (`> 64 KiB`) projections.
+
+Archived records remain reachable via `aw-memory show <id>`, `list --all`, and `search --historical`.
 
 ## Retention
 
@@ -600,10 +608,10 @@ aw-memory retention             # do it now (upkeep already does this once a day
 ```
 
 - **Append-only writes.** Re-recording a stage, handoff or attempt appends a new record that supersedes the old one; the old line is not edited. A record only supersedes its own kind (an attempt, one in the same thread); the current stage or handoff is the latest by creation time, and the next write supersedes every current one, which settles the two that a merge can leave. Older ledgers with in-place backlinks keep working.
-- **Cold archive.** Rejected and superseded records inactive for more than 30 days move from `events.jsonl` to `events.archive.jsonl`. A record that a current record still links to (through `supersedes` or `superseded_by`) stays in `events.jsonl`, so no link ever dangles. Archived ids still count as existing, so the nightly doc import does not propose an archived rejection again. Retired scripts and workflows stay, because they drive retired-script warnings.
+- **Cold archive.** Rejected and superseded records inactive for more than 30 days (plus pure importer `doc_fact` records under `compact --apply --purge-doc-facts`) move from `events.jsonl` to `events.archive.jsonl`, with a byte-offset index written to `cache/archive-index.json`. A record that a current record still links to stays in `events.jsonl` (or is recorded in `archived_supersedes` during `compact --apply`), so no link ever dangles. Archived ids still count as existing, so re-imports do not propose an archived rejection again. Retired scripts and workflows stay unless past the compaction cutoff, because they drive retired-script warnings.
 - **Freshness compaction.** `freshness.jsonl` is rewritten to the events that decide each record's current state; a re-check that changes nothing no longer appends an event. Search and boot results are unchanged.
-- **Cache pruning.** `migrate-backup-*` folders in `.aw/memory/cache/` older than 14 days are removed, always keeping the newest, and so are embedding files for providers the policy no longer uses. Other old backup folders (`pre-switch-*`, `pre-upgrade-*`, `fastpath-sim-*`) are never deleted automatically; `aw-memory retention --dry-run` lists them as `manual_candidates` for you to remove.
-- **Still reachable.** `aw-memory show <id>` and `list --all` include archived records (marked `archived`); `search --historical` does not search the archive. A transfer bundle export does not include the archive.
+- **Cache pruning.** `migrate-backup-*` folders in `.aw/memory/cache/` older than 14 days are removed, always keeping the newest, and so are embedding files for providers the policy no longer uses. Other `BACKUP_PREFIXES` folders (`pre-switch-*`, `pre-upgrade-*`, `fastpath-sim-*`) older than 14 days are never deleted automatically and are listed by `aw-memory retention --dry-run` as `manual_candidates`; `instructions-pre-ssot-*` backups are left untouched by `retention` and do not appear in `manual_candidates`.
+- **Still reachable.** `aw-memory show <id>`, `list --all`, and `search --historical` include archived records from `events.archive.jsonl` (using `cache/archive-index.json` for fast `show <id>` lookups, excluding `rejected` records from search). A transfer bundle export does not include the archive.
 - **The `retention` upkeep step** runs after compaction, at most once every 24 hours, and is skipped when the time budget is spent. Upkeep also records when a run starts, so a run that was killed on its budget no longer makes every later session start another catch-up run for 24 hours.
 
 Measured on a copy of a 12-day-old store: events plus freshness went from 41 MB to 23.5 MB, with the same `search` ids for three topics and the same boot output. The run took 3.8 s.

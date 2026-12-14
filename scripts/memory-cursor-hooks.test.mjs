@@ -103,7 +103,7 @@ test('Cursor hooks install/uninstall is byte-stable, sets preToolUse matcher, an
   assert.equal(parsed.hooks.beforeShellExecution.length, 1);
   assert.equal(parsed.hooks.beforeShellExecution[0].command, './scripts/other-guard.sh');
   assert.equal(parsed.hooks.preToolUse.length, 1);
-  assert.equal(parsed.hooks.preToolUse[0].matcher, 'Shell|Write|Edit|Read|Grep');
+  assert.equal(parsed.hooks.preToolUse[0].matcher, 'Shell|Write|Edit|StrReplace|MultiEdit|EditNotebook|Read|Grep|Glob|Delete|ApplyPatch|apply_patch');
   assert.match(parsed.hooks.preToolUse[0].command, /hook pre-tool-use --cursor/);
   assert.equal(parsed.hooks.beforeSubmitPrompt.length, 1);
   assert.equal(parsed.hooks.beforeSubmitPrompt[0].matcher, undefined);
@@ -125,7 +125,7 @@ test('Cursor user hooks install/uninstall, env path overrides, and legacy before
   assert.equal(installed.changes[0].result, 'created');
   const parsed = JSON.parse(await readFile(settingsPath, 'utf8'));
   assert.match(parsed.hooks.sessionStart[0].command, /--cursor-user/);
-  assert.equal(parsed.hooks.preToolUse[0].matcher, 'Shell|Write|Edit|Read|Grep');
+  assert.equal(parsed.hooks.preToolUse[0].matcher, 'Shell|Write|Edit|StrReplace|MultiEdit|EditNotebook|Read|Grep|Glob|Delete|ApplyPatch|apply_patch');
 
   const rendered = renderHookChanges(installed, { cursorUser: true });
   assert.match(rendered, new RegExp(`Cursor user hooks use the installed Node runtime and \`${CLI.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\`\\.`));
@@ -158,7 +158,7 @@ test('Cursor user hooks install/uninstall, env path overrides, and legacy before
   assert.equal(upgraded.changes[0].result, 'updated');
   const upgradedDoc = JSON.parse(await readFile(settingsPath, 'utf8'));
   assert.deepEqual(upgradedDoc.hooks.beforeShellExecution, [{ command: './third-party-guard.sh', timeout: 5 }]);
-  assert.equal(upgradedDoc.hooks.preToolUse[0].matcher, 'Shell|Write|Edit|Read|Grep');
+  assert.equal(upgradedDoc.hooks.preToolUse[0].matcher, 'Shell|Write|Edit|StrReplace|MultiEdit|EditNotebook|Read|Grep|Glob|Delete|ApplyPatch|apply_patch');
   assert.ok(upgradedDoc.hooks.beforeSubmitPrompt);
 
   // When only owned beforeShellExecution existed, key is deleted cleanly
@@ -303,7 +303,7 @@ test('aw-memory Cursor runtime enforces schema contracts, tool normalization, do
   assert.equal(writeOut.permission, 'ask');
   assert.match(writeOut.agent_message, /config\//);
 
-  // Read with { path } -> warns on human doc
+  // Read with { path } -> blocked on human doc after sessionStart ensureSsotMigration upgrades warn -> block
   const readDoc = runAw(['hook', 'pre-tool-use', '--cursor'], {
     cwd: root,
     env,
@@ -319,11 +319,10 @@ test('aw-memory Cursor runtime enforces schema contracts, tool normalization, do
   assert.equal(readDoc.status, 0, readDoc.stderr);
   const readOut = JSON.parse(readDoc.stdout);
   assertValidCursorSchema('preToolUse', readOut);
-  assert.equal(readOut.permission, 'allow');
+  assert.equal(readOut.permission, 'deny');
   assert.match(readOut.agent_message, /docs\/guide\.md/);
-  assert.equal(readOut.additional_context, readOut.agent_message);
 
-  // Grep with { file_path } -> warns on human doc
+  // Grep with { file_path } -> blocked on human doc
   const grepDoc = runAw(['hook', 'pre-tool-use', '--cursor'], {
     cwd: root,
     env,
@@ -339,8 +338,47 @@ test('aw-memory Cursor runtime enforces schema contracts, tool normalization, do
   assert.equal(grepDoc.status, 0, grepDoc.stderr);
   const grepOut = JSON.parse(grepDoc.stdout);
   assertValidCursorSchema('preToolUse', grepOut);
-  assert.equal(grepOut.permission, 'allow');
+  assert.equal(grepOut.permission, 'deny');
   assert.match(grepOut.agent_message, /docs\/guide\.md/);
+
+  // Unasked Write to internal human doc is denied; Write to built product_docs (Docusaurus) is allowed
+  const writeDoc = runAw(['hook', 'pre-tool-use', '--cursor'], {
+    cwd: root,
+    env,
+    input: JSON.stringify({
+      hook_event_name: 'preToolUse',
+      conversation_id: 'cursor-aw-write-block',
+      tool_name: 'Write',
+      tool_input: { path: join(root, 'docs', 'guide.md') },
+      cwd: root,
+      workspace_roots: [root],
+    }),
+  });
+  assert.equal(writeDoc.status, 0, writeDoc.stderr);
+  const writeDocOut = JSON.parse(writeDoc.stdout);
+  assertValidCursorSchema('preToolUse', writeDocOut);
+  assert.equal(writeDocOut.permission, 'deny');
+  assert.match(writeDocOut.agent_message, /docs\/guide\.md/);
+
+  await mkdir(join(root, 'website', 'docs'), { recursive: true });
+  await writeFile(join(root, 'website', 'docusaurus.config.js'), 'module.exports = { title: "Docs" };\n', 'utf8');
+  await writeFile(join(root, 'website', 'docs', 'page.md'), '# Page\n', 'utf8');
+  const writeProductDoc = runAw(['hook', 'pre-tool-use', '--cursor'], {
+    cwd: root,
+    env,
+    input: JSON.stringify({
+      hook_event_name: 'preToolUse',
+      conversation_id: 'cursor-aw-write-product',
+      tool_name: 'Write',
+      tool_input: { path: join(root, 'website', 'docs', 'page.md') },
+      cwd: root,
+      workspace_roots: [root],
+    }),
+  });
+  assert.equal(writeProductDoc.status, 0, writeProductDoc.stderr);
+  const writeProductDocOut = JSON.parse(writeProductDoc.stdout);
+  assertValidCursorSchema('preToolUse', writeProductDocOut);
+  assert.deepEqual(writeProductDocOut, { permission: 'allow' });
 
   // beforeSubmitPrompt requesting docs allows subsequent Read silently
   const prompt = runAw(['hook', 'user-prompt-submit', '--cursor'], {

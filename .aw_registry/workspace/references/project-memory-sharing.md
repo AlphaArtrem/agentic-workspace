@@ -82,7 +82,7 @@ The reviewer still decides whether a lesson is reusable.
 
 ## Federated Search
 
-`aw-memory search "..." --federated` (MCP `aw_memory_search` with
+`aw-memory search "..." --federated` (MCP `mnema_search` with
 `federated: true`) returns this project's results unchanged, followed by one
 labeled section per source. The shared store comes first, then each project in
 `federated_projects`. Each source returns accepted, current records only. The

@@ -68,10 +68,10 @@
       "statement": "Do not hide type errors behind broad suppressions or unbounded dynamic types."
     },
     {
-      "id": "universal/docs-in-same-change",
+      "id": "universal/product-docs-not-internal-docs",
       "severity": "MUST",
       "domains": ["universal"],
-      "statement": "Any change to code, scripts, hooks, CI, configuration, or canonical sources updates the matching human docs pages and adds a changelog entry in the same change; keep docs clear, concise, and written for humans."
+      "statement": "Update built product/API docs (Docusaurus, MkDocs, Sphinx, Storybook, OpenAPI, doc comments) & changelog with behavior changes; internal/agent docs stay off-limits unless asked (from memory)."
     },
     {
       "id": "universal/validate-untrusted-input",

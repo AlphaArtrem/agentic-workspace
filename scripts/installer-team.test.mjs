@@ -404,14 +404,16 @@ test('the agent protocol uses the injected card, shows the write commands, and a
   const text = renderAgentProtocolSection();
   assert.match(text, /mnema boot --task/, 'still names boot (hasAgentProtocol relies on it)');
   assert.match(text, /injected/);
-  assert.match(text, /only when no card is present or the task changes/);
+  assert.match(text, /only when no card is present or the task\s+changes/);
+  assert.match(text, /accepted directly/);
+  assert.match(text, /product_docs/);
   assert.doesNotMatch(text, /Still run `boot --task`/);
-  for (const command of ['mnema record ', 'mnema review accept ', 'mnema attempt ', 'mnema stage ', 'mnema handoff ']) {
+  for (const command of ['mnema record ', 'mnema attempt ', 'mnema stage ', 'mnema handoff ']) {
     assert.ok(text.includes(command), `shows ${command.trim()}`);
   }
   assert.match(text, /A guard block is final/);
   assert.match(text, /clearly a false match/);
-  assert.ok(text.split('\n').length <= 40, `short: ${text.split('\n').length} lines`);
+  assert.ok(text.split('\n').length <= 45, `short: ${text.split('\n').length} lines`);
 });
 
 // ---------------------------------------------------------------------------

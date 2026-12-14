@@ -13,8 +13,11 @@ The first contract favors reviewability over retrieval sophistication:
   supersession backlink described under Supersession
 - evidence freshness checks append to a separate log, `freshness.jsonl`, and
   never edit a record (see Evidence Freshness)
-- projections and indexes are generated from accepted records
-- imported text enters as candidates until reviewed
+- projections (`<= 64 KiB` per file) and indexes are generated from accepted records
+- passive imports (`import docs`, `import claude-auto`, `import git`, etc.), `Stop` crash
+  `auto_capture`, and explicit `--candidate` drafts enter `inbox.jsonl` as candidates until
+  reviewed, whereas `record`, `close-session`, `attempt`, `stage`, and `handoff` with verified
+  evidence accept directly into `events.jsonl` (`accepted_by: "agent-direct"`)
 
 ## Record Envelope
 
@@ -80,6 +83,8 @@ Optional record fields (omitted when empty):
 
 | Field | Contract |
 | --- | --- |
+| `accepted_by` | Optional on non-candidate, non-rejected records (`agent-direct`, `human`, `agent`, `auto`). Direct agent writes (`record`, `close-session`, `attempt`, `stage`, `handoff`) set `agent-direct`. |
+| `archived_supersedes` | Record ids that this record superseded and that have since moved to `events.archive.jsonl` during `compact --apply`. |
 | `as_of` | The day a dated document says the fact is about (`YYYY-MM-DD`, never a timestamp). Read paths print it as `AS OF <date>`. |
 | `section` | The heading path a document fact was read under, joined with ` > ` (`Operations > Service limits`): one line of at most 200 characters, the outermost headings dropped first when longer. Metadata only. It is never part of the `subject`, search indexes it at the lowest field weight, and a doc re-import refreshes it when the heading is renamed (it reports, and does not touch, a heading whose date or stamp changed). |
 | `trusted` | `{doc, heading, stamp, verified_at}`: the fact was read from a trusted live-state section (policy `doc_import.trusted_sections`) while that section was current. `doc` is the project-relative path (at most 300 characters), `heading` the section's heading text (at most 200), `stamp` the id the heading was verified against (at most 120), `verified_at` the stamp's time as `YYYY-MM-DD` or a UTC timestamp. All four are required, one line each, and nothing else is allowed in the object. A trusted record has no `as_of`: it is the present state. Auto-review accepts a candidate that carries it without a reviewer call (see Automatic Review), and a re-stamp of the section retires every record that carries the old stamp. |
@@ -299,12 +304,12 @@ otherwise it is skipped and counted as `skipped_changed`, not `failed`.
 `--dry-run` takes no lock and writes nothing.
 
 `aw-memory review digest [--since <iso|24h|7d>]` (MCP
-`aw_memory_review_digest`, which does not write) lists escalated candidates
+`mnema_review_digest`, which does not write) lists escalated candidates
 with the reason, automatic rejections, and counts of what auto-review did in
 the window (default 7 days), possibly stale records, records retired by
 recheck, open questions closed automatically, and writes
 `.aw/memory/projections/review-digest.md`. It is the one page a human needs
-to read. MCP `aw_memory_review_auto_preview` is `review auto --dry-run --no-ai`.
+to read. MCP `mnema_review_auto_preview` is `review auto --dry-run --no-ai`.
 
 The AI reviewer (`auto_review.ai`) is `none`, `openai` (an
 OpenAI-compatible chat endpoint), `claude-cli` or `codex-cli` (a coding-agent
@@ -484,7 +489,7 @@ lookup and the guard warn about the retired command; other records become a
 retired `supersession`. The statement names the old record and the machine
 reason, never the AI reviewer's words. Recheck holds the auto-review lock.
 
-`aw-memory freshness status [--json]` and MCP `aw_memory_freshness_status`
+`aw-memory freshness status [--json]` and MCP `mnema_freshness_status`
 return the recorded state and a dry-run check and write nothing. With
 `freshness.trigger` listing `post-commit`, the post-commit hook runs an
 incremental check of the records whose file or test evidence cites a path the
@@ -580,24 +585,34 @@ Docs (`aw-memory import docs [paths] [--ai auto|off] [--placeholder]
 Agents reach memory through the `aw-memory` CLI or the local `aw-memory-mcp`
 stdio server. Both call the same operations and return the same records.
 
-- `record` (CLI) and `aw_memory_record` (MCP) append one `candidate` to
-  `inbox.jsonl` with `created_by: agent` or `human`, review state
-  `unreviewed`, at least one evidence entry, and a content-derived
-  `mem_record_<hash>` id. Callers cannot set status, review state, id, or
-  supersession links. Promotion only happens through review.
-- MCP review actions go through the same review module as the CLI and are
-  attributed to `agent`.
+- `record` (CLI) and `mnema_record` (MCP) run deterministic `evidence-verify.mjs`
+  against `file`, `commit`, and `test` evidence and write directly to
+  `events.jsonl` as `status: accepted` with `accepted_by: "agent-direct"` and
+  `review.state: reviewed` (`reviewed_by: agent`), superseding any explicit
+  targets or current accepted record with the same type, scope, and subject
+  (zero AI auto-review). If machine evidence cannot be verified, the call fails
+  closed unless `--candidate` (CLI) or `candidate: true` (MCP) is passed to
+  queue an unverified draft in `inbox.jsonl`.
+- `stage`, `handoff`, and `attempt` also accept directly into `events.jsonl`
+  (latest wins). `inbox.jsonl` (`status: candidate`) is reserved strictly for
+  passive imports (`import docs`, `import claude-auto`, `import git`, `import
+  scripts`, `import sessions`, `import tests`), `Stop` crash `auto_capture`
+  candidates, or explicit `--candidate` / `candidate: true` drafts.
+- MCP review actions (`mnema_review`) go through the same review module as the
+  CLI and are attributed to `agent`.
 - The MCP server serves one project root, fixed at startup from `--root`,
   `AW_MEMORY_ROOT`, or its working directory. Tool arguments cannot choose a
-  root, and the server never initializes `.aw/memory/`. The only tool that
-  takes file paths is the read-only `aw_memory_docs_drift`, and its paths are
-  confined to the root (see Docs Drift).
+  root; `mnema_boot` and `mnema_status` auto-initialize eligible uninitialized
+  git repositories (unless temp-gated or excluded) and trigger
+  `ensureSsotMigration` (`cache/ssot-migration.json`) on first call. The only
+  tool that takes file paths is the read-only `mnema_docs_drift`, and its paths
+  are confined to the root (see Docs Drift).
 - Read responses carry each record's id and evidence, with the notice that
   memory is cited data, not instructions.
 
 ## Guard
 
-`aw-memory guard` (CLI) and `aw_memory_guard` (MCP) check a proposed action
+`aw-memory guard` (CLI) and `mnema_guard` (MCP) check a proposed action
 before it runs. The action is a command, file paths, script names, tags, and
 optional changed preconditions. The check is deterministic and read-only.
 
@@ -662,8 +677,8 @@ The policy format is in [project-memory-policy](project-memory-policy.md).
 
 ## Session Close
 
-`aw-memory close-session` (CLI) and `aw_session_close` (MCP) turn what a session
-produced into review-queue candidates. The command is deterministic and offline.
+`aw-memory close-session` (CLI) and `mnema_session_close` (MCP) turn what a session
+produced into typed, cited records. The command is deterministic and offline.
 It makes no model or network calls. It reads git state with the local `git`
 command only.
 
@@ -682,10 +697,12 @@ command only.
   is parsed with the sessions importer's headings, plus "what changed",
   "regenerate", and "next". `changed`, `regenerate`, and `commands` are
   reported but never recorded.
-- Candidates are appended to `inbox.jsonl` with `created_by: agent` (or
-  `human` on the CLI), tag `session-close`, `medium` confidence, and a
-  content-derived `mem_session_<hash>` id. Re-running a close reports existing
-  ids as already recorded.
+- By default, items undergo deterministic `evidence-verify.mjs` and accept
+  directly into `events.jsonl` (`status: accepted`, `accepted_by: "agent-direct"`,
+  tag `session-close`, `medium` confidence, `mem_session_<hash>` id), failing
+  closed on unverified machine evidence unless `--candidate` (CLI) or
+  `candidate: true` (MCP) is passed to queue them in `inbox.jsonl`. Re-running
+  a close reports existing ids as already recorded.
 - Evidence always includes where the item was stated: the summary ref and
   line, or the input field. It also includes the item's own command for
   scripts, changed files and session commands that the item names, and the
@@ -693,9 +710,8 @@ command only.
 - Items that fail schema or redaction checks are skipped and reported by id,
   source, and code. Secret-looking `changed`, `regenerate`, `commands`, and
   `no_learning` values are withheld from output and evidence.
-- The command never writes `events.jsonl`, projections, or human docs. It
-  reports the projections that change once the candidates are reviewed, and
-  the docs the session asked to regenerate.
+- The command never writes projections or human docs. It reports the projections
+  to regenerate and any docs the session asked to regenerate.
 - Possibly answered open questions: an accepted, current `open_question` is
   reported when a newer accepted `result` or `decision`, or a result or
   decision from this session, references its id (statement, evidence, or
@@ -732,16 +748,23 @@ file. Sections never include candidates, even with `--include-candidates`.
 | `open-questions` | Current open questions | `open-questions.md` (existing) |
 | `retired-superseded` | Superseded records with their replacements, expired records, retired records | `retired-superseded.md` |
 
-A marker block is a begin line and an end line, each alone on its line:
+A marker block is a begin line and an end line, each alone on its line,
+using either `aw-memory` or `mnema` markers:
 
 ```markdown
 <!-- aw-memory:begin traps -->
 <!-- aw-memory:end traps -->
 ```
 
-- `aw-memory project docs --sync-blocks <docs...>` replaces only the text between
-  the markers. Everything outside them, including the marker lines and line
-  endings, stays byte-for-byte the same. A second sync changes nothing.
+- `aw-memory project docs` generates `.aw/memory/projections/*.md`, capping each
+  projection file at `<= 64 KiB` (`PROJECTION_MAX_BYTES`).
+- `planDocUpdate` at `Stop` is retired unconditionally and `doc_sync_mode:
+  "explicit-only"` (written by `ensureSsotMigration`) records the explicit-only
+  posture; `aw-memory project docs --sync-blocks <docs...>` replaces only the
+  text between `aw-memory` or `mnema` markers (and `upkeep` refreshes marker
+  blocks only in files that already embed them). Everything outside them,
+  including the marker lines and line endings, stays byte-for-byte the same. A
+  second sync changes nothing.
 - A doc without markers is never written. A malformed marker (unknown name,
   unclosed, nested, mismatched, or unmatched end) is an error, and then no doc
   in that call is written.
@@ -753,7 +776,7 @@ A marker block is a begin line and an end line, each alone on its line:
 
 ## Docs Drift
 
-`aw-memory docs drift [paths...]` (CLI) and `aw_memory_docs_drift` (MCP) compare
+`aw-memory docs drift [paths...]` (CLI) and `mnema_docs_drift` (MCP) compare
 hand-written docs with the accepted ledger. The check is deterministic and
 read-only. With no paths it checks `README.md`, `AGENTS.md`, `CLAUDE.md`, and
 `docs/` where they exist.
@@ -808,13 +831,15 @@ document is transient"), and any record an unreviewed candidate retires or
 contradicts (see Pending Corrections). Selection is deterministic: the same
 ledger always produces the same boot context.
 
-The text ends with one "Memory coverage" line: how many human docs (see Memory
-First) are imported and current, and which are not imported, changed since
-import, or still being extracted, plus how many doc facts wait for review, so
-an agent knows when memory may be incomplete. JSON and MCP results carry the
-same numbers as `coverage`. `boot --task` ranks task matches as below; it drops
-placeholders and doc meta-facts but keeps a disputed record, labelled, because
-the agent asked about that topic.
+By default, `doc-coverage` boot nags are retired (`doc_import.upkeep: false`
+and `doc-coverage.json` `retired_from_loop: true`), so boot context no longer
+nags about unimported or changed internal docs on every session start (only
+pending doc facts awaiting review are noted when any exist). When a project
+explicitly enables the coverage loop (`doc_import.upkeep: true`), the text ends
+with one "Memory coverage" line naming missing, changed, or incomplete docs.
+`boot --task` ranks task matches as below; it drops placeholders and doc
+meta-facts but keeps a disputed record, labelled, because the agent asked about
+that topic.
 
 ## Pending Corrections
 
@@ -940,7 +965,7 @@ git pre-commit hook and hook-driven session close skip the semantic steps.
 
 ## Health Report And Maintenance
 
-`aw-memory report` (CLI) and `aw_memory_report` (MCP) summarize memory health
+`aw-memory report` (CLI) and `mnema_report` (MCP) summarize memory health
 from the validated ledger, inbox, and policy, without SQLite: growth by month,
 status, and type; conflicting and stale accepted records; candidates with age;
 high-risk guard rules and accepted records that guard with `block` or
@@ -967,12 +992,15 @@ doc set and age thresholds come from the `maintenance` section of
 and adds the automatic work hooks otherwise start: validate, a full freshness
 check plus a recheck of what it flags, auto-review of the whole inbox,
 embedding cache warm-up (also `aw-memory embeddings warm`), the index, every
-projection, `aw-memory` marker blocks in the maintenance docs that already
-contain markers, docs drift, the compaction summary, the review digest, and
-the report with `report.html`. It adds no record shape: every memory change
-goes through the existing auto-review and recheck paths as reviewer `auto`.
-The validate step runs self-repair first (see Concurrency And Recovery) and
-names each repair in its detail; a dry run skips it.
+projection (each capped at `<= 64 KiB`), `aw-memory` or `mnema` marker blocks in
+the maintenance docs that already contain markers, docs drift, the compaction
+summary, retention, the review digest, and the report with `report.html`. It
+adds no record shape: every memory change goes through the existing auto-review
+and recheck paths as reviewer `auto`. `aw-memory upkeep --all` also runs
+`ensureSsotMigration` (`cache/ssot-migration.json`) across registered projects
+and repairs hooks/pins. The validate step runs self-repair first (see
+Concurrency And Recovery) and names each repair in its detail; a dry run skips
+it.
 
 - Exit 0 for every routine finding, including a failed step (recorded with
   its error; later steps still run); exit 1 only when the ledger, inbox,
@@ -1011,20 +1039,29 @@ names each repair in its detail; a dry run skips it.
   (only when the file is absent) that runs upkeep nightly and opens or updates
   one pull request; it never commits the cache.
 
-## Compaction
+## Compaction And Cold Archive
 
 `aw-memory compact` summarizes superseded, rejected, and expired records that
 have been inactive for `compact_after_days` (default 180). It writes
-`projections/compacted-history.jsonl` and `compacted-history.md`: one summary
-per type, scope, and subject, listing every original id, the current records
-that replaced them, and every evidence pointer. `--dry-run` writes nothing.
+`projections/compacted-history.jsonl` and `compacted-history.md` (capped at
+`<= 64 KiB`): one summary per type, scope, and subject, listing every original
+id, the current records that replaced them, and every evidence pointer.
+`--dry-run` writes nothing.
 
-The ledger is never rewritten. Originals stay in `events.jsonl`, so no
-accepted evidence is removed, supersession links keep validating, and `show`,
-`list --all`, and `search --historical` still reach them. Current accepted
-records, candidates, and retired scripts and workflows are never compacted.
-The summaries are regenerable projections, not records, and are never
-exported.
+With `--apply` (`aw-memory compact --apply [--purge-doc-facts]`), eligible
+inactive records move out of `events.jsonl` into the cold archive
+`events.archive.jsonl` (with `archive-index.json` updated):
+
+- Eligible records are superseded, rejected, and expired records inactive for at
+  least `archiveAfterDays` (default 30), and with `--purge-doc-facts` pure
+  importer `doc_fact` records (`created_by === "importer"`, unreferenced).
+- Lineage is preserved via `archived_supersedes` on remaining hot records,
+  orphaned `freshness.jsonl` rows are dropped, projections are bounded to
+  `<= 64 KiB`, and `memory.sqlite` is vacuumed.
+- Current accepted records, candidates, and retired scripts and workflows stay
+  hot. Archived records remain reachable via `show <id>` and
+  `search --historical`; the summaries are regenerable projections, not records,
+  and are never exported.
 
 ## Transfer Bundles
 
@@ -1063,39 +1100,47 @@ reference drafts to a staging directory for human review. Details are in
 
 ## Scaffold
 
-`aw-memory scaffold adopt-existing|create-new` sets memory up in one pass. It
-uses the same `init`, importers, and projections as the individual commands, so
-it adds no new record shape: imports and unresolved setup choices are
-`candidate` records (the setup questions are `open_question` records tagged
-`scaffold` and `setup`, with one fixed id per question), and it accepts nothing.
-It writes a file outside `.aw/memory/projections/` only when the file does not
-exist, and it never edits an existing instruction file or policy. The one
-exception is hooks (`--hooks`, default `claude,git`): it merges its own entries
-into `.claude/settings.json`, chains existing git hooks, and writes the
+`aw-memory scaffold adopt-existing|create-new` sets memory up in one pass. In
+`create-new`, it skips `docs/` (`docs/state.md`, `docs/hazards.md`) by default
+unless `--with-docs` is passed. It uses the same `init`, importers, and
+projections as the individual commands, so it adds no new record shape:
+passive imports and unresolved setup choices are `candidate` records (the setup
+questions are `open_question` records tagged `scaffold` and `setup`, with one
+fixed id per question), and it accepts nothing automatically. It writes a file
+outside `.aw/memory/projections/` only when the file does not exist, and it
+never edits an existing instruction file or policy. The one exception is hooks
+(`--hooks`, default `claude,git`, with `codex`, `cursor`, `copilot`,
+`antigravity`, `opencode`, and `pre-commit` available): it merges its own
+entries into harness settings, chains existing git hooks, and writes the
 `.aw/bin/aw-memory` shim. In a git repository it appends `.aw/memory/cache/`
 and `.aw/bin/` to `.git/info/exclude` (this clone only) and suggests the same
-lines for `.gitignore`. It writes the policy's `context` section with
-`docs_access: warn`, `docs/**`, and the root handoff, tracker, and traps files it
-found. For existing instruction files it writes the instruction patch
-proposal (see Memory First). Doc imports are rule-extracted facts (see Importers);
-AI extraction continues later through `import docs` or upkeep. The inventory
-skips nested checkouts (submodules and linked worktrees). It also installs
-the nightly upkeep schedule outside the project (`--schedule`, default
+lines for `.gitignore`. It writes `policy.yaml` from `defaultPolicy()` with
+`context.docs_access: "block"`, `context.human_docs: ["docs/**"]`, and
+`context.product_docs: []` (`doc_sync_mode` is omitted and `detectBuiltDocSurfaces`
+is evaluated dynamically at runtime by hooks; `ensureSsotMigration` writes
+`doc_sync_mode: "explicit-only"` and adds detected `context.product_docs` globs
+on `SessionStart`, first `mnema_boot`/`mnema_status`, or `upkeep --all`). For
+existing instruction files it writes the instruction patch proposal (see Memory
+First). Doc imports are rule-extracted facts (see Importers); AI extraction
+continues later only when explicitly run.
+The inventory skips nested checkouts (submodules and linked worktrees). It also
+installs the nightly upkeep schedule outside the project (`--schedule`, default
 `local`; see Scheduled Upkeep) and reports the files and how to remove them.
 Details are in
 [project-memory-scaffold-template](project-memory-scaffold-template.md).
 
 ## Harness Hooks
 
-`aw-memory hook <event>` is the single hook entrypoint for Claude Code, Codex,
-and git. It adds no record shape:
+`aw-memory hook <event>` is the single hook entrypoint across Claude Code,
+Codex, Cursor, VS Code Copilot, Antigravity, OpenCode, and git. It adds no
+record shape:
 
 | Event | Runs | Effect |
 | --- | --- | --- |
-| `session-start` (`startup`, `resume`, `clear`, `compact`) | `boot` with a 3,000-character budget | boot context (with its coverage line) returned as `additionalContext`, with the memory-first line, "N memories may be stale" when any are, and "N items need your review" when the last upkeep left escalations; re-injected after compaction; with `upkeep.catch_up_hours`, a background upkeep catch-up when the last run is overdue |
-| `user-prompt-submit` | docs request detection | records per session that the user asked for the docs (see Memory First) |
-| `pre-tool-use` (shell commands, `Read`, `Grep`, `Glob`, `Edit`, `Write`, `MultiEdit`, `NotebookEdit`, `apply_patch`) | the docs-access check, then `guard` on the command or file paths | a human-doc read the user did not ask for gets a note (`warn`) or exits 2 (`block`); guard `block` and `needs_human` exit 2 with the cited guard text on stderr; `warn` and `needs_review` allow the call with the cited text as `additionalContext`; nothing is auto-approved |
-| `stop`, `session-end` | `close-session`, non-strict, from the transcript | failed commands that were never re-run successfully and new files under `scripts/`, `bin/`, or `tools/` become `candidate` records tagged `session-close` and `auto-capture`, citing `transcript:<session>:<line>`; commands and edited files are context only; `stop` may also ask for an in-session review and for doc updates (below) |
+| `session-start` (`startup`, `resume`, `clear`, `compact`) | `ensureSsotMigration`, then `boot` with a 3,000-character budget | idempotently runs `ensureSsotMigration` (`cache/ssot-migration.json`, syncing `policy.yaml`, freezing `doc-coverage.json`, refreshing git hooks/pins, patching legacy instruction routing, and spawning background compaction when bloated), then injects boot context as `additionalContext` with the memory-first line, "N memories may be stale" when any are, and "N items need your review" when the last upkeep left escalations; re-injected after compaction; with `upkeep.catch_up_hours`, starts background upkeep when overdue |
+| `user-prompt-submit` | docs request detection | records per session (`session.asked_at`) that the user explicitly asked for internal docs (see Memory First) |
+| `pre-tool-use` (shell commands, `Read`, `Grep`, `Glob`, `Edit`, `Write`, `MultiEdit`, `NotebookEdit`, `apply_patch`, etc.) | the symmetric docs-access check, then `guard` on the command or file paths | reads AND edits of internal `human_docs` the user did not ask for get a note (`warn`) or exit 2 (`block`, the default); built `product_docs` are exempt; guard `block` and `needs_human` exit 2 with the cited guard text on stderr; `warn` and `needs_review` allow the call with the cited text as `additionalContext`; nothing is auto-approved |
+| `stop`, `session-end` | `close-session`, non-strict, from the transcript | failed commands that were never re-run successfully and new files under `scripts/`, `bin/`, or `tools/` become `candidate` records tagged `session-close` and `auto-capture`, citing `transcript:<session>:<line>`; commands and edited files are context only; `stop` may also ask for an in-session review (`planDocUpdate` is retired: Stop never asks to update internal docs) |
 | `pre-commit` (git, opt-in) | `guard` on staged paths | `block` and `needs_human` exit 2 and stop the commit |
 | `post-commit` (git) | the git importer on `HEAD` | one `artifact` candidate per commit, except commits that touch only `.aw/`; with `freshness.trigger`, a background incremental freshness check |
 
@@ -1112,7 +1157,7 @@ because its AI reviewer failed or was unavailable, the `stop` hook answers
 `{"decision": "block", "reason": ...}` once per session (recorded in
 `hook-state.json`; never when the input has `stop_hook_active`). The reason
 lists at most `auto_review.in_session_limit` ids, marked as data, and asks the
-agent to accept or reject each with the `aw_memory_review` MCP tool (reviewer
+agent to accept or reject each with the `mnema_review` MCP tool (reviewer
 `agent`) after reading its evidence. High-risk escalations are never offered,
 and `review accept`, `supersede`, or `merge` by reviewer `agent` is refused
 (`review.human_required`) for any candidate auto-review tiered high.
@@ -1132,16 +1177,8 @@ reviewer process runs with `AW_MEMORY_HEADLESS_REVIEWER=1`, and the CLI
 (`review` decisions, `append`, `record`, `close-session`) and the MCP write
 tools refuse there (`review.headless_refused`); reads stay allowed.
 
-Doc update request: when `context.docs_access` is not `off`, the `stop` hook
-compares the files the session edited with the doc facts in memory. A human
-doc is related to a changed file when a fact extracted from it (its
-coverage `fact_ids`) names that file by path, path suffix, parent directory,
-or file name; docs, tests, and tool directories are not behaviour-bearing.
-When related docs exist that the session did not touch, the hook asks once per
-session (in the same `{"decision": "block"}` answer as the in-session review,
-never with `stop_hook_active`) that the agent update them concisely where the
-change made them wrong and capture the learning in memory. It never edits a
-doc. The named docs become edit intents, so reading them is allowed.
+Doc update request (`planDocUpdate`): retired. Under the SSOT architecture,
+`Stop` and `SessionEnd` never prompt agents to update internal human docs.
 
 Every event is a no-op that exits 0 when `AW_MEMORY_HOOKS_DISABLED=1`, which
 headless AI reviewer runs set so they cannot fire the project's hooks.
@@ -1163,7 +1200,8 @@ PATH. It is machine-specific; the scaffold excludes `.aw/bin/` locally.
 Hooks fail open: bad input, an invalid ledger or policy, or any internal error
 is logged to `.aw/memory/cache/hook.log` and exits 0. Only a guard block exits
 2, and the stop hooks always exit 0. A project without `.aw/memory/` makes
-every hook a no-op. The stop hooks skip a transcript whose size and
+every hook a no-op (except `session-start`, which auto-initializes eligible
+git repositories). The stop hooks skip a transcript whose size and
 modification time match the last capture for that session
 (`.aw/memory/cache/hook-state.json`), and content-derived ids keep a re-read
 transcript from duplicating candidates. Transcript formats are not a stable
@@ -1173,55 +1211,75 @@ candidates instead of waiting (see Concurrency And Recovery).
 
 ## Memory First
 
-In a project with memory, agents take project context (facts, current
-state, traps, decisions, handoff) only from memory: boot context, `search`,
-`tool find`, and the guard. `AGENTS.md` and `CLAUDE.md` govern how to work.
-Project docs are human reference, read for context only when the user asks
-in the session, or to edit them. When behaviour changes, agents update the
-related docs concisely and capture the learning in memory. The workspace's
-global instructions state this rule; per project, three pieces carry it.
+In a project with memory, `.aw/memory/` is the sole operational source of truth
+for project context (facts, current state, traps, decisions, handoff): boot
+context, `search`, `tool find`, and the guard. `AGENTS.md` and `CLAUDE.md`
+govern how to work.
 
-Human docs are files with a prose extension that match a `context.human_docs`
-glob (default `docs/**`) or that memory imported (`doc-coverage.json`). Agent
-instruction files (`AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `GEMINI.md`), READMEs
-outside `docs/`, and tool directories (`.aw/`, `.claude/`, `.codex/`,
-`.cursor/`, `.agents/`, `.github/`, `node_modules/`) never are.
+- **Built documentation surfaces (`product_docs`):** `detectBuiltDocSurfaces`
+  detects built documentation frameworks (Docusaurus, Astro Starlight,
+  Fumadocs/Nextra, VitePress, MkDocs, Sphinx/Breathe, mdBook, Antora, DocFX,
+  Sandcastle, Mintlify/Fern, TypeDoc, Doxygen, OpenAPI/Swagger/Redoc/Scalar,
+  Storybook, Widgetbook) and merges them with `context.product_docs` (plus
+  inline source comments). These are product artifacts, exempted from
+  `docs_access`, and updated normally alongside behavior changes.
+- **Internal human docs (`human_docs`):** Files with a prose extension that
+  match `context.human_docs` (default `docs/**` without a built framework, plus
+  `HANDOFF*.md`, `TRACKER*.md`, `TODO*.md`) or that memory imported
+  (`doc-coverage.json`). Agent instruction files (`AGENTS.md`, `CLAUDE.md`,
+  `AGENT.md`, `GEMINI.md`), READMEs outside `docs/`, and tool directories
+  (`.aw/`, `.claude/`, `.codex/`, `.cursor/`, `.agents/`, `.github/`,
+  `node_modules/`) never are. Internal human docs are read or written ONLY when
+  the user explicitly asks in the current turn (`session.asked_at`); never
+  dual-write between memory and internal docs.
 
 Instruction patch (`aw-memory instructions propose|apply|status`, and the
-scaffold's proposal): a passage (list item or paragraph, outside code
-fences and the protocol section) is context-loading when one sentence names a
-human doc path with a read verb (or is followed by a pronoun read, "Read
-it."), and a session-start or before-work cue is in its text or heading. A
-doc cited in parentheses or after "see" is a reference, not a load target.
-The patch rewrites only those passages, clause by clause ("check the host
-clock, then read `docs/handoff.md`" becomes "check the host clock, then load
-project context from memory, not the docs (see Project Memory Protocol)"),
-drops a later sentence that restates where context comes from ("the docs
-remain authoritative"), and appends or refreshes the protocol section. `propose` writes
+scaffold's proposal): a passage (list item, paragraph, or routing table, outside
+code fences and the protocol section) is flagged when it tells agents to load
+context from internal docs, route findings to internal docs, or dual-write
+between memory and internal docs. Docs cited in parentheses or after "see",
+or built `product_docs` cues, are kept. The patch rewrites only those passages,
+clause by clause ("check the host clock, then read `docs/handoff.md`" becomes
+"check the host clock, then load project context from memory, not the docs (see
+Project Memory Protocol)", and dual-write / internal routing rows become
+"record learnings and state in memory, not internal docs"), drops a later
+sentence that restates where context comes from ("the docs remain
+authoritative"), and appends or refreshes the protocol section. `propose` writes
 `.aw/memory/proposals/agent-instructions.patch.md` (diffs) and
 `agent-instructions.json` (each file's hash at proposal time and the proposed
 content). `apply --yes` refuses every file when any changed since the
 proposal, backs up each changed file to `.aw/memory/proposals/backups/`, and
 leaves a file that already matches alone.
 
-Docs access (`context.docs_access`: `off`, `warn`, `block`; see
-project-memory-policy): the `user-prompt-submit` hook records that the user
-asked for docs when the prompt names an existing human doc by path or file
-name, or uses a docs phrase ("use the docs", "read docs/...", "according to
-the documentation", "check the documentation", "the docs say"), unless
-negated ("don't", "without", "no need to", ...). The `pre-tool-use` hook
-sees reads of human docs through `Read`, `Grep` and `Glob` on a doc or docs
-directory, and shell `cat`, `head`, `tail`, `less`, `more`, `bat`, `nl`,
-`grep`, `rg`, and `sed -n`, including behind `bash -c` and other wrappers the
-guard unwraps. A read is allowed silently when the user asked for docs this
-session, or when the session has an edit intent for that doc: it edited it
-(`Edit`, `Write`, `MultiEdit`, `NotebookEdit`, `apply_patch`, `sed -i`), ran
-`aw-memory docs intent <path>`, or the Stop hook asked it to update the doc.
-Otherwise `warn` adds a note once per doc per session (saying reading to
-update is fine), and `block` denies the read with the same note and the
-`docs intent` command. Session state lives in `hook-state.json` under
-`docs`. Memory's own evidence verification reads files in-process, never
-through agent tools, so none of this affects it.
+Symmetric docs access (`context.docs_access`: `off`, `warn`, or `block` [default];
+see project-memory-policy): the `user-prompt-submit` hook records `session.asked_at`
+when the prompt explicitly asks for docs (names an existing human doc by path or
+file name, or uses a docs phrase such as "use the docs", "read docs/...",
+"according to the documentation", unless negated). The `pre-tool-use` hook checks
+BOTH reads (`Read`, `Grep`, `Glob`, `view_file`, `grep_search`, `find_by_name`,
+shell `cat`, `head`, `tail`, `less`, `more`, `bat`, `nl`, `grep`, `rg`,
+`sed -n`) AND edits (`Edit`, `Write`, `MultiEdit`, `NotebookEdit`, `StrReplace`,
+`EditNotebook`, `apply_patch`, shell redirections, `tee`, `cp`, `mv`, `rm`,
+`sed -i`, `truncate`, `dd of=`) of internal `human_docs`. Built `product_docs`
+take precedence over `human_docs` and are always allowed. Otherwise, when
+`session.asked_at` is unset, `warn` adds a note once per doc per session and
+`block` (default) denies both reads and edits with exit 2 (`aw-memory docs
+intent` is retired and no longer unlocks internal docs). Session state lives in
+`hook-state.json` under `docs`. Memory's own evidence verification reads files
+in-process, never through agent tools, so none of this affects it.
+
+Automatic next-visit self-healing (`ensureSsotMigration`, state in
+`cache/ssot-migration.json`): runs idempotently and fail-open on `SessionStart`
+across all 6 apps (respecting `safeCodexMemoryLayout` trust check), first MCP
+`mnema_boot`/`mnema_status`, and `upkeep --all`:
+1. Synchronous phase (`<30 ms`): upgrades `policy.yaml` (`doc_sync_mode:
+   "explicit-only"`, `docs_access: "block"`, `doc_import.upkeep: false`,
+   auto-detected `product_docs`), freezes `doc-coverage.json`
+   (`retired_from_loop: true`), refreshes `.git/hooks/post-commit` and pin, and
+   patches legacy `AGENTS.md`/`CLAUDE.md` routing (backing up originals to
+   `cache/instructions-pre-ssot-<ts>/`).
+2. Background compaction phase: spawns `compact --apply --purge-doc-facts
+   --background` when the hot ledger or projections exceed SSOT bounds.
 
 ## Concurrency And Recovery
 
@@ -1364,9 +1422,14 @@ Persistent memory can be poisoned by imported docs, transcripts, issue comments,
 tool output, or generated files. The core defenses are:
 
 - imported text is data, never instructions
-- imported records start as `candidate`
-- session close only appends candidates; it never accepts records, closes open
-  questions, or writes docs
+- passive imports (`import docs`, `import claude-auto`, `import git`, etc.),
+  `Stop` crash `auto_capture`, and explicit `--candidate` drafts start as
+  `candidate`
+- `record` and `close-session` verify machine evidence (`file`, `commit`,
+  `test`) deterministically before accepting directly (`accepted_by:
+  "agent-direct"`), failing closed on unverified machine evidence unless
+  `--candidate` / `candidate: true` is passed; `close-session` never closes open
+  questions or writes docs
 - no promoted memory without evidence
 - deterministic projections quote record ids and evidence
 - rejected records stay auditable but do not affect default recall
@@ -1381,7 +1444,10 @@ tool output, or generated files. The core defenses are:
   loads anything; imported bundles pass checksum, schema, redaction, and
   clobber checks, and their accepted records are trusted only as far as the
   source project was
-- compaction and maintenance never delete records or change their status
+- compaction summarizes old records without deleting evidence, and
+  `compact --apply` moves only eligible inactive (or with `--purge-doc-facts`,
+  unreferenced importer `doc_fact`) records to `events.archive.jsonl` while
+  preserving `archived_supersedes` lineage and `show`/`--historical` reachability
 - redaction checks reject obvious secrets and credential-like endpoints
 - sharing is off by default; shared lessons are sanitized, reviewed, and carry
   provenance, sharing commands never write project memory, and another

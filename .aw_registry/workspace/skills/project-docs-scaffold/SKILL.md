@@ -31,32 +31,42 @@ from recorded state instead of rediscovering it.
 6. Seed the hazards file with domain failure modes, labeled as predictions rather than lessons.
    Rewrite an entry with the concrete incident once one actually occurs.
 7. Wire the session protocol into the agent instruction file.
-   State the read order at session start, the project's defining constraints, the validation
-   commands, and a routing rule sending each kind of finding to exactly one file.
-   Include the answer-shape agreement: every response gives the full technical answer first,
-   then a separator and a short plain-language summary of what the work means, what did not
-   work, and the decision now the reader's.
+   State the project's defining constraints, validation commands, and answer-shape agreement (full
+   technical answer first, then a separator and a short plain-language summary of what the work
+   means, what did not work, and the decision now the reader's). When AW project memory is used,
+   use the `## Project Memory Protocol` section instead of instructions to load context from
+   `docs/` or dual-write findings to internal docs (`docs_access: block` blocks reads and writes
+   of internal `human_docs` unless the user asks in the current turn).
 8. Initialize version control before any document claims history is the archive.
-9. Optionally initialize AW project memory alongside the docs, for projects that will run long
-   enough to repeat work across sessions.
-   - `aw-memory init`, then `aw-memory import docs README.md docs` so existing facts enter the
-     review queue as candidates. Review them; importing never accepts anything.
-   - Where a doc lists state, handoff, traps, scripts, open questions, or retired findings, put a
-     generated block there (`<!-- aw-memory:begin traps -->` ... `<!-- aw-memory:end traps -->`)
-     and fill it with `aw-memory project docs --sync-blocks <file>`. Prose outside markers is never touched.
-   - Replace the read order with `aw-memory boot --task "<task>"` plus the docs it cites, and add
-     `aw-memory docs drift` to the validation commands.
-   - `aw-memory scaffold create-new` runs these steps in one pass without touching the docs written
-     here; see `workspace:project-memory-scaffold`.
+9. Initialize AW project memory as the SSOT alongside or instead of internal docs.
+   - `aw-memory scaffold create-new` skips `docs/` by default unless `--with-docs` is passed; see
+     `workspace:project-memory-scaffold`.
+   - `aw-memory init`, then `aw-memory import docs README.md docs` when adopting existing human docs
+     so existing facts enter the review queue (`inbox.jsonl`) as candidates. Review them; importing
+     never accepts anything.
+   - Distinguish built documentation frameworks (`product_docs` detected by `detectBuiltDocSurfaces`:
+     Docusaurus, Astro Starlight, Fumadocs/Nextra, VitePress, MkDocs, Sphinx/Breathe, mdBook,
+     Antora, DocFX, Sandcastle, Mintlify/Fern, TypeDoc, Doxygen, OpenAPI/Swagger/Redoc/Scalar,
+     Storybook, Widgetbook, inline comments) from internal `human_docs` (`docs/` without a
+     framework, `HANDOFF*.md`, `TRACKER*.md`, `TODO*.md`).
+   - Where an internal doc lists state, handoff, traps, scripts, open questions, or retired
+     findings, put a generated block there (`<!-- aw-memory:begin traps -->` ...
+     `<!-- aw-memory:end traps -->` or `<!-- mnema:begin traps -->` ... `<!-- mnema:end traps -->`)
+     and fill it on explicit user request with `aw-memory project docs --sync-blocks <file>`. Prose
+     outside markers is never touched.
+   - Add `aw-memory docs drift` to validation commands when maintaining marker-backed human docs.
 
 ## Memory Or Prose
 
-- Memory holds discrete, citable facts that can each be superseded: decisions and their reasons,
-  traps, failed approaches, invariants, scripts and retired scripts, open questions, and
-  operator-only actions.
-- Prose holds what needs narrative: purpose, architecture, the phased plan, external-fact
-  sources, and how-to guides.
-- A fact recorded in memory reaches prose only through a generated block or a cited record id.
+- Memory (`.aw/memory/`) is the sole operational source of truth for discrete, citable facts:
+  decisions and their reasons, traps, failed approaches, invariants, scripts and retired scripts,
+  open questions, stage, handoff, attempts, and operator-only actions.
+- Built product docs (`product_docs`) hold user-facing, API, and reference documentation updated
+  alongside code changes.
+- Internal `human_docs` hold human-only narrative (purpose, architecture, phased plans, external-fact
+  sources) and are read or updated only when the user explicitly asks in the current turn.
+- A fact recorded in memory reaches internal prose only through a generated block (`--sync-blocks`)
+  or a cited record id, never by dual-writing.
 
 ## Output
 
@@ -72,7 +82,7 @@ Report:
 ## Guardrails
 
 - One home per fact. Cross-reference rather than repeating, or the copies will disagree.
-- Never hand-edit inside `aw-memory` markers; change memory through review, then re-sync.
+- Never hand-edit inside `aw-memory` or `mnema` markers; change memory through `record`/`amend`/review, then re-sync.
 - No dates in filenames, and no per-session sections appended to a state document. Edit in place.
 - Do not promote a predicted hazard to a lesson until an incident produces it.
 - Do not record an external fact without its source and verification date.

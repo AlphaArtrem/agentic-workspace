@@ -278,6 +278,77 @@ test('AW bridge handles dual Copilot CLI + VS Code payloads, P1 auto-init, non-g
   assert.equal(vsAskOut.hookSpecificOutput.hookEventName, 'PreToolUse');
   assert.equal(vsAskOut.hookSpecificOutput.permissionDecision, 'ask');
 
+  // 3b. Symmetric docs_access: 'block' (read + write) and product_docs (Docusaurus) exemption
+  await mkdir(join(root, 'website', 'docs'), { recursive: true });
+  await writeFile(join(root, 'website', 'docusaurus.config.js'), 'module.exports = { title: "Docs" };\n', 'utf8');
+  await writeFile(join(root, 'website', 'docs', 'page.md'), '# Page\n', 'utf8');
+
+  for (const [toolName, label] of [['read', 'read'], ['write', 'write']]) {
+    const projDeny = runAw(['hook', 'pre-tool-use', '--copilot'], {
+      cwd: root,
+      env,
+      input: JSON.stringify({
+        sessionId: `aw-cop-block-${label}`,
+        cwd: root,
+        toolName,
+        toolArgs: JSON.stringify({ path: join(root, 'docs', 'guide.md') }),
+      }),
+    });
+    assert.equal(projDeny.status, 0, projDeny.stderr);
+    const projDenyOut = JSON.parse(projDeny.stdout);
+    assert.equal(projDenyOut.permissionDecision, 'deny');
+    assert.match(projDenyOut.permissionDecisionReason, /docs\/guide\.md/);
+
+    const userAdv = runAw(['hook', 'pre-tool-use', '--copilot-user'], {
+      cwd: root,
+      env,
+      input: JSON.stringify({
+        sessionId: `aw-cop-user-adv-${label}`,
+        cwd: root,
+        toolName,
+        toolArgs: JSON.stringify({ path: join(root, 'docs', 'guide.md') }),
+      }),
+    });
+    assert.equal(userAdv.status, 0, userAdv.stderr);
+    const userAdvOut = JSON.parse(userAdv.stdout);
+    assert.equal(userAdvOut.permissionDecision, undefined);
+    assert.match(userAdvOut.additionalContext, /docs\/guide\.md/);
+  }
+
+  for (const tool_name of ['read_file', 'create_file']) {
+    const vsDeny = runAw(['hook', 'pre-tool-use', '--copilot'], {
+      cwd: root,
+      env,
+      input: JSON.stringify({
+        session_id: `aw-cop-vs-block-${tool_name}`,
+        cwd: root,
+        hookEventName: 'PreToolUse',
+        tool_name,
+        tool_input: { file_path: join(root, 'docs', 'guide.md') },
+      }),
+    });
+    assert.equal(vsDeny.status, 0, vsDeny.stderr);
+    const vsDenyOut = JSON.parse(vsDeny.stdout);
+    assert.equal(vsDenyOut.hookSpecificOutput.hookEventName, 'PreToolUse');
+    assert.equal(vsDenyOut.hookSpecificOutput.permissionDecision, 'deny');
+    assert.match(vsDenyOut.hookSpecificOutput.permissionDecisionReason, /docs\/guide\.md/);
+  }
+
+  for (const flags of [['--copilot'], ['--copilot-user']]) {
+    const productAllow = runAw(['hook', 'pre-tool-use', ...flags], {
+      cwd: root,
+      env,
+      input: JSON.stringify({
+        sessionId: 'aw-cop-product-allow',
+        cwd: root,
+        toolName: 'write',
+        toolArgs: JSON.stringify({ path: join(root, 'website', 'docs', 'page.md') }),
+      }),
+    });
+    assert.equal(productAllow.status, 0, productAllow.stderr);
+    assert.deepEqual(JSON.parse(productAllow.stdout), {});
+  }
+
   // 4. P1 auto-init in fresh git repo and non-git directive <= 450
   const allowTmpEnv = cleanEnv({ HOME: home, AW_HOME: home, AW_MEMORY_AUTO_INIT_ALLOW_TMP: '1' });
   const autoStart = runAw(['hook', 'session-start', '--copilot-user'], {

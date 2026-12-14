@@ -434,9 +434,12 @@ test('aw-memory hooks enforce SessionStart, resume, prompt compose, and non-git 
   await writeFile(join(repo, 'README.md'), '# Contract fixture\n', 'utf8');
   await mkdir(join(repo, 'docs'), { recursive: true });
   await writeFile(join(repo, 'docs', 'guide.md'), '# Guide\n', 'utf8');
+  await mkdir(join(repo, 'website', 'docs'), { recursive: true });
+  await writeFile(join(repo, 'website', 'docusaurus.config.js'), 'module.exports = { title: "Docs" };\n', 'utf8');
+  await writeFile(join(repo, 'website', 'docs', 'page.md'), '# Page\n', 'utf8');
   await writeFile(join(repo, '.aw', 'memory', 'policy.yaml'), `${JSON.stringify({
     version: 1,
-    context: { boot: 'lite', docs_access: 'warn', human_docs: ['docs/**'] },
+    context: { boot: 'lite', docs_access: 'block', human_docs: ['docs/**'] },
     upkeep: { enabled: false, catch_up_hours: 0 },
   }, null, 2)}\n`, 'utf8');
   await writeFile(join(repo, '.aw', 'memory', 'events.jsonl'), heavyLedgerEvents(), 'utf8');
@@ -583,6 +586,127 @@ test('aw-memory hooks enforce SessionStart, resume, prompt compose, and non-git 
 
   const nonGitEnv = cleanContractEnv(home, { AW_MEMORY_AUTO_INIT_ALLOW_TMP: '1' });
 
+  const guidePath = join(repo, 'docs', 'guide.md');
+  const productPath = join(repo, 'website', 'docs', 'page.md');
+
+  function extractPreToolOutcome(name, res, { userHook }) {
+    if (name === 'claude') {
+      return {
+        denied: res.status === 2,
+        text: res.stderr,
+        allowedClean: res.status === 0 && res.stdout.trim() === '',
+      };
+    }
+    assert.equal(res.status, 0, `${name} pre-tool-use stderr: ${res.stderr}`);
+    if (name === 'codex') {
+      if (res.stdout.trim() === '') return { denied: false, text: '', allowedClean: true };
+      const parsed = JSON.parse(res.stdout);
+      const ctx = parsed?.hookSpecificOutput?.additionalContext ?? '';
+      return { denied: false, text: ctx, allowedClean: false };
+    }
+    const parsed = JSON.parse(res.stdout);
+    if (name === 'antigravity') {
+      return {
+        denied: parsed.decision === 'deny',
+        text: parsed.reason ?? '',
+        allowedClean: parsed.decision === 'allow' && !parsed.reason,
+      };
+    }
+    if (name === 'cursor') {
+      return {
+        denied: parsed.permission === 'deny',
+        text: parsed.agent_message ?? parsed.additional_context ?? '',
+        allowedClean: parsed.permission === 'allow' && !parsed.agent_message && !parsed.additional_context,
+      };
+    }
+    if (name === 'copilot-cli') {
+      return {
+        denied: parsed.permissionDecision === 'deny',
+        text: parsed.permissionDecisionReason ?? parsed.additionalContext ?? '',
+        allowedClean: Object.keys(parsed).length === 0,
+      };
+    }
+    if (name === 'copilot-vscode') {
+      const out = parsed.hookSpecificOutput ?? {};
+      return {
+        denied: out.permissionDecision === 'deny',
+        text: out.permissionDecisionReason ?? out.additionalContext ?? '',
+        allowedClean: Object.keys(parsed).length === 0,
+      };
+    }
+    if (name === 'opencode') {
+      return {
+        denied: parsed.decision === 'deny',
+        text: parsed.reason ?? parsed.additionalContext ?? '',
+        allowedClean: parsed.decision === 'allow' && !parsed.additionalContext && !parsed.reason,
+      };
+    }
+    throw new Error(`unknown harness ${name} (userHook=${userHook})`);
+  }
+
+  function makePreToolInput(name, sessionId, kind, filePath) {
+    if (name === 'claude' || name === 'codex') {
+      return {
+        hook_event_name: 'PreToolUse',
+        session_id: sessionId,
+        cwd: repo,
+        tool_name: kind === 'read' ? 'Read' : 'Write',
+        tool_input: { file_path: filePath },
+      };
+    }
+    if (name === 'antigravity') {
+      return {
+        hookEventName: 'PreToolUse',
+        conversationId: sessionId,
+        workspacePaths: [repo],
+        toolCall: { name: kind === 'read' ? 'read_file' : 'write_file', args: { Path: filePath } },
+      };
+    }
+    if (name === 'cursor') {
+      return {
+        hook_event_name: 'preToolUse',
+        conversation_id: sessionId,
+        cwd: repo,
+        workspace_roots: [repo],
+        tool_name: kind === 'read' ? 'Read' : 'Write',
+        tool_input: { path: filePath },
+      };
+    }
+    if (name === 'copilot-cli') {
+      return {
+        sessionId,
+        cwd: repo,
+        toolName: kind === 'read' ? 'read' : 'write',
+        toolArgs: JSON.stringify({ path: filePath }),
+      };
+    }
+    if (name === 'copilot-vscode') {
+      return {
+        hookEventName: 'PreToolUse',
+        session_id: sessionId,
+        cwd: repo,
+        tool_name: kind === 'read' ? 'read_file' : 'create_file',
+        tool_input: { file_path: filePath },
+      };
+    }
+    if (name === 'opencode') {
+      return {
+        sessionID: sessionId,
+        cwd: repo,
+        tool: kind === 'read' ? 'read' : 'write',
+        input: { filePath },
+      };
+    }
+    throw new Error(`unknown harness ${name}`);
+  }
+
+  const projectFlagsByHarness = {
+    cursor: ['--cursor'],
+    'copilot-cli': ['--copilot'],
+    'copilot-vscode': ['--copilot'],
+    opencode: ['--opencode'],
+  };
+
   for (const h of harnesses) {
     // 1. Heavy ledger startup (50 traps + 200 attempts) stays <= 4000 chars (with MEMORY_DATA_NOTICE for user hooks).
     const startRes = runAwMemory(['hook', 'session-start', ...h.flags], {
@@ -630,5 +754,48 @@ test('aw-memory hooks enforce SessionStart, resume, prompt compose, and non-git 
     const nonGitCtx = extractContext(h.name, nonGitRes.stdout);
     assert.match(nonGitCtx, /not a git repo/, `${h.name} non-git directive missing`);
     assert.ok(nonGitCtx.length <= 450, `${h.name} non-git directive length ${nonGitCtx.length} > 450`);
+
+    // 5. Symmetric docs_access: 'block' (advisory for user-level hooks, denied for project hooks) + product_docs exemption.
+    for (const [kind, targetPath] of [['read', guidePath], ['write', guidePath], ['product', productPath]]) {
+      const sid = `${h.sessionId}-pre-${kind}`;
+      const toolKind = kind === 'read' ? 'read' : 'write';
+      const preRes = runAwMemory(['hook', 'pre-tool-use', ...h.flags], {
+        cwd: repo,
+        env,
+        input: JSON.stringify(makePreToolInput(h.name, sid, toolKind, targetPath)),
+      });
+      const out = extractPreToolOutcome(h.name, preRes, { userHook: h.userHook });
+      if (kind === 'product') {
+        assert.equal(out.denied, false, `${h.name} product_docs should not be denied`);
+        assert.equal(out.allowedClean, true, `${h.name} product_docs should be allowed cleanly`);
+      } else if (h.userHook) {
+        assert.equal(out.denied, false, `${h.name} user hook is advisory on ${kind}`);
+        assert.match(out.text, /docs\/guide\.md/, `${h.name} user hook advisory should cite docs/guide.md on ${kind}`);
+      } else {
+        assert.equal(out.denied, true, `${h.name} project hook must deny unasked ${kind} on docs/guide.md`);
+        assert.match(out.text, /docs\/guide\.md/, `${h.name} deny reason should cite docs/guide.md on ${kind}`);
+      }
+    }
+
+    const projFlags = projectFlagsByHarness[h.name];
+    if (projFlags) {
+      for (const [kind, targetPath, expectDeny] of [['read', guidePath, true], ['write', guidePath, true], ['product', productPath, false]]) {
+        const sid = `${h.sessionId}-proj-${kind}`;
+        const toolKind = kind === 'read' ? 'read' : 'write';
+        const projRes = runAwMemory(['hook', 'pre-tool-use', ...projFlags], {
+          cwd: repo,
+          env,
+          input: JSON.stringify(makePreToolInput(h.name, sid, toolKind, targetPath)),
+        });
+        const out = extractPreToolOutcome(h.name, projRes, { userHook: false });
+        if (expectDeny) {
+          assert.equal(out.denied, true, `${h.name} project flags must deny unasked ${kind}`);
+          assert.match(out.text, /docs\/guide\.md/, `${h.name} project deny reason should cite docs/guide.md`);
+        } else {
+          assert.equal(out.denied, false, `${h.name} project flags should allow product_docs`);
+          assert.equal(out.allowedClean, true, `${h.name} project flags should allow product_docs cleanly`);
+        }
+      }
+    }
   }
 });

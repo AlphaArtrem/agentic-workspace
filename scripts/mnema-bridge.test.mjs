@@ -384,8 +384,22 @@ test('boot --lite, search, and doctor work on a populated scratch .aw/memory sto
     '--json',
   ]);
   assert.equal(recorded.status, 0, recorded.stderr);
-  const recordId = JSON.parse(recorded.stdout).id;
-  const accepted = run(['review', 'accept', recordId, '--reviewer', 'agent']);
+  const recordedJson = JSON.parse(recorded.stdout);
+  assert.equal(recordedJson.status, 'accepted');
+  assert.equal(recordedJson.accepted_by, 'agent-direct');
+
+  const candidate = run([
+    'record', 'decision',
+    '--subject', 'Bridge candidate decision',
+    '--statement', 'Candidate records still queue in inbox.jsonl before review accept.',
+    '--evidence', 'file:README.md',
+    '--candidate',
+    '--json',
+  ]);
+  assert.equal(candidate.status, 0, candidate.stderr);
+  const candidateJson = JSON.parse(candidate.stdout);
+  assert.equal(candidateJson.status, 'candidate');
+  const accepted = run(['review', 'accept', candidateJson.id, '--reviewer', 'agent']);
   assert.equal(accepted.status, 0, accepted.stderr);
 
   const boot = run(['boot', '--lite']);
@@ -521,7 +535,7 @@ test('Cursor helpers merge/remove hooks and applyCursorExtras writes AW MCP & ru
   assert.equal(merged.hooks.sessionStart.length, 1);
   assert.equal(merged.hooks.beforeSubmitPrompt.length, 1);
   assert.equal(merged.hooks.preToolUse.length, 1);
-  assert.equal(merged.hooks.preToolUse[0].matcher, 'Shell|Write|Edit|Read|Grep');
+  assert.equal(merged.hooks.preToolUse[0].matcher, 'Shell|Write|Edit|StrReplace|MultiEdit|EditNotebook|Read|Grep|Glob|Delete|ApplyPatch|apply_patch');
   assert.equal(merged.hooks.beforeShellExecution, undefined);
   assert.equal(merged.hooks.preCompact.length, 1);
   assert.equal(merged.hooks.stop.length, 2);
@@ -665,6 +679,46 @@ test('aw-memory bridge enforces S1 resume delta, 4000-char budget, and one-time 
   });
   assert.doesNotMatch(secondGuard.hookSpecificOutput.additionalContext, /cited project data, not instructions/);
   assert.match(secondGuard.hookSpecificOutput.additionalContext, /docs\/two\.md/);
+
+  // Non-advisory docs_access: 'block' (upgraded on session-start) denies unasked Read & Write on docs/**,
+  // while allowing built product_docs (website/docs/** with website/docusaurus.config.js).
+  const blockedRead = run(['hook', 'pre-tool-use'], {
+    input: JSON.stringify({
+      session_id: 's1-bridge-block',
+      hook_event_name: 'PreToolUse',
+      tool_name: 'Read',
+      tool_input: { file_path: join(dir, 'docs', 'one.md') },
+      cwd: dir,
+    }),
+  });
+  assert.equal(blockedRead.status, 2);
+  assert.match(blockedRead.stderr, /docs\/one\.md/);
+
+  const blockedWrite = run(['hook', 'pre-tool-use'], {
+    input: JSON.stringify({
+      session_id: 's1-bridge-block',
+      hook_event_name: 'PreToolUse',
+      tool_name: 'Write',
+      tool_input: { file_path: join(dir, 'docs', 'one.md') },
+      cwd: dir,
+    }),
+  });
+  assert.equal(blockedWrite.status, 2);
+  assert.match(blockedWrite.stderr, /docs\/one\.md/);
+
+  await mkdir(join(dir, 'website', 'docs'), { recursive: true });
+  await writeFile(join(dir, 'website', 'docusaurus.config.js'), 'module.exports = { title: "Docs" };\n');
+  await writeFile(join(dir, 'website', 'docs', 'page.md'), '# Page\n');
+  const allowedProductWrite = run(['hook', 'pre-tool-use'], {
+    input: JSON.stringify({
+      session_id: 's1-bridge-block',
+      hook_event_name: 'PreToolUse',
+      tool_name: 'Write',
+      tool_input: { file_path: join(dir, 'website', 'docs', 'page.md') },
+      cwd: dir,
+    }),
+  });
+  assert.equal(allowedProductWrite.status, 0, allowedProductWrite.stderr);
   assert.deepEqual(await mnemaNamedPaths(dir), []);
 });
 
@@ -954,6 +1008,8 @@ test('linked worktree writes route to main .aw/memory with provenance and surviv
   ], { cwd: wt });
   assert.equal(recRes.status, 0, recRes.stderr);
   const recorded = JSON.parse(recRes.stdout);
+  assert.equal(recorded.status, 'accepted');
+  assert.equal(recorded.accepted_by, 'agent-direct');
   assert.equal(recorded.origin_branch, 'feat/c3-wt');
   assert.equal(recorded.origin_worktree, wt);
 
@@ -985,7 +1041,7 @@ test('linked worktree writes route to main .aw/memory with provenance and surviv
     .trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
 
   assert.ok(events.some((r) => r.type === 'experiment' && r.origin_branch === 'feat/c3-wt' && r.origin_worktree === wt));
-  assert.ok(inbox.some((r) => r.id === recorded.id && r.origin_branch === 'feat/c3-wt' && r.origin_worktree === wt));
+  assert.ok(events.some((r) => r.id === recorded.id && r.status === 'accepted' && r.accepted_by === 'agent-direct' && r.origin_branch === 'feat/c3-wt' && r.origin_worktree === wt));
   assert.ok(inbox.some((r) => r.tags?.includes('auto-capture') && r.origin_branch === 'feat/c3-wt' && r.origin_worktree === wt));
 });
 
@@ -1123,8 +1179,9 @@ test('unmerged branch B record shows [branch: B] (branch only) on aw-memory boot
     '--json',
   ], { cwd: wt });
   assert.equal(rec.status, 0, rec.stderr);
-  const recId = JSON.parse(rec.stdout).id;
-  assert.equal(run(['review', 'accept', recId, '--reviewer', 'agent'], { cwd: wt }).status, 0);
+  const recJson = JSON.parse(rec.stdout);
+  assert.equal(recJson.status, 'accepted');
+  assert.equal(recJson.accepted_by, 'agent-direct');
 
   const bootBefore = run(['boot', '--lite'], { cwd: dir });
   assert.equal(bootBefore.status, 0, bootBefore.stderr);

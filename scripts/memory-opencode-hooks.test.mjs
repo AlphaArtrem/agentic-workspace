@@ -200,6 +200,11 @@ test('Generated OpenCode plugin index.mjs executes mock v2.5.1 ctx with RTK rewr
 
   const env = cleanEnv({ HOME: home, AW_HOME: home });
   assert.equal(runAw(['init'], { cwd: root, env }).status, 0);
+  await mkdir(join(root, 'docs'), { recursive: true });
+  await writeFile(join(root, 'docs', 'guide.md'), '# Guide\n', 'utf8');
+  await mkdir(join(root, 'website', 'docs'), { recursive: true });
+  await writeFile(join(root, 'website', 'docusaurus.config.js'), 'module.exports = { title: "Docs" };\n', 'utf8');
+  await writeFile(join(root, 'website', 'docs', 'page.md'), '# Page\n', 'utf8');
   await writeFile(join(root, '.aw', 'memory', 'policy.yaml'), `${JSON.stringify({
     version: 1,
     mode: 'block-capable',
@@ -302,6 +307,37 @@ test('Generated OpenCode plugin index.mjs executes mock v2.5.1 ctx with RTK rewr
   await registered.session.context(turn2);
   assert.ok(turn2.system.some((p) => /rm -rf|blocked/i.test(p.text)));
 
+  // User-mode docs_access: 'block' emits { decision: 'allow', additionalContext } advisory on docs/guide.md,
+  // while product_docs (website/docs/page.md) is allowed cleanly without advisory.
+  for (const [tool, sid] of [['read', 'ses-oc-cli-read'], ['write', 'ses-oc-cli-write']]) {
+    const cliAdv = runAw(['hook', 'pre-tool-use', '--opencode-user'], {
+      cwd: root,
+      env: cleanEnv({ HOME: home, AW_HOME: home }),
+      input: JSON.stringify({ sessionID: sid, cwd: root, tool, input: { filePath: join(root, 'docs', 'guide.md') } }),
+    });
+    assert.equal(cliAdv.status, 0, cliAdv.stderr);
+    const cliAdvOut = JSON.parse(cliAdv.stdout);
+    assert.equal(cliAdvOut.decision, 'allow');
+    assert.match(cliAdvOut.additionalContext, /docs\/guide\.md/);
+  }
+  const cliProduct = runAw(['hook', 'pre-tool-use', '--opencode-user'], {
+    cwd: root,
+    env: cleanEnv({ HOME: home, AW_HOME: home }),
+    input: JSON.stringify({ sessionID: 'ses-oc-cli-prod', cwd: root, tool: 'write', input: { filePath: join(root, 'website', 'docs', 'page.md') } }),
+  });
+  assert.equal(cliProduct.status, 0, cliProduct.stderr);
+  assert.deepEqual(JSON.parse(cliProduct.stdout), { decision: 'allow' });
+
+  await registered.tool['execute.before']({ sessionID: 'ses-oc-plugin-docs', tool: 'read', input: { filePath: join(root, 'docs', 'guide.md') } });
+  const docsTurn = { sessionID: 'ses-oc-plugin-docs', system: [], messages: [{ role: 'user', content: 'next' }] };
+  await registered.session.context(docsTurn);
+  assert.ok(docsTurn.system.some((p) => /docs\/guide\.md/.test(p.text)));
+
+  await registered.tool['execute.before']({ sessionID: 'ses-oc-plugin-prod', tool: 'write', input: { filePath: join(root, 'website', 'docs', 'page.md') } });
+  const prodTurn = { sessionID: 'ses-oc-plugin-prod', system: [], messages: [{ role: 'user', content: 'next' }] };
+  await registered.session.context(prodTurn);
+  assert.equal(prodTurn.system.some((p) => /website\/docs\/page\.md/.test(p.text)), false);
+
   // shell.create.before rewrites with RTK (exit 0) and skips unsupported commands (exit 1)
   const shellCtx = { sessionID: 'ses-aw-live-1', command: 'git diff', cwd: root };
   await registered.shell['create.before'](shellCtx);
@@ -335,6 +371,15 @@ test('Generated OpenCode plugin index.mjs executes mock v2.5.1 ctx with RTK rewr
     projTools['execute.before']({ sessionID: 'ses-proj', tool: 'bash', input: { command: 'rm -rf /tmp/x' } }),
     /rm -rf|guard stopped/i,
   );
+  await assert.rejects(
+    projTools['execute.before']({ sessionID: 'ses-proj-docs-r', tool: 'read', input: { filePath: join(root, 'docs', 'guide.md') } }),
+    /docs\/guide\.md|stopped/i,
+  );
+  await assert.rejects(
+    projTools['execute.before']({ sessionID: 'ses-proj-docs-w', tool: 'write', input: { filePath: join(root, 'docs', 'guide.md') } }),
+    /docs\/guide\.md|stopped/i,
+  );
+  await projTools['execute.before']({ sessionID: 'ses-proj-prod', tool: 'write', input: { filePath: join(root, 'website', 'docs', 'page.md') } });
   projCleanup();
 });
 

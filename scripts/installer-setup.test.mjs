@@ -2304,7 +2304,7 @@ test('install-aw-unix.sh and uninstall-aw-unix.sh E2E manage Cursor memory + RTK
   assert.equal(hooksAfterInstall.hooks.sessionStart?.some((h) => h.command.includes('hook session-start --cursor-user')), true);
   assert.equal(hooksAfterInstall.hooks.beforeSubmitPrompt?.some((h) => h.command.includes('hook user-prompt-submit --cursor-user')), true);
   assert.equal(
-    hooksAfterInstall.hooks.preToolUse?.some((h) => h.matcher === 'Shell|Write|Edit|Read|Grep' && h.command.includes('hook pre-tool-use --cursor-user')),
+    hooksAfterInstall.hooks.preToolUse?.some((h) => h.matcher === 'Shell|Write|Edit|StrReplace|MultiEdit|EditNotebook|Read|Grep|Glob|Delete|ApplyPatch|apply_patch' && h.command.includes('hook pre-tool-use --cursor-user')),
     true,
   );
   assert.equal(hooksAfterInstall.hooks.preCompact?.some((h) => h.command.includes('hook pre-compact --cursor-user')), true);

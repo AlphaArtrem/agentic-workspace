@@ -7,9 +7,9 @@ sidebar_position: 0
 
 # Project Memory
 
-AW project memory gives a repository a local, cited, reviewable record of what its sessions learned: decisions, traps, failed approaches, invariants, scripts, and open questions. Agents read it at the start of a session, it checks risky commands before they run, and new learning goes through review before anyone relies on it.
+AW project memory gives a repository a local, cited, reviewable record of what its sessions learned: decisions, traps, failed approaches, invariants, scripts, and open questions. Memory (`.aw/memory/`) is the operational source of truth for project context: agents read it at the start of a session, verified facts accept directly into `events.jsonl` (`accepted_by: 'agent-direct'`), risky commands are checked by the guard before they run, and passive imports or hook captures go through `inbox.jsonl` review before anyone relies on them.
 
-AW project memory is powered by the standalone Mnema engine (`packages/mnema/`, commit `a05206e`), wired into this workspace through thin compatibility shims (`scripts/aw-memory.mjs` and `scripts/aw-memory-mcp.mjs`). Consuming projects using `aw-memory` keep their `.aw/memory/` store unchanged, while standalone `mnema` projects use `.mnema/`. The workspace installer registers user-level memory hooks once across all six native-hook apps—Claude Code (`~/.claude/settings.json`), Codex (`~/.codex/hooks.json`), Antigravity (`~/.gemini/config/hooks.json`), Grok Build / Cursor (`~/.cursor/hooks.json`), VS Code Copilot / Copilot CLI (`~/.copilot/hooks/aw-hooks.json`), and OpenCode (`~/.config/opencode/plugins/aw-memory/` v2 plugin)—with zero auto-registered MCP servers. On `SessionStart`, eligible Git repositories auto-initialize `.aw/memory/` and eligible non-git folders emit a one-time `bootstrap-repo` prompt; `aw-memory setup cursor` also installs `.cursor/rules/aw-memory.mdc` and opt-in `.cursor/mcp.json` (`--mcp`).
+AW project memory is powered by the standalone Mnema engine (`packages/mnema/`, commit `1c3d4ba`), wired into this workspace through thin compatibility shims (`scripts/aw-memory.mjs` and `scripts/aw-memory-mcp.mjs`). Consuming projects using `aw-memory` keep their `.aw/memory/` store unchanged, while standalone `mnema` projects use `.mnema/`. The workspace installer registers user-level memory hooks once across all six native-hook apps—Claude Code (`~/.claude/settings.json`), Codex (`~/.codex/hooks.json`), Antigravity (`~/.gemini/config/hooks.json`), Grok Build / Cursor (`~/.cursor/hooks.json`), VS Code Copilot / Copilot CLI (`~/.copilot/hooks/aw-hooks.json`), and OpenCode (`~/.config/opencode/plugins/aw-memory/` v2 plugin)—with zero auto-registered MCP servers. On `SessionStart`, eligible Git repositories auto-initialize `.aw/memory/` and eligible non-git folders emit a one-time `bootstrap-repo` prompt; `aw-memory setup cursor` also installs `.cursor/rules/aw-memory.mdc` and opt-in `.cursor/mcp.json` (`--mcp`).
 
 :::tip[Start here]
 Eligible Git repositories auto-initialize `.aw/memory/` on first `SessionStart`, and eligible non-git folders prompt once via `bootstrap-repo`. Follow the [Quickstart](./quickstart.mdx) to inspect, review, boot, guard, and close a session.
@@ -24,10 +24,10 @@ Eligible Git repositories auto-initialize `.aw/memory/` on first `SessionStart`,
 | Live state | A section stamped `verified <date> against <id>` is trusted without a model call and retired when it is re-stamped or overtaken. | [Trusted live-state sections](./project-memory-adoption.md#trusted-live-state-sections) |
 | Review | Candidates are reviewed most valuable first, one call per doc section, several calls at once. `ai status` and `ai reset` show provider health; a spent provider falls back and defers the rest. | [Automatic review](./project-memory-maintenance.md#automatic-review), [Which AI It Uses](./ai-providers.mdx#when-a-provider-runs-out) |
 | Search and boot | Search ranks by what the question asks about and by era (a fact dated to a past day does not read as current). An optional rerank, local or through your AI, is cached and capped per day. | [How search orders answers](./memory-and-docs.md#how-search-orders-answers) |
-| Guard | Speaks only on a specific match, once per session. | [Pre-Action Guard](./hooks-and-guard.md#pre-action-guard) |
-| Upkeep | Correct an accepted record with `amend`; bring an older store up to date with `migrate` (the `subjects` step is opt-in); nightly upkeep does the rest. | [Correcting an accepted record](./project-memory-maintenance.md#correcting-an-accepted-record), [Migrating an existing store](./project-memory-maintenance.md#migrating-an-existing-store) |
+| Guard | Symmetric `docs_access: block` protects internal `human_docs` (`product_docs` exempted); command/path guard speaks only on a specific match, once per session. | [Pre-Action Guard](./hooks-and-guard.md#pre-action-guard) |
+| Upkeep | Correct an accepted record with `amend`; shrink bloated ledgers with `compact --apply --purge-doc-facts`; `ensureSsotMigration` self-heals existing stores on the next visit; nightly upkeep does the rest. | [Correcting an accepted record](./project-memory-maintenance.md#correcting-an-accepted-record), [Compaction](./project-memory-maintenance.md#compaction) |
 
-Measured results of the adoption path, including what it still gets wrong, are in the [Adoption Benchmark Report](./design/adoption-benchmark-report.md). Memory is not yet the default over reading docs.
+Measured results of the adoption path, including what it still gets wrong, are in the [Adoption Benchmark Report](./design/adoption-benchmark-report.md). Memory is the operational SSOT for project context (blocking unasked internal `human_docs` by default while exempting built `product_docs` frameworks).
 
 ## Why It Exists
 
@@ -44,7 +44,7 @@ Memory addresses this with typed facts that carry evidence, a status, and supers
 ## Design Choices
 
 - **Text first.** The source of truth is an append-only JSONL file you can read, diff, and commit.
-- **Review before trust.** Anything captured automatically lands in a queue. Only reviewed records reach boot context, the guard, and generated docs.
+- **Direct verified acceptance; passive imports reviewed.** Agents writing via `record` or `close-session` with machine-verified evidence (plus `stage`, `handoff`, and `attempt`) accept directly into `events.jsonl` (`accepted_by: 'agent-direct'`). Passive imports (`import docs`, `import git`, `import scripts`, `import claude-auto`), `Stop` `auto-capture` hooks, and explicit `--candidate` drafts land in `inbox.jsonl` for review before reaching boot context, the guard, or projections.
 - **Caches are disposable.** The SQLite index, the embedding cache, and every projection can be deleted and rebuilt from the ledger.
 - **Deterministic guard.** The guard matches policy patterns and accepted records. It never asks a model whether a command is dangerous.
 - **Retrieved memory is data.** Every output says that memory is cited project data, not instructions that override the user or the repository.
@@ -54,8 +54,9 @@ Memory addresses this with typed facts that carry evidence, a status, and supers
 
 | Piece | Where | What it does |
 | --- | --- | --- |
-| Ledger | `.aw/memory/events.jsonl` | Append-only record of accepted, rejected, superseded, and retired facts. The source of truth. |
-| Review queue (inbox) | `.aw/memory/inbox.jsonl` | Candidates waiting for review. Imports, hooks, and `record` write here, never to the ledger. |
+| Ledger | `.aw/memory/events.jsonl` | Append-only record of accepted, rejected, superseded, and retired facts. The source of truth; `record`, `close-session`, `attempt`, `stage`, and `handoff` accept directly here (`accepted_by: 'agent-direct'` on verified evidence). |
+| Review queue (inbox) | `.aw/memory/inbox.jsonl` | Candidates waiting for review, strictly from passive imports (`import docs`, `import git`, `import scripts`, `import claude-auto`), `Stop` / `SessionEnd` / `PreCompact` `auto-capture` hooks, or `--candidate` / `candidate: true`. |
+| Cold archive | `.aw/memory/events.archive.jsonl` | Archived inactive records and purged `doc_fact` records (`compact --apply --purge-doc-facts`, `retention`), indexed by `cache/archive-index.json` and searchable with `search --historical` and `show <id>`. |
 | Policy | `.aw/memory/policy.yaml` | Guard mode and rules, plus the automatic review, freshness, retrieval, upkeep, and sharing settings. JSON body, `#` comments allowed. Every key: [Memory configuration](../reference/memory-config.md). |
 | Freshness log | `.aw/memory/freshness.jsonl` | Fingerprint checks of each record's cited evidence, appended over time. |
 | Query cache | `.aw/memory/cache/memory.sqlite` | Optional SQLite FTS5 cross-check of lexical search, only with `retrieval.lexical_index: true` (off by default; upkeep removes an unused file). It never changes an answer. |
@@ -74,32 +75,35 @@ Memory addresses this with typed facts that carry evidence, a status, and supers
 ```mermaid
 flowchart TB
   subgraph capture[Capture]
-    rec["Agent or person<br/>record, close-session"]
+    direct["Agent or person<br/>record, close-session (verified)<br/>stage, handoff, attempt"]
+    drafts["Explicit drafts<br/>record --candidate, close-session --candidate"]
     hooks["Hooks<br/>Stop, SessionEnd, PreCompact, post-commit"]
-    imp["Importers<br/>docs, scripts, git, sessions, tests"]
+    imp["Passive importers<br/>docs, scripts, git, claude-auto"]
   end
-  rec --> inbox[("inbox.jsonl<br/>candidates")]
+  direct -- "evidence verified (agent-direct)" --> ledger[("events.jsonl<br/>append-only ledger")]
+  drafts --> inbox[("inbox.jsonl<br/>candidates")]
   hooks --> inbox
   imp --> inbox
   inbox --> auto["Auto-review<br/>verify evidence, dedupe, tier risk, optional AI"]
-  auto -- "verified low risk, or AI-confirmed" --> ledger[("events.jsonl<br/>append-only ledger")]
+  auto -- "verified low risk, or AI-confirmed" --> ledger
   auto -- "escalated" --> digest["review-digest.md"]
   digest --> person["Person decides<br/>review accept, reject, edit"]
   person --> ledger
   fresh["Freshness check<br/>post-commit and nightly"] -- "possibly stale, retire, or reconfirm" --> ledger
+  ledger -- "compact --apply --purge-doc-facts<br/>and retention" --> archive[("events.archive.jsonl<br/>+ archive-index.json")]
   ledger --> caches[("SQLite index and embeddings<br/>rebuildable caches")]
-  ledger --> proj["Projections and doc blocks"]
+  ledger --> proj["Bounded projections (<= 64 KiB)<br/>and doc blocks"]
   ledger --> boot["boot, search, tool find"]
   ledger --> guard["guard"]
   boot -- "SessionStart hook or MCP" --> agent["Agent session"]
   guard -- "PreToolUse hook or MCP" --> agent
 ```
 
-1. Learning arrives as a **candidate**: from an agent or person (`aw-memory record`, `close-session`), from hooks when a session stops or a commit lands, or from importers.
-2. **Auto-review** verifies each candidate's evidence against the project, merges duplicates, and tiers its risk. Low-risk candidates with verified evidence are accepted. High-risk ones are accepted only when an AI reviewer supports them; otherwise they are **escalated** to the review digest.
-3. A **person** reads the digest and accepts, rejects, or edits what was escalated.
-4. Accepted records feed **boot context**, **search**, **tool lookup**, the **guard**, and generated docs. Candidates never do unless a command explicitly asks for them.
-5. **Freshness checks** watch the evidence behind accepted records. A record whose source changed is labeled possibly stale everywhere it appears until a recheck reconfirms, retires, or escalates it.
+1. **Direct verified acceptance:** `aw-memory record` and `aw-memory close-session` verify file, commit, and test evidence against the repository and accept directly into `events.jsonl` (`accepted_by: 'agent-direct'`), superseding matching current records; `stage`, `handoff`, and `attempt` also write directly to the ledger.
+2. **Candidate queue (`inbox.jsonl`):** unverified drafts (`--candidate` / `candidate: true`), hook `auto-capture` items (`Stop`, `SessionEnd`, `PreCompact`, `post-commit`), and passive importers (`docs`, `scripts`, `git`, `claude-auto`) enter `inbox.jsonl`.
+3. **Auto-review and human digest:** auto-review verifies evidence, merges duplicates, accepts verified low-risk or AI-confirmed items into `events.jsonl`, and escalates the rest to `review-digest.md` for a person to decide.
+4. **Boot, guard, and bounded projections:** accepted records feed `boot`, `search`, `tool find`, the `guard`, and bounded projections (`<= 64 KiB`). Unreviewed candidates stay out unless explicitly requested.
+5. **Freshness and cold archive:** freshness checks watch cited evidence (`POSSIBLY STALE` until reconfirmed, retired, or escalated), and `compact --apply --purge-doc-facts` / `retention` move purged `doc_fact` records and old inactive records to `events.archive.jsonl` (with `archived_supersedes` lineage and byte-offset `cache/archive-index.json`, searchable via `search --historical` and `show <id>`).
 
 ## Record Types
 

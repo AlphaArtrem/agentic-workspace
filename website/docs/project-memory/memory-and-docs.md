@@ -7,19 +7,20 @@ sidebar_position: 3
 
 # How Agents Use Memory And Docs
 
-In a project with AW project memory, agents take project context from memory first, then confirm it in the source file memory names: when code and memory (or docs) disagree, the code wins and the agent says the record looks stale; when memory is silent, the agent searches the code, not the docs. The docs stay, kept clear and current for the people who read them.
+In a project with AW project memory, `.aw/memory/` is the sole operational source of truth for project context: agents read memory first, then confirm each fact in the source file memory names. When code and memory (or docs) disagree, the code wins and the agent reports which record or doc looks stale; when memory is silent, the agent searches the code, not internal docs.
 
 | Source | What agents use it for |
 | --- | --- |
-| Memory: session-start boot context, `aw-memory search`, `aw-memory tool find`, the guard | Project facts, current state, traps, decisions, and handoff |
+| Memory: session-start boot context, `aw-memory search`, `aw-memory tool find`, the guard | Project facts, current state, traps, decisions, and handoff (SSOT) |
 | `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` | How to work: style, output format, validation, and safety rules |
-| Project docs (`docs/`, handoff, tracker, traps files) | Read only when the user asks for them in the session, or to update them for humans |
-| Claude Code's auto memory (`~/.claude/projects/<folder>/memory/`) | Only how the user wants agents to work. Project facts go to AW memory, so the two stores never hold diverging copies of the same fact |
+| Internal human docs (`human_docs`: `docs/` without a built doc framework, `HANDOFF*.md`, `TRACKER*.md`, `TODO*.md`) | For humans only: read or write ONLY when the user explicitly asks in the current turn |
+| Built documentation frameworks (`product_docs`: Docusaurus, Astro Starlight, Fumadocs, Nextra, VitePress, MkDocs, Sphinx/Breathe, mdBook, Antora, DocFX, Sandcastle, Mintlify, Fern, TypeDoc, Doxygen, OpenAPI/Swagger/Redoc/Scalar, Storybook, Widgetbook, and inline source comments) | Product artifacts: read and update normally alongside behavior changes, and capture durable learnings in memory |
+| Claude Code's auto memory (`~/.claude/projects/<folder>/memory/`) | Disabled on install (`autoMemoryEnabled: false`) and imported into `.aw/memory/` via `aw-memory import claude-auto` so the two stores never diverge |
 | Codex or Antigravity harness memory, when enabled | User preferences and working habits. AW remains the source for facts and decisions about projects with AW memory. |
 
-When an agent changes behaviour, it updates the related docs concisely and captures what it learned in memory. It does both, not one instead of the other.
+Do not dual-write between memory and internal human docs: durable choices, traps, and findings go into memory (`aw-memory record` / `aw-memory close-session`), while built product/API documentation (`product_docs`) is updated normally alongside code changes.
 
-The rule is in the workspace's global instructions, so every agent that loads them follows it. Three things carry it into each project: an instruction patch, a docs-access check in the hooks, and a doc-update request at stop.
+The rule is in the workspace's global instructions, so every agent that loads them follows it. Two mechanisms enforce it in each project: automatic instruction upgrades (`ensureSsotMigration`) and the symmetric read+write `docs_access` hook guard (`product_docs` exempted).
 
 ## What Agents See At Session Start
 
@@ -40,13 +41,7 @@ aw-memory boot --explain
 
 It reports how many records each section had to choose from, the ranking signals behind every record it showed (the newest date it is about, whether the wording is severe, whether it reads as a standing boundary, how specific it is, how strong its evidence is), what each section nearly chose instead, and why a section is empty.
 
-It ends with a coverage line, so an agent knows where memory may be incomplete:
-
-```text
-Memory coverage: 9 of 12 human doc(s) imported and current; not imported: `docs/vps-runbook.md`; changed since import: `docs/traps.md`; 14 doc fact(s) await review. Memory may be incomplete there: say so rather than guessing, and read a doc only if the user asks.
-```
-
-Run `aw-memory import docs` (and review) until the line says every doc is imported and current. Placeholder records left by old imports are retired automatically once their doc is fully covered by extracted facts, and each run reconciles the facts that cite the re-read docs against what those docs say now ([Document Reconciliation](./project-memory-maintenance.md#document-reconciliation)).
+In SSOT mode (`doc_import.upkeep: false` by default, and `doc-coverage.json` marked `retired_from_loop: true` by `ensureSsotMigration`), session-start cards and boot briefings no longer nag about `0/N docs current` or unimported/changed internal docs. If pending `doc-fact` candidates remain in `inbox.jsonl`, boot adds a one-line count (`N doc fact(s) await review.`). When you explicitly opt into `doc_import.upkeep: true` and have not run SSOT migration, `boot` still reports doc-coverage gaps and each `import docs` run reconciles re-read docs against accepted facts ([Document Reconciliation](./project-memory-maintenance.md#document-reconciliation)).
 
 Reconciliation also records the parts of a document's "current state" sections that no accepted fact comes from, and session start and search add a second line when the task or the query matches one:
 
@@ -122,39 +117,44 @@ For example:
 
 A passage is replaced whole: a later sentence in it that restates where context comes from ("also load memory; the docs remain authoritative") goes too, so the result never says both. A rule that only cites a doc for its method, such as "Pre-register before reading … (`docs/analysis-guide.md` §5)", is a reference rather than an instruction to load context, and is left alone; a doc in parentheses or after "see" never makes a passage match.
 
-`apply` refuses to touch anything if a file changed after the proposal was made; run `propose` again and review the new diff. Backups go to `.aw/memory/proposals/backups/`. The scaffold writes the same proposal for existing instruction files and never applies it by itself.
+`apply` refuses to touch anything if a file changed after the proposal was made; run `propose` again and review the new diff. Backups from manual `instructions apply` go to `.aw/memory/proposals/backups/`, while `ensureSsotMigration` automatically upgrades legacy `AGENTS.md` and `CLAUDE.md` files on the next visit (backing up originals to `.aw/memory/cache/instructions-pre-ssot-<ts>/`). The scaffold writes the same proposal for existing instruction files and never applies it by itself.
 
 ## Docs Access In The Hooks
 
-`context.docs_access` in `.aw/memory/policy.yaml` sets what happens when an agent reads a human doc the user did not ask for:
+`context.docs_access` in `.aw/memory/policy.yaml` defaults to `"block"` and enforces a **symmetric read and write** boundary on internal `human_docs` when the user did not explicitly ask for them in the current session, while exempting built documentation frameworks (`product_docs` + `detectBuiltDocSurfaces`):
 
-| Mode | Effect |
+| Mode | Effect on internal `human_docs` (reads AND edits) |
 | --- | --- |
-| `off` (no `context` section) | Nothing. |
-| `warn` (what the scaffold writes) | The read goes ahead with a short note, at most once per doc per session: project context comes from memory; reading a doc to update it is fine. |
-| `block` | The read is refused with the same note. |
+| `off` | Nothing. |
+| `warn` | Both reads and edits proceed with a short note, at most once per doc per session. |
+| `block` (default) | Both reads and edits are refused (exit `2` on project/blocking hooks; downgraded to `warn` on advisory user-level hooks) unless `session.asked_at` is set. |
 
-A read always goes ahead when:
+Access to an internal human doc goes ahead only when:
 
-- the user asked for the docs in this session: the prompt names an existing doc (`docs/runbook.md`, or just `runbook.md`), or says something like "use the docs", "read docs/...", "according to the documentation", or "check the documentation". "Don't read the docs" does not count.
-- the session is updating that doc: it already edited it, it ran `aw-memory docs intent <path>`, or the stop hook asked it to update the doc.
+- the user explicitly asked for docs in the current session (`UserPromptSubmit` `detectDocsRequest`): the prompt names an existing human doc (`docs/runbook.md`, or `runbook.md`), or uses a phrase such as "use the docs", "read docs/...", "update the docs", "according to the documentation", or "check the documentation". Negated phrases ("don't read the docs") do not count.
 
-The check covers `Read`, `Grep`, `Glob`, and Antigravity `read_file` on docs, and shell reads such as `cat`, `head`, `tail`, `grep`, `rg`, and `sed -n`. Human docs are `docs/**` plus any other globs in `context.human_docs` and every doc memory has imported. `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, READMEs outside `docs/`, and source code are never checked. Memory's own evidence checks read files directly and are never affected.
+There is **no edit-intent self-authorization** (`aw-memory docs intent` is deprecated): an agent cannot unlock an internal doc for itself by starting to edit it or calling a CLI flag.
 
-### Switch To Block
+The symmetric check covers reads (`Read`, `Grep`, `Glob`, `read_file`, `view_file`, `grep_search`, `find_by_name`, and shell reads such as `cat`, `head`, `tail`, `less`, `more`, `bat`, `nl`, `grep`, `rg`, and `sed -n`), edits (`Edit`, `Write`, `MultiEdit`, `NotebookEdit`, `StrReplace`, `EditNotebook`, `write_file`, `edit_file`, `write_to_file`, `replace_file_content`, `multi_replace_file_content`, `apply_patch`), and shell writes (`>`, `>>`, `tee`, `cp`, `mv`, `rm`, `sed -i`, `truncate`, `dd of=`).
+
+Internal human docs are `docs/**` (when not part of a built doc framework) plus any other globs in `context.human_docs` and docs previously imported into `doc-coverage.json`. `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, READMEs outside `docs/`, tool directories, source code, and built documentation surfaces (`product_docs`) are never blocked. Memory's own evidence checks read files directly in-process and are never affected.
+
+### Built Doc Exemptions And Overrides
+
+`packages/mnema/lib/memory/doc-surfaces.mjs` (`detectBuiltDocSurfaces`) automatically detects built documentation frameworks up to depth 3 (Docusaurus, Astro Starlight, Fumadocs, Nextra, VitePress, MkDocs, Sphinx/Breathe, mdBook, Antora, DocFX, Sandcastle, Mintlify, Fern, TypeDoc, Doxygen, OpenAPI/Swagger/Redoc/Scalar, Storybook, and Widgetbook) and merges their globs with `context.product_docs`:
 
 ```json
 {
-  "context": { "docs_access": "block", "human_docs": ["docs/**", "HANDOFF.md"] }
+  "context": {
+    "docs_access": "block",
+    "human_docs": ["docs/**", "HANDOFF.md"],
+    "product_docs": ["website/docs/**", "api-docs/**"]
+  }
 }
 ```
 
-1. Set `"docs_access": "block"` in `.aw/memory/policy.yaml` and run `aw-memory validate`.
-2. Run `aw-memory hooks install` so the hooks include `UserPromptSubmit` and the `Read|Grep|Glob` matcher (`aw-memory hooks status` shows them).
-3. Tell agents to start a doc update with `aw-memory docs intent <path>`.
+If a repo hosts a built doc directory alongside a separate internal human-doc subdirectory (for example `docs/internal/**` inside a repo with `docs/**` product docs), `docs-access` keeps guarding the non-product subdirectory while exempting the product docs.
 
-Start in `warn`, and move to `block` once the coverage line shows the docs imported and the notes show agents only reaching for docs when memory lacked something.
+## Explicit-Only Doc Sync And Marker Blocks
 
-## Keeping Docs Current For Humans
-
-At stop, the hook looks at the files the session edited. If a doc whose extracted facts name one of those files was not touched, it asks the agent once per session to update that doc concisely, where the change made it wrong, and to capture the learning in memory. It only asks; it never edits a doc. This request is off when `docs_access` is `off`.
+`Stop` and `SessionEnd` hooks no longer prompt agents to update internal human docs (`planDocUpdate` is retired unconditionally, and `ensureSsotMigration` sets `doc_sync_mode: "explicit-only"`). When a person explicitly asks to generate or refresh prose summaries from accepted memory, use `aw-memory project docs --sync-blocks <doc...>`, and `upkeep` (`doc-blocks`) refreshes only files that already carry `<!-- aw-memory:begin <name> -->` or `<!-- mnema:begin <name> -->` marker blocks, rewriting only the block body between the markers.

@@ -23,17 +23,29 @@ protocol, without overwriting local work or accepting anything automatically.
    classes, trusted sections, and batch size before importing.
 2. Choose the scaffold mode.
    `adopt-existing` for a repository with real history. `create-new` only when the user is starting
-   a project or asks for a new scaffold; run the `workspace:project-docs-scaffold` workflow first
-   when they want the full document set, so this step adds memory to it instead of placeholders.
+   a project or asks for a new scaffold; `create-new` skips `docs/` (`docs/state.md`,
+   `docs/hazards.md`) by default unless `--with-docs` is passed. Run `workspace:project-docs-scaffold`
+   first only when the user explicitly asks for human docs, and pass `--with-docs` when creating
+   placeholder docs alongside memory.
 3. Preserve local ownership.
    The command writes only missing files and never edits an existing doc, instruction file, or
    policy. The one merge is hooks: it adds aw-memory entries to `.claude/settings.json` (plus
-   `.codex/hooks.json` or `.agents/hooks.json` when requested) and chains existing git hooks, keeping user hooks. Agent instructions for an existing file go to
-   `.aw/memory/proposals/agent-instructions.patch.md`: the protocol section, plus a diff replacing
-   only the passages that tell agents to read docs for context ("read docs/handoff.md first");
-   style, output, validation, and safety lines stay. Show that proposal instead of applying it
-   silently. A new policy sets `context.docs_access: warn` with `docs/**` and the root handoff,
-   tracker, and traps files it found, so the hooks note doc reads the user did not ask for.
+   `.codex/hooks.json`, `.cursor/hooks.json`, `.github/hooks/aw-hooks.json`, `.agents/hooks.json`,
+   or `.opencode/plugins/mnema/` when requested) and chains existing git hooks, keeping user hooks.
+   Agent instructions for an existing file go to `.aw/memory/proposals/agent-instructions.patch.md`:
+   the protocol section, plus a diff replacing passages that tell agents to read internal docs for
+   context ("read docs/handoff.md first"), route findings to internal docs, or dual-write between
+   memory and internal docs; style, output, validation, and safety lines stay. Show that proposal
+   instead of applying it silently.
+   A new policy writes `defaultPolicy()`: `context.docs_access: "block"` (symmetric read and write
+   block on internal `human_docs` — `docs/**` — unless the user explicitly asks in the current
+   turn) and `context.product_docs: []` (`detectBuiltDocSurfaces` evaluates built documentation
+   frameworks — Docusaurus, Astro Starlight, Fumadocs/Nextra, VitePress, MkDocs, Sphinx/Breathe,
+   mdBook, Antora, DocFX, Sandcastle, Mintlify/Fern, TypeDoc, Doxygen, OpenAPI/Swagger/Redoc/Scalar,
+   Storybook, Widgetbook — dynamically at runtime in hooks). On `SessionStart` across all 6 apps,
+   first `mnema_boot`/`mnema_status`, and `upkeep --all`, `ensureSsotMigration`
+   (`cache/ssot-migration.json`) self-heals stores automatically, writing `doc_sync_mode:
+   "explicit-only"` and adding detected `context.product_docs` globs when present.
    A new policy turns on automatic review from the stop and post-commit hooks with AI provider
    `auto`, which uses the owner's own AI with no key by default: an OpenAI-compatible endpoint the
    owner configured, else a signed-in Claude Code CLI (`claude -p`, including the build bundled
@@ -48,27 +60,34 @@ protocol, without overwriting local work or accepting anything automatically.
    `aw-memory ai set-key <ENV_NAME>` stores one in the macOS Keychain from stdin.
 4. Initialize the memory directory.
    Run the command without `--dry-run`, passing what the user decided: `--import docs,scripts,git`
-   or `--import none`, `--human-only "<pattern>"` for each operator-only command, and
-   `--guard-mode block-capable` only when the user asks for blocks.
+   or `--import none`, `--with-docs` if the user wants `docs/` placeholders in `create-new`,
+   `--human-only "<pattern>"` for each operator-only command, and `--guard-mode block-capable` only
+   when the user asks for command/domain guard blocks.
 5. Register initial accepted memory sparingly.
-   The command accepts nothing. Record explicit user decisions with `aw-memory record decision ...`
-   and `aw-memory review accept <id> --reviewer human`. Imported docs, old session notes, and inferred
-   traps stay in the review queue for the `workspace:project-memory-maintenance` workflow. Docs
-   import as typed facts citing their lines (rules only in the scaffold); run
-   `aw-memory import docs` afterwards to add AI extraction, which drops any fact whose quote is not
-   at its cited lines and continues across runs.
+   The scaffold accepts nothing automatically: passive imports (`import docs`, `import scripts`,
+   `import git`) and open setup questions enter `inbox.jsonl` (`status: "candidate"`) for the
+   `workspace:project-memory-maintenance` workflow. Explicit user decisions recorded with
+   `aw-memory record decision ... --evidence ...` (or `close-session`, `attempt`, `stage`,
+   `handoff`) with verified evidence accept directly (`accepted_by: "agent-direct"`), while
+   unverified drafts pass `--candidate`. Docs import as typed facts citing their lines (rules only
+   in the scaffold); run `aw-memory import docs` afterwards to add AI extraction, which drops any
+   fact whose quote is not at its cited lines and continues across runs.
 6. Generate projections.
-   The command writes `.aw/memory/projections/`. After review, run `aw-memory project docs`, and
-   `aw-memory project docs --sync-blocks <docs>` for docs that hold marker blocks.
+   The command writes `.aw/memory/projections/` (each file capped at `<= 64 KiB`). After review or
+   when the user asks to update internal docs containing `aw-memory` or `mnema` markers, run
+   `aw-memory project docs` and `aw-memory project docs --sync-blocks <docs>`.
 7. Wire the agent protocol.
    In `create-new`, missing `AGENTS.md` and `CLAUDE.md` are created with the protocol. Otherwise
    show the proposal and, once the user agrees, run `aw-memory instructions apply --yes` (it refuses
    a file that changed since the proposal and backs each file up; `aw-memory instructions propose`
-   rewrites a stale proposal, `status` shows what is left). The protocol: memory for project
-   context, docs for humans, boot, guard, tool lookup, and session close. Hooks automate boot,
-   guard, the docs-access check, and capture:
-   `--hooks claude,git` is the default, `codex`, `antigravity`, and `pre-commit` are opt-in, and `--hooks none`
-   skips them (user-level Claude Code, Codex, and Antigravity hooks installed by the workspace installer already cover memory projects automatically). For an existing project, use `aw-memory hooks install|status`.
+   rewrites a stale proposal, `status` shows what is left). The protocol: memory as SSOT for
+   project context, internal docs for humans (read/write only when asked), built `product_docs`
+   updated normally, boot, guard, tool lookup, and session close. Hooks automate boot, guard, the
+   symmetric docs-access check, and capture:
+   `--hooks claude,git` is the default, `codex`, `cursor`, `copilot`, `antigravity`, `opencode`, and
+   `pre-commit` are opt-in, and `--hooks none` skips them (user-level hooks installed by the
+   workspace installer across all 6 apps already cover memory projects automatically). For an
+   existing project, use `aw-memory hooks install|status`.
    The command also installs the nightly upkeep job in the user's own scheduler (launchd on
    macOS, a systemd user timer or crontab line on Linux) and prints each file and how to remove
    it; relay that to the user. `--schedule none` skips it, and `aw-memory schedule
@@ -97,10 +116,11 @@ Report, from the command's report:
 
 - Do not accept imported or inferred facts because they came from existing docs.
 - Do not overwrite hand-authored docs or instruction files; propose, or write generated output to `.aw/memory/projections/`.
-- Do not force one doc layout. Compose with existing docs; placeholders appear only in `create-new`
-  and only where no equivalent file exists.
-- Do not enable guard blocks unless the user asks; `warn-only` is the default. The same goes for
-  `context.docs_access: block`; `warn` is the default.
+- Do not force one doc layout. Compose with existing docs; `create-new` skips `docs/` by default
+  unless `--with-docs` is passed, and placeholders appear only where no equivalent file exists.
+- Do not enable guard command/domain blocks unless the user asks; `mode: "warn-only"` is the
+  default. `context.docs_access: "block"` IS the default (symmetric read and write block on
+  internal `human_docs` unless the user asks in the session, while `product_docs` are exempt).
 - Hooks are persistent project configuration. Tell the user they were installed, and pass
   `--hooks none` when they do not want them.
 - The upkeep schedule is user-level configuration outside the repository. Tell the user what
