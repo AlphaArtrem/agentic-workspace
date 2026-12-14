@@ -54,9 +54,9 @@ If skills are missing, check the link with `ls -l ~/.agents/skills`; if it point
 
 Codex joins the global file with every `AGENTS.md` from the repository root down to your working directory; files closer to your working directory come later and take precedence. Put project-specific instructions in the project's own `AGENTS.md`.
 
-## Optional: project memory
+## Project memory
 
-The installer adds [Codex memory hooks](../project-memory/hooks-and-guard.md#codex-hooks) for all AW memory projects. Codex requires review of new and changed definitions in `/hooks`. [MCP registration](../project-memory/project-memory-mcp.md#codex) remains optional.
+The installer adds user-level [Codex memory hooks](../project-memory/hooks-and-guard.md#codex-hooks) in `~/.codex/hooks.json` so eligible Git repositories auto-initialize `.aw/memory/` on `SessionStart` and eligible non-git folders receive a one-time `bootstrap-repo` prompt. Codex requires approving new and modified user hooks once in `/hooks` before executing them. [MCP registration](../project-memory/project-memory-mcp.md#codex) is optional and never written by the installer.
 
 ## See also
 

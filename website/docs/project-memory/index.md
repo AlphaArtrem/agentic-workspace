@@ -9,10 +9,10 @@ sidebar_position: 0
 
 AW project memory gives a repository a local, cited, reviewable record of what its sessions learned: decisions, traps, failed approaches, invariants, scripts, and open questions. Agents read it at the start of a session, it checks risky commands before they run, and new learning goes through review before anyone relies on it.
 
-AW project memory is powered by the standalone Mnema engine (`packages/mnema/`, commit `b699623`), wired into this workspace through thin compatibility shims (`scripts/aw-memory.mjs` and `scripts/aw-memory-mcp.mjs`). Consuming projects using `aw-memory` keep their `.aw/memory/` store unchanged, while standalone `mnema` projects use `.mnema/`. The workspace installer registers user-level memory hooks for Claude Code, Codex CLI, Antigravity, Cursor (`~/.cursor/hooks.json`), Copilot (`~/.copilot/hooks/aw-hooks.json`), and OpenCode (`~/.config/opencode/plugins/aw-memory/` v2 plugin); `aw-memory setup cursor` also installs `.cursor/rules/aw-memory.mdc` and opt-in `.cursor/mcp.json` (`--mcp`).
+AW project memory is powered by the standalone Mnema engine (`packages/mnema/`, commit `a05206e`), wired into this workspace through thin compatibility shims (`scripts/aw-memory.mjs` and `scripts/aw-memory-mcp.mjs`). Consuming projects using `aw-memory` keep their `.aw/memory/` store unchanged, while standalone `mnema` projects use `.mnema/`. The workspace installer registers user-level memory hooks once across all six native-hook apps—Claude Code (`~/.claude/settings.json`), Codex (`~/.codex/hooks.json`), Antigravity (`~/.gemini/config/hooks.json`), Grok Build / Cursor (`~/.cursor/hooks.json`), VS Code Copilot / Copilot CLI (`~/.copilot/hooks/aw-hooks.json`), and OpenCode (`~/.config/opencode/plugins/aw-memory/` v2 plugin)—with zero auto-registered MCP servers. On `SessionStart`, eligible Git repositories auto-initialize `.aw/memory/` and eligible non-git folders emit a one-time `bootstrap-repo` prompt; `aw-memory setup cursor` also installs `.cursor/rules/aw-memory.mdc` and opt-in `.cursor/mcp.json` (`--mcp`).
 
 :::tip[Start here]
-To try it on a project, follow the [Quickstart](./quickstart.mdx). It is one scaffold command plus a short review.
+Eligible Git repositories auto-initialize `.aw/memory/` on first `SessionStart`, and eligible non-git folders prompt once via `bootstrap-repo`. Follow the [Quickstart](./quickstart.mdx) to inspect, review, boot, guard, and close a session.
 :::
 
 ## Lifecycle
@@ -125,12 +125,23 @@ Phases 0 through 18 and 20 to 40 of the [design plan](./design/project-memory-sy
 
 Two features keep test results across a long session. The [attempt ledger](./project-memory-maintenance.md#attempts) records each idea tested, with its verdict and numbers, and shows it again after every compaction. Before Claude Code compacts the conversation, the `PreCompact` hook captures the transcript and tells the summariser to keep results, decisions and running work, and to list what is [not yet in memory](./hooks-and-guard.md#automatic-hooks). In a controlled test with five forced compactions, agents with the ledger recalled the exact numbers of past results far more often (0.93 against 0.36); the pre-compaction hook is covered by tests and has not yet been watched in a live session.
 
+### 6-App Native-Hook Parity
+
+| App | User hook / plugin path | RTK wiring | Transcript / `token-bench` source | Doctor check | Auto-MCP |
+| --- | --- | --- | --- | --- | --- |
+| `Claude Code` | `~/.claude/settings.json` | `PreToolUse` (`Bash`) via `aw-skills` | `~/.claude/projects/**/*.jsonl` | `aw-memory doctor --harness claude` | Zero auto-MCP |
+| `Codex (CLI / IDE)` | `~/.codex/hooks.json` | `PreToolUse` (`Bash` / shell tools) | `~/.codex/sessions/**/*.jsonl` | `aw-memory doctor --harness codex` | Zero auto-MCP |
+| `Antigravity (App / CLI / IDE)` | `~/.gemini/config/hooks.json` | `PreToolUse` via `aw-skills` | `~/.gemini/{antigravity,antigravity-cli,antigravity-ide}/brain/*/.system_generated/logs/transcript.jsonl` | `aw-memory doctor --harness antigravity` | Zero auto-MCP |
+| `Grok Build / Cursor` | `~/.cursor/hooks.json` | `preToolUse` (`Shell`) | `not_measurable` (Cursor CLI JSONL omits token telemetry) | `aw-memory doctor --harness cursor` | Zero auto-MCP |
+| `VS Code Copilot / Copilot CLI` | `~/.copilot/hooks/aw-hooks.json` | `preToolUse` | `~/.copilot/session-state/*/events.jsonl` | `aw-memory doctor --harness copilot` | Zero auto-MCP |
+| `OpenCode` | `~/.config/opencode/plugins/aw-memory/` (v2 plugin) | `rtk.json` (`rtk rewrite`) | `~/.local/share/opencode/opencode.db` | `aw-memory doctor --harness opencode` | Zero auto-MCP |
+
 ## Current Limitations
 
 These parts have only been tested with fakes, stubs, or fixtures. The real pilot (Phase 19 in the design plan) has only completed its setup step; its findings are fixed in Phase 20, and the full pilot is still to run.
 
 - **The nightly schedule on a real machine.** The launchd agent, systemd timer, and crontab entry are tested against fake scheduler binaries. The launchd agent has been loaded and unloaded on a real Mac, but no nightly run has been observed, and systemd, cron, and a Mac reached only over SSH are unverified.
-- **Live harness sessions.** The Claude Code hooks are tested with recorded hook input, not inside a live session. Session-start injection after `/compact`, guard latency, transcript capture against the real (undocumented) transcript format, and the Stop-hook request that asks the agent to review a few candidates have not been observed live. Codex hooks and whether Codex honours that Stop-hook request are untested.
+- **Live harness sessions.** Stage 1 contract tests pass (`1,452` mnema tests; `402` AW script tests pass plus `4` Windows-only `pwsh` skips on macOS). Stage 2 live CLI verification passed on `claude`, `agy`, `cursor-agent`, `copilot`, and `opencode` (Git auto-init, boot card injection, non-git `bootstrap-repo` directive, guard/RTK wiring, Stop/idle capture, and `token-bench` readers for Claude, Codex, Antigravity, Copilot, and OpenCode; Cursor CLI JSONL omits token telemetry). Codex user hooks in `~/.codex/hooks.json` pass all contract tests and await one-time user approval of modified hook definitions via `/hooks` (when `~/.codex/config.toml` `[hooks.state]` holds older `trusted_hash` entries) before Codex executes them live.
 - **Real AI reviewers.** A signed-in Claude Code CLI has extracted and reviewed the doc facts of a small fixture project (about 49 s per extraction call and 8 s per review). The Codex CLI has not run for real, and cost and the confidence thresholds are not calibrated on a real project yet.
 - **Embedding thresholds.** Similarity thresholds were set against the offline `local` provider and a stub, not tuned for Ollama, Voyage, or Qwen3-Embedding through LM Studio.
 - **Commit noise.** Without an AI reviewer, commit candidates from the git hook can reach the digest. How noisy the digest gets over a working week is unmeasured.
@@ -143,7 +154,7 @@ These parts have only been tested with fakes, stubs, or fixtures. The real pilot
 - [Adopting Project Memory](./project-memory-adoption.md): adopt a running project (plan, classes, import, review, measure), then move docs into memory in stages.
 - [Design notes](./design/adoption-and-ranking.md): adoption and ranking contracts, and the [benchmark report](./design/adoption-benchmark-report.md).
 - [Hooks And The Guard](./hooks-and-guard.md): what runs automatically at session start, before tools, at stop, and on commits, and how the guard decides.
-- [MCP Server](./project-memory-mcp.md): register the server with Claude Code, Codex, Cursor, or Copilot.
+- [MCP Server](./project-memory-mcp.md): optional manual setup for Claude Code, Codex, Antigravity, Grok Build / Cursor, Copilot, OpenCode, and other MCP clients (never auto-registered).
 - [Maintenance](./project-memory-maintenance.md): automatic review, the digest, freshness, the health report, nightly upkeep, self-repair, compaction, and moving memory.
 - [Which AI It Uses](./ai-providers.mdx): the reviewer and embeddings order, keys, and how to check what your machine resolves to.
 - [Federation](./federation.md): share reviewed lessons between projects and search across them.

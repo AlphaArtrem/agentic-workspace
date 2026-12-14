@@ -160,7 +160,7 @@ A project with many docs usually has some nobody should review: dated benchmark 
 **Archive chunks.** An archive doc is split into one chunk per section; a section over 1,200 characters splits at paragraph and table-row boundaries, and a doc is capped at 200 chunks. Each chunk carries the doc, the heading path, the cited lines (`reports/x.md:5-10`), and a day, `as_of`. The day is the newest date the chunk's own lines or its heading state, else the newest date stated anywhere in the doc, so a `Measured 2025-12-14` line dates every table below it. The chunks live in `.aw/memory/cache/archive-index.jsonl`, which is derived: an import rewrites only the docs whose content changed, drops docs that are no longer archive-class or no longer exist, and a damaged line is skipped and rebuilt, so the file can be deleted at any time. A chunk is never written to the ledger or the inbox, never reviewed, never reconciled, never one side of a dispute, and never a guard finding.
 
 - **Search and boot with a task return chunks** beside records as results with `kind: "archive"`, `status: "archive"`, and `as_of`. The text output labels each one `AS OF <date> (archive):`, or `ARCHIVE:` when no day could be read. They rank below records of similar relevance, because a chunk is history and not a claim about now. A briefing without a task never lists them.
-- **`aw-memory search <query> --no-archive`** (MCP `aw_memory_search` with `no_archive: true`) leaves them out.
+- **`aw-memory search <query> --no-archive`** (MCP `mnema_search` with `no_archive: true`) leaves them out.
 - **`aw-memory show mem_archive_<id>`** prints one chunk in full; list output cuts its text to 400 characters.
 
 Candidates and coverage that earlier runs recorded from a doc later made transient are left alone. With classes configured, `import docs --dry-run` shows the class beside each doc. The scaffold writes this example as a comment only, and an existing policy is never changed. Worktrees, tool and build directories, nested checkouts, and git-ignored files stay out whatever the globs say. Reference: [`doc_import`](../reference/memory-config.md#doc_import).
@@ -275,7 +275,7 @@ aw-memory project docs --sync-blocks docs/hazards.md docs/state.md --check
 Replace the "read these docs first" list in the agent instruction file with a short protocol:
 
 ```markdown
-At session start, run `aw-memory boot --task "<task>"` (or call `aw_memory_boot`) and read
+At session start, run `aw-memory boot --task "<task>"` (or call `mnema_boot`) and read
 the docs its records cite. Before writing a new script, run `aw-memory tool find "<intent>"`.
 Before a risky command, run `aw-memory guard --cmd "<command>"`. At session end, run
 `aw-memory close-session`.

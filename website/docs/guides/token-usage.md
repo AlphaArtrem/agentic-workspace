@@ -21,7 +21,7 @@ token-bench report --json --no-write
 Or directly from the clone:
 
 ```bash
-node scripts/token-bench.mjs report [--days <N>] [--app <claude|codex|antigravity|opencode|all>] [--json] [--out <dir>] [--no-write]
+node scripts/token-bench.mjs report [--days <N>] [--app <claude|codex|antigravity|cursor|copilot|opencode|all>] [--json] [--out <dir>] [--no-write]
 ```
 
 ### Options
@@ -29,13 +29,13 @@ node scripts/token-bench.mjs report [--days <N>] [--app <claude|codex|antigravit
 | Option | Default | What it does |
 | --- | --- | --- |
 | `--days <N>` | `30` | Scan transcripts modified within the last `N` days (positive integer). |
-| `--app <name>` | `all` | Measure one app (`claude`, `codex`, `antigravity`, `opencode`) or `all`. |
+| `--app <name>` | `all` | Measure one app (`claude`, `codex`, `antigravity`, `cursor`, `copilot`, `opencode`) or `all`. |
 | `--json` | off | Print the full JSON report to stdout instead of the summary table. |
 | `--out <dir>` | `~/.cache/aw-token-bench` | Directory where `latest.json` is written atomically. |
 | `--no-write` | off | Print to stdout without writing `latest.json`. |
 | `--help`, `-h` | — | Print usage and exit `0`. |
 
-For custom transcript locations or tests, you can also pass `--claude-dir <dir>`, `--codex-dir <dir>`, `--antigravity-dir <dir>`, `--gemini-dir <dir>`, or `--opencode-db <path>`.
+For custom transcript locations or tests, you can also pass `--claude-dir <dir>`, `--codex-dir <dir>`, `--antigravity-dir <dir>`, `--gemini-dir <dir>`, `--copilot-dir <dir>`, or `--opencode-db <path>`.
 
 ## What each app measures
 
@@ -44,8 +44,9 @@ For custom transcript locations or tests, you can also pass `--claude-dir <dir>`
 | `claude` | `~/.claude/projects/**/*.jsonl` | Deduplicated assistant requests (`ctxTokens = input_tokens + cache_creation_input_tokens + cache_read_input_tokens`), main vs subagent sessions, entrypoints (`interactive` vs `headless` and request buckets `<=2`, `3-20`, `>20`), `hook_additional_context` char lengths by `hookEvent:hookName`, `skill_listing` sizes by prefix (`aw-`, `anthropic-skills:`, `other`), Bash `tool_result` char lengths (`>20k` count included), and `compact_boundary` compactions. |
 | `codex` | `~/.codex/sessions/**/rollout-*.jsonl` | `session_meta` entrypoints and `token_count` events (`cached_input_tokens` is a subset of `input_tokens`, so `ctxTokens = input_tokens` and `uncached = input_tokens - cached_input_tokens`), plus compactions (`compacted` events or >40% context drops). |
 | `antigravity` | `~/.gemini/{antigravity,antigravity-cli,antigravity-ide}/brain/*/.system_generated/logs/transcript.jsonl` | Probes all three roots (`antigravity`, `antigravity-cli`, `antigravity-ide`), reports found vs missing roots, deduplicates by `sessionId:step_index`, and adds `cache_read_tokens` to `input_tokens` (`ctxTokens = input_tokens + cache_read_tokens`). |
-| `opencode` | `~/.local/share/opencode/opencode.db` | Skipped (`not_read`) under `--app all`. When `--app opencode` is passed, opens the SQLite database read-only and reads only numeric token and cost columns from `session_v2` (never titles or message tables). |
-| `copilot` | — | Always reports `not_measurable` because there is no local token-usage transcript source. |
+| `opencode` | `~/.local/share/opencode/opencode.db` | Included in `--app all` by default. Opens the SQLite database read-only and reads only numeric token and cost columns from `session_v2` (never titles or message tables). |
+| `copilot` | `~/.copilot/session-state/*/events.jsonl` | Reads session lifecycle and usage events from `~/.copilot/session-state/*/events.jsonl` (never prompt or message text) and feeds compaction cap simulation. |
+| `cursor` | — | Always reports `not_measurable` because Cursor CLI JSONL transcripts omit token usage telemetry. |
 
 ## Privacy and safety invariants
 
@@ -64,7 +65,9 @@ When `rtk` is installed on `PATH`, the AW installers register a fail-open `PreTo
 - **Antigravity (`~/.gemini/config/hooks.json`):** wires `aw-rtk` (`matcher: "run_command"`) invoking `rtk hook antigravity`, which returns `{"decision":"allow","overwrite":{"CommandLine":"rtk ..."}}` on rewritable shell calls and falls back to `{"decision":"allow"}` if `rtk` is missing. Skips automatically if `plugins/rtk/hooks.json` or an unowned `rtk` entry already exists.
 - **Codex (`$CODEX_HOME/hooks.json`):** wires `rtk hook codex` (`matcher: "Bash"`). Verified on `codex-cli 0.173.0-alpha.4.1`: Codex natively applies `hookSpecificOutput.updatedInput` with `permissionDecision: "allow"`, rewriting commands transparently without deny-and-retry.
 - **Claude Code (`~/.claude/settings.json`):** preserves any existing user-added `rtk hook claude` entry untouched (never overwriting or recording it in `aw-added-settings.json`), and wires AW's entry only when none exists.
-- **OpenCode and Copilot:** left untouched (`rtk init --opencode` writes a TypeScript plugin and prompts interactively for telemetry; Copilot hook schema and VS Code config path remain unverified).
+- **Cursor (`~/.cursor/hooks.json`):** wires `preToolUse` `Shell` RTK rewriting when `rtk` is on `PATH`.
+- **Copilot (`~/.copilot/hooks/aw-hooks.json`):** wires `preToolUse` RTK rewriting across Copilot CLI and VS Code Copilot.
+- **OpenCode (`~/.config/opencode/plugins/aw-memory/rtk.json`):** configures the v2 plugin to rewrite shell commands via `rtk rewrite`, leaving external OpenCode RTK plugins untouched.
 
 No separate Claude `PostToolUse` `Bash` trimmer is installed: `token-bench` baseline measurements across 68,257 Claude `Bash` tool results showed a p95 length of 9,259 characters (well below the 20,000-character threshold, with only 635 results over 20,000 chars).
 

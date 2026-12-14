@@ -21,7 +21,7 @@ Everything is off by default. Without `--federated`, nothing outside the project
 - Proposing adds a candidate only. A lesson is accepted only by review.
 - Sanitization refuses; it never rewrites text on its own.
 - Registry export writes drafts to a directory you choose. It never writes `.aw_registry/` or `registry.json`.
-- The MCP server does not expose `share` commands. Federated search is available over MCP (`aw_memory_search` with `federated: true`).
+- The MCP server does not expose `share` commands. Federated search is available over MCP (`mnema_search` with `federated: true`).
 
 ## Turn It On
 

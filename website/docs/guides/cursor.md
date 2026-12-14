@@ -45,9 +45,9 @@ In Agent chat, type `/`, search for the skill's mirror name (for example `aw-wor
 
 If skills are missing, check the link with `ls -l ~/.cursor/skills`; if it points at a folder that no longer exists, run the installer again from the clone.
 
-## Optional: project memory
+## Project memory
 
-Cursor can use the project memory MCP server with the same command as the other clients; see [Project Memory MCP Server](../project-memory/project-memory-mcp.md#cursor-and-other-clients). The installer never registers it.
+The installer wires user-level `~/.cursor/hooks.json` for Grok Build / Cursor across `sessionStart`, `beforeSubmitPrompt`, `preToolUse`, `preCompact`, and `stop` (plus `preToolUse` `Shell` RTK wiring when `rtk` is on `PATH`), auto-initializing `.aw/memory/` in eligible Git repositories on `sessionStart` and prompting once via `bootstrap-repo` in eligible non-git folders; see [Cursor Hooks](../project-memory/hooks-and-guard.md#cursor-hooks). The installer never registers `.cursor/mcp.json` automatically; optional MCP setup is covered in [Project Memory MCP Server](../project-memory/project-memory-mcp.md#cursor-and-other-clients).
 
 ## See also
 

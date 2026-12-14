@@ -1,13 +1,13 @@
 ---
 title: "Project Memory MCP Server"
 sidebar_label: MCP Server
-description: Register the project memory MCP server with Claude Code, Codex, Antigravity, Cursor, or another MCP client.
+description: Register the project memory MCP server with Claude Code, Codex, Antigravity, Grok Build / Cursor, Copilot, OpenCode, or another MCP client.
 sidebar_position: 5
 ---
 
 # Project Memory MCP Server
 
-`scripts/aw-memory-mcp.mjs` is a local stdio MCP server that exposes a consuming project's memory (`.aw/memory/`) to Claude Code, Codex, Antigravity, Cursor, and other MCP-capable agents. It runs the same functions as the `aw-memory` CLI. The CLI does everything without it, and the [hooks](./hooks-and-guard.md) already call boot, the guard, and capture automatically, so registering the server is optional. It is useful when you want the agent to search memory, look up tools, or record and review candidates on its own.
+`scripts/aw-memory-mcp.mjs` is a local stdio MCP server that exposes a consuming project's memory (`.aw/memory/`) to Claude Code, Codex, Antigravity, Grok Build / Cursor, Copilot, OpenCode, and other MCP-capable agents. It runs the same functions as the `aw-memory` CLI. The CLI does everything without it, and the [hooks](./hooks-and-guard.md) already call boot, the guard, and capture automatically, so registering the server is optional. It is useful when you want the agent to search memory, look up tools, or record and review candidates on its own.
 
 The installers do not register the server. Registration writes per-harness configuration and depends on which project the server should serve, so it is an opt-in step. The installers print the server's absolute path so you can paste it into the snippets below.
 
@@ -121,7 +121,7 @@ The server exposes 14 tools (using the canonical `mnema_*` tool names defined in
 | `mnema_status` | `aw-memory status [--json]` | Auto-initializes eligible uninitialized git repos; reports store, git, excluded, and declined state |
 | `mnema_bootstrap_repo` | `aw-memory bootstrap-repo (--name <name> \| --decline)` | Initializes `git init -b main` + `.aw/memory/` + team files, or records decline in `~/.aw-memory/non-git-choices.json` |
 
-A server running inside a headless AI reviewer (`AW_MEMORY_HEADLESS_REVIEWER=1`, set by auto-review) refuses every tool that writes (`mnema_record`, `mnema_review` decisions, `mnema_session_close`, `mnema_bootstrap_repo`) and skips auto-init in `mnema_boot` / `mnema_status` with `review.headless_refused`; reads and the queue listing still work.
+A server running inside a headless AI reviewer (`AW_MEMORY_HEADLESS_REVIEWER=1`, set by auto-review) fails write tools (`mnema_record`, `mnema_review` decisions, `mnema_session_close`, `mnema_bootstrap_repo`) with `review.headless_refused`, whereas `mnema_boot` and `mnema_status` simply skip auto-init cleanly; reads and the queue listing still work.
 
 Every input field and its schema is on the generated [Memory MCP tools](../reference/generated/memory-mcp-tools.md) page. The session close fields are described in [Session Close](./hooks-and-guard.md#session-close), and guard outcomes in [Pre-Action Guard](./hooks-and-guard.md#pre-action-guard).
 
