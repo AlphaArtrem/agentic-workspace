@@ -18,7 +18,7 @@ MUST rules are required for merge or release readiness. SHOULD rules are the def
 - MUST: Add or update tests for behavior changes, asserting observable outcomes and stable contracts rather than private implementation details. (details: `testing-patterns` in the installed references)
 - MUST: Handle errors explicitly — handle, wrap, log with context, or rethrow; never leave a catch block empty.
 - MUST: Do not hide type errors behind broad suppressions or unbounded dynamic types.
-- MUST: Any change to code, scripts, hooks, CI, configuration, or canonical sources updates the matching human docs pages and adds a changelog entry in the same change; keep docs clear, concise, and written for humans.
+- MUST: Update built product/API docs (Docusaurus, MkDocs, Sphinx, Storybook, OpenAPI, doc comments) & changelog with behavior changes; internal/agent docs stay off-limits unless asked (from memory).
 - MUST: Validate untrusted input — request bodies, query parameters, events, job payloads — at system boundaries, and encode output for its destination.
 - SHOULD: Log through the project-approved structured logger instead of ad-hoc print or console output.
 

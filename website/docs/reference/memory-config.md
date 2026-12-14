@@ -27,12 +27,13 @@ Commit these so the team shares the memory:
 
 | Path | What it is | Written by |
 | --- | --- | --- |
-| `events.jsonl` | The append-only ledger of reviewed records, one JSON object per line. The source of truth. | `init`; review, import, and share commands through the write layer |
-| `inbox.jsonl` | Candidates waiting for review. | `init`; `record`, `close-session`, importers, hooks |
+| `events.jsonl` | The append-only ledger of accepted, rejected, superseded, and retired records, one JSON object per line. The source of truth; `record`, `close-session`, `attempt`, `stage`, and `handoff` write directly here as `status: "accepted"` (`accepted_by: "agent-direct"` for verified `record`/`close-session`) unless `--candidate` or `candidate: true` is passed. | `init`; `record`, `close-session`, `attempt`, `stage`, `handoff`, review, and share commands through the write layer |
+| `inbox.jsonl` | Candidates (`status: "candidate"`) waiting for review, strictly from passive imports (`import docs`, `import claude-auto`, `import git`, `import scripts`), `Stop` / `SessionEnd` / `PreCompact` `auto_capture` hooks, `append --candidate`, or explicit `--candidate` / `candidate: true`. | `init`; importers, hooks, `--candidate` writes |
+| `events.archive.jsonl` | Cold archive of pure importer `doc_fact` records purged by `compact --apply --purge-doc-facts` and old inactive (`superseded`, `rejected`, `retired`, expired) records moved out of `events.jsonl`. Hot records preserve lineage with `archived_supersedes` and archived records remain searchable via `search --historical` and `show <id>`. | `compact --apply`, `retention`, `ensureSsotMigration` |
 | `freshness.jsonl` | Append-only log of evidence freshness checks. It never edits a record. | `freshness check` and `recheck`, `upkeep`, the post-commit hook |
 | `schemas.lock.json` | Locks the event schema version (`project-memory.event.v1`) and records the creation time. | `init`, only when absent |
-| `policy.yaml` | The project policy described below. | `init` and `scaffold`, only when absent; never overwritten |
-| `doc-coverage.json` | Which docs were imported as facts: each doc's content hash, fact ids, and how far AI extraction got, so the next run continues where one stopped. | `import docs`, `scaffold`, `upkeep` |
+| `policy.yaml` | The project policy described below. | `init` and `scaffold`, only when absent; `ensureSsotMigration` / `policy upgrade` upgrade defaults idempotently |
+| `doc-coverage.json` | Which docs were imported as facts: each doc's content hash, fact ids, and how far AI extraction got. `doc_import.upkeep` defaults to `false`, and `ensureSsotMigration` sets `"retired_from_loop": true` so boot cards no longer emit doc-coverage nags; retained only for explicit `import docs` runs. | `import docs`, `scaffold`, `ensureSsotMigration` |
 | `reconcile-state.json` | What the live-state pass decided about each current-value fact, against a fingerprint of the text it was judged on, and the "current state" parts of the docs no accepted fact cites. Paths, headings, topics, line numbers, hashes, and verdict names only. | `reconcile`, `import docs`, `upkeep` |
 
 Records written from a linked git worktree carry optional `origin_branch` and `origin_worktree` string fields (preserving `project-memory.event.v1` compatibility) so evidence verification, freshness checks, and boot cards remain branch-aware (`[branch: <name>] (branch only)` while unmerged) even after the worktree is removed.
@@ -41,8 +42,8 @@ Generated views, regenerated from the ledger. Commit them if you want them reada
 
 | Path | What it is | Written by |
 | --- | --- | --- |
-| `projections/boot-context.md`, `current-state.md`, `handoff.md`, `open-questions.md`, `scripts.md`, `session-checklist.md`, `stale-memory.md`, `traps.md`, `retired-superseded.md` | Readable views of accepted records. | `scaffold`, `project docs`, `maintain`, `upkeep` |
-| `projections/compacted-history.jsonl`, `compacted-history.md` | Summaries of old superseded, rejected, and expired records. Never exported. | `compact`, `upkeep` |
+| `projections/boot-context.md`, `current-state.md`, `handoff.md`, `open-questions.md`, `scripts.md`, `session-checklist.md`, `stale-memory.md`, `traps.md`, `retired-superseded.md` | Readable views of accepted records. Capped projection files (`current-state.md`, `retired-superseded.md`, `traps.md`, `session-checklist.md`) stay at or under `64 KiB` (`PROJECTION_MAX_BYTES`), truncating cleanly with a pointer to `search`. | `scaffold`, `project docs`, `maintain`, `upkeep`, `compact --apply` |
+| `projections/compacted-history.jsonl`, `compacted-history.md` | Summaries of old superseded, rejected, and expired records (`compacted-history.md` capped at `<= 64 KiB`). Never exported. | `compact`, `upkeep` |
 | `projections/review-digest.md` | Escalated items and what auto-review did. | `review digest`, `upkeep` |
 | `projections/report.html` | The HTML health report. | `report --html`, `upkeep` |
 | `proposals/agent-instructions.patch.md`, `agent-instructions.json` | The proposed instruction patch for `AGENTS.md` and `CLAUDE.md`: the memory protocol section plus a diff replacing passages that load context from docs, and the file hashes `apply` checks. | `scaffold`, `instructions propose` |
@@ -68,6 +69,9 @@ Local state in `cache/`. Never commit it: add `.aw/memory/cache/` (and `.aw/bin/
 | `cache/rerank-cache.json`, `rerank-cache.lock` | Rerank rankings already paid for (keyed by hashes, no memory text) and per-UTC-day counters of calls, cache hits, searches skipped as confident and failures. | `search`, `boot --task`, `ai status` |
 | `cache/auto-review.lock` | Keeps two auto-review runs from overlapping. | `review auto`, hooks |
 | `cache/upkeep.lock`, `upkeep-last.json` | The upkeep lock and the last run's record (times, per-step results, `needs_review`). | `upkeep` |
+| `cache/archive-index.json` | Byte-offset lookup index (`mnema.cold-archive-index.v1`) for `events.archive.jsonl`, enabling `show <id>` without scanning the cold archive (separate from `cache/archive-index.jsonl`, which caches `archive`-class doc chunks). | `compact --apply`, `retention` |
+| `cache/ssot-migration.json` | Idempotent SSOT migration state (`mnema.ssot-migration.v1`: `step_sync_done`, `step_compact_done`, `migrated_at`, `compact_at`, `compact_spawned_at`). | `SessionStart`, MCP `mnema_boot`/`mnema_status`, `upkeep --all` |
+| `cache/instructions-pre-ssot-<ts>/` | Timestamped backup of legacy `AGENTS.md` and `CLAUDE.md` files written before `ensureSsotMigration` upgrades their instruction protocol or context-loading passages. | `ensureSsotMigration` |
 
 A transfer bundle (`aw-memory export <dir>`) contains `events.jsonl`, `inbox.jsonl`, `freshness.jsonl` when present, `policy.yaml`, `schemas.lock.json`, and a `manifest.json` with sha256 checksums. It never contains the cache or projections.
 
@@ -91,7 +95,7 @@ Check a policy with `aw-memory validate` (or `aw-memory doctor`). Diagnostics na
 
 ### What `init` and `scaffold` write
 
-`aw-memory init` writes the default policy (`freshness.enabled: true`, `upkeep.catch_up_hours: 36`, `context.docs_access: "warn"`, and the top-level keys below) with explanatory comments; `aw-memory policy upgrade` (and `SessionStart` fail-open) adds any missing `context`, `upkeep`, and `freshness` sections to existing policies without overwriting existing settings. `aw-memory scaffold` writes the same policy with the chosen `--guard-mode` and `--human-only` commands, plus these sections:
+`aw-memory init` writes `defaultPolicy()` (`freshness.enabled: true`, `upkeep.catch_up_hours: 36`, `context.docs_access: "block"`, `context.product_docs: []`, omitting `doc_sync_mode`) with explanatory comments; `aw-memory policy upgrade` (and `SessionStart` fail-open) adds any missing `context`, `upkeep`, and `freshness` sections to existing policies without overwriting existing settings, while `ensureSsotMigration` upgrades legacy `warn` settings to `block`, writes `"doc_sync_mode": "explicit-only"`, sets `doc_import.upkeep: false` when present, and appends `detectBuiltDocSurfaces` globs into `context.product_docs`. `aw-memory scaffold` writes the same policy with `context.docs_access: "block"` and `context.product_docs: []` (hooks run `detectBuiltDocSurfaces` dynamically at runtime), the chosen `--guard-mode` and `--human-only` commands, plus these sections:
 
 ```json
 {
@@ -122,7 +126,7 @@ Check a policy with `aw-memory validate` (or `aw-memory doctor`). Diagnostics na
     "catch_up_hours": 36
   },
   "context": {
-    "docs_access": "warn",
+    "docs_access": "block",
     "human_docs": [
       "docs/**"
     ]
@@ -130,7 +134,7 @@ Check a policy with `aw-memory validate` (or `aw-memory doctor`). Diagnostics na
 }
 ```
 
-So a scaffolded project gets semantic search with the best embeddings provider available, auto-review from hooks with the machine's AI reviewer, freshness checks after each commit, upkeep catch-up at session start, and a note when an agent reads a doc the user did not ask for (`context.human_docs` also lists any root handoff, tracker, or traps file the scaffold found). Under the default policy, `freshness.enabled` (`true`), `upkeep.catch_up_hours` (`36`), `context.docs_access` (`"warn"`), embeddings (`auto`), and `auto_review` (`session-end`, `post-commit`, AI provider `auto`) are already on, while `freshness.trigger` (`post-commit`) and `freshness.auto_recheck` start off until configured or scaffolded.
+So a scaffolded project gets semantic search with the best embeddings provider available, auto-review from hooks with the machine's AI reviewer, freshness checks after each commit, upkeep catch-up at session start, and symmetric `docs_access: "block"` enforcement when an agent attempts to read or edit an internal human doc the user did not ask for (`context.human_docs` also lists any root handoff, tracker, or traps file the scaffold found; `context.product_docs` starts at `[]` in `defaultPolicy()`/`scaffold` while hooks run `detectBuiltDocSurfaces` dynamically, and `ensureSsotMigration` persists detected globs into `context.product_docs`). Under the default policy, `freshness.enabled` (`true`), `upkeep.catch_up_hours` (`36`), `context.docs_access` (`"block"`), `context.product_docs` (`[]`), `doc_import.upkeep` (`false`), embeddings (`auto`), and `auto_review` (`session-end`, `post-commit`, AI provider `auto`) are already set, while `doc_sync_mode` stays omitted until configured or written (`"explicit-only"`) by `ensureSsotMigration`, and `freshness.trigger` (`post-commit`) and `freshness.auto_recheck` start off until configured or scaffolded.
 
 ## Top-level keys
 
@@ -140,6 +144,7 @@ In this table and the section tables below, a key is relative to the section in 
 | --- | --- | --- | --- |
 | `version` | integer | `1` | Required. Must be `1`. |
 | `mode` | string | `warn-only` | `warn-only` reports every `block` as `warn`; `block-capable` lets blocks stand. |
+| `doc_sync_mode` | string | `explicit-only` | `explicit-only` or `auto`. Omitted by `defaultPolicy()`/`scaffold` until written (`"explicit-only"`) by `ensureSsotMigration` or configured explicitly. `Stop` `planDocUpdate` is retired unconditionally; `upkeep` (`doc-blocks`) still refreshes existing `aw-memory:`/`mnema:` marker blocks. |
 | `human_only_commands` | string[] | `[]` | Command patterns that return `needs_human`. At most 200 entries, each a non-empty single line of at most 300 characters, no duplicates. A pattern matches a command prefix ending on a word boundary; `*` matches any text. |
 | `blocked_commands` | string[] | `[]` | Command patterns that return `block` (`warn` in `warn-only` mode). Same limits. |
 | `domains` | object[] | `[]` | Named high-risk areas; see [`domains`](#domains). |
@@ -387,7 +392,7 @@ The nightly `aw-memory upkeep` job and its session-start catch-up.
 | `time` | string or null | `null` | Local 24-hour `HH:MM` written into the schedule by `schedule install` (for `--ci github`, `null` derives a fixed time between 02:00 and 04:59 from the project path; the global local schedule defaults to `03:15`). Re-run `schedule install` after changing it. |
 | `time_budget_s` | integer | `600` | Seconds for the slow steps (freshness, doc-import, auto-review), 30 to 3600; the last 10% (5 to 60 s) is kept for embeddings. `--time-budget` overrides it for one run. |
 | `catch_up_hours` | integer | `36` | Above 0 (at most 720), the session-start hook starts a background run when the last one is older than this. `0` turns catch-up off. |
-| `steps` | string[] | `["freshness", "doc-import", "auto-review", "embeddings", "index", "projections", "doc-blocks", "docs-drift", "compaction", "retention", "digest", "report"]` | Which steps run; they always run in this order. Validation always runs and cannot be listed (`validate` is an error). No duplicates. `doc-import` only continues docs already imported. |
+| `steps` | string[] | `["freshness", "doc-import", "auto-review", "embeddings", "index", "projections", "doc-blocks", "docs-drift", "compaction", "retention", "digest", "report"]` | Which steps run; they always run in this order. Validation always runs and cannot be listed (`validate` is an error). No duplicates. `doc-import` runs only when `doc_import.upkeep` is `true`; `doc-blocks` refreshes only files that already carry `aw-memory:` or `mnema:` markers. |
 
 ## `doc_import`
 
@@ -395,6 +400,7 @@ How `aw-memory import docs`, the scaffold, and upkeep turn docs into facts.
 
 | Key | Type | Default | Validation and meaning |
 | --- | --- | --- | --- |
+| `upkeep` | boolean | `false` | When `false` (memory SSOT default), `upkeep` skips the `doc-import` step instead of re-importing docs nightly (`ensureSsotMigration` sets `false`). Set `true` only to resume incomplete `import docs` runs during upkeep. |
 | `mode` | string | `facts` | `facts`: typed facts citing lines with a verbatim quote. `placeholder`: the old one artifact per file. |
 | `ai` | string | `auto` | `auto` adds AI extraction through the `auto_review.ai` provider when one is available; `off` uses the rules only. |
 | `heading_hints` | object[] | `[]` | Up to 50 `{"pattern", "type"}`: facts under a heading containing `pattern` (1 to 60 characters, any case) get `type`. Checked before the built-in hints. |
@@ -426,12 +432,13 @@ How `aw-memory reconcile`, and the reconciliation at the end of `import docs`, c
 
 ## `context`
 
-What the hooks do when an agent reads a human doc the user did not ask for in the session. Agents take project context from memory; docs are for humans ([How agents use memory and docs](../project-memory/memory-and-docs.md)).
+What the hooks do when an agent reads or writes an internal human doc the user did not ask for in the session, while exempting built product/API documentation surfaces (`product_docs`). Agents take project context from memory; internal docs are for humans ([How agents use memory and docs](../project-memory/memory-and-docs.md)).
 
 | Key | Type | Default | Validation and meaning |
 | --- | --- | --- | --- |
-| `docs_access` | string | `warn` | `off`, `warn`, or `block`. `warn` adds a short note once per doc per session; `block` denies the read. A read is always allowed when the user asked for docs in the session or the session is updating that doc. |
-| `human_docs` | string[] | `["docs/**"]` | Up to 100 project-relative path globs (`**` any depth, `*` one segment; no leading `/` or `..`) for the docs that count, on top of every doc memory has imported. Instruction files, READMEs outside `docs/`, and tool directories never count. `aw-memory import docs` with no path argument reads exactly this set plus the root project docs. |
+| `docs_access` | string | `block` | `off`, `warn`, or `block`. Symmetric across both reads and edits of internal `human_docs` (`Read`, `Grep`, `Glob`, `read_file`, `view_file`, `grep_search`, `find_by_name`, `Edit`, `Write`, `MultiEdit`, `NotebookEdit`, `StrReplace`, `EditNotebook`, `write_file`, `edit_file`, `write_to_file`, `replace_file_content`, `multi_replace_file_content`, `apply_patch`, and shell reads/redirections/`tee`/`cp`/`mv`/`rm`/`sed -i`/`truncate`/`dd of=`). Without an explicit user request in the current turn (`session.asked_at`), `block` denies both reads and writes (exit `2`; advisory user-level hooks emit `warn`), and `warn` adds a short note once per doc per session. There is no edit-intent self-authorization (`docs intent` is deprecated). Built doc surfaces (`product_docs` + `detectBuiltDocSurfaces`) take precedence and are always exempted. |
+| `human_docs` | string[] | `["docs/**"]` | Up to 100 project-relative path globs (`**` any depth, `*` one segment; no leading `/` or `..`) for internal human docs (`docs/**` without a built framework, `HANDOFF*.md`, `TRACKER*.md`, `TODO*.md`), on top of every doc memory has imported. Instruction files, READMEs outside `docs/`, tool directories, and `product_docs` never count. `aw-memory import docs` with no path argument reads this set plus root project docs. |
+| `product_docs` | string[] | `[]` | Up to 100 project-relative path globs (same glob rules as `human_docs`) for built product/API/generated documentation exempted from `docs_access`. Merged at runtime with surfaces auto-detected by `detectBuiltDocSurfaces` (`packages/mnema/lib/memory/doc-surfaces.mjs`: Docusaurus, Astro Starlight, Fumadocs, Nextra, VitePress, MkDocs, Sphinx/Breathe, mdBook, Antora, DocFX, Sandcastle, Mintlify, Fern, TypeDoc, Doxygen, OpenAPI/Swagger/Redoc/Scalar, Storybook, Widgetbook, plus inline source comments). |
 | `boot` | string | `lite` | `lite` or `full`. What `SessionStart` injects. `lite` is a card of at most 2,000 characters (stage, handoff steps, traps, decisions, and protocol) plus the attempts card, capped at 4,000 characters total across harnesses (`MEMORY_CONTEXT_BUDGET`). `full` is the retrieval-ranked boot text plus attempts, also capped at 4,000 characters total. On `resume` with unchanged card inputs, a single pointer line (`<= 120` chars) replaces the repeated card. `aw-memory boot --lite` prints the card. |
 | `watchdog.enabled` | boolean | `true` | Enables the `UserPromptSubmit` (`PreInvocation` turn 0) context-window watchdog. Runs even when `docs_access` is `off`. |
 | `watchdog.warn` | integer | `150000` | Positive integer token threshold for the one-time wrap-up warning; must be less than `watchdog.handoff`. |

@@ -15,7 +15,7 @@ Examples use `<aw>` for the absolute path of your clone of this workspace and `<
 
 ## Before Registering
 
-`mnema_boot` and `mnema_status` automatically initialize `.aw/memory/` in an eligible, uninitialized Git repository (unless the path is excluded, temp-gated without `AW_MEMORY_AUTO_INIT_ALLOW_TMP=1`, or running in a headless reviewer), and legacy `.mnema/` stores remain untouched. For non-git folders, use `mnema_bootstrap_repo` (or `node <aw>/scripts/aw-memory.mjs bootstrap-repo`). To initialize manually ahead of time:
+`mnema_boot` and `mnema_status` automatically initialize `.aw/memory/` in an eligible, uninitialized Git repository (unless the path is excluded, temp-gated without `AW_MEMORY_AUTO_INIT_ALLOW_TMP=1`, or running in a headless reviewer), and run idempotent `ensureSsotMigration` (`cache/ssot-migration.json`) on initialized stores so legacy policies, `doc-coverage.json`, hooks, and instruction files self-heal automatically; legacy `.mnema/` stores remain untouched. For non-git folders, use `mnema_bootstrap_repo` (or `node <aw>/scripts/aw-memory.mjs bootstrap-repo`). To initialize manually ahead of time:
 
 ```bash
 cd <project>
@@ -106,19 +106,19 @@ The server exposes 14 tools (using the canonical `mnema_*` tool names defined in
 
 | MCP tool | CLI equivalent | Writes |
 | --- | --- | --- |
-| `mnema_boot` | `aw-memory boot --task "..."` | Auto-initializes eligible uninitialized git repos; otherwise read-only |
-| `mnema_search` | `aw-memory search "..." [--federated] [--no-archive]` | Nothing |
+| `mnema_boot` | `aw-memory boot --task "..."` | Auto-initializes eligible uninitialized git repos and runs idempotent `ensureSsotMigration`; otherwise read-only |
+| `mnema_search` | `aw-memory search "..." [--federated] [--historical] [--no-archive]` | Nothing (`historical: true` includes cold-archived non-rejected records from `events.archive.jsonl`) |
 | `mnema_tool_lookup` | `aw-memory tool find "..."` | Nothing |
 | `mnema_guard` | `aw-memory guard --cmd "..." [--path ...]` | Nothing |
-| `mnema_record` | `aw-memory record <type> ...` | One candidate in `inbox.jsonl`, never accepted memory |
+| `mnema_record` | `aw-memory record <type> ...` | Verifies file, commit, and test evidence and accepts directly into `events.jsonl` (`accepted_by: "agent-direct"`), superseding matching current records; fails closed on unverified evidence unless `candidate: true` queues a candidate in `inbox.jsonl` |
 | `mnema_review` | `aw-memory review <action> ...` | One review, attributed to `agent`. The queue listing omits candidates left for a human and reports `omitted_left`; deciding one is refused (`review.left_for_human`) |
 | `mnema_docs_drift` | `aw-memory docs drift [paths...]` | Nothing |
 | `mnema_report` | `aw-memory report [--as-of <iso>]` | Nothing (never `report.html`) |
 | `mnema_review_digest` | `aw-memory review digest [--since ...]` | Nothing (never `review-digest.md`) |
 | `mnema_review_auto_preview` | `aw-memory review auto --dry-run --no-ai` | Nothing, and never calls an AI reviewer |
 | `mnema_freshness_status` | `aw-memory freshness status` | Nothing, and never calls an AI reviewer |
-| `mnema_session_close` | `aw-memory close-session ...` | Session candidates in `inbox.jsonl` (nothing with `dry_run`) |
-| `mnema_status` | `aw-memory status [--json]` | Auto-initializes eligible uninitialized git repos; reports store, git, excluded, and declined state |
+| `mnema_session_close` | `aw-memory close-session ...` | Verifies machine evidence and accepts directly into `events.jsonl` (`accepted_by: "agent-direct"`), failing closed on unverified evidence unless `candidate: true` queues items in `inbox.jsonl` (nothing with `dry_run`) |
+| `mnema_status` | `aw-memory status [--json]` | Auto-initializes eligible uninitialized git repos and runs idempotent `ensureSsotMigration`; reports store, git, excluded, and declined state |
 | `mnema_bootstrap_repo` | `aw-memory bootstrap-repo (--name <name> \| --decline)` | Initializes `git init -b main` + `.aw/memory/` + team files, or records decline in `~/.aw-memory/non-git-choices.json` |
 
 A server running inside a headless AI reviewer (`AW_MEMORY_HEADLESS_REVIEWER=1`, set by auto-review) fails write tools (`mnema_record`, `mnema_review` decisions, `mnema_session_close`, `mnema_bootstrap_repo`) with `review.headless_refused`, whereas `mnema_boot` and `mnema_status` simply skip auto-init cleanly; reads and the queue listing still work.
@@ -136,7 +136,7 @@ When the project enables `retrieval.rerank`, `mnema_search` and `mnema_boot` wit
 Some operations are deliberately not served over MCP, because they write reviewed state, write docs, or may call an external AI:
 
 - `aw-memory review auto` without `--dry-run`, and `freshness check` and `freshness recheck`: they run from the CLI and from hooks. See [Maintenance](./project-memory-maintenance.md).
-- `aw-memory project docs` and `project docs --sync-blocks`, `report --html`, `maintain`, `upkeep`, `compact`, `export`, and `import bundle`.
+- `aw-memory project docs` and `project docs --sync-blocks`, `report --html`, `maintain`, `upkeep`, `compact` (including `compact --apply --purge-doc-facts`), `export`, and `import bundle`.
 - `share propose`, `share review`, and `share export`: promotion to the shared store and registry drafts need a person or an explicitly run command, and MCP never takes a store path. See [Federation](./federation.md).
 
 The earlier planned name `aw_guard_pre_action` is not served; the guard tool is `mnema_guard`.

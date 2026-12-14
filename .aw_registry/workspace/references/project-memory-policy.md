@@ -27,8 +27,8 @@ and never falls back to defaults.
 
 ## Default Policy
 
-`aw-memory init` writes this file when none exists and never overwrites an
-existing one.
+`aw-memory init` writes the default policy when none exists (and never
+overwrites an existing one), starting with:
 
 ```json
 {
@@ -48,12 +48,17 @@ existing one.
 }
 ```
 
+It also populates the default `freshness`, `upkeep` (`catch_up_hours: 36`), and
+`context` (`docs_access: "block"`, `human_docs: ["docs/**"]`,
+`product_docs: []`, `boot: "lite"`) sections.
+
 ## Fields
 
 | Field | Required | Contract |
 | --- | --- | --- |
 | `version` | yes | Must be `1`. |
 | `mode` | no | `warn-only` (default) reports every `block` as `warn`. `block-capable` lets blocks stand. |
+| `doc_sync_mode` | no | Records explicit-only posture (`explicit-only` or `auto`). Omitted by `defaultPolicy()` / `scaffold`; `ensureSsotMigration` writes `explicit-only`. `planDocUpdate` (`Stop` doc-update prompt) is retired unconditionally, while `upkeep` refreshes marker blocks only in files that already embed `aw-memory:`/`mnema:` markers. |
 | `record_outcomes` | no | Outcome when a trusted memory record matches the action, per rule. Omitted rules keep the defaults above. Values: `allow`, `warn`, `needs_review`, `needs_human`, `block`. |
 | `human_only_commands` | no | Command patterns that return `needs_human`. |
 | `blocked_commands` | no | Command patterns that return `block` (`warn` in warn-only mode). |
@@ -65,8 +70,8 @@ existing one.
 | `freshness` | no | Evidence freshness checks, the post-commit trigger, and automatic recheck. See Freshness. |
 | `semantic` | no | Thresholds and AI confirmation for meaning-based judgement. See Semantic. |
 | `upkeep` | no | The nightly upkeep job: enabled, time, time budget, steps, and session-start catch-up. See Upkeep. |
-| `doc_import` | no | Doc fact extraction: mode, AI extraction, heading hints, per-run caps, doc classes. See Doc Import. |
-| `context` | no | What the hooks do when an agent reads a human doc the user did not ask for. Off without the section. See Context. |
+| `doc_import` | no | Doc fact extraction: upkeep toggle, mode, AI extraction, heading hints, per-run caps, doc classes. See Doc Import. |
+| `context` | no | Symmetric read/write handling of internal `human_docs` (`docs_access` defaults to `block`), exempted `product_docs`, `boot` mode, and `watchdog`. See Context. |
 
 Each domain has:
 
@@ -238,7 +243,7 @@ raising `guard_top_k` or lowering a threshold. Unknown fields are errors.
 ## Maintenance
 
 `maintenance` tunes the health report (`aw-memory report`, MCP
-`aw_memory_report`), `aw-memory maintain`, and `aw-memory compact`. Without it
+`mnema_report`), `aw-memory maintain`, and `aw-memory compact`. Without it
 the defaults below apply.
 
 ```json
@@ -500,7 +505,7 @@ and nothing starts it from a hook. `aw-memory scaffold` writes
     "time": "03:17",
     "time_budget_s": 600,
     "catch_up_hours": 36,
-    "steps": ["freshness", "doc-import", "auto-review", "embeddings", "index", "projections", "doc-blocks", "docs-drift", "compaction", "digest", "report"]
+    "steps": ["freshness", "doc-import", "auto-review", "embeddings", "index", "projections", "doc-blocks", "docs-drift", "compaction", "retention", "digest", "report"]
   }
 }
 ```
@@ -510,8 +515,8 @@ and nothing starts it from a hook. `aw-memory scaffold` writes
 | `enabled` | `true` | When false, `aw-memory upkeep` (scheduled, catch-up, or by hand) does nothing and exits 0, `schedule install` installs nothing, and no catch-up starts. |
 | `time` | `null` | Local time of the nightly run as 24-hour `HH:MM`, written into the schedule by `schedule install`. `null` derives a fixed time between 02:00 and 04:59 from the project path. The CI workflow uses the same time in UTC. Re-run `schedule install` after changing it. |
 | `time_budget_s` | `600` | Seconds for the slow steps (30 to 3600). Freshness, doc-import, and auto-review stop at the budget minus a reserve (10%, 5 to 60 s) and are skipped once it is spent; the reserve is embeddings' own, so records accepted in the run are embedded in the run. `--time-budget` overrides it for one run (1 to 3600). |
-| `catch_up_hours` | `0` | When above 0 (at most 720), the session-start hook starts a background upkeep run if the last one finished longer ago than this or never ran. `0` turns catch-up off. |
-| `steps` | all | Which steps run, from `freshness`, `doc-import`, `auto-review`, `embeddings`, `index`, `projections`, `doc-blocks`, `docs-drift`, `compaction`, `digest`, `report`; they always run in that order. Validation always runs and is not listed. Leaving a step out shows it as `disabled`. `doc-import` continues docs already in `doc-coverage.json` (changed docs, unfinished AI sections) and never starts on a new doc. |
+| `catch_up_hours` | `36` | When above 0 (at most 720), the session-start hook starts a background upkeep run if the last one finished longer ago than this or never ran. `0` turns catch-up off. |
+| `steps` | all | Which steps run, from `freshness`, `doc-import`, `auto-review`, `embeddings`, `index`, `projections`, `doc-blocks`, `docs-drift`, `compaction`, `retention`, `digest`, `report`; they always run in that order. Validation always runs and is not listed. Leaving a step out shows it as `disabled`. `doc-import` only runs in upkeep when `doc_import.upkeep` is `true` (retired by default). `aw-memory upkeep --all` also runs `ensureSsotMigration` across registered projects. |
 
 Unknown fields, a malformed `time`, an out-of-range number, an unknown or
 duplicated step, and `validate` in `steps` are errors. The steps themselves
@@ -528,6 +533,7 @@ upkeep `doc-import` step turn docs into memory (see
 {
   "version": 1,
   "doc_import": {
+    "upkeep": false,
     "mode": "facts",
     "ai": "auto",
     "heading_hints": [{ "pattern": "runbook", "type": "operator_action" }],
@@ -546,6 +552,7 @@ upkeep `doc-import` step turn docs into memory (see
 
 | Field | Default | Contract |
 | --- | --- | --- |
+| `upkeep` | `false` | When `false` (default), `doc-import` and `doc-coverage` boot nags are retired from the automated upkeep/session loop (`ensureSsotMigration` sets this and marks `doc-coverage.json` `retired_from_loop: true`). Set `true` to re-enable periodic `doc-import` upkeep. |
 | `mode` | `facts` | `facts`: typed candidates (`decision`, `trap`, `invariant`, `operator_action`, `script`, `workflow`, `open_question`, `result`, `failure`), each citing `file:start-end` with a verbatim quote of at most 25 words. `placeholder`: the old import, one `artifact` per file that only points at it. |
 | `ai` | `auto` | `auto` adds AI extraction through the `auto_review.ai` provider when one resolves (a project with `provider: none` never sends docs to a model); `off` uses the rules only. `--ai off` overrides it for one run. |
 | `heading_hints` | `[]` | Up to 50 `{"pattern", "type"}`: list items, table rows, and paragraphs under a heading that contains `pattern` (1 to 60 characters, any case) get `type`. Checked before the built-in hints (Traps, Invariants or Rules, Decisions, Open Questions, Results, Failures, Operator). |
@@ -575,32 +582,38 @@ rules below it, and a named file is always read.
 
 ## Context
 
-Agents take project context from memory; project docs are human reference
-(see [project-memory-model](project-memory-model.md), Memory First).
-`context` sets what the hooks do about reads of human docs.
+Agents take project context from memory (SSOT); internal project docs are for
+humans (see [project-memory-model](project-memory-model.md), Memory First).
+`context` sets how the hooks treat internal `human_docs` vs built `product_docs`,
+plus boot card mode and context-window watchdog thresholds.
 
 ```json
 {
   "version": 1,
   "context": {
-    "docs_access": "warn",
-    "human_docs": ["docs/**", "HANDOFF.md"]
+    "docs_access": "block",
+    "human_docs": ["docs/**", "HANDOFF.md"],
+    "product_docs": ["website/docs/**"],
+    "boot": "lite",
+    "watchdog": { "enabled": true, "warn": 150000, "handoff": 200000 }
   }
 }
 ```
 
 | Field | Default | Contract |
 | --- | --- | --- |
-| `docs_access` | `off` without the section; the scaffold writes `warn` | `off`: nothing. `warn`: a read of a human doc the user did not ask for this session gets a short note, at most once per doc per session, and goes ahead. `block`: the read is denied (exit 2) with the same note. Either way a read is allowed when the user asked for docs this session, or the session is updating that doc (it edited it, ran `aw-memory docs intent <path>`, or the Stop hook asked for the update). With `off`, the Stop hook's doc update request is off too. |
-| `human_docs` | `["docs/**"]` | Up to 100 project-relative path globs (`**` any depth, `*` one segment; no leading `/` or `..`) for the docs that count, on top of every doc memory has imported. Instruction files, READMEs outside `docs/`, and tool directories never count. |
+| `docs_access` | `block` | Symmetric control for BOTH reads and edits of internal `human_docs`: `off` does nothing; `warn` adds a short note once per doc per session; `block` (default; upgraded from `warn` by `ensureSsotMigration`) denies both reads and edits (exit 2) unless the user explicitly asked for docs in the current session (`session.asked_at`). Built `product_docs` take precedence over `human_docs` and are always allowed. `aw-memory docs intent` is retired and does not unlock internal docs. |
+| `human_docs` | `["docs/**"]` | Up to 100 project-relative path globs (`**` any depth, `*` one segment; no leading `/` or `..`) for the internal docs that count, on top of every doc memory has imported. Instruction files, READMEs outside `docs/`, and tool directories never count. |
+| `product_docs` | `[]` | Up to 100 project-relative path globs for built product/API documentation frameworks exempted from `docs_access`. `defaultPolicy()` / `scaffold` writes `[]`, `detectBuiltDocSurfaces` evaluates built frameworks dynamically at runtime in hooks, and `ensureSsotMigration` adds detected globs to `policy.yaml` when present (Docusaurus, Astro Starlight, Fumadocs/Nextra, VitePress, MkDocs, Sphinx/Breathe, mdBook, Antora, DocFX, Sandcastle, Mintlify/Fern, TypeDoc, Doxygen, OpenAPI/Swagger/Redoc/Scalar, Storybook, Widgetbook). |
+| `boot` | `lite` | `lite` (default) injects the compact session card (`<= 2,000` chars); `full` injects the full retrieval-ranked boot text. |
+| `watchdog` | `{"enabled": true, "warn": 150000, "handoff": 200000}` | Context-window token watchdog (`enabled`, `warn` < `handoff` positive integers). |
 
-To switch a project to `block`, set `"docs_access": "block"` in
-`.aw/memory/policy.yaml`, run `aw-memory validate`, and make sure the hooks
-include the prompt and read hooks (`aw-memory hooks install`, which adds
-`UserPromptSubmit` and the `Read|Grep|Glob` matcher; `aw-memory hooks
-status` shows them). Tell agents that updating a doc then starts with
-`aw-memory docs intent <path>`. Go back to `warn` if legitimate reads keep
-being denied.
+`context.docs_access` defaults to `block` for new policies and is upgraded
+from `warn` automatically by `ensureSsotMigration`. To relax a project to
+`warn` or `off`, set `"docs_access": "warn"` (or `"off"`) in
+`.aw/memory/policy.yaml` and run `aw-memory validate`. Make sure the hooks
+include the prompt and pre-tool-use hooks (`aw-memory hooks install`;
+`aw-memory hooks status` shows them).
 
 ## Adoption Guidance
 
@@ -621,9 +634,10 @@ being denied.
 - Keep scheduled upkeep on and leave `steps` at the default. If a nightly run
   is too slow, lower `time_budget_s` rather than dropping steps; skipped
   review work simply carries over to the next night.
-- Start `context.docs_access` at `warn`. Move to `block` once the notes show
-  agents reading docs only when memory lacks something, and after
-  `aw-memory import docs` has covered the docs (the boot coverage line says
-  which are not).
+- `context.docs_access` defaults to `block` (symmetric read and write block on
+  internal `human_docs` unless the user asks in the session), while built
+  `product_docs` detected by `detectBuiltDocSurfaces` remain editable normally.
+  Lower `docs_access` to `warn` only if a repository has non-standard internal
+  docs that are intentionally not yet backed by memory.
 - Keep the policy project-neutral in shared templates. Project-specific paths
   and commands belong in the consuming project's own `policy.yaml`.

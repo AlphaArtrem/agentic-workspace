@@ -60,7 +60,7 @@ test('the global Project Context rule reaches every generated instruction file',
     assert.match(contents, /code beats memory and docs/, path);
     assert.match(contents, /\*\*Instruction files for how to work\.\*\* The project's `AGENTS\.md`\/`CLAUDE\.md` govern working style, output, validation, and safety/, path);
     assert.match(contents, /Read project docs \([^)]*\) only when the user explicitly asks for it in this session for a task they define, or to edit them\./, path);
-    assert.match(contents, /Update related human docs concisely and capture learnings with `aw-memory close-session`/, path);
+    assert.match(contents, /\*\*Memory is SSOT\.\*\* Save learnings with `aw-memory close-session`; update built product\/API docs, not internal docs unless asked\./, path);
     assert.match(contents, /record `aw-memory stage` when the stage changes and `aw-memory handoff` before ending unfinished work; the first write starts project memory/, path);
   }
 });
@@ -202,7 +202,7 @@ test('aw-memory policy upgrade, haiku/opus defaults, projects.json registration,
   assert.deepEqual(upgraded.added.sort(), ['context', 'freshness', 'upkeep']);
 
   const policyJson = JSON.parse(await readFile(join(dir, '.aw', 'memory', 'policy.yaml'), 'utf8'));
-  assert.equal(policyJson.context.docs_access, 'warn');
+  assert.equal(policyJson.context.docs_access, 'block');
   assert.equal(policyJson.upkeep.catch_up_hours, 36);
 
   const reUpgrade = spawnSync(process.execPath, [cli, 'policy', 'upgrade', '--root', dir, '--json'], { encoding: 'utf8', env });
@@ -236,4 +236,101 @@ test('aw-memory policy upgrade, haiku/opus defaults, projects.json registration,
   assert.deepEqual(upkeepResult.pruned, [emptyDir]);
   assert.equal(upkeepResult.skipped, 1);
   assert.equal(upkeepResult.ran, 0);
+});
+
+test('aw-memory shim supports direct record acceptance, --candidate, detectBuiltDocSurfaces, and SessionStart ensureSsotMigration', async (t) => {
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'aw-mnema-ssot-shim-')));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const home = join(base, 'home');
+  const dir = join(base, 'repo');
+  await mkdir(home, { recursive: true });
+  await mkdir(join(dir, 'src'), { recursive: true });
+  await mkdir(join(dir, 'website', 'docs'), { recursive: true });
+  await execFile('git', ['init', '-q'], { cwd: dir });
+  await writeFile(join(dir, 'src', 'app.js'), 'export const ssotMarker = true;\n', 'utf8');
+  await writeFile(join(dir, 'website', 'docusaurus.config.js'), 'module.exports = { title: "Docs" };\n', 'utf8');
+  await writeFile(join(dir, 'website', 'docs', 'intro.md'), '# Intro\n', 'utf8');
+
+  const cli = fromRepoRoot('scripts', 'aw-memory.mjs');
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !key.startsWith('MNEMA_') && !key.startsWith('AW_')),
+  );
+  env.HOME = home;
+  env.AW_HOME = home;
+  env.USERPROFILE = home;
+  env.AW_MEMORY_DISCOVERY = 'off';
+
+  const init = spawnSync(process.execPath, [cli, 'init', '--root', dir], { encoding: 'utf8', env });
+  assert.equal(init.status, 0, init.stderr);
+
+  // 1. Direct record accepts immediately into events.jsonl and appears in boot.
+  const direct = spawnSync(process.execPath, [
+    cli, 'record', 'decision',
+    '--root', dir,
+    '--subject', 'SSOT direct acceptance',
+    '--statement', 'Verified records accept immediately.',
+    '--evidence', 'file:src/app.js',
+    '--quote', 'ssotMarker = true',
+    '--json',
+  ], { encoding: 'utf8', env });
+  assert.equal(direct.status, 0, direct.stderr);
+  const directJson = JSON.parse(direct.stdout);
+  assert.equal(directJson.status, 'accepted');
+  assert.equal(directJson.accepted_by, 'agent-direct');
+
+  // 2. --candidate queues into inbox.jsonl without appearing in boot.
+  const cand = spawnSync(process.execPath, [
+    cli, 'record', 'trap',
+    '--root', dir,
+    '--subject', 'Candidate only trap',
+    '--statement', 'Queued via --candidate.',
+    '--evidence', 'file:src/app.js',
+    '--candidate',
+    '--json',
+  ], { encoding: 'utf8', env });
+  assert.equal(cand.status, 0, cand.stderr);
+  const candJson = JSON.parse(cand.stdout);
+  assert.equal(candJson.status, 'candidate');
+
+  const boot = spawnSync(process.execPath, [cli, 'boot', '--lite', '--root', dir], { encoding: 'utf8', env });
+  assert.equal(boot.status, 0, boot.stderr);
+  assert.match(boot.stdout, /SSOT direct acceptance/);
+  assert.doesNotMatch(boot.stdout, /Candidate only trap/);
+
+  const inbox = await readFile(join(dir, '.aw', 'memory', 'inbox.jsonl'), 'utf8');
+  assert.match(inbox, /Candidate only trap/);
+
+  // 3. detectBuiltDocSurfaces detects Docusaurus website/docs/**.
+  const { detectBuiltDocSurfaces } = await import('../packages/mnema/lib/memory/doc-surfaces.mjs');
+  const surfaces = await detectBuiltDocSurfaces(dir);
+  assert.ok(surfaces.globs.includes('website/docs/**'), `expected website/docs/** in ${surfaces.globs.join(', ')}`);
+
+  // 4. SessionStart runs ensureSsotMigration: upgrades docs_access warn->block, sets doc_sync_mode, adds product_docs, and stamps ssot-migration.json.
+  const policyPath = join(dir, '.aw', 'memory', 'policy.yaml');
+  const rawLines = (await readFile(policyPath, 'utf8')).split('\n');
+  const comments = rawLines.filter((line) => line.startsWith('#'));
+  const legacyPolicy = JSON.parse(rawLines.filter((line) => !line.startsWith('#')).join('\n'));
+  legacyPolicy.context = { docs_access: 'warn', human_docs: ['docs/**'] };
+  delete legacyPolicy.doc_sync_mode;
+  await writeFile(policyPath, `${[...comments, JSON.stringify(legacyPolicy, null, 2)].join('\n')}\n`, 'utf8');
+
+  const start = spawnSync(process.execPath, [cli, 'hook', 'session-start'], {
+    cwd: dir,
+    encoding: 'utf8',
+    env,
+    input: JSON.stringify({ session_id: 'shim-ssot-start', source: 'startup', cwd: dir }),
+  });
+  assert.equal(start.status, 0, start.stderr);
+
+  const healedPolicy = JSON.parse(
+    (await readFile(policyPath, 'utf8')).split('\n').filter((line) => !line.startsWith('#')).join('\n'),
+  );
+  assert.equal(healedPolicy.doc_sync_mode, 'explicit-only');
+  assert.equal(healedPolicy.context.docs_access, 'block');
+  assert.ok(healedPolicy.context.product_docs.includes('website/docs/**'));
+
+  const migrationStamp = JSON.parse(
+    await readFile(join(dir, '.aw', 'memory', 'cache', 'ssot-migration.json'), 'utf8'),
+  );
+  assert.equal(migrationStamp.schema, 'mnema.ssot-migration.v1');
 });

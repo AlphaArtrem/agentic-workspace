@@ -234,8 +234,12 @@ test('every docs page is in a sidebar and every sidebar id is a page', async () 
 // The hand-written memory configuration page matches the policy defaults.
 
 // Every policy section, filled with its defaults by the same code the CLI uses.
+// `defaultPolicy()` omits `doc_sync_mode` (`ensureSsotMigration` writes `'explicit-only'`;
+// `planDocUpdate` is retired unconditionally), so pass `'explicit-only'` here to match
+// the documented default.
 const policyDefaults = normalizePolicy({
   version: 1,
+  doc_sync_mode: 'explicit-only',
   retrieval: {},
   semantic: {},
   maintenance: {},

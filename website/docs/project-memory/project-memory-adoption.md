@@ -63,7 +63,7 @@ For a project that is already running, adopt in this order:
 5. **Warm embeddings.** Run `aw-memory embeddings warm` so meaning-based search covers records and archive chunks.
 6. **Measure.** Write 30 to 40 questions you know the current answer to, each with the pattern a right answer must contain and a pattern for the stale answer, and count how many `aw-memory search` answers within the top 3 (and how many put a stale answer first).
 
-**What to expect.** On a pilot with about 60 docs (20 default, 133 dated reports, 2 handoff docs), a rules-only import produced 1,603 candidates; review took about 70 AI calls and about 1 hour, plus 5 minutes to warm embeddings. Before the plan existed, the same project produced 6,610 candidates and ran out of quota. Correct answers on the question set were 18 to 22 of 35, with no harmful answer once a stale record was corrected; the bar of 34 is not met, so keep reading the docs for anything that matters. See the [Adoption Benchmark Report](./design/adoption-benchmark-report.md).
+**What to expect.** On a pilot with about 60 docs (20 default, 133 dated reports, 2 handoff docs), a rules-only import produced 1,603 candidates; review took about 70 AI calls and about 1 hour, plus 5 minutes to warm embeddings. Before the plan existed, the same project produced 6,610 candidates and ran out of quota. Correct answers on the question set were 18 to 22 of 35, with no harmful answer once a stale record was corrected; verify cited facts in the source code memory names rather than reading internal human docs unprompted. See the [Adoption Benchmark Report](./design/adoption-benchmark-report.md).
 
 `--json` returns the same numbers as one object: `docs` (by class), `candidates`, `archive_chunks`, `truncated`, `ai` (`extraction_calls`, `review_calls`, `total_calls`, `runs_needed`, `provider`, `available`, `until`, ...), and `estimate` (`typical_seconds`, `max_seconds`). For the scaffold, the plan covers the docs the scaffold itself imports (the README, instruction files, and `docs/`); the scaffold imports them by rules only, and the AI calls start with `aw-memory import docs`.
 
@@ -76,7 +76,7 @@ aw-memory scaffold adopt-existing --dry-run
 aw-memory scaffold adopt-existing --import docs,scripts --human-only "<operator-only command>"
 ```
 
-It initializes `.aw/memory/`, writes a warn-only policy only when none exists, imports the chosen sources as candidates, regenerates projections, and writes the stage 5 protocol to `.aw/memory/proposals/agent-instructions.patch.md` instead of editing `AGENTS.md` or `CLAUDE.md` (apply it with `aw-memory instructions apply --yes`; see [Memory And Docs](./memory-and-docs.md)). The new policy sets `context.docs_access: warn`. Choices it cannot make (human-only commands, import scope, which sections become generated blocks) are recorded as candidate open questions. It also installs the Claude Code and git hooks and the nightly upkeep schedule unless you pass `--hooks none` and `--schedule none`; see [Hooks And The Guard](./hooks-and-guard.md). It never overwrites an existing file other than projections (the one merge is aw-memory entries in `.claude/settings.json`), so re-running it is safe. The `workspace:project-memory-scaffold` skill walks through it; the stages below still apply for blocks, drift checks, and review.
+It initializes `.aw/memory/`, writes a warn-only policy only when none exists, imports the chosen sources as candidates, regenerates projections, and writes the stage 5 protocol to `.aw/memory/proposals/agent-instructions.patch.md` instead of editing `AGENTS.md` or `CLAUDE.md` (apply it with `aw-memory instructions apply --yes`; see [Memory And Docs](./memory-and-docs.md)). The new policy sets `context.docs_access: block` (symmetrically blocking unasked reads and edits of internal `human_docs` while exempting built documentation frameworks detected by `detectBuiltDocSurfaces` or listed in `context.product_docs`). Choices it cannot make (human-only commands, import scope, which sections become generated blocks) are recorded as candidate open questions. It also installs the Claude Code and git hooks and the nightly upkeep schedule unless you pass `--hooks none` and `--schedule none`; see [Hooks And The Guard](./hooks-and-guard.md). It never overwrites an existing file other than projections (the one merge is aw-memory entries in `.claude/settings.json`), so re-running it is safe. Note that `aw-memory scaffold create-new` skips generating `docs/state.md` and `docs/hazards.md` unless `--with-docs` is passed. The `workspace:project-memory-scaffold` skill walks through it; the stages below still apply for blocks, drift checks, and review.
 
 ## What Moves And What Stays
 
@@ -109,7 +109,7 @@ aw-memory import scripts scripts
 aw-memory review list
 ```
 
-Imports only add candidates to `.aw/memory/inbox.jsonl`. Nothing is accepted automatically. Auto-review takes them most valuable first: operator actions, traps, invariants, and decisions before results, then scripts and commits. Accepted traps and invariants also feed the pre-action guard. The review workflow is in the `workspace:project-memory-maintenance` skill.
+Imports only add candidates to `.aw/memory/inbox.jsonl` (nothing from passive doc or script imports is accepted automatically; contrast `aw-memory record` and `close-session`, which verify evidence and accept directly as `agent-direct` unless `--candidate` is passed). Auto-review takes candidates most valuable first: operator actions, traps, invariants, and decisions before results, then scripts and commits. Accepted traps and invariants also feed the pre-action guard. The review workflow is in the `workspace:project-memory-maintenance` skill.
 
 ### Import docs as facts
 
@@ -123,7 +123,7 @@ Imports only add candidates to `.aw/memory/inbox.jsonl`. Nothing is accepted aut
 - **The heading is metadata, never the subject:** a fact's subject is the first words of its own statement. The section heading path it was read under (`Operations > Service limits`) is stored separately as the optional `section` field (one line, at most 200 characters). Headings are renamed, renumbered, and re-dated far more often than the fact under them, and a stale heading in the subject once made an outdated number look current. Statements do not borrow the heading either: a command table row falls back to its own column header, and a command block or numbered procedure with no introducing sentence is described by its commands alone. Search indexes `section` at the lowest weight, so a heading word still finds the fact but never outranks a subject match.
 - **Re-import keeps `section` current:** when a doc is read again, each candidate and accepted record that cites it is located by its quote. A renamed heading, or a record with no `section` yet, gets the current path written in place under the memory lock (metadata only: id, statement, status, and review are untouched), and the run reports `sections_reanchored`. If the old and the new heading both carry a date or time stamp and it changed ("verified 2026-01-10T08:00Z" to "verified 2026-02-01T09:30Z"), nothing is rewritten; the run lists `sections_restamped` and prints one line per section ("2 fact(s) cite an older version of docs/ops.md § Operations > Service limits — verified 2026-02-01T09:30Z") so the facts can be checked against the doc. Retiring them is automatic only for a [trusted live-state section](#trusted-live-state-sections). Stores imported earlier keep their old subjects unless you opt in to the `subjects` step of [`aw-memory migrate`](./project-memory-maintenance.md#migrating-an-existing-store); the heading words in an old subject can help search.
 - **Reconciled:** each run ends by checking the facts that cite the re-read docs against what those docs say now, so a value that moved to another line is superseded or labelled rather than served as current. See [Document Reconciliation](./project-memory-maintenance.md#document-reconciliation).
-- **Bounded and resumable:** each run is capped (`doc_import.max_ai_calls_per_run`, `max_docs_per_run`). `.aw/memory/doc-coverage.json` records each doc's content hash, its facts, and how far AI extraction got, so the next `import docs` (or the nightly upkeep) continues where one stopped and skips unchanged docs. Re-runs never duplicate a fact.
+- **Bounded and resumable:** each run is capped (`doc_import.max_ai_calls_per_run`, `max_docs_per_run`). `.aw/memory/doc-coverage.json` records each doc's content hash, its facts, and how far AI extraction got, so an explicit `import docs` continues where one stopped and skips unchanged docs without duplicating facts. Because memory is the operational SSOT (`doc_import.upkeep: false` by default, and `ensureSsotMigration` sets `retired_from_loop: true`), nightly upkeep and boot cards do not nag about unimported docs unless you opt in.
 - **A cut-off doc says so:** the rules read at most `doc_import.max_facts_per_doc` facts from a doc, raised automatically to one fact per 25 lines (at most 500) so a long doc is not cut at the count that suits a short one. When a doc still has more, the report says `truncated at line L (cap C)` for that doc (`truncated` in the JSON, with `truncated_docs` in the totals) and adds a summary line; the import still succeeds. A truncated doc is not marked complete, so the next import (and the boot coverage note) revisits it. Nothing is added twice, since a fact's id comes from its content. Raise the cap and import again to read the rest.
 
 ```bash
@@ -235,7 +235,7 @@ The records are checked against the project ledger as well: `supersedes` and `su
 
 ## Stage 3: Put Generated Blocks In The Docs
 
-Where a doc lists facts that now live in memory, replace the hand-kept list with a marker block:
+Where a human doc lists facts that now live in memory and you explicitly sync generated sections for people, replace the hand-kept list with a marker block (both `aw-memory` and `mnema` markers are supported):
 
 ```markdown
 ## Known Traps
@@ -275,13 +275,16 @@ aw-memory project docs --sync-blocks docs/hazards.md docs/state.md --check
 Replace the "read these docs first" list in the agent instruction file with a short protocol:
 
 ```markdown
-At session start, run `aw-memory boot --task "<task>"` (or call `mnema_boot`) and read
-the docs its records cite. Before writing a new script, run `aw-memory tool find "<intent>"`.
-Before a risky command, run `aw-memory guard --cmd "<command>"`. At session end, run
-`aw-memory close-session`.
+Use the memory card injected at session start; run `aw-memory boot --task "<task>"` (or
+call `mnema_boot`) only when no card is present or the task changes, and confirm cited
+facts in source code (code beats memory and docs). Internal human docs are off-limits
+unless the user explicitly asks in the current turn. Before writing a new script, run
+`aw-memory tool find "<intent>"`. Before a risky command, run `aw-memory guard --cmd
+"<command>"`. Record verified facts directly with `aw-memory record`, and end sessions
+with `aw-memory close-session`.
 ```
 
-Boot context is budgeted and cites each record's evidence, so an agent can load the facts it needs for a normal task without reading every doc, and open the full doc only when a cited record points to it. Keep the plan and architecture docs as prose that the boot records cite. With the scaffold's hooks installed, boot, the guard, and capture already run automatically; the protocol is the fallback where hooks are not available. MCP registration is optional; see [Project Memory MCP Server](./project-memory-mcp.md).
+Boot context is budgeted and cites each record's evidence, so an agent uses memory as the operational SSOT without reading internal `human_docs` (which `docs_access: "block"` guards symmetrically on both reads and writes unless the user explicitly asks in the current turn). Built documentation frameworks (`product_docs`) stay exempted and are updated normally alongside code changes. Keep internal plan and architecture docs for humans only. With the scaffold's hooks installed, boot, the guard, and capture already run automatically; the protocol is the fallback where hooks are not available. MCP registration is optional; see [Project Memory MCP Server](./project-memory-mcp.md).
 
 ## Rolling Back
 
