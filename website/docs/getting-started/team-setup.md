@@ -15,9 +15,9 @@ keywords: [teammate, team, onboarding, shared memory, merge, gitattributes, giti
 
 The teammate follows [Install](./install.mdx): clone the workspace, run the installer. That one step gives them, for every project on the machine:
 
-- the skills, references, and instructions for Claude Code, Codex, and Cursor;
-- the `scout`, `runner`, and `implementer` subagent roles;
-- user-level memory hooks that start only in projects that have `.aw/memory`, and the `aw-memory` command in `~/.agents/bin` (the installer prints the one `PATH` line to add if needed);
+- the skills, references, and instructions for Claude Code, Codex, Antigravity, Grok Build / Cursor, VS Code Copilot / Copilot CLI, and OpenCode;
+- the `scout`, `runner`, `implementer`, and `advisor` subagent roles;
+- user-level memory hooks across all six native-hook apps (auto-initializing `.aw/memory/` in eligible Git repositories on first `SessionStart` and prompting once via `bootstrap-repo` in eligible non-git folders, with non-startup hooks staying silent without memory), plus the `aw-memory` command in `~/.agents/bin` (the installer prints the one `PATH` line to add if needed);
 - a per-model `autoCompactWindow` in `~/.claude/settings.json` (`300,000` for Opus, Sonnet, and Fable models, `200,000` for Haiku), migrating unrecorded `400,000` defaults once to `300,000` and tracking AW-owned values in `~/.claude/aw-added-settings.json`. Custom values they set themselves, or entries they later edit or delete, are never overwritten.
 
 ## 2. Clone the project
@@ -31,7 +31,7 @@ Nothing else is needed. A project's memory travels in git:
 | `.aw/memory/.gitignore` | Keeps machine-local files out of git: `cache/`, locks, hook state, `hook.log*`, and the upkeep stamps. |
 | `.gitattributes` with `.aw/memory/*.jsonl merge=aw-ledger` | Tells git to merge the ledgers with `aw-memory merge-driver`, which merges record by record: a three-way merge by record id (freshness by line), and when both sides changed the same record, it keeps both sides' supersession links, the most decided review status (superseded, then retired, rejected, accepted, candidate), and the other fields from the later copy. If two clones each amended the same decision, both amendments stay current until one is reviewed. When it cannot merge, it leaves ordinary git conflict markers (the result of `git merge-file`) for you to resolve. An older `merge=union` line that AW wrote is replaced. |
 
-The two team files, and the merge driver in each clone's own `.git/config` (it is per clone, so it is never committed), are set up on the next memory write in a project that lacks them and again at session start, so an existing project needs no step from you. Commit the two files when you see them appear. If the driver is missing, git does a normal text merge and shows a visible conflict, never a silent union. A team file, pin or config that is a symlink or a hard-linked file is never written through: it is skipped and `hook.log` says why, so add the lines by hand there. Codex user-level hooks do not set any of this up; a Claude Code session start or an `aw-memory` command does.
+The two team files, and the merge driver in each clone's own `.git/config` (it is per clone, so it is never committed), are set up on the next memory write in a project that lacks them and again at session start, so an existing project needs no step from you. Commit the two files when you see them appear. If the driver is missing, git does a normal text merge and shows a visible conflict, never a silent union. A team file, pin or config that is a symlink or a hard-linked file is never written through: it is skipped and `hook.log` says why, so add the lines by hand there. User-level hooks across untrusted harnesses (`Codex`, `Antigravity`, `Cursor`, `Copilot`, and `OpenCode`) skip team-file writes in unpinned repositories; Claude Code `SessionStart`, trusted project hooks, or an `aw-memory` CLI command sets them up.
 
 When the teammate opens the project in Claude Code, the session card shows the same stage, handoff, traps, and decisions. If the CLI is missing, the first line of the session says so and points here.
 

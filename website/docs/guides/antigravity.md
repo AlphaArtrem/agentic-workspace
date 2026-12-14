@@ -63,9 +63,9 @@ The workspace installs four custom subagents (`scout`, `runner`, `implementer`, 
 
 Antigravity loads `~/.gemini/config/AGENTS.md` first and layers any workspace `AGENTS.md` or `GEMINI.md` on top. Put project-specific rules in the project's own `AGENTS.md` or `.agents/rules/`.
 
-## Optional: project memory
+## Project memory
 
-The installer adds user-level [Antigravity memory hooks](../project-memory/hooks-and-guard.md#antigravity-hooks) once in `~/.gemini/config/hooks.json`, covering every AW memory project without per-project setup. Optional stdio MCP registration in `~/.gemini/config/mcp_config.json` is covered in [Project Memory MCP Server](../project-memory/project-memory-mcp.md#antigravity).
+The installer adds user-level [Antigravity memory hooks](../project-memory/hooks-and-guard.md#antigravity-hooks) once in `~/.gemini/config/hooks.json`, auto-initializing `.aw/memory/` in eligible Git repositories on first `SessionStart` and emitting a one-time `bootstrap-repo` prompt in eligible non-git folders without per-project setup. Optional stdio MCP registration in `~/.gemini/config/mcp_config.json` is never written by the installer; see [Project Memory MCP Server](../project-memory/project-memory-mcp.md#antigravity).
 
 ## See also
 

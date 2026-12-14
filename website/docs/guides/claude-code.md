@@ -73,13 +73,13 @@ To keep Claude sessions from accumulating long, expensive contexts before auto-c
 
 `~/.claude/CLAUDE.md` loads alongside a project's own `CLAUDE.md`; it does not replace it. When you open this workspace repository itself in Claude Code, its generated `CLAUDE.md` at the repository root loads as the project file as well.
 
-## Optional: project memory
+## Project memory
 
-To give Claude Code a project's memory through MCP (`.mcp.json` or `claude mcp add`) see [Project Memory MCP Server](../project-memory/project-memory-mcp.md#claude-code). The installer never registers the MCP server. It does install gated user-level memory hooks that run only in projects with `.aw/memory`; see [Hooks And The Guard](../project-memory/hooks-and-guard.md#user-level-hooks).
+The installer wires user-level memory hooks once in `~/.claude/settings.json` so `.aw/memory/` is always on across eligible Git repositories—auto-initializing `.aw/memory/` on first `SessionStart` and prompting once via `bootstrap-repo` in eligible non-git folders; see [Hooks And The Guard](../project-memory/hooks-and-guard.md#user-level-hooks). The installer never registers the optional MCP server; to expose memory tools over MCP (`.mcp.json` or `claude mcp add`), see [Project Memory MCP Server](../project-memory/project-memory-mcp.md#claude-code).
 
 ### Migrating Claude Code private auto-memory
 
-AW keeps project memory in `.aw/memory/` so Claude Code, Codex, and Antigravity share the same project facts, decisions, and traps. Claude Code's built-in private auto-memory stores separate notes that only Claude Code can see.
+AW keeps project memory in `.aw/memory/` (while leaving legacy `.mnema/` stores untouched) so Claude Code, Codex, Antigravity, Grok Build / Cursor, VS Code Copilot / Copilot CLI, and OpenCode share the same project facts, decisions, and traps. Claude Code's built-in private auto-memory stores separate notes that only Claude Code can see.
 
 When `~/.claude` already exists and `autoMemoryEnabled` is not already `false`, interactive installer and update runs ask whether to turn off Claude's separate `autoMemoryEnabled` and `autoDreamEnabled` settings and import existing notes into `.aw/memory/` (`--claude-auto-memory off|keep` on Unix or `-ClaudeAutoMemory off|keep` on Windows for non-interactive runs). Answering Yes runs `aw-memory import claude-auto`, importing eligible notes as reviewable candidate records instead of leaving a split memory store.
 

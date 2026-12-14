@@ -119,7 +119,7 @@ aw-memory amend mem_decision_ab12 --statement "The widget limit is sixty." \
 
 `amend` appends one accepted successor and marks the old record `superseded` (with the backlink) in a single locked, journaled step, so the ledger never holds half a correction. The successor gets a new id, supersedes the old record, and keeps its type, scope, subject, tags, and confidence unless you pass `--subject`, `--type`, `--scope`, `--confidence`, or `--tags`; its evidence is the old record's unless you pass `--evidence` (repeatable, `kind:ref`, each optionally followed by `--quote`). The reviewer is recorded as the one who made the correction, `--reason` is stored as `review.reason`, and `--json` prints `{ ok, old, new, record }`. Search and session-start context return the successor and not the superseded record; `search --historical` still finds the old one.
 
-The target must be a current accepted record. A candidate is refused with `amend.not_accepted` (use `review edit`); a superseded, retired, or rejected record with `amend.not_current`, naming the record that now stands in its place; an unknown id with `amend.missing`. Nothing is written in those cases. `--reviewer` follows the review rule (required unless a person is at an interactive terminal), `amend` is refused inside a headless AI reviewer (`review.headless_refused`), and over MCP the same correction is `aw_memory_review` with `action: "amend"`, `edits`, and optional `evidence` and `reason`, recorded as `agent`.
+The target must be a current accepted record. A candidate is refused with `amend.not_accepted` (use `review edit`); a superseded, retired, or rejected record with `amend.not_current`, naming the record that now stands in its place; an unknown id with `amend.missing`. Nothing is written in those cases. `--reviewer` follows the review rule (required unless a person is at an interactive terminal), `amend` is refused inside a headless AI reviewer (`review.headless_refused`), and over MCP the same correction is `mnema_review` with `action: "amend"`, `edits`, and optional `evidence` and `reason`, recorded as `agent`.
 
 To propose records without accepting them, `aw-memory append --candidate --file records.jsonl` writes them to the inbox as unreviewed candidates: any status, review decision, or `superseded_by` in the input is dropped, and `supersedes` is kept. Plain `append` still writes straight to the accepted ledger.
 
@@ -395,7 +395,7 @@ aw-memory report --as-of 2026-12-01T00:00:00Z
 
 The report is deterministic: the same ledger, inbox, policy, docs, and `--as-of` time give the same output. Without `--as-of` the current time is used, so ages change from day to day. Record text is untrusted: Markdown output keeps each value on one line, and the HTML page escapes every value, has no scripts, loads nothing external, and follows the system light or dark setting.
 
-The MCP tool `aw_memory_report` returns the same report (`structuredContent` equals `report --json`, text equals the Markdown). It is read-only and never writes the HTML file.
+The MCP tool `mnema_report` returns the same report (`structuredContent` equals `report --json`, text equals the Markdown). It is read-only and never writes the HTML file.
 
 `report.html` depends on the report time, so `project docs --check` does not compare it. Regenerate it with `report --html` or `maintain`.
 
