@@ -3,7 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-AW_HOME="${AW_HOME:-${HOME}}"
+export AW_HOME="${AW_HOME:-${HOME}}"
 AW_CODEX_HOME="${CODEX_HOME:-${AW_HOME}/.codex}"
 case "${AW_CODEX_HOME}" in
   /*) ;;

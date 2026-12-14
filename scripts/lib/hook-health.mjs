@@ -78,12 +78,23 @@ const CELLAR_NODE_RE = /[/\\]Cellar[/\\]node(?:@[^/\\]+)?[/\\][^/\\]+[/\\]bin[/\
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 function resolveHome(options = {}) {
-  return options.home ?? options.env?.AW_HOME ?? options.env?.HOME ?? homedir();
+  const pick = (v) => (typeof v === 'string' && v.trim() !== '' ? v.trim() : null);
+  return pick(options.home) ?? pick(options.env?.AW_HOME) ?? pick(options.env?.HOME) ?? homedir();
 }
 
 function resolveEnvDir(raw, baseDir, fallback) {
   if (typeof raw === 'string' && raw.trim() !== '') return resolve(baseDir, raw);
   return fallback;
+}
+
+function resolveEnvSetting(env, keys, baseDir = process.cwd()) {
+  for (const key of keys) {
+    const raw = env?.[key];
+    if (typeof raw === 'string' && raw.trim() !== '') {
+      return resolve(baseDir, raw.trim());
+    }
+  }
+  return null;
 }
 
 function stripJsonCommentsAndTrailingCommas(text) {
@@ -809,15 +820,38 @@ export async function discoverHookConfigs({
   const geminiDir = resolveEnvDir(env.GEMINI_CONFIG_DIR, process.cwd(), join(resolvedHome, '.gemini', 'config'));
 
   const targets = [
-    { app: 'claude', scope: 'user', path: claudeSettingsPath ?? join(resolvedHome, '.claude', 'settings.json'), validateEvents: true },
-    { app: 'codex', scope: 'user', path: codexHooksPath ?? join(codexHome, 'hooks.json'), validateEvents: true },
+    {
+      app: 'claude',
+      scope: 'user',
+      path: claudeSettingsPath
+        ?? resolveEnvSetting(env, ['MNEMA_USER_SETTINGS', 'AW_USER_SETTINGS'])
+        ?? join(resolvedHome, '.claude', 'settings.json'),
+      validateEvents: true,
+    },
+    {
+      app: 'codex',
+      scope: 'user',
+      path: codexHooksPath
+        ?? resolveEnvSetting(env, ['MNEMA_CODEX_USER_SETTINGS', 'AW_CODEX_USER_SETTINGS'])
+        ?? join(codexHome, 'hooks.json'),
+      validateEvents: true,
+    },
     {
       app: 'cursor',
       scope: 'user',
-      path: cursorHooksPath ?? (env.CURSOR_HOOKS_PATH ? resolveEnvDir(env.CURSOR_HOOKS_PATH, process.cwd(), join(resolvedHome, '.cursor', 'hooks.json')) : join(resolvedHome, '.cursor', 'hooks.json')),
+      path: cursorHooksPath
+        ?? resolveEnvSetting(env, ['MNEMA_CURSOR_USER_SETTINGS', 'AW_CURSOR_USER_SETTINGS', 'CURSOR_HOOKS_PATH'])
+        ?? join(resolvedHome, '.cursor', 'hooks.json'),
       validateEvents: true,
     },
-    { app: 'antigravity', scope: 'user', path: antigravityHooksPath ?? join(geminiDir, 'hooks.json'), validateEvents: true },
+    {
+      app: 'antigravity',
+      scope: 'user',
+      path: antigravityHooksPath
+        ?? resolveEnvSetting(env, ['MNEMA_ANTIGRAVITY_USER_SETTINGS', 'AW_ANTIGRAVITY_USER_SETTINGS'])
+        ?? join(geminiDir, 'hooks.json'),
+      validateEvents: true,
+    },
   ];
 
   if (projectDir) {
@@ -846,7 +880,13 @@ export async function discoverHookConfigs({
     }
   }
 
-  const ocUserDir = opencodeDir ? resolve(opencodeDir) : opencodeUserConfigDir(env, home);
+  const pick = (v) => (typeof v === 'string' && v.trim() !== '' ? v.trim() : null);
+  const explicitHome = pick(home);
+  const awHome = pick(env?.AW_HOME);
+  const envHome = pick(env?.HOME) ?? pick(env?.USERPROFILE);
+  const awHomeDiffers = Boolean(awHome && (!envHome || resolve(awHome) !== resolve(envHome)));
+  const opencodeHome = explicitHome ?? (awHomeDiffers ? awHome : undefined);
+  const ocUserDir = opencodeDir ? resolve(opencodeDir) : opencodeUserConfigDir(env, opencodeHome);
   for (const name of ['opencode.json', 'opencode.jsonc']) {
     targets.push({ app: 'opencode', scope: 'user', path: join(ocUserDir, name), validateEvents: false, jsonc: true, presenceOnly: true });
     if (projectDir) {
@@ -1116,7 +1156,8 @@ async function validateOpenCodePluginConfig(cfg, { pathEnv, versionCache, issues
     if (error.code !== 'ENOENT') idxReadError = error.message;
   }
 
-  if (pkg.exists || idxText !== null || idxReadError !== null) {
+  const dirEntries = await readdir(pluginDir).catch(() => []);
+  if (pkg.exists || idxText !== null || idxReadError !== null || (cfg.isPluginDir && dirEntries.length === 0)) {
     if (!pkg.exists) {
       issues.push({
         code: 'invalid_json',

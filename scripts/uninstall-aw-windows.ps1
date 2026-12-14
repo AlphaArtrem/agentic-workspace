@@ -444,6 +444,11 @@ foreach ($tool in 'aw-memory', 'aw-skills', 'token-bench', 'mnema') {
     Remove-PathIfPresent $shim
   }
 }
+$binDir = Join-Path $awHome '.agents/bin'
+if ((Test-Path -LiteralPath $binDir -PathType Container) -and -not (Get-ChildItem -LiteralPath $binDir -Force | Select-Object -First 1)) {
+  Remove-Item -LiteralPath $binDir -Force
+  Write-Host "Removed $binDir"
+}
 
 # Repo-local generated outputs live inside the clone, so they are always removed.
 Remove-PathIfPresent (Join-Path $repoRoot 'AGENTS.md')

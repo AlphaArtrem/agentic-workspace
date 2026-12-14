@@ -14,6 +14,7 @@ import { repoRoot } from './lib/paths.mjs';
 import { antigravityNudgeCommand, mergeAntigravityNudgeHook } from './lib/skill-nudge-install.mjs';
 import {
   applyVscodeAgentsMdSetting,
+  defaultVscodeSettingsPath,
   defaultVscodeUserDir,
   parseJsoncObject,
   uninstallVscodeAgentsMdSetting,
@@ -2358,6 +2359,20 @@ test('vscode-jsonc defaultVscodeUserDir resolves platform defaults and AW_VSCODE
     defaultVscodeUserDir({ platform: 'linux', env: {}, home: '/home/alice' }),
     join('/home/alice', '.config', 'Code', 'User'),
   );
+  assert.equal(
+    defaultVscodeUserDir({
+      platform: 'linux',
+      env: { HOME: '/home/alice', AW_HOME: '/tmp/aw-home', XDG_CONFIG_HOME: '/home/alice/.xdg' },
+    }),
+    join('/tmp/aw-home', '.config', 'Code', 'User'),
+  );
+  assert.equal(
+    defaultVscodeUserDir({
+      platform: 'win32',
+      env: { USERPROFILE: 'C:\\Users\\alice', AW_HOME: 'C:\\Temp\\aw-home', APPDATA: 'C:\\Users\\alice\\AppData\\Roaming' },
+    }),
+    join('C:\\Temp\\aw-home', 'AppData', 'Roaming', 'Code', 'User'),
+  );
 });
 
 test('vscode-jsonc parseJsoncObject parses comments/trailing commas, keeps string markers intact, and rejects invalid inputs', () => {
@@ -2842,4 +2857,428 @@ test('install-aw-unix.sh and uninstall-aw-unix.sh E2E manage OpenCode links, plu
   }
   assert.equal(await readFile(customAgentPath, 'utf8'), '# user custom opencode agent\n');
   assert.equal(await readFile(opencodeJsoncPath, 'utf8'), initialOpencodeJsonc);
+});
+
+test('install-aw-unix.sh and uninstall-aw-unix.sh export AW_HOME to child node processes when AW_HOME starts unset', unixOnly, async (t) => {
+  const { repo, home } = await createInstallSandbox(t);
+  await writeFile(
+    join(repo, 'scripts', 'aw-skills.mjs'),
+    "import { appendFileSync } from 'node:fs';\nappendFileSync(new URL('../aw-home-env.log', import.meta.url), `${process.env.AW_HOME ?? 'UNSET'}\\n`);\n",
+  );
+  const env = {
+    ...process.env,
+    HOME: home,
+    CI: 'true',
+    CODEX_HOME: '',
+    GEMINI_CONFIG_DIR: '',
+    OPENCODE_CONFIG_DIR: '',
+    AW_OPENCODE_CONFIG_DIR: '',
+    MNEMA_OPENCODE_CONFIG_DIR: '',
+    XDG_CONFIG_HOME: '',
+  };
+  delete env.AW_HOME;
+  delete env.AW_VSCODE_USER_DIR;
+
+  for (const script of ['install-aw-unix.sh', 'uninstall-aw-unix.sh']) {
+    const res = spawnSync('bash', [join(repo, 'scripts', script)], {
+      cwd: home,
+      encoding: 'utf8',
+      env,
+      timeout: 30_000,
+    });
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+  }
+  const seen = (await readFile(join(repo, 'aw-home-env.log'), 'utf8')).trim().split('\n');
+  assert.ok(seen.length >= 4);
+  assert.equal(seen.every((v) => v === home), true, `expected exported AW_HOME=${home}, got: ${JSON.stringify(seen)}`);
+});
+
+test('install-aw-unix.sh and uninstall-aw-unix.sh full 6-app E2E under AW_HOME !== HOME with canary HOME, JSONC VS Code, RTK, byte-identical re-run, and clean uninstall', unixOnly, async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'aw-6app-e2e-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const repoCopy = join(root, 'repo');
+  const realHome = join(root, 'real-home');
+  const awHome = join(root, 'aw-home');
+  const stableBinDir = join(root, 'stable-bin');
+  await mkdir(repoCopy, { recursive: true });
+  await mkdir(realHome, { recursive: true });
+  await mkdir(awHome, { recursive: true });
+  await mkdir(stableBinDir, { recursive: true });
+
+  const stableNode = join(stableBinDir, 'node');
+  await symlink(process.execPath, stableNode);
+  const stubRtk = join(stableBinDir, 'rtk');
+  await writeFile(
+    stubRtk,
+    '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "rtk 0.25.0"; else printf \'{"continue":true,"permission":"allow"}\\n\'; fi\n',
+    { mode: 0o755 },
+  );
+
+  const noGitFilter = (src) => !src.endsWith(`${sep}.git`) && !src.includes(`${sep}.git${sep}`);
+  for (const rel of ['scripts', '.aw_registry', '.aw_rules']) {
+    await cp(join(repoRoot, rel), join(repoCopy, rel), { recursive: true, filter: noGitFilter });
+  }
+  await mkdir(join(repoCopy, 'packages'), { recursive: true });
+  await cp(join(repoRoot, 'packages', 'mnema'), join(repoCopy, 'packages', 'mnema'), { recursive: true, filter: noGitFilter });
+
+  // Plant canary files in $HOME and verify $HOME stays untouched across install + uninstall.
+  const canaries = new Map([
+    [join(realHome, '.claude', 'settings.json'), '{"canary":"claude-home"}\n'],
+    [join(realHome, '.codex', 'hooks.json'), '{"canary":"codex-home"}\n'],
+    [join(realHome, '.cursor', 'hooks.json'), '{"canary":"cursor-home"}\n'],
+    [join(realHome, '.copilot', 'hooks', 'aw-hooks.json'), '{"canary":"copilot-home"}\n'],
+    [join(realHome, '.gemini', 'config', 'hooks.json'), '{"canary":"gemini-home"}\n'],
+    [join(realHome, '.config', 'opencode', 'opencode.jsonc'), '{"canary":"opencode-home"}\n'],
+  ]);
+  for (const [canaryPath, body] of canaries) {
+    await mkdir(dirname(canaryPath), { recursive: true });
+    await writeFile(canaryPath, body, 'utf8');
+  }
+
+  // Pre-seed user configs & VS Code settings.json inside $AW_HOME.
+  const claudeDir = join(awHome, '.claude');
+  const codexDir = join(awHome, '.codex');
+  const agyDir = join(awHome, '.gemini', 'config');
+  const cursorDir = join(awHome, '.cursor');
+  const copilotDir = join(awHome, '.copilot');
+  const opencodeDir = join(awHome, '.config', 'opencode');
+  for (const dir of [claudeDir, codexDir, agyDir, cursorDir, join(copilotDir, 'hooks'), opencodeDir]) {
+    await mkdir(dir, { recursive: true });
+  }
+
+  const initialClaudeSettings = {
+    theme: 'dark',
+    hooks: {
+      Notification: [{ matcher: '', hooks: [{ type: 'command', command: 'echo keep-user-claude', timeout: 5 }] }],
+    },
+  };
+  await writeFile(join(claudeDir, 'settings.json'), `${JSON.stringify(initialClaudeSettings, null, 2)}\n`, 'utf8');
+
+  const initialCodexHooks = {
+    hooks: {
+      Stop: [{ hooks: [{ type: 'command', command: 'echo keep-user-codex', timeout: 5 }] }],
+    },
+  };
+  await writeFile(join(codexDir, 'hooks.json'), `${JSON.stringify(initialCodexHooks, null, 2)}\n`, 'utf8');
+
+  const initialAgyHooks = {
+    'user-custom': { PostInvocation: [{ type: 'command', command: 'echo keep-user-agy', timeout: 5 }] },
+  };
+  await writeFile(join(agyDir, 'hooks.json'), `${JSON.stringify(initialAgyHooks, null, 2)}\n`, 'utf8');
+  await writeFile(join(agyDir, 'skills.json'), `${JSON.stringify({ entries: [{ path: '/tmp/user-custom-skills' }] }, null, 2)}\n`, 'utf8');
+
+  const initialCursorHooks = {
+    version: 1,
+    hooks: {
+      preToolUse: [{ matcher: 'Read', command: 'echo keep-user-cursor', timeout: 5 }],
+    },
+  };
+  await writeFile(join(cursorDir, 'hooks.json'), `${JSON.stringify(initialCursorHooks, null, 2)}\n`, 'utf8');
+
+  const initialCopilotHooks = {
+    version: 1,
+    hooks: {
+      postToolUse: [{ type: 'command', bash: 'echo keep-user-copilot', timeoutSec: 5 }],
+    },
+  };
+  await writeFile(join(copilotDir, 'hooks', 'aw-hooks.json'), `${JSON.stringify(initialCopilotHooks, null, 2)}\n`, 'utf8');
+
+  const initialOpencodeJsonc = [
+    '{',
+    '  // Keep OpenCode user comment',
+    '  "$schema": "https://opencode.ai/config.json",',
+    '  "model": "anthropic/claude-sonnet-4-5",',
+    '}',
+    '',
+  ].join('\n');
+  await writeFile(join(opencodeDir, 'opencode.jsonc'), initialOpencodeJsonc, 'utf8');
+
+  const vscodeSettingsPath = defaultVscodeSettingsPath({ env: { AW_HOME: awHome } });
+  await mkdir(dirname(vscodeSettingsPath), { recursive: true });
+  const initialVscodeSettings = [
+    '{',
+    '  // Keep user VS Code comment',
+    '  "editor.fontSize": 14,',
+    '}',
+    '',
+  ].join('\n');
+  await writeFile(vscodeSettingsPath, initialVscodeSettings, 'utf8');
+
+  const env = {
+    ...process.env,
+    HOME: realHome,
+    AW_HOME: awHome,
+    CODEX_HOME: '',
+    GEMINI_CONFIG_DIR: '',
+    OPENCODE_CONFIG_DIR: '',
+    AW_OPENCODE_CONFIG_DIR: '',
+    MNEMA_OPENCODE_CONFIG_DIR: '',
+    XDG_CONFIG_HOME: '',
+    CI: 'true',
+    PATH: `${stableBinDir}:/usr/bin:/bin`,
+  };
+  for (const key of Object.keys(env)) {
+    if (/^(AW_MEMORY_|AW_USER_SETTINGS|AW_VSCODE_USER_DIR|CURSOR_HOOKS_PATH|COPILOT_HOOKS_PATH|MNEMA_)/.test(key)) delete env[key];
+  }
+
+  const runScript = (name) => spawnSync('bash', [join(repoCopy, 'scripts', name)], {
+    cwd: awHome,
+    encoding: 'utf8',
+    env,
+    timeout: 60_000,
+  });
+
+  // 1. Install across all 6 apps under AW_HOME !== HOME.
+  const first = runScript('install-aw-unix.sh');
+  assert.equal(first.status, 0, first.stderr || first.stdout);
+
+  // Shared links & .agents/bin shims.
+  assert.equal(await readlink(join(awHome, '.agents', 'skills')), join(repoCopy, '.agents', 'skills'));
+  assert.equal(await readlink(join(awHome, '.agents', 'references')), join(repoCopy, '.agents', 'references'));
+  for (const tool of ['aw-memory', 'aw-skills', 'token-bench', 'mnema']) {
+    const shimPath = join(awHome, '.agents', 'bin', tool);
+    assert.match(await readFile(shimPath, 'utf8'), /aw command shim \(agentic-workspace\)/);
+  }
+
+  // Claude.
+  assert.equal(await readlink(join(claudeDir, 'CLAUDE.md')), join(repoCopy, '.agents', 'global', 'CLAUDE.md'));
+  assert.equal(await readlink(join(claudeDir, 'skills')), join(repoCopy, '.agents', 'skills'));
+  assert.equal(await readlink(join(claudeDir, 'references')), join(repoCopy, '.agents', 'references'));
+  assert.equal(await readlink(join(claudeDir, 'rules')), join(repoCopy, '.agents', 'rules'));
+  for (const role of ['advisor', 'implementer', 'runner', 'scout']) {
+    assert.equal(await readlink(join(claudeDir, 'agents', `${role}.md`)), join(repoCopy, '.agents', 'claude-agents', `${role}.md`));
+  }
+  const claudeDoc = JSON.parse(await readFile(join(claudeDir, 'settings.json'), 'utf8'));
+  assert.equal(claudeDoc.theme, 'dark');
+  assert.ok(claudeDoc.skillOverrides);
+  assert.ok(claudeDoc.modelSettings);
+  assert.equal(claudeDoc.mcpServers, undefined);
+  assert.ok(claudeDoc.hooks.Notification.some((g) => g.hooks?.some((h) => h.command === 'echo keep-user-claude')));
+  assert.ok(claudeDoc.hooks.SessionStart.some((g) => g.hooks?.some((h) => h.command.includes('aw-memory'))));
+  assert.ok(claudeDoc.hooks.SessionStart.some((g) => g.hooks?.some((h) => h.command.includes('aw-health-hook'))));
+  assert.ok(claudeDoc.hooks.PreToolUse.some((g) => g.hooks?.some((h) => h.command.includes('rtk hook claude'))));
+  assert.ok(claudeDoc.hooks.UserPromptSubmit.some((g) => g.hooks?.some((h) => h.command.includes('model-split-hook'))));
+
+  // Codex.
+  assert.equal(await readlink(join(codexDir, 'AGENTS.md')), join(repoCopy, '.agents', 'global', 'AGENTS.md'));
+  for (const role of ['advisor', 'implementer', 'runner', 'scout']) {
+    const dest = join(codexDir, 'agents', `${role}.toml`);
+    assert.equal((await lstat(dest)).isSymbolicLink(), false);
+    assert.equal(await readFile(dest, 'utf8'), await readFile(join(repoCopy, '.agents', 'codex-agents', `${role}.toml`), 'utf8'));
+  }
+  const codexDoc = JSON.parse(await readFile(join(codexDir, 'hooks.json'), 'utf8'));
+  assert.ok(codexDoc.hooks.Stop.some((g) => g.hooks?.some((h) => h.command === 'echo keep-user-codex')));
+  assert.ok(codexDoc.hooks.SessionStart.some((g) => g.hooks?.some((h) => h.command.includes('hook session-start --codex-user'))));
+  assert.ok(codexDoc.hooks.SessionStart.some((g) => g.hooks?.some((h) => h.command.includes('aw-health-hook'))));
+  assert.ok(codexDoc.hooks.PreToolUse.some((g) => g.hooks?.some((h) => h.command.includes('rtk hook codex'))));
+
+  // Antigravity.
+  assert.equal(await readlink(join(agyDir, 'AGENTS.md')), join(repoCopy, '.agents', 'global', 'GEMINI.md'));
+  assert.equal(await readlink(join(agyDir, 'references')), join(repoCopy, '.agents', 'references'));
+  for (const role of ['advisor', 'implementer', 'runner', 'scout']) {
+    assert.equal(await readlink(join(agyDir, 'agents', `${role}.md`)), join(repoCopy, '.agents', 'agents', `${role}.md`));
+  }
+  const agyRules = (await readdir(join(agyDir, 'rules'))).filter((n) => /^aw-.*\.md$/.test(n));
+  assert.ok(agyRules.length > 0);
+  const agySkills = JSON.parse(await readFile(join(agyDir, 'skills.json'), 'utf8'));
+  assert.ok(agySkills.entries.some((e) => e.path === '/tmp/user-custom-skills'));
+  assert.ok(agySkills.entries.some((e) => e.path === join(repoCopy, '.agents', 'skills')));
+  const agyDoc = JSON.parse(await readFile(join(agyDir, 'hooks.json'), 'utf8'));
+  assert.deepEqual(agyDoc['user-custom'], initialAgyHooks['user-custom']);
+  assert.ok(agyDoc['aw-memory']?.SessionStart);
+  assert.ok(agyDoc['aw-health']?.SessionStart);
+  assert.ok(agyDoc['aw-skill-nudge']?.PostInvocation);
+  assert.ok(agyDoc['aw-rtk']?.PreToolUse);
+
+  // Cursor.
+  assert.equal(await readlink(join(cursorDir, 'skills')), join(repoCopy, '.agents', 'skills'));
+  assert.equal(await readlink(join(cursorDir, 'references')), join(repoCopy, '.agents', 'references'));
+  const cursorDoc = JSON.parse(await readFile(join(cursorDir, 'hooks.json'), 'utf8'));
+  assert.ok(cursorDoc.hooks.preToolUse.some((h) => h.matcher === 'Read' && h.command === 'echo keep-user-cursor'));
+  assert.ok(cursorDoc.hooks.sessionStart.some((h) => h.command.includes('hook session-start --cursor-user')));
+  assert.ok(cursorDoc.hooks.preToolUse.some((h) => h.matcher === 'Shell' && h.command.includes('rtk hook cursor')));
+
+  // Copilot + VS Code JSONC.
+  assert.equal(await readlink(join(copilotDir, 'copilot-instructions.md')), join(repoCopy, '.agents', 'global', 'AGENTS.md'));
+  assert.equal(await readlink(join(copilotDir, 'skills')), join(repoCopy, '.agents', 'skills'));
+  for (const role of ['advisor', 'implementer', 'runner', 'scout']) {
+    assert.equal(await readlink(join(copilotDir, 'agents', `${role}.md`)), join(repoCopy, '.agents', 'claude-agents', `${role}.md`));
+  }
+  const copilotDoc = JSON.parse(await readFile(join(copilotDir, 'hooks', 'aw-hooks.json'), 'utf8'));
+  assert.ok(copilotDoc.hooks.postToolUse.some((h) => h.bash === 'echo keep-user-copilot'));
+  assert.ok(copilotDoc.hooks.sessionStart.some((h) => (h.bash ?? '').includes('hook session-start --copilot-user')));
+  assert.ok(copilotDoc.hooks.preToolUse.some((h) => (h.bash ?? '').includes('rtk hook copilot')));
+  const vscodeAfterInstall = await readFile(vscodeSettingsPath, 'utf8');
+  assert.match(vscodeAfterInstall, /\/\/ Keep user VS Code comment/);
+  assert.equal(parseJsoncObject(vscodeAfterInstall)['chat.useAgentsMdFile'], true);
+
+  // OpenCode.
+  assert.equal(await readlink(join(opencodeDir, 'AGENTS.md')), join(repoCopy, '.agents', 'global', 'AGENTS.md'));
+  assert.equal(await readlink(join(opencodeDir, 'references')), join(repoCopy, '.agents', 'references'));
+  assert.equal(await readlink(join(opencodeDir, 'skills')), join(repoCopy, '.agents', 'skills'));
+  for (const role of ['advisor', 'implementer', 'runner', 'scout']) {
+    assert.equal(await readlink(join(opencodeDir, 'agents', `${role}.md`)), join(repoCopy, '.agents', 'agents', `${role}.md`));
+  }
+  const ocPluginDir = join(opencodeDir, 'plugins', 'aw-memory');
+  assert.equal(JSON.parse(await readFile(join(ocPluginDir, 'package.json'), 'utf8')).name, 'aw-memory-opencode-plugin');
+  assert.match(await readFile(join(ocPluginDir, 'index.mjs'), 'utf8'), /AW_OPENCODE_USER_MEMORY_HOOK/);
+  assert.equal(JSON.parse(await readFile(join(ocPluginDir, 'rtk.json'), 'utf8')).enabled, true);
+  assert.equal(await readFile(join(opencodeDir, 'opencode.jsonc'), 'utf8'), initialOpencodeJsonc);
+
+  // Zero MCP files created anywhere.
+  for (const absent of [
+    join(awHome, '.mcp.json'),
+    join(claudeDir, '.mcp.json'),
+    join(codexDir, 'mcp.json'),
+    join(cursorDir, 'mcp.json'),
+    join(copilotDir, 'mcp-config.json'),
+    join(copilotDir, 'mcp.json'),
+    join(agyDir, 'mcp.json'),
+    join(opencodeDir, 'opencode.json'),
+    join(opencodeDir, 'mcp.json'),
+    join(opencodeDir, 'mcp-config.json'),
+    join(dirname(vscodeSettingsPath), 'mcp.json'),
+  ]) {
+    await assert.rejects(lstat(absent), { code: 'ENOENT' }, `${absent} must not be created`);
+  }
+
+  // 2. Re-run install-aw-unix.sh -> byte-identical hook/settings/plugin files.
+  const trackedFiles = [
+    join(claudeDir, 'settings.json'),
+    join(claudeDir, 'aw-added-settings.json'),
+    join(codexDir, 'hooks.json'),
+    join(codexDir, 'aw-added-settings.json'),
+    join(agyDir, 'hooks.json'),
+    join(agyDir, 'skills.json'),
+    join(agyDir, 'aw-added-settings.json'),
+    join(cursorDir, 'hooks.json'),
+    join(cursorDir, 'aw-added-settings.json'),
+    join(copilotDir, 'hooks', 'aw-hooks.json'),
+    join(copilotDir, 'hooks', 'aw-added-settings.json'),
+    join(ocPluginDir, 'package.json'),
+    join(ocPluginDir, 'index.mjs'),
+    join(ocPluginDir, 'rtk.json'),
+    join(opencodeDir, 'aw-added-settings.json'),
+    vscodeSettingsPath,
+  ];
+  const beforeRerun = await Promise.all(trackedFiles.map((p) => readFile(p, 'utf8')));
+  const second = runScript('install-aw-unix.sh');
+  assert.equal(second.status, 0, second.stderr || second.stdout);
+  const afterRerun = await Promise.all(trackedFiles.map((p) => readFile(p, 'utf8')));
+  for (let i = 0; i < trackedFiles.length; i += 1) {
+    assert.equal(afterRerun[i], beforeRerun[i], `expected byte-identical re-run for ${trackedFiles[i]}`);
+  }
+
+  // 3. Uninstall cleanly removes all AW artifacts while preserving user keys and $HOME canaries.
+  const uninstall = runScript('uninstall-aw-unix.sh');
+  assert.equal(uninstall.status, 0, uninstall.stderr || uninstall.stdout);
+
+  for (const removed of [
+    join(awHome, '.agents', 'skills'),
+    join(awHome, '.agents', 'references'),
+    join(awHome, '.agents', 'bin'),
+    join(claudeDir, 'CLAUDE.md'),
+    join(claudeDir, 'skills'),
+    join(claudeDir, 'references'),
+    join(claudeDir, 'rules'),
+    ...['advisor', 'implementer', 'runner', 'scout'].map((r) => join(claudeDir, 'agents', `${r}.md`)),
+    join(claudeDir, 'aw-added-settings.json'),
+    join(codexDir, 'AGENTS.md'),
+    ...['advisor', 'implementer', 'runner', 'scout'].map((r) => join(codexDir, 'agents', `${r}.toml`)),
+    join(codexDir, 'aw-added-settings.json'),
+    join(agyDir, 'AGENTS.md'),
+    join(agyDir, 'references'),
+    ...agyRules.map((r) => join(agyDir, 'rules', r)),
+    ...['advisor', 'implementer', 'runner', 'scout'].map((r) => join(agyDir, 'agents', `${r}.md`)),
+    join(agyDir, 'aw-added-settings.json'),
+    join(cursorDir, 'skills'),
+    join(cursorDir, 'references'),
+    join(cursorDir, 'aw-added-settings.json'),
+    join(copilotDir, 'copilot-instructions.md'),
+    join(copilotDir, 'skills'),
+    ...['advisor', 'implementer', 'runner', 'scout'].map((r) => join(copilotDir, 'agents', `${r}.md`)),
+    join(copilotDir, 'hooks', 'aw-added-settings.json'),
+    join(opencodeDir, 'AGENTS.md'),
+    join(opencodeDir, 'references'),
+    join(opencodeDir, 'skills'),
+    ...['advisor', 'implementer', 'runner', 'scout'].map((r) => join(opencodeDir, 'agents', `${r}.md`)),
+    ocPluginDir,
+    join(opencodeDir, 'aw-added-settings.json'),
+    join(dirname(vscodeSettingsPath), 'aw-added-settings.json'),
+  ]) {
+    await assert.rejects(lstat(removed), { code: 'ENOENT' }, `${removed} should be removed on uninstall`);
+  }
+
+  // User keys/hooks & JSONC comments preserved.
+  assert.deepEqual(JSON.parse(await readFile(join(claudeDir, 'settings.json'), 'utf8')), initialClaudeSettings);
+  assert.deepEqual(JSON.parse(await readFile(join(codexDir, 'hooks.json'), 'utf8')), initialCodexHooks);
+  assert.deepEqual(JSON.parse(await readFile(join(agyDir, 'hooks.json'), 'utf8')), initialAgyHooks);
+  assert.deepEqual(JSON.parse(await readFile(join(agyDir, 'skills.json'), 'utf8')), { entries: [{ path: '/tmp/user-custom-skills' }] });
+  assert.deepEqual(JSON.parse(await readFile(join(cursorDir, 'hooks.json'), 'utf8')), initialCursorHooks);
+  assert.deepEqual(JSON.parse(await readFile(join(copilotDir, 'hooks', 'aw-hooks.json'), 'utf8')), initialCopilotHooks);
+  assert.equal(await readFile(join(opencodeDir, 'opencode.jsonc'), 'utf8'), initialOpencodeJsonc);
+  assert.equal(await readFile(vscodeSettingsPath, 'utf8'), initialVscodeSettings);
+
+  // $HOME canary files untouched.
+  for (const [canaryPath, body] of canaries) {
+    assert.equal(await readFile(canaryPath, 'utf8'), body, `canary in $HOME modified: ${canaryPath}`);
+  }
+});
+
+test('windows installer and uninstaller parity across all 6 apps, vscode-jsonc, empty .agents/bin cleanup, and zero MCP', async () => {
+  const install = await readFile(join(repoRoot, 'scripts', 'install-aw-windows.ps1'), 'utf8');
+  const uninstall = await readFile(join(repoRoot, 'scripts', 'uninstall-aw-windows.ps1'), 'utf8');
+
+  for (const target of ['claude', 'codex', 'antigravity', 'cursor', 'copilot', 'opencode']) {
+    if (target !== 'claude') {
+      assert.match(install, new RegExp(`aw-memory\\.mjs'\\s+'hooks'\\s+'install'\\s+'--user'\\s+'--targets'\\s+'${target}'`));
+      assert.match(uninstall, new RegExp(`aw-memory\\.mjs'\\)\\s+'hooks'\\s+'uninstall'\\s+'--user'\\s+'--targets'\\s+'${target}'`));
+    }
+    assert.match(install, new RegExp(`aw-skills\\.mjs'\\s+'hooks'\\s+'install'\\s+'--user'\\s+'--rtk'\\s+'--target'\\s+'${target}'`));
+    assert.match(uninstall, new RegExp(`aw-skills\\.mjs'\\)\\s+'hooks'\\s+'uninstall'\\s+'--user'\\s+'--rtk'\\s+'--target'\\s+'${target}'`));
+  }
+  assert.match(install, /aw-memory\.mjs'\s+'hooks'\s+'install'\s+'--user'\s+'--settings'/);
+  assert.match(uninstall, /aw-memory\.mjs'\)\s+'hooks'\s+'uninstall'\s+'--user'\s+'--settings'/);
+  assert.match(install, /'scripts\/lib\/vscode-jsonc\.mjs'\s+'install'/);
+  assert.match(uninstall, /'scripts\/lib\/vscode-jsonc\.mjs'\)\s+'uninstall'/);
+  assert.match(install, /Optional project memory MCP server \(not registered automatically\):/);
+  assert.doesNotMatch(install, /mcp\.json|mcp-config\.json|\.mcp\.json/);
+  // Uninstaller cleans up empty .agents/bin after removing .cmd shims.
+  assert.match(uninstall, /\.agents\/bin[\s\S]*Remove-Item/i);
+});
+
+test('pwsh removes empty .agents/bin on Windows uninstall and preserves non-empty directory when pwsh is available', { skip: hasPwsh ? false : 'pwsh is not installed' }, async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'aw-pwsh-bin-cleanup-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const winUninstall = await readFile(join(repoRoot, 'scripts', 'uninstall-aw-windows.ps1'), 'utf8');
+  const startIdx = winUninstall.indexOf('# Remove the command shims the installer wrote');
+  const endIdx = winUninstall.indexOf('# Repo-local generated outputs live inside the clone');
+  assert.ok(startIdx !== -1 && endIdx > startIdx);
+  const shimBlock = winUninstall.slice(startIdx, endIdx);
+
+  const runCleanup = async (extraFile) => {
+    const awHome = join(root, extraFile ? 'non-empty' : 'empty');
+    const binDir = join(awHome, '.agents', 'bin');
+    await mkdir(binDir, { recursive: true });
+    for (const tool of ['aw-memory', 'aw-skills', 'token-bench', 'mnema']) {
+      await writeFile(join(binDir, `${tool}.cmd`), '@echo off\r\nrem aw command shim (agentic-workspace)\r\n', 'utf8');
+    }
+    if (extraFile) await writeFile(join(binDir, extraFile), 'keep\n', 'utf8');
+    const psScript = `
+$awHome = '${awHome.replaceAll("'", "''")}'
+function Remove-PathIfPresent { param([string]$TargetPath) if (Test-Path -LiteralPath $TargetPath) { Remove-Item -LiteralPath $TargetPath -Force -Recurse } }
+${shimBlock}
+`;
+    const res = spawnSync('pwsh', ['-NoProfile', '-Command', psScript], { encoding: 'utf8' });
+    assert.equal(res.status, 0, res.stderr);
+    return binDir;
+  };
+
+  const emptyBin = await runCleanup(null);
+  await assert.rejects(lstat(emptyBin), { code: 'ENOENT' });
+
+  const nonEmptyBin = await runCleanup('custom.cmd');
+  assert.equal((await lstat(nonEmptyBin)).isDirectory(), true);
+  assert.equal(await readFile(join(nonEmptyBin, 'custom.cmd'), 'utf8'), 'keep\n');
 });

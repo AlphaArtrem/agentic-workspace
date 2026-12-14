@@ -2152,3 +2152,407 @@ test('aw-memory doctor --harness cursor supports AW_CURSOR_USER_SETTINGS and MNE
 
   assert.deepEqual(await mnemaNamedPaths(join(dir, '.aw', 'memory')), []);
 });
+
+function stripHarnessOverrideEnv(env) {
+  for (const key of [
+    'AW_USER_SETTINGS',
+    'MNEMA_USER_SETTINGS',
+    'CODEX_HOME',
+    'AW_CODEX_USER_SETTINGS',
+    'MNEMA_CODEX_USER_SETTINGS',
+    'AW_CURSOR_USER_SETTINGS',
+    'MNEMA_CURSOR_USER_SETTINGS',
+    'CURSOR_HOOKS_PATH',
+    'AW_COPILOT_USER_SETTINGS',
+    'MNEMA_COPILOT_USER_SETTINGS',
+    'COPILOT_HOOKS_PATH',
+    'GEMINI_CONFIG_DIR',
+    'AW_ANTIGRAVITY_USER_SETTINGS',
+    'MNEMA_ANTIGRAVITY_USER_SETTINGS',
+    'AW_OPENCODE_CONFIG_DIR',
+    'MNEMA_OPENCODE_CONFIG_DIR',
+    'OPENCODE_CONFIG_DIR',
+  ]) {
+    delete env[key];
+  }
+}
+
+function vscodeUserDirFor(awHome, env = {}) {
+  if (process.platform === 'darwin') return join(awHome, 'Library', 'Application Support', 'Code', 'User');
+  if (process.platform === 'win32') return join(env.APPDATA || join(awHome, 'AppData', 'Roaming'), 'Code', 'User');
+  return join(awHome, '.config', 'Code', 'User');
+}
+
+async function createDoctorIsolationEnv(home, baseEnv) {
+  const awHome = join(home, 'aw-home');
+  const realHome = join(home, 'real-home');
+  const fakeBin = await createFakeSchedulerBin(home);
+  await createFakeRtkBin(fakeBin);
+  await symlink(process.execPath, join(fakeBin, 'node'));
+
+  await mkdir(awHome, { recursive: true });
+  await mkdir(realHome, { recursive: true });
+  stripHarnessOverrideEnv(baseEnv);
+
+  const extraEnv = {
+    AW_HOME: awHome,
+    HOME: realHome,
+    XDG_CONFIG_HOME: join(awHome, '.config'),
+    AW_MEMORY_BIN: CLI,
+    PATH: `${fakeBin}:${baseEnv.PATH ?? ''}`,
+  };
+  return { awHome, realHome, fakeBin, extraEnv };
+}
+
+test('aw-memory doctor --harness copilot reports healthy under AW_HOME !== HOME and detects hook, global file, hook.log, and stale MCP failures', async (t) => {
+  const { dir, home, env, run } = await memoryProject(t);
+  const { awHome, realHome, extraEnv } = await createDoctorIsolationEnv(home, env);
+  const copilotDir = join(awHome, '.copilot');
+  const agentsRoot = join(awHome, '.agents');
+  const vscodeUserDir = vscodeUserDirFor(awHome, extraEnv);
+
+  await mkdir(copilotDir, { recursive: true });
+  await mkdir(join(agentsRoot, 'skills'), { recursive: true });
+  await mkdir(join(agentsRoot, 'references'), { recursive: true });
+  await mkdir(join(agentsRoot, 'copilot-agents'), { recursive: true });
+  await mkdir(vscodeUserDir, { recursive: true });
+
+  for (const role of ['advisor', 'implementer', 'runner', 'scout']) {
+    await writeFile(join(agentsRoot, 'copilot-agents', `${role}.agent.md`), `# ${role}\n`, 'utf8');
+  }
+  await writeFile(join(copilotDir, 'copilot-instructions.md'), '# Global Copilot rules\nSee ~/.agents/references/guide.md.\n', 'utf8');
+  await symlink(join(agentsRoot, 'skills'), join(copilotDir, 'skills'));
+  await symlink(join(agentsRoot, 'copilot-agents'), join(copilotDir, 'agents'));
+  await writeFile(join(vscodeUserDir, 'settings.json'), `${JSON.stringify({ 'chat.useAgentsMdFile': true }, null, 2)}\n`, 'utf8');
+
+  assert.equal(run(['hooks', 'install', '--user', '--targets', 'copilot'], { extraEnv }).status, 0);
+  const copilotHooksPath = join(copilotDir, 'hooks', 'aw-hooks.json');
+  const rtkRes = spawnSync(
+    process.execPath,
+    [fromRepoRoot('scripts', 'aw-skills.mjs'), 'hooks', 'install', '--user', '--rtk', '--target', 'copilot', '--settings', copilotHooksPath],
+    { cwd: dir, encoding: 'utf8', env: { ...env, ...extraEnv } },
+  );
+  assert.equal(rtkRes.status, 0, rtkRes.stderr);
+
+  await writeFile(join(dir, 'sample.txt'), 'copilot doctor sample\n', 'utf8');
+  assert.equal(
+    run(['record', 'decision', '--subject', 'copilot-doctor', '--statement', 'Use AW memory.', '--evidence', 'file:sample.txt'], { extraEnv }).status,
+    0,
+  );
+  assert.equal(run(['schedule', 'install'], { extraEnv }).status, 0);
+
+  const cacheDir = join(dir, '.aw', 'memory', 'cache');
+  await mkdir(cacheDir, { recursive: true });
+  await writeFile(
+    join(cacheDir, 'upkeep-last.json'),
+    `${JSON.stringify({ schema: 'mnema.upkeep-run.v1', finished_at: new Date().toISOString(), status: 'ok' }, null, 2)}\n`,
+    'utf8',
+  );
+
+  const okJsonRes = run(['doctor', '--harness', 'copilot', '--json'], { extraEnv });
+  assert.equal(okJsonRes.status, 0, okJsonRes.stderr);
+  const okReport = JSON.parse(okJsonRes.stdout);
+  assert.equal(okReport.ok, true);
+  assert.equal(okReport.harness, 'copilot');
+  assert.equal(okReport.healthy, true, JSON.stringify(okReport.issues));
+  assert.equal(okReport.summary.passed, 5);
+  assert.equal(okReport.summary.total, 5);
+  assert.equal(okReport.checks.hooks.ok, true);
+  assert.equal(okReport.checks.hooks.path, copilotHooksPath);
+  assert.equal(okReport.checks.rtk.ok, true);
+  assert.equal(okReport.checks.rtk.rtk_available, true);
+  assert.equal(okReport.checks.rtk.hook_configured, true);
+  assert.equal(okReport.checks.scheduler.ok, true);
+  assert.equal(okReport.checks.global_files.ok, true);
+  assert.equal(okReport.checks.hook_errors.ok, true);
+  assert.deepEqual(await readdir(realHome), []);
+
+  const okTextRes = run(['doctor', '--harness', 'copilot'], { extraEnv });
+  assert.equal(okTextRes.status, 0, okTextRes.stderr);
+  assert.match(okTextRes.stdout, /Harness doctor \(copilot\): healthy \(5\/5 checks passed\)/);
+
+  // Inject failures: missing sessionStart hook, missing copilot-instructions.md, recent hook.log error, and stale VS Code MCP entry.
+  const hooksDoc = JSON.parse(await readFile(copilotHooksPath, 'utf8'));
+  delete hooksDoc.hooks.sessionStart;
+  await writeFile(copilotHooksPath, `${JSON.stringify(hooksDoc, null, 2)}\n`, 'utf8');
+  await rm(join(copilotDir, 'copilot-instructions.md'));
+  await writeFile(
+    join(cacheDir, 'hook.log'),
+    `${new Date().toISOString()} session-start error simulated copilot failure\n`,
+    'utf8',
+  );
+  await writeFile(
+    join(vscodeUserDir, 'mcp.json'),
+    `${JSON.stringify({ servers: { mnema: { command: 'node', args: ['mnema-mcp'] } } }, null, 2)}\n`,
+    'utf8',
+  );
+
+  const failJsonRes = run(['doctor', '--harness', 'copilot', '--json'], { extraEnv });
+  assert.equal(failJsonRes.status, 0, failJsonRes.stderr);
+  const failReport = JSON.parse(failJsonRes.stdout);
+  assert.equal(failReport.healthy, false);
+  assert.equal(failReport.checks.hooks.ok, false);
+  assert.ok(failReport.checks.hooks.missing.includes('sessionStart'));
+  assert.equal(failReport.checks.global_files.ok, false);
+  assert.ok(failReport.checks.global_files.findings.some((f) => f.kind === 'missing_global_file' && f.file === 'copilot-instructions.md'));
+  assert.ok(failReport.checks.global_files.findings.some((f) => f.kind === 'stale_vscode_mcp' && f.file === 'vscode/mcp.json'));
+  assert.equal(failReport.checks.hook_errors.ok, false);
+  assert.equal(failReport.checks.hook_errors.hook_log_errors.length, 1);
+
+  assert.deepEqual(await mnemaNamedPaths(join(dir, '.aw', 'memory')), []);
+});
+
+test('aw-memory doctor --harness opencode exercises AW_HOME !== HOME isolation without OPENCODE_CONFIG_DIR', async (t) => {
+  const { dir, home, env, run } = await memoryProject(t);
+  const { awHome, realHome, extraEnv } = await createDoctorIsolationEnv(home, env);
+  assert.equal(env.AW_OPENCODE_CONFIG_DIR, undefined);
+  assert.equal(env.OPENCODE_CONFIG_DIR, undefined);
+  assert.equal(extraEnv.AW_OPENCODE_CONFIG_DIR, undefined);
+  assert.equal(extraEnv.OPENCODE_CONFIG_DIR, undefined);
+
+  const ocDir = join(awHome, '.config', 'opencode');
+  const agentsRoot = join(awHome, '.agents');
+  await mkdir(ocDir, { recursive: true });
+  await mkdir(join(agentsRoot, 'skills'), { recursive: true });
+  await mkdir(join(agentsRoot, 'references'), { recursive: true });
+  await mkdir(join(agentsRoot, 'agents'), { recursive: true });
+
+  for (const role of ['advisor', 'implementer', 'runner', 'scout']) {
+    await writeFile(join(agentsRoot, 'agents', `${role}.md`), `# ${role}\n`, 'utf8');
+  }
+  await writeFile(join(ocDir, 'AGENTS.md'), '# Global OpenCode rules\nSee ~/.agents/references/guide.md.\n', 'utf8');
+  await symlink(join(agentsRoot, 'skills'), join(ocDir, 'skills'));
+  await symlink(join(agentsRoot, 'references'), join(ocDir, 'references'));
+  await symlink(join(agentsRoot, 'agents'), join(ocDir, 'agents'));
+  await writeFile(join(ocDir, 'opencode.jsonc'), '{\n  // zero MCP entries\n  "theme": "system",\n}\n', 'utf8');
+
+  assert.equal(run(['hooks', 'install', '--user', '--targets', 'opencode'], { extraEnv }).status, 0);
+  const rtkRes = spawnSync(
+    process.execPath,
+    [fromRepoRoot('scripts', 'aw-skills.mjs'), 'hooks', 'install', '--user', '--rtk', '--target', 'opencode'],
+    { cwd: dir, encoding: 'utf8', env: { ...env, ...extraEnv } },
+  );
+  assert.equal(rtkRes.status, 0, rtkRes.stderr);
+
+  await writeFile(join(dir, 'sample.txt'), 'opencode doctor sample\n', 'utf8');
+  assert.equal(
+    run(['record', 'decision', '--subject', 'opencode-doctor', '--statement', 'Use AW memory.', '--evidence', 'file:sample.txt'], { extraEnv }).status,
+    0,
+  );
+  assert.equal(run(['schedule', 'install'], { extraEnv }).status, 0);
+
+  const cacheDir = join(dir, '.aw', 'memory', 'cache');
+  await mkdir(cacheDir, { recursive: true });
+  await writeFile(
+    join(cacheDir, 'upkeep-last.json'),
+    `${JSON.stringify({ schema: 'mnema.upkeep-run.v1', finished_at: new Date().toISOString(), status: 'ok' }, null, 2)}\n`,
+    'utf8',
+  );
+
+  const okJsonRes = run(['doctor', '--harness', 'opencode', '--json'], { extraEnv });
+  assert.equal(okJsonRes.status, 0, okJsonRes.stderr);
+  const okReport = JSON.parse(okJsonRes.stdout);
+  assert.equal(okReport.ok, true);
+  assert.equal(okReport.harness, 'opencode');
+  assert.equal(okReport.healthy, true, JSON.stringify(okReport.issues));
+  assert.equal(okReport.summary.passed, 5);
+  assert.equal(okReport.summary.total, 5);
+  assert.equal(okReport.checks.hooks.ok, true);
+  assert.equal(okReport.checks.hooks.path, join(ocDir, 'plugins', 'aw-memory'));
+  assert.equal(okReport.checks.rtk.ok, true);
+  assert.equal(okReport.checks.rtk.rtk_available, true);
+  assert.equal(okReport.checks.rtk.hook_configured, true);
+  assert.equal(okReport.checks.scheduler.ok, true);
+  assert.equal(okReport.checks.global_files.ok, true);
+  assert.equal(okReport.checks.global_files.opencode_dir, ocDir);
+  assert.equal(okReport.checks.hook_errors.ok, true);
+  assert.deepEqual(await readdir(realHome), []);
+
+  const okTextRes = run(['doctor', '--harness', 'opencode'], { extraEnv });
+  assert.equal(okTextRes.status, 0, okTextRes.stderr);
+  assert.match(okTextRes.stdout, /Harness doctor \(opencode\): healthy \(5\/5 checks passed\)/);
+});
+
+test('aw-memory doctor --harness all aggregates all 6 harnesses under AW_HOME !== HOME, attributes unhealthy harness issues, and rejects --claude-dir', async (t) => {
+  const { dir, home, env, run } = await memoryProject(t);
+  const { awHome, realHome, extraEnv } = await createDoctorIsolationEnv(home, env);
+  const awSkillsCli = fromRepoRoot('scripts', 'aw-skills.mjs');
+  const agentsRoot = join(awHome, '.agents');
+
+  await mkdir(join(agentsRoot, 'skills'), { recursive: true });
+  await mkdir(join(agentsRoot, 'references'), { recursive: true });
+  await mkdir(join(agentsRoot, 'global'), { recursive: true });
+  await mkdir(join(agentsRoot, 'claude-agents'), { recursive: true });
+  await mkdir(join(agentsRoot, 'copilot-agents'), { recursive: true });
+  await mkdir(join(agentsRoot, 'agents'), { recursive: true });
+  await mkdir(join(agentsRoot, 'rules'), { recursive: true });
+  await mkdir(join(agentsRoot, 'antigravity-rules'), { recursive: true });
+
+  await writeFile(join(agentsRoot, 'global', 'CLAUDE.md'), '# Global Claude rules\nSee ~/.agents/skills for workflows.\n', 'utf8');
+  await writeFile(join(agentsRoot, 'claude-agents', 'scout.md'), '# Scout\n', 'utf8');
+  await writeFile(join(agentsRoot, 'rules', 'aw-always.md'), '# Always\n', 'utf8');
+  await writeFile(join(agentsRoot, 'antigravity-rules', 'aw-always.md'), '# Always\n', 'utf8');
+  for (const role of ['advisor', 'implementer', 'runner', 'scout']) {
+    await writeFile(join(agentsRoot, 'agents', `${role}.md`), `# ${role}\n`, 'utf8');
+    await writeFile(join(agentsRoot, 'copilot-agents', `${role}.agent.md`), `# ${role}\n`, 'utf8');
+  }
+
+  // 1. Claude
+  const claudeDir = join(awHome, '.claude');
+  await mkdir(join(claudeDir, 'agents'), { recursive: true });
+  await mkdir(join(claudeDir, 'rules'), { recursive: true });
+  assert.equal(run(['hooks', 'install', '--user', '--targets', 'claude'], { extraEnv }).status, 0);
+  const claudeSettingsPath = join(claudeDir, 'settings.json');
+  const claudeSettings = JSON.parse(await readFile(claudeSettingsPath, 'utf8'));
+  claudeSettings.autoMemoryEnabled = false;
+  claudeSettings.autoDreamEnabled = false;
+  claudeSettings.modelSettings = { 'claude-sonnet-4-6': { autoCompactWindow: 300000 } };
+  await writeFile(claudeSettingsPath, `${JSON.stringify(claudeSettings, null, 2)}\n`, 'utf8');
+  await symlink(join(agentsRoot, 'global', 'CLAUDE.md'), join(claudeDir, 'CLAUDE.md'));
+  await symlink(join(agentsRoot, 'claude-agents', 'scout.md'), join(claudeDir, 'agents', 'scout.md'));
+  await symlink(join(agentsRoot, 'rules', 'aw-always.md'), join(claudeDir, 'rules', 'aw-always.md'));
+
+  // 2. Codex
+  const codexDir = join(awHome, '.codex');
+  await mkdir(join(codexDir, 'agents'), { recursive: true });
+  assert.equal(run(['hooks', 'install', '--user', '--targets', 'codex'], { extraEnv }).status, 0);
+  assert.equal(
+    spawnSync(process.execPath, [awSkillsCli, 'hooks', 'install', '--user', '--rtk', '--target', 'codex', '--settings', join(codexDir, 'hooks.json')], {
+      cwd: dir, encoding: 'utf8', env: { ...env, ...extraEnv },
+    }).status,
+    0,
+  );
+  await writeFile(join(codexDir, 'AGENTS.md'), '# Global Codex rules\nSee ~/.agents/references/guide.md.\n', 'utf8');
+  for (const role of ['advisor', 'implementer', 'runner', 'scout']) {
+    await writeFile(join(codexDir, 'agents', `${role}.toml`), `name = "${role}"\nsandbox_mode = "read-only"\n`, 'utf8');
+  }
+
+  // 3. Cursor
+  const cursorDir = join(awHome, '.cursor');
+  await mkdir(cursorDir, { recursive: true });
+  await symlink(join(agentsRoot, 'skills'), join(cursorDir, 'skills'));
+  await symlink(join(agentsRoot, 'references'), join(cursorDir, 'references'));
+  assert.equal(run(['hooks', 'install', '--user', '--targets', 'cursor'], { extraEnv }).status, 0);
+  assert.equal(
+    spawnSync(process.execPath, [awSkillsCli, 'hooks', 'install', '--user', '--rtk', '--target', 'cursor', '--settings', join(cursorDir, 'hooks.json')], {
+      cwd: dir, encoding: 'utf8', env: { ...env, ...extraEnv },
+    }).status,
+    0,
+  );
+
+  // 4. Copilot
+  const copilotDir = join(awHome, '.copilot');
+  const vscodeUserDir = vscodeUserDirFor(awHome, extraEnv);
+  await mkdir(copilotDir, { recursive: true });
+  await mkdir(vscodeUserDir, { recursive: true });
+  await writeFile(join(copilotDir, 'copilot-instructions.md'), '# Global Copilot rules\nSee ~/.agents/references/guide.md.\n', 'utf8');
+  await symlink(join(agentsRoot, 'skills'), join(copilotDir, 'skills'));
+  await symlink(join(agentsRoot, 'copilot-agents'), join(copilotDir, 'agents'));
+  await writeFile(join(vscodeUserDir, 'settings.json'), `${JSON.stringify({ 'chat.useAgentsMdFile': true }, null, 2)}\n`, 'utf8');
+  assert.equal(run(['hooks', 'install', '--user', '--targets', 'copilot'], { extraEnv }).status, 0);
+  assert.equal(
+    spawnSync(process.execPath, [awSkillsCli, 'hooks', 'install', '--user', '--rtk', '--target', 'copilot', '--settings', join(copilotDir, 'hooks', 'aw-hooks.json')], {
+      cwd: dir, encoding: 'utf8', env: { ...env, ...extraEnv },
+    }).status,
+    0,
+  );
+
+  // 5. Antigravity
+  const geminiDir = join(awHome, '.gemini', 'config');
+  await mkdir(join(geminiDir, 'agents'), { recursive: true });
+  await mkdir(join(geminiDir, 'rules'), { recursive: true });
+  assert.equal(run(['hooks', 'install', '--user', '--targets', 'antigravity'], { extraEnv }).status, 0);
+  const agyHooksPath = join(geminiDir, 'hooks.json');
+  for (const args of [
+    ['hooks', 'install', '--user', '--target', 'antigravity', '--settings', agyHooksPath],
+    ['hooks', 'install', '--user', '--health', '--target', 'antigravity', '--settings', agyHooksPath],
+    ['hooks', 'install', '--user', '--rtk', '--target', 'antigravity', '--settings', agyHooksPath],
+  ]) {
+    assert.equal(
+      spawnSync(process.execPath, [awSkillsCli, ...args], {
+        cwd: dir, encoding: 'utf8', env: { ...env, ...extraEnv },
+      }).status,
+      0,
+    );
+  }
+  await writeFile(join(geminiDir, 'AGENTS.md'), '# Global Antigravity rules\nSee ~/.agents/references/guide.md.\n', 'utf8');
+  for (const role of ['advisor', 'implementer', 'runner', 'scout']) {
+    await symlink(join(agentsRoot, 'agents', `${role}.md`), join(geminiDir, 'agents', `${role}.md`));
+  }
+  await symlink(join(agentsRoot, 'antigravity-rules', 'aw-always.md'), join(geminiDir, 'rules', 'aw-always.md'));
+  await symlink(join(agentsRoot, 'references'), join(geminiDir, 'references'));
+  await writeFile(join(geminiDir, 'skills.json'), `${JSON.stringify({ entries: [{ path: join(agentsRoot, 'skills') }] }, null, 2)}\n`, 'utf8');
+
+  // 6. OpenCode
+  const ocDir = join(awHome, '.config', 'opencode');
+  await mkdir(ocDir, { recursive: true });
+  await writeFile(join(ocDir, 'AGENTS.md'), '# Global OpenCode rules\nSee ~/.agents/references/guide.md.\n', 'utf8');
+  await symlink(join(agentsRoot, 'skills'), join(ocDir, 'skills'));
+  await symlink(join(agentsRoot, 'references'), join(ocDir, 'references'));
+  await symlink(join(agentsRoot, 'agents'), join(ocDir, 'agents'));
+  await writeFile(join(ocDir, 'opencode.jsonc'), '{\n  // zero MCP entries\n  "theme": "system"\n}\n', 'utf8');
+  assert.equal(run(['hooks', 'install', '--user', '--targets', 'opencode'], { extraEnv }).status, 0);
+  assert.equal(
+    spawnSync(process.execPath, [awSkillsCli, 'hooks', 'install', '--user', '--rtk', '--target', 'opencode'], {
+      cwd: dir, encoding: 'utf8', env: { ...env, ...extraEnv },
+    }).status,
+    0,
+  );
+
+  // Shared memory record, scheduler, and upkeep cache
+  await writeFile(join(dir, 'sample.txt'), 'all harnesses doctor sample\n', 'utf8');
+  assert.equal(
+    run(['record', 'decision', '--subject', 'all-doctor', '--statement', 'Use AW memory.', '--evidence', 'file:sample.txt'], { extraEnv }).status,
+    0,
+  );
+  assert.equal(run(['schedule', 'install'], { extraEnv }).status, 0);
+  const cacheDir = join(dir, '.aw', 'memory', 'cache');
+  await mkdir(cacheDir, { recursive: true });
+  await writeFile(
+    join(cacheDir, 'upkeep-last.json'),
+    `${JSON.stringify({ schema: 'mnema.upkeep-run.v1', finished_at: new Date().toISOString(), status: 'ok' }, null, 2)}\n`,
+    'utf8',
+  );
+
+  const okJsonRes = run(['doctor', '--harness', 'all', '--json'], { extraEnv });
+  assert.equal(okJsonRes.status, 0, okJsonRes.stderr);
+  const okReport = JSON.parse(okJsonRes.stdout);
+  assert.equal(okReport.ok, true);
+  assert.equal(okReport.harness, 'all');
+  assert.equal(okReport.healthy, true, JSON.stringify(okReport.issues));
+  assert.equal(okReport.summary.harnesses, 6);
+  assert.equal(okReport.summary.healthy, 6);
+  assert.equal(okReport.summary.unhealthy, 0);
+  assert.deepEqual(
+    Object.keys(okReport.harnesses).sort(),
+    ['antigravity', 'claude', 'codex', 'copilot', 'cursor', 'opencode'],
+  );
+  assert.deepEqual(await readdir(realHome), []);
+
+  const okTextRes = run(['doctor', '--harness', 'all'], { extraEnv });
+  assert.equal(okTextRes.status, 0, okTextRes.stderr);
+  assert.match(okTextRes.stdout, /Harness doctor \(all\): healthy \(6\/6 harnesses healthy/);
+
+  // Break 1 harness (OpenCode stale MCP entry) -> 5 healthy, 1 unhealthy, issues attributed to opencode.
+  await writeFile(
+    join(ocDir, 'opencode.jsonc'),
+    `${JSON.stringify({ mcp: { mnema: { command: 'node', args: ['mnema-mcp'] } } }, null, 2)}\n`,
+    'utf8',
+  );
+  const failJsonRes = run(['doctor', '--harness', 'all', '--json'], { extraEnv });
+  assert.equal(failJsonRes.status, 0, failJsonRes.stderr);
+  const failReport = JSON.parse(failJsonRes.stdout);
+  assert.equal(failReport.healthy, false);
+  assert.equal(failReport.summary.harnesses, 6);
+  assert.equal(failReport.summary.healthy, 5);
+  assert.equal(failReport.summary.unhealthy, 1);
+  assert.equal(failReport.harnesses.opencode.healthy, false);
+  assert.ok(failReport.issues.length >= 1);
+  assert.ok(failReport.issues.every((issue) => issue.harness === 'opencode'), JSON.stringify(failReport.issues));
+  assert.ok(failReport.issues.some((issue) => issue.harness === 'opencode' && issue.check === 'global_files'));
+
+  // Rejects --harness all --claude-dir /tmp with non-zero exit.
+  const rejectedRes = run(['doctor', '--harness', 'all', '--claude-dir', '/tmp'], { extraEnv });
+  assert.notEqual(rejectedRes.status, 0);
+  assert.match(rejectedRes.stderr, /--claude-dir and --settings cannot be combined with --harness all/);
+});

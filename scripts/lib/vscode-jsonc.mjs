@@ -11,24 +11,33 @@ const isPlainObject = (value) => value !== null && typeof value === 'object' && 
 export function defaultVscodeUserDir({
   platform = process.platform,
   env = process.env,
-  home = env?.AW_HOME || env?.HOME || env?.USERPROFILE || homedir(),
+  home,
 } = {}) {
   const custom = typeof env?.AW_VSCODE_USER_DIR === 'string' ? env.AW_VSCODE_USER_DIR.trim() : '';
   if (custom !== '') {
     return resolve(custom);
   }
+  const rawAwHome = typeof env?.AW_HOME === 'string' ? env.AW_HOME.trim() : '';
+  const rawHome = typeof env?.HOME === 'string' ? env.HOME.trim() : '';
+  const rawUserProfile = typeof env?.USERPROFILE === 'string' ? env.USERPROFILE.trim() : '';
+  const resolvedHome = home || rawAwHome || rawHome || rawUserProfile || homedir();
+  const baseHome = (platform === 'win32' ? rawUserProfile : '') || rawHome || rawUserProfile || '';
+  const awHomeIsolated = Boolean(rawAwHome && (!baseHome || resolve(rawAwHome) !== resolve(baseHome)));
+  const explicitHomeIsolated = Boolean(home && baseHome && resolve(home) !== resolve(baseHome));
+  const ignoreProfileEnv = awHomeIsolated || explicitHomeIsolated;
+
   if (platform === 'darwin') {
-    return join(home, 'Library', 'Application Support', 'Code', 'User');
+    return join(resolvedHome, 'Library', 'Application Support', 'Code', 'User');
   }
   if (platform === 'win32') {
-    const appData = typeof env?.APPDATA === 'string' && env.APPDATA.trim() !== ''
+    const appData = !ignoreProfileEnv && typeof env?.APPDATA === 'string' && env.APPDATA.trim() !== ''
       ? env.APPDATA
-      : join(home, 'AppData', 'Roaming');
+      : join(resolvedHome, 'AppData', 'Roaming');
     return join(appData, 'Code', 'User');
   }
-  const xdgConfig = typeof env?.XDG_CONFIG_HOME === 'string' && env.XDG_CONFIG_HOME.trim() !== ''
+  const xdgConfig = !ignoreProfileEnv && typeof env?.XDG_CONFIG_HOME === 'string' && env.XDG_CONFIG_HOME.trim() !== ''
     ? env.XDG_CONFIG_HOME
-    : join(home, '.config');
+    : join(resolvedHome, '.config');
   return join(xdgConfig, 'Code', 'User');
 }
 

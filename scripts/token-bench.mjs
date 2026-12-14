@@ -136,8 +136,11 @@ export async function main(argv = process.argv.slice(2)) {
     throw new UsageError(`--app must be one of claude, codex, cursor, copilot, antigravity, opencode, all (got "${app}")`);
   }
 
+  const rawAwHome = typeof process.env.AW_HOME === 'string' ? process.env.AW_HOME.trim() : '';
+  const awHome = rawAwHome !== '' ? resolve(rawAwHome) : '';
+  const effectiveHome = awHome || homedir();
   const noWrite = Boolean(flags['--no-write']);
-  const outDir = flags['--out'] ?? join(homedir(), '.cache', 'aw-token-bench');
+  const outDir = flags['--out'] ?? join(effectiveHome, '.cache', 'aw-token-bench');
   if (!noWrite && isInsideGitWorkTree(outDir)) {
     process.stderr.write(`Error: refusing to write token-bench output inside a git working tree: ${outDir}\n`);
     return 1;
@@ -148,30 +151,42 @@ export async function main(argv = process.argv.slice(2)) {
   const results = [];
 
   if (includeAll || app === 'claude') {
+    const claudeRootDir = flags['--claude-dir']
+      ? resolve(flags['--claude-dir'])
+      : (awHome ? join(effectiveHome, '.claude', 'projects') : undefined);
     results.push(await readClaudeTranscripts({
-      ...(flags['--claude-dir'] ? { rootDir: resolve(flags['--claude-dir']) } : {}),
+      ...(claudeRootDir ? { rootDir: claudeRootDir } : {}),
       days,
       nowMs,
     }));
   }
   if (includeAll || app === 'codex') {
+    const codexRootDir = flags['--codex-dir']
+      ? resolve(flags['--codex-dir'])
+      : (awHome ? join(effectiveHome, '.codex', 'sessions') : undefined);
     results.push(await readCodexTranscripts({
-      ...(flags['--codex-dir'] ? { rootDir: resolve(flags['--codex-dir']) } : {}),
+      ...(codexRootDir ? { rootDir: codexRootDir } : {}),
       days,
       nowMs,
     }));
   }
   if (includeAll || app === 'antigravity') {
+    const geminiDir = flags['--gemini-dir']
+      ? resolve(flags['--gemini-dir'])
+      : (awHome ? join(effectiveHome, '.gemini') : undefined);
     results.push(await readAntigravityTranscripts({
-      ...(flags['--gemini-dir'] ? { geminiDir: resolve(flags['--gemini-dir']) } : {}),
+      ...(geminiDir ? { geminiDir } : {}),
       ...(flags['--antigravity-dir'] ? { rootDirs: [resolve(flags['--antigravity-dir'])] } : {}),
       days,
       nowMs,
     }));
   }
   if (includeAll || app === 'opencode') {
+    const opencodeDbPath = flags['--opencode-db']
+      ? resolve(flags['--opencode-db'])
+      : (awHome ? join(effectiveHome, '.local', 'share', 'opencode', 'opencode.db') : undefined);
     results.push(await readOpenCodeTranscripts({
-      ...(flags['--opencode-db'] ? { dbPath: resolve(flags['--opencode-db']) } : {}),
+      ...(opencodeDbPath ? { dbPath: opencodeDbPath } : {}),
       days,
       nowMs,
       include: true,
@@ -181,8 +196,11 @@ export async function main(argv = process.argv.slice(2)) {
     results.push(cursorStatus());
   }
   if (includeAll || app === 'copilot') {
+    const copilotRootDir = flags['--copilot-dir']
+      ? resolve(flags['--copilot-dir'])
+      : (awHome ? join(effectiveHome, '.copilot', 'session-state') : undefined);
     results.push(await readCopilotTranscripts({
-      ...(flags['--copilot-dir'] ? { rootDir: resolve(flags['--copilot-dir']) } : {}),
+      ...(copilotRootDir ? { rootDir: copilotRootDir } : {}),
       days,
       nowMs,
     }));

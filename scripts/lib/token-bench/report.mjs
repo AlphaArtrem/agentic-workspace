@@ -299,7 +299,7 @@ export function buildReport({ appResults, days, generatedAt = new Date().toISOSt
   }
 
   const capSimulation = {};
-  for (const appName of ['claude', 'codex', 'antigravity']) {
+  for (const appName of ['claude', 'codex', 'antigravity', 'copilot']) {
     if (rawByApp[appName]) {
       capSimulation[appName] = simulateCompactionCaps(rawByApp[appName].sessions || []);
     }
