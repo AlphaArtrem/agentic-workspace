@@ -54,7 +54,7 @@ done
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-AW_HOME="${AW_HOME:-${HOME}}"
+export AW_HOME="${AW_HOME:-${HOME}}"
 CLAUDE_DIR_EXISTED=0
 if [ -d "${AW_HOME}/.claude" ]; then
   CLAUDE_DIR_EXISTED=1

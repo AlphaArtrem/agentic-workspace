@@ -57,7 +57,7 @@ import {
   renderOpenCodePluginPackageJson,
   stableNodePath,
 } from './lib/memory/hook-install.mjs';
-import { copilotRtkEntry } from './lib/rtk-wiring.mjs';
+import { OPENCODE_RTK_CONFIG_FILENAME, RTK_MARKER, copilotRtkEntry } from './lib/rtk-wiring.mjs';
 import {
   NUDGE_HOOK_PATH,
   antigravityNudgeCommand,
@@ -1539,4 +1539,246 @@ test('hook-health discovers and validates OpenCode user/project plugins and repa
   assert.ok(fixDollar.fixed.some((f) => f.path === join(userPlugin, 'index.mjs') && f.action === 'pinned_interpreter'));
   const fixedDollarIdx = await readFile(join(userPlugin, 'index.mjs'), 'utf8');
   assert.ok(fixedDollarIdx.includes(`const NODE_BIN = ${JSON.stringify(dollarNode)};`));
+});
+
+test('hook-health flags empty OpenCode plugins/aw-memory directory while allowing standalone rtk.json', async (t) => {
+  const { home, project, bin } = await makeSandbox(t);
+  await writeStubExec(bin, 'rtk', 'echo "rtk 0.25.0"');
+  const env = {
+    HOME: home,
+    AW_HOME: home,
+    OPENCODE_CONFIG_DIR: '',
+    AW_OPENCODE_CONFIG_DIR: '',
+    MNEMA_OPENCODE_CONFIG_DIR: '',
+    XDG_CONFIG_HOME: '',
+    PATH: `${bin}:/usr/bin:/bin`,
+  };
+  const emptyPluginDir = opencodeUserPluginDir(env, home);
+  await mkdir(emptyPluginDir, { recursive: true });
+
+  const emptyReport = await runHookHealth({ home, projectDir: project, env, psRunner: () => '' });
+  const ocIssues = emptyReport.issues.filter((i) => i.app === 'opencode');
+  assert.ok(
+    ocIssues.some((i) => i.code === 'invalid_json' && i.path === join(emptyPluginDir, 'package.json') && i.awOwned === true),
+    `expected invalid_json for missing package.json, got: ${JSON.stringify(ocIssues)}`,
+  );
+  assert.ok(
+    ocIssues.some((i) => i.code === 'missing_script' && i.path === join(emptyPluginDir, 'index.mjs') && i.awOwned === true),
+    `expected missing_script for missing index.mjs, got: ${JSON.stringify(ocIssues)}`,
+  );
+
+  // Standalone rtk.json (installed via --rtk without memory plugin) passes cleanly.
+  await writeFile(
+    join(emptyPluginDir, OPENCODE_RTK_CONFIG_FILENAME),
+    `${JSON.stringify({ enabled: true, marker: RTK_MARKER }, null, 2)}\n`,
+    'utf8',
+  );
+  const rtkOnlyReport = await runHookHealth({ home, projectDir: project, env, psRunner: () => '' });
+  assert.equal(rtkOnlyReport.healthy, true, `expected standalone rtk.json to pass, got: ${JSON.stringify(rtkOnlyReport.issues)}`);
+});
+
+test('discoverHookConfigs and runHookHealth honor XDG_CONFIG_HOME for OpenCode when AW_HOME is unset or equals HOME', async (t) => {
+  const { home, project, bin } = await makeSandbox(t);
+  await writeStubExec(bin, 'rtk', 'echo "rtk 0.25.0"');
+  const xdgConfig = join(home, 'custom-xdg');
+  const xdgPluginDir = join(xdgConfig, 'opencode', 'plugins', 'aw-memory');
+  await mkdir(xdgPluginDir, { recursive: true });
+  await writeFile(
+    join(xdgPluginDir, OPENCODE_RTK_CONFIG_FILENAME),
+    `${JSON.stringify({ enabled: true, marker: RTK_MARKER }, null, 2)}\n`,
+    'utf8',
+  );
+
+  for (const awHomeVal of [undefined, '', home]) {
+    const env = {
+      HOME: home,
+      XDG_CONFIG_HOME: xdgConfig,
+      OPENCODE_CONFIG_DIR: '',
+      AW_OPENCODE_CONFIG_DIR: '',
+      MNEMA_OPENCODE_CONFIG_DIR: '',
+      PATH: `${bin}:/usr/bin:/bin`,
+    };
+    if (awHomeVal !== undefined) env.AW_HOME = awHomeVal;
+
+    const configs = await discoverHookConfigs({ projectDir: project, env });
+    assert.equal(
+      configs.some((c) => c.app === 'opencode' && c.scope === 'user' && c.path === xdgPluginDir),
+      true,
+      `expected XDG_CONFIG_HOME OpenCode plugin discovery for AW_HOME=${JSON.stringify(awHomeVal)}`,
+    );
+    const report = await runHookHealth({ projectDir: project, env, psRunner: () => '' });
+    assert.equal(report.healthy, true, `expected healthy report, got: ${JSON.stringify(report.issues)}`);
+  }
+});
+
+test('discoverHookConfigs honors explicit arg -> MNEMA_* -> AW_* -> legacy env -> default precedence across Claude, Codex, Cursor, and Antigravity', async (t) => {
+  const { home, project } = await makeSandbox(t);
+  const paths = {
+    claude: {
+      explicit: join(home, 'overrides', 'claude-explicit.json'),
+      mnema: join(home, 'overrides', 'claude-mnema.json'),
+      aw: join(home, 'overrides', 'claude-aw.json'),
+      def: join(home, '.claude', 'settings.json'),
+    },
+    codex: {
+      explicit: join(home, 'overrides', 'codex-explicit.json'),
+      mnema: join(home, 'overrides', 'codex-mnema.json'),
+      aw: join(home, 'overrides', 'codex-aw.json'),
+      def: join(home, '.codex', 'hooks.json'),
+    },
+    cursor: {
+      explicit: join(home, 'overrides', 'cursor-explicit.json'),
+      mnema: join(home, 'overrides', 'cursor-mnema.json'),
+      aw: join(home, 'overrides', 'cursor-aw.json'),
+      legacy: join(home, 'overrides', 'cursor-legacy.json'),
+      def: join(home, '.cursor', 'hooks.json'),
+    },
+    antigravity: {
+      explicit: join(home, 'overrides', 'agy-explicit.json'),
+      mnema: join(home, 'overrides', 'agy-mnema.json'),
+      aw: join(home, 'overrides', 'agy-aw.json'),
+      def: join(home, '.gemini', 'config', 'hooks.json'),
+    },
+  };
+  for (const appPaths of Object.values(paths)) {
+    for (const filePath of Object.values(appPaths)) {
+      await mkdir(dirname(filePath), { recursive: true });
+      await writeFile(filePath, '{"hooks":{}}\n', 'utf8');
+    }
+  }
+
+  const baseEnv = {
+    HOME: home,
+    AW_HOME: home,
+    CODEX_HOME: '',
+    GEMINI_CONFIG_DIR: '',
+    OPENCODE_CONFIG_DIR: '',
+    AW_OPENCODE_CONFIG_DIR: '',
+    MNEMA_OPENCODE_CONFIG_DIR: '',
+    XDG_CONFIG_HOME: '',
+    PATH: '/usr/bin:/bin',
+  };
+
+  // 1. Explicit args beat MNEMA_*, AW_*, legacy, and default.
+  const allEnv = {
+    ...baseEnv,
+    MNEMA_USER_SETTINGS: paths.claude.mnema,
+    AW_USER_SETTINGS: paths.claude.aw,
+    MNEMA_CODEX_USER_SETTINGS: paths.codex.mnema,
+    AW_CODEX_USER_SETTINGS: paths.codex.aw,
+    MNEMA_CURSOR_USER_SETTINGS: paths.cursor.mnema,
+    AW_CURSOR_USER_SETTINGS: paths.cursor.aw,
+    CURSOR_HOOKS_PATH: paths.cursor.legacy,
+    MNEMA_ANTIGRAVITY_USER_SETTINGS: paths.antigravity.mnema,
+    AW_ANTIGRAVITY_USER_SETTINGS: paths.antigravity.aw,
+  };
+  const explicitRes = await discoverHookConfigs({
+    home,
+    projectDir: project,
+    env: allEnv,
+    claudeSettingsPath: paths.claude.explicit,
+    codexHooksPath: paths.codex.explicit,
+    cursorHooksPath: paths.cursor.explicit,
+    antigravityHooksPath: paths.antigravity.explicit,
+  });
+  for (const app of ['claude', 'codex', 'cursor', 'antigravity']) {
+    assert.equal(explicitRes.find((c) => c.app === app && c.scope === 'user')?.path, paths[app].explicit);
+  }
+
+  // 2. MNEMA_* beats AW_*, legacy, and default.
+  const mnemaRes = await discoverHookConfigs({ home, projectDir: project, env: allEnv });
+  for (const app of ['claude', 'codex', 'cursor', 'antigravity']) {
+    assert.equal(mnemaRes.find((c) => c.app === app && c.scope === 'user')?.path, paths[app].mnema);
+  }
+
+  // 3. AW_* beats legacy and default.
+  const awEnv = {
+    ...baseEnv,
+    AW_USER_SETTINGS: paths.claude.aw,
+    AW_CODEX_USER_SETTINGS: paths.codex.aw,
+    AW_CURSOR_USER_SETTINGS: paths.cursor.aw,
+    CURSOR_HOOKS_PATH: paths.cursor.legacy,
+    AW_ANTIGRAVITY_USER_SETTINGS: paths.antigravity.aw,
+  };
+  const awRes = await discoverHookConfigs({ home, projectDir: project, env: awEnv });
+  for (const app of ['claude', 'codex', 'cursor', 'antigravity']) {
+    assert.equal(awRes.find((c) => c.app === app && c.scope === 'user')?.path, paths[app].aw);
+  }
+
+  // 4. Legacy CURSOR_HOOKS_PATH beats default.
+  const legacyRes = await discoverHookConfigs({
+    home,
+    projectDir: project,
+    env: { ...baseEnv, CURSOR_HOOKS_PATH: paths.cursor.legacy },
+  });
+  assert.equal(legacyRes.find((c) => c.app === 'cursor' && c.scope === 'user')?.path, paths.cursor.legacy);
+});
+
+test('runHookHealth passes across all 6 apps installed under AW_HOME !== HOME', { skip: process.platform === 'win32' }, async (t) => {
+  const { root, home: realHome, project, bin } = await makeSandbox(t);
+  const awHome = join(root, 'aw-home');
+  await mkdir(awHome, { recursive: true });
+
+  const stableDir = join(bin, 'stable-node');
+  await mkdir(stableDir, { recursive: true });
+  const stableNode = join(stableDir, 'node');
+  await symlink(process.execPath, stableNode);
+  await writeStubExec(stableDir, 'rtk', 'if [ "$1" = "--version" ]; then echo "rtk 0.25.0"; else echo \'{"continue":true,"permission":"allow"}\'; fi');
+
+  // Canary broken file in HOME to prove AW_HOME isolation.
+  await mkdir(join(realHome, '.claude'), { recursive: true });
+  await writeFile(join(realHome, '.claude', 'settings.json'), '{corrupt json', 'utf8');
+
+  const env = {
+    HOME: realHome,
+    AW_HOME: awHome,
+    CODEX_HOME: '',
+    GEMINI_CONFIG_DIR: '',
+    OPENCODE_CONFIG_DIR: '',
+    AW_OPENCODE_CONFIG_DIR: '',
+    MNEMA_OPENCODE_CONFIG_DIR: '',
+    XDG_CONFIG_HOME: '',
+    PATH: `${stableDir}:/usr/bin:/bin`,
+  };
+
+  const awMemoryCli = join(repo, 'scripts', 'aw-memory.mjs');
+  for (const target of ['claude', 'codex', 'antigravity', 'cursor', 'copilot', 'opencode']) {
+    const res = await applyUserHooks({ action: 'install', target, bin: awMemoryCli, env });
+    assert.equal(res.ok, true, `memory hooks failed for ${target}: ${JSON.stringify(res)}`);
+  }
+
+  const claudeSettings = join(awHome, '.claude', 'settings.json');
+  const codexHooks = join(awHome, '.codex', 'hooks.json');
+  const agyHooks = join(awHome, '.gemini', 'config', 'hooks.json');
+  const cursorHooks = join(awHome, '.cursor', 'hooks.json');
+  const copilotHooks = join(awHome, '.copilot', 'hooks', 'aw-hooks.json');
+  const opencodeDir = join(awHome, '.config', 'opencode');
+
+  for (const args of [
+    ['hooks', 'install', '--user', '--settings', claudeSettings],
+    ['hooks', 'install', '--user', '--target', 'antigravity', '--settings', agyHooks],
+    ['hooks', 'install', '--user', '--health', '--target', 'claude', '--settings', claudeSettings],
+    ['hooks', 'install', '--user', '--health', '--target', 'codex', '--settings', codexHooks],
+    ['hooks', 'install', '--user', '--health', '--target', 'antigravity', '--settings', agyHooks],
+    ['hooks', 'install', '--user', '--rtk', '--target', 'claude', '--settings', claudeSettings],
+    ['hooks', 'install', '--user', '--rtk', '--target', 'codex', '--settings', codexHooks],
+    ['hooks', 'install', '--user', '--rtk', '--target', 'antigravity', '--settings', agyHooks],
+    ['hooks', 'install', '--user', '--rtk', '--target', 'cursor', '--settings', cursorHooks],
+    ['hooks', 'install', '--user', '--rtk', '--target', 'copilot', '--settings', copilotHooks],
+    ['hooks', 'install', '--user', '--rtk', '--target', 'opencode'],
+  ]) {
+    const r = runAwSkills(args, { ...env, AW_OPENCODE_CONFIG_DIR: opencodeDir });
+    assert.equal(r.status, 0, `aw-skills ${args.join(' ')} failed: ${r.stderr || r.stdout}`);
+  }
+
+  const report = await runHookHealth({ projectDir: project, env, psRunner: () => '' });
+  assert.equal(report.healthy, true, `expected healthy 6-app report, got issues: ${JSON.stringify(report.issues)}`);
+  for (const app of ['claude', 'codex', 'antigravity', 'cursor', 'copilot', 'opencode']) {
+    assert.equal(
+      report.configs.some((c) => c.app === app && c.scope === 'user'),
+      true,
+      `expected discovered user config for ${app}`,
+    );
+  }
+  assert.equal(await readFile(join(realHome, '.claude', 'settings.json'), 'utf8'), '{corrupt json');
 });

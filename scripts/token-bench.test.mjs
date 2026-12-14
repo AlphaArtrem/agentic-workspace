@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, symlink, writeFile, readFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, rm, symlink, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -717,4 +717,198 @@ test('Copilot reader parses events.jsonl, applies inputTokens>=cacheReadTokens i
   assert.equal(parsed.apps.copilot.tokens.totalUncachedInput, 1199 + 1500);
   assert.equal(parsed.apps.copilot.tokens.totalOutput, 250 + 500);
   assert.equal(parsed.apps.copilot.compactions.count, 1);
+});
+
+async function writeCopilotFixture(copilotDir, {
+  sessionId = 'cop-6app-1',
+  inputTokens = 210000,
+  cacheReadTokens = 180000,
+  outputTokens = 300,
+  canary = 'CANARY_COPILOT_USER_PROMPT_SECRET',
+} = {}) {
+  const sessDir = join(copilotDir, sessionId);
+  await mkdir(sessDir, { recursive: true });
+  await writeFile(
+    join(sessDir, 'events.jsonl'),
+    [
+      JSON.stringify({
+        type: 'session.start',
+        data: { sessionId, producer: 'copilot-agent', startTime: '2026-12-13T10:00:00Z' },
+      }),
+      JSON.stringify({
+        type: 'user.message',
+        data: { content: canary },
+      }),
+      JSON.stringify({
+        id: 'rec-cop-1',
+        type: 'session.usage_record',
+        timestamp: '2026-12-13T10:01:00Z',
+        data: {
+          accounting: { usageId: `${sessionId}-usage-1` },
+          usage: {
+            model: 'claude-sonnet-4.6',
+            inputTokens,
+            outputTokens,
+            reasoningTokens: 0,
+            cacheReadTokens,
+            cacheWriteTokens: 0,
+          },
+        },
+      }),
+    ].join('\n') + '\n',
+    'utf8',
+  );
+}
+
+function writeOpenCodeFixture(dbPath, {
+  sessionId = 'oc-6app-1',
+  inputTokens = 1200,
+  cacheReadTokens = 4000,
+  cacheWriteTokens = 500,
+  outputTokens = 300,
+  titleCanary = 'CANARY_OPENCODE_TITLE_SECRET',
+  msgCanary = 'CANARY_OPENCODE_MSG_SECRET',
+} = {}) {
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    CREATE TABLE session_v2 (
+      id TEXT PRIMARY KEY,
+      parent_id TEXT,
+      title TEXT,
+      time_updated INTEGER,
+      tokens_input INTEGER,
+      tokens_output INTEGER,
+      tokens_reasoning INTEGER,
+      tokens_cache_read INTEGER,
+      tokens_cache_write INTEGER,
+      cost REAL
+    );
+    CREATE TABLE message (id TEXT PRIMARY KEY, body TEXT);
+  `);
+  db.prepare(
+    'INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+  ).run(sessionId, null, titleCanary, Date.now(), inputTokens, outputTokens, 0, cacheReadTokens, cacheWriteTokens, 0.05);
+  db.prepare('INSERT INTO message VALUES (?, ?)').run('m1', msgCanary);
+  db.close();
+}
+
+test('CLI --app all --no-write --json populates all 6 apps, includes copilot in capSimulation, and leaks zero canaries', async (t) => {
+  const sandbox = await makeTempDir(t, 'aw-tb-6app-');
+  const copilotDir = join(sandbox, 'copilot-state');
+  const opencodeDir = join(sandbox, 'opencode');
+  await mkdir(opencodeDir, { recursive: true });
+  const opencodeDb = join(opencodeDir, 'opencode.db');
+
+  await writeCopilotFixture(copilotDir);
+  writeOpenCodeFixture(opencodeDb);
+
+  const res = runCli([
+    'report',
+    '--days',
+    '3650',
+    '--app',
+    'all',
+    '--no-write',
+    '--json',
+    '--claude-dir',
+    claudeFixture,
+    '--codex-dir',
+    codexFixture,
+    '--copilot-dir',
+    copilotDir,
+    '--gemini-dir',
+    antigravityFixture,
+    '--opencode-db',
+    opencodeDb,
+  ]);
+
+  assert.equal(res.status, 0, `6-app CLI failed: ${res.stderr}`);
+  const parsed = JSON.parse(res.stdout);
+
+  assert.deepEqual(
+    Object.keys(parsed.apps).sort(),
+    ['antigravity', 'claude', 'codex', 'copilot', 'cursor', 'opencode'],
+  );
+  assert.equal(parsed.apps.claude.status, 'ok');
+  assert.equal(parsed.apps.codex.status, 'ok');
+  assert.equal(parsed.apps.antigravity.status, 'ok');
+  assert.equal(parsed.apps.copilot.status, 'ok');
+  assert.equal(parsed.apps.opencode.status, 'ok');
+  assert.equal(parsed.apps.cursor.status, 'not_measurable');
+
+  assert.ok('copilot' in parsed.capSimulation, 'capSimulation should include copilot');
+  assert.equal(parsed.capSimulation.copilot.caps['150000'].triggeredCompactions, 1);
+  assert.equal(parsed.capSimulation.copilot.caps['200000'].triggeredCompactions, 1);
+
+  const allCanaries = [
+    ...CANARY_STRINGS,
+    'CANARY_COPILOT_USER_PROMPT_SECRET',
+    'CANARY_OPENCODE_TITLE_SECRET',
+    'CANARY_OPENCODE_MSG_SECRET',
+  ];
+  for (const canary of allCanaries) {
+    assert.equal(res.stdout.includes(canary), false, `Canary leaked to stdout: ${canary}`);
+    assert.equal(res.stderr.includes(canary), false, `Canary leaked to stderr: ${canary}`);
+  }
+});
+
+test('AW_HOME isolates default app data reads and latest.json output from HOME', async (t) => {
+  const root = await makeTempDir(t, 'aw-tb-awhome-');
+  const awHome = join(root, 'aw-home');
+  const fakeHome = join(root, 'fake-home');
+
+  await cp(claudeFixture, join(awHome, '.claude', 'projects'), { recursive: true });
+  await cp(codexFixture, join(awHome, '.codex', 'sessions'), { recursive: true });
+  await cp(antigravityFixture, join(awHome, '.gemini'), { recursive: true });
+  await writeCopilotFixture(join(awHome, '.copilot', 'session-state'));
+  await mkdir(join(awHome, '.local', 'share', 'opencode'), { recursive: true });
+  writeOpenCodeFixture(join(awHome, '.local', 'share', 'opencode', 'opencode.db'));
+
+  // Populate fake HOME with distinct canary data that must NOT be read
+  await writeCopilotFixture(join(fakeHome, '.copilot', 'session-state'), {
+    sessionId: 'home-canary-sess',
+    inputTokens: 999999,
+    cacheReadTokens: 0,
+    outputTokens: 1,
+    canary: 'CANARY_HOME_ISOLATION_LEAK',
+  });
+  await mkdir(join(fakeHome, '.local', 'share', 'opencode'), { recursive: true });
+  writeOpenCodeFixture(join(fakeHome, '.local', 'share', 'opencode', 'opencode.db'), {
+    sessionId: 'oc-home-canary',
+    inputTokens: 777777,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    outputTokens: 1,
+    titleCanary: 'CANARY_HOME_OC_TITLE',
+    msgCanary: 'CANARY_HOME_OC_MSG',
+  });
+
+  const res = runCli(['report', '--app', 'all', '--json'], {
+    env: { ...process.env, AW_HOME: awHome, HOME: fakeHome },
+  });
+
+  assert.equal(res.status, 0, `AW_HOME CLI failed: ${res.stderr}`);
+  const parsed = JSON.parse(res.stdout);
+
+  assert.equal(parsed.apps.claude.status, 'ok');
+  assert.equal(parsed.apps.claude.requests.total, 9);
+  assert.equal(parsed.apps.codex.status, 'ok');
+  assert.equal(parsed.apps.codex.requests.total, 2);
+  assert.equal(parsed.apps.antigravity.status, 'ok');
+  assert.equal(parsed.apps.antigravity.requests.total, 2);
+  assert.equal(parsed.apps.copilot.status, 'ok');
+  assert.equal(parsed.apps.copilot.tokens.totalCtx, 210000);
+  assert.equal(parsed.apps.opencode.status, 'ok');
+  assert.equal(parsed.apps.opencode.tokens.totalCtx, 5700);
+  assert.equal(parsed.apps.cursor.status, 'not_measurable');
+
+  const expectedOut = join(awHome, '.cache', 'aw-token-bench', 'latest.json');
+  assert.equal(existsSync(expectedOut), true, 'expected latest.json under AW_HOME/.cache/aw-token-bench/');
+  const written = JSON.parse(await readFile(expectedOut, 'utf8'));
+  assert.deepEqual(written, parsed);
+
+  assert.equal(existsSync(join(fakeHome, '.cache')), false, 'HOME/.cache must not be created when AW_HOME is set');
+  assert.equal(res.stdout.includes('CANARY_HOME_ISOLATION_LEAK'), false);
+  assert.equal(res.stdout.includes('CANARY_HOME_OC_TITLE'), false);
+  assert.equal(res.stdout.includes('CANARY_HOME_OC_MSG'), false);
 });
