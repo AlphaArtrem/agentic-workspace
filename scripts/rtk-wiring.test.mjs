@@ -17,6 +17,7 @@ import {
   RTK_TARGETS,
   RTK_TIMEOUT_SECONDS,
   codexRtkEntry,
+  copilotRtkEntry,
   findRtkOnPath,
   hasExternalRtkHook,
   isAnyRtkHookCommand,
@@ -64,7 +65,7 @@ test('rtk constants and command predicates', () => {
   assert.equal(RTK_TIMEOUT_SECONDS, 10);
   assert.equal(ANTIGRAVITY_RTK_BUNDLE, 'aw-rtk');
   assert.equal(RTK_ADDED_HOOK_KEY, 'aw-rtk');
-  assert.deepEqual(RTK_TARGETS, ['claude', 'codex', 'cursor', 'antigravity']);
+  assert.deepEqual(RTK_TARGETS, ['claude', 'codex', 'cursor', 'copilot', 'antigravity']);
 
   const claudeCmd = rtkHookCommand('claude', { platform: 'darwin' });
   assert.equal(isAwRtkHookCommand(claudeCmd), true);
@@ -112,12 +113,26 @@ test('rtkHookCommand and codexRtkEntry emit exact Unix and Win32 commands', () =
     rtkHookCommand('cursor', { platform: 'win32' }),
     'where rtk >nul 2>nul && rtk hook cursor || echo {"continue":true,"permission":"allow"} & rem AW_RTK_HOOK',
   );
+  assert.equal(
+    rtkHookCommand('copilot', { platform: 'linux' }),
+    `command -v rtk >/dev/null 2>&1 && rtk hook copilot || printf '%s\\n' '{}' # AW_RTK_HOOK`,
+  );
+  assert.equal(
+    rtkHookCommand('copilot', { platform: 'win32' }),
+    'if (Get-Command rtk -ErrorAction SilentlyContinue) { & rtk hook copilot }; exit 0 # AW_RTK_HOOK',
+  );
 
   assert.deepEqual(codexRtkEntry(), {
     type: 'command',
     command: 'command -v rtk >/dev/null 2>&1 && rtk hook codex || exit 0 # AW_RTK_HOOK',
     commandWindows: 'if (Get-Command rtk -ErrorAction SilentlyContinue) { & rtk hook codex }; exit 0 # AW_RTK_HOOK',
     timeout: 10,
+  });
+  assert.deepEqual(copilotRtkEntry(), {
+    type: 'command',
+    bash: `command -v rtk >/dev/null 2>&1 && rtk hook copilot || printf '%s\\n' '{}' # AW_RTK_HOOK`,
+    powershell: 'if (Get-Command rtk -ErrorAction SilentlyContinue) { & rtk hook copilot }; exit 0 # AW_RTK_HOOK',
+    timeoutSec: 10,
   });
 });
 
@@ -142,11 +157,11 @@ test('findRtkOnPath detects executable rtk and ignores missing or non-executable
   assert.equal(findRtkOnPath({ env: { PATH: `${otherDir};${bin}` }, platform: 'win32' }), winExe);
 });
 
-test('mergeRtkHook and removeRtkHook are idempotent and clean across claude, codex, cursor, and antigravity', () => {
+test('mergeRtkHook and removeRtkHook are idempotent and clean across claude, codex, cursor, copilot, and antigravity', () => {
   for (const target of RTK_TARGETS) {
     const initial = { theme: 'dark', hooks: target === 'antigravity' ? undefined : { Stop: [{ hooks: [{ type: 'command', command: 'echo stop' }] }] } };
     if (target === 'antigravity') delete initial.hooks;
-    if (target === 'cursor') initial.version = 1;
+    if (target === 'cursor' || target === 'copilot') initial.version = 1;
 
     const first = mergeRtkHook(initial, target, { platform: 'linux' });
     assert.equal(first.changed, true);
@@ -163,6 +178,10 @@ test('mergeRtkHook and removeRtkHook are idempotent and clean across claude, cod
         matcher: 'Shell',
         timeout: RTK_TIMEOUT_SECONDS,
       }]);
+    } else if (target === 'copilot') {
+      assert.equal(first.settings.version, 1);
+      assert.equal(first.settings.hooks.PreToolUse, undefined);
+      assert.deepEqual(first.settings.hooks.preToolUse, [copilotRtkEntry()]);
     } else {
       assert.equal(first.settings.hooks.PreToolUse[0].matcher, 'Bash');
       if (target === 'codex') {
@@ -180,10 +199,14 @@ test('mergeRtkHook and removeRtkHook are idempotent and clean across claude, cod
     assert.deepEqual(removed, initial);
   }
 
-  // Cursor merge sets version: 1 when missing
+  // Cursor and Copilot merge set version: 1 when missing
   const cursorFresh = mergeRtkHook({}, 'cursor', { platform: 'linux' });
   assert.equal(cursorFresh.settings.version, 1);
   assert.equal(rtkHookInstalled(cursorFresh.settings, 'cursor'), true);
+
+  const copilotFresh = mergeRtkHook({}, 'copilot', { platform: 'linux' });
+  assert.equal(copilotFresh.settings.version, 1);
+  assert.equal(rtkHookInstalled(copilotFresh.settings, 'copilot'), true);
 });
 
 test('mergeRtkHook preserves existing user rtk hooks across claude, codex, and antigravity', () => {
@@ -237,6 +260,19 @@ test('mergeRtkHook preserves existing user rtk hooks across claude, codex, and a
   assert.equal(cursorRes.skippedReason, 'user-rtk-present');
   assert.deepEqual(cursorRes.settings, cursorUserFlat);
   assert.deepEqual(removeRtkHook(cursorUserFlat, 'cursor'), cursorUserFlat);
+
+  const copilotUser = {
+    version: 1,
+    hooks: {
+      preToolUse: [{ type: 'command', bash: 'rtk hook copilot' }],
+    },
+  };
+  assert.equal(hasExternalRtkHook(copilotUser, 'copilot'), true);
+  const copilotRes = mergeRtkHook(copilotUser, 'copilot');
+  assert.equal(copilotRes.changed, false);
+  assert.equal(copilotRes.skippedReason, 'user-rtk-present');
+  assert.deepEqual(copilotRes.settings, copilotUser);
+  assert.deepEqual(removeRtkHook(copilotUser, 'copilot'), copilotUser);
 });
 
 test('mergeRtkHook validates malformed settings shapes with TypeError', () => {
@@ -253,6 +289,7 @@ test('fail-open shell fallback works when rtk is missing at runtime and delegate
   const claudeCmd = rtkHookCommand('claude', { platform: 'linux' });
   const codexCmd = rtkHookCommand('codex', { platform: 'linux' });
   const cursorCmd = rtkHookCommand('cursor', { platform: 'linux' });
+  const copilotCmd = rtkHookCommand('copilot', { platform: 'linux' });
   const agCmd = rtkHookCommand('antigravity', { platform: 'linux' });
 
   // Missing rtk on PATH -> fail-open
@@ -260,6 +297,7 @@ test('fail-open shell fallback works when rtk is missing at runtime and delegate
     ['claude', claudeCmd, ''],
     ['codex', codexCmd, ''],
     ['cursor', cursorCmd, '{"continue":true,"permission":"allow"}\n'],
+    ['copilot', copilotCmd, '{}\n'],
     ['antigravity', agCmd, '{"decision":"allow"}\n'],
   ]) {
     const res = spawnSync('sh', ['-c', cmd], {
@@ -279,12 +317,13 @@ test('fail-open shell fallback works when rtk is missing at runtime and delegate
   assert.equal(agWithStub.status, 0);
   assert.equal(agWithStub.stdout, 'rtk:hook:antigravity\n');
 
-  // Present rtk stub exiting 1 -> fails open (Claude & Codex exit 0 empty; Antigravity emits allow JSON)
+  // Present rtk stub exiting 1 -> fails open (Claude & Codex exit 0 empty; Cursor/Copilot/Antigravity emit allow/empty JSON)
   await writeStubExec(bin, 'rtk', 'exit 1');
   for (const [name, cmd, expectedStdout] of [
     ['claude', claudeCmd, ''],
     ['codex', codexCmd, ''],
     ['cursor', cursorCmd, '{"continue":true,"permission":"allow"}\n'],
+    ['copilot', copilotCmd, '{}\n'],
     ['antigravity', agCmd, '{"decision":"allow"}\n'],
   ]) {
     const res = spawnSync('sh', ['-c', cmd], {
@@ -391,9 +430,38 @@ test('aw-skills hooks --rtk CLI handles missing rtk, user rtk preservation, stat
   assert.equal(cursorUninstall.status, 0, cursorUninstall.stderr);
   assert.deepEqual(JSON.parse(await readFile(cursorHooks, 'utf8')), { version: 1 });
   await assert.rejects(readFile(join(home, '.cursor', 'aw-added-settings.json'), 'utf8'), { code: 'ENOENT' });
+
+  // Fresh install & uninstall on Copilot (using default ~/.copilot/hooks/aw-hooks.json)
+  const copilotHooks = join(home, '.copilot', 'hooks', 'aw-hooks.json');
+  const copilotInstall = runAwSkills(['hooks', 'install', '--user', '--rtk', '--target', 'copilot'], rtkEnv);
+  assert.equal(copilotInstall.status, 0, copilotInstall.stderr);
+  const copilotDoc = JSON.parse(await readFile(copilotHooks, 'utf8'));
+  assert.equal(copilotDoc.version, 1);
+  assert.equal(rtkHookInstalled(copilotDoc, 'copilot'), true);
+  assert.deepEqual(copilotDoc.hooks.preToolUse, [copilotRtkEntry()]);
+  const copilotAdded = JSON.parse(await readFile(join(home, '.copilot', 'hooks', 'aw-added-settings.json'), 'utf8'));
+  assert.equal(copilotAdded.hooks[RTK_ADDED_HOOK_KEY].event, 'preToolUse');
+  assert.equal(copilotAdded.hooks[RTK_ADDED_HOOK_KEY].marker, RTK_MARKER);
+  assert.equal(copilotAdded.hooks[RTK_ADDED_HOOK_KEY].command, copilotRtkEntry().bash);
+
+  const copilotStatus = runAwSkills(['hooks', 'status', '--user', '--rtk', '--target', 'copilot', '--json'], rtkEnv);
+  assert.equal(copilotStatus.status, 0);
+  assert.deepEqual(JSON.parse(copilotStatus.stdout), {
+    path: copilotHooks,
+    target: 'copilot',
+    rtk: true,
+    rtkOnPath: true,
+    installed: true,
+    userRtkPresent: false,
+  });
+
+  const copilotUninstall = runAwSkills(['hooks', 'uninstall', '--user', '--rtk', '--target', 'copilot'], rtkEnv);
+  assert.equal(copilotUninstall.status, 0, copilotUninstall.stderr);
+  assert.deepEqual(JSON.parse(await readFile(copilotHooks, 'utf8')), { version: 1 });
+  await assert.rejects(readFile(join(home, '.copilot', 'hooks', 'aw-added-settings.json'), 'utf8'), { code: 'ENOENT' });
 });
 
-test('runHookHealth reports healthy when aw-rtk is installed across claude, codex, cursor, and antigravity with rtk on PATH', async (t) => {
+test('runHookHealth reports healthy when aw-rtk is installed across claude, codex, cursor, copilot, and antigravity with rtk on PATH', async (t) => {
   const { home, bin, project } = await makeSandbox(t);
   await writeStubExec(bin, 'rtk', 'exit 0');
   const env = { ...process.env, HOME: home, AW_HOME: home, PATH: `${bin}:/usr/bin:/bin` };
@@ -402,6 +470,7 @@ test('runHookHealth reports healthy when aw-rtk is installed across claude, code
     ['claude', join(home, '.claude', 'settings.json')],
     ['codex', join(home, '.codex', 'hooks.json')],
     ['cursor', join(home, '.cursor', 'hooks.json')],
+    ['copilot', join(home, '.copilot', 'hooks', 'aw-hooks.json')],
     ['antigravity', join(home, '.gemini', 'config', 'hooks.json')],
   ]) {
     const res = runAwSkills(['hooks', 'install', '--user', '--rtk', '--target', target, '--settings', settingsPath], env);
@@ -419,22 +488,24 @@ test('runHookHealth reports healthy when aw-rtk is installed across claude, code
   });
   assert.equal(unhealthyReport.healthy, false);
   const rtkIssues = unhealthyReport.issues.filter((i) => i.code === 'missing_interpreter' && i.details?.interpreter === 'rtk');
-  assert.equal(rtkIssues.length, 4);
+  assert.equal(rtkIssues.length, 5);
   assert.equal(rtkIssues.every((i) => i.awOwned === true), true);
 
   // applySafeFixes must leave aw-rtk entries untouched (in skipped, never rewritten to node)
   const beforeClaude = await readFile(join(home, '.claude', 'settings.json'), 'utf8');
   const beforeCodex = await readFile(join(home, '.codex', 'hooks.json'), 'utf8');
   const beforeCursor = await readFile(join(home, '.cursor', 'hooks.json'), 'utf8');
+  const beforeCopilot = await readFile(join(home, '.copilot', 'hooks', 'aw-hooks.json'), 'utf8');
   const beforeAg = await readFile(join(home, '.gemini', 'config', 'hooks.json'), 'utf8');
 
   const fixResult = await applySafeFixes(unhealthyReport, {
     env: { ...process.env, HOME: home, AW_HOME: home, PATH: '/usr/bin:/bin' },
   });
   assert.equal(fixResult.fixed.length, 0);
-  assert.equal(fixResult.skipped.length, 4);
+  assert.equal(fixResult.skipped.length, 5);
   assert.equal(await readFile(join(home, '.claude', 'settings.json'), 'utf8'), beforeClaude);
   assert.equal(await readFile(join(home, '.codex', 'hooks.json'), 'utf8'), beforeCodex);
   assert.equal(await readFile(join(home, '.cursor', 'hooks.json'), 'utf8'), beforeCursor);
+  assert.equal(await readFile(join(home, '.copilot', 'hooks', 'aw-hooks.json'), 'utf8'), beforeCopilot);
   assert.equal(await readFile(join(home, '.gemini', 'config', 'hooks.json'), 'utf8'), beforeAg);
 });

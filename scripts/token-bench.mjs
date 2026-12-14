@@ -9,19 +9,19 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
-  copilotStatus,
   cursorStatus,
   readAntigravityTranscripts,
   readClaudeTranscripts,
   readCodexTranscripts,
+  readCopilotTranscripts,
   readOpenCodeTranscripts,
 } from './lib/token-bench/readers.mjs';
 import { buildReport, formatHumanReport } from './lib/token-bench/report.mjs';
 
-const VALID_APPS = new Set(['claude', 'codex', 'cursor', 'antigravity', 'opencode', 'all']);
+const VALID_APPS = new Set(['claude', 'codex', 'cursor', 'copilot', 'antigravity', 'opencode', 'all']);
 
 const USAGE = `Usage:
-  token-bench report [--days <N>] [--app <claude|codex|cursor|antigravity|opencode|all>] [--json] [--out <dir>] [--no-write] [--claude-dir <dir>] [--codex-dir <dir>] [--antigravity-dir <dir>] [--gemini-dir <dir>] [--opencode-db <path>]
+  token-bench report [--days <N>] [--app <claude|codex|cursor|copilot|antigravity|opencode|all>] [--json] [--out <dir>] [--no-write] [--claude-dir <dir>] [--codex-dir <dir>] [--copilot-dir <dir>] [--antigravity-dir <dir>] [--gemini-dir <dir>] [--opencode-db <path>]
   token-bench --help`;
 
 class UsageError extends Error {}
@@ -33,6 +33,7 @@ function parseArgs(argv) {
     '--out',
     '--claude-dir',
     '--codex-dir',
+    '--copilot-dir',
     '--antigravity-dir',
     '--gemini-dir',
     '--opencode-db',
@@ -132,7 +133,7 @@ export async function main(argv = process.argv.slice(2)) {
 
   const app = flags['--app'] ?? 'all';
   if (!VALID_APPS.has(app)) {
-    throw new UsageError(`--app must be one of claude, codex, cursor, antigravity, opencode, all (got "${app}")`);
+    throw new UsageError(`--app must be one of claude, codex, cursor, copilot, antigravity, opencode, all (got "${app}")`);
   }
 
   const noWrite = Boolean(flags['--no-write']);
@@ -179,8 +180,12 @@ export async function main(argv = process.argv.slice(2)) {
   if (includeAll || app === 'cursor') {
     results.push(cursorStatus());
   }
-  if (includeAll) {
-    results.push(copilotStatus());
+  if (includeAll || app === 'copilot') {
+    results.push(await readCopilotTranscripts({
+      ...(flags['--copilot-dir'] ? { rootDir: resolve(flags['--copilot-dir']) } : {}),
+      days,
+      nowMs,
+    }));
   }
 
   const report = buildReport({ appResults: results, days });

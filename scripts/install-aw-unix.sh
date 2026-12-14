@@ -256,6 +256,8 @@ prune_managed_backups() {
   prune_backups --dirs \
     "${AW_HOME}/.agents" \
     "${AW_HOME}/.cursor" \
+    "${AW_HOME}/.copilot" \
+    "${COPILOT_AGENTS_TARGET}" \
     "${AW_HOME}/.claude" \
     "${CLAUDE_AGENTS_TARGET}" \
     "${AW_CODEX_HOME}" \
@@ -401,6 +403,8 @@ AGENTS_SKILLS_TARGET="${AW_HOME}/.agents/skills"
 AGENTS_REFERENCES_TARGET="${AW_HOME}/.agents/references"
 CURSOR_SKILLS_TARGET="${AW_HOME}/.cursor/skills"
 CURSOR_REFERENCES_TARGET="${AW_HOME}/.cursor/references"
+COPILOT_INSTRUCTIONS_TARGET="${AW_HOME}/.copilot/copilot-instructions.md"
+COPILOT_SKILLS_TARGET="${AW_HOME}/.copilot/skills"
 CLAUDE_SKILLS_TARGET="${AW_HOME}/.claude/skills"
 CLAUDE_REFERENCES_TARGET="${AW_HOME}/.claude/references"
 CODEX_INSTRUCTIONS_TARGET="${AW_CODEX_HOME}/AGENTS.md"
@@ -412,6 +416,7 @@ GEMINI_RULES_TARGET="${AW_GEMINI_CONFIG_DIR}/rules"
 CLAUDE_AGENT_DEFS_SOURCE="${REPO_ROOT}/.agents/claude-agents"
 AGENT_DEFS_SOURCE="${REPO_ROOT}/.agents/agents"
 CLAUDE_AGENTS_TARGET="${AW_HOME}/.claude/agents"
+COPILOT_AGENTS_TARGET="${AW_HOME}/.copilot/agents"
 GEMINI_AGENTS_TARGET="${AW_GEMINI_CONFIG_DIR}/agents"
 CODEX_AGENTS_SOURCE="${REPO_ROOT}/.agents/codex-agents"
 CODEX_AGENTS_TARGET="${AW_CODEX_HOME}/agents"
@@ -420,6 +425,8 @@ link_path "${AGENTS_SKILLS_SOURCE}" "${AGENTS_SKILLS_TARGET}"
 link_path "${AGENTS_REFERENCES_SOURCE}" "${AGENTS_REFERENCES_TARGET}"
 link_path "${AGENTS_SKILLS_SOURCE}" "${CURSOR_SKILLS_TARGET}"
 link_path "${AGENTS_REFERENCES_SOURCE}" "${CURSOR_REFERENCES_TARGET}"
+link_path "${CODEX_INSTRUCTIONS_SOURCE}" "${COPILOT_INSTRUCTIONS_TARGET}"
+link_path "${AGENTS_SKILLS_SOURCE}" "${COPILOT_SKILLS_TARGET}"
 link_path "${AGENTS_SKILLS_SOURCE}" "${CLAUDE_SKILLS_TARGET}"
 link_path "${AGENTS_REFERENCES_SOURCE}" "${CLAUDE_REFERENCES_TARGET}"
 link_path "${CODEX_INSTRUCTIONS_SOURCE}" "${CODEX_INSTRUCTIONS_TARGET}"
@@ -434,11 +441,12 @@ for rule_source in "${ANTIGRAVITY_RULES_SOURCE}"/*.md; do
   link_path "${rule_source}" "${GEMINI_RULES_TARGET}/$(basename "${rule_source}")"
 done
 
-# Subagents link file by file: ~/.claude/agents and ~/.gemini/config/agents may hold the user's own agents.
+# Subagents link file by file: ~/.claude/agents, ~/.copilot/agents, and ~/.gemini/config/agents may hold the user's own agents.
 for agent_source in "${CLAUDE_AGENT_DEFS_SOURCE}"/*.md; do
   [ -e "${agent_source}" ] || continue
   agent_name="$(basename "${agent_source}")"
   link_path "${agent_source}" "${CLAUDE_AGENTS_TARGET}/${agent_name}" "${AGENT_DEFS_SOURCE}/${agent_name}"
+  link_path "${agent_source}" "${COPILOT_AGENTS_TARGET}/${agent_name}" "${AGENT_DEFS_SOURCE}/${agent_name}"
 done
 for agent_source in "${AGENT_DEFS_SOURCE}"/*.md; do
   [ -e "${agent_source}" ] || continue
@@ -468,6 +476,9 @@ node scripts/aw-memory.mjs hooks install --user --targets antigravity --settings
 
 # Cursor user-level memory hooks.
 node scripts/aw-memory.mjs hooks install --user --targets cursor --settings "${AW_HOME}/.cursor/hooks.json"
+
+# Copilot user-level memory hooks.
+node scripts/aw-memory.mjs hooks install --user --targets copilot --settings "${AW_HOME}/.copilot/hooks/aw-hooks.json"
 
 # Single global nightly upkeep schedule (migrating any legacy per-repo schedules).
 # Skipped on CI runners where no user scheduler exists; fail-open so a scheduler
@@ -625,6 +636,10 @@ node scripts/aw-skills.mjs hooks install --user --rtk --target claude --settings
 node scripts/aw-skills.mjs hooks install --user --rtk --target codex --settings "${AW_CODEX_HOME}/hooks.json"
 node scripts/aw-skills.mjs hooks install --user --rtk --target antigravity --settings "${AW_GEMINI_CONFIG_DIR}/hooks.json"
 node scripts/aw-skills.mjs hooks install --user --rtk --target cursor --settings "${AW_HOME}/.cursor/hooks.json"
+node scripts/aw-skills.mjs hooks install --user --rtk --target copilot --settings "${AW_HOME}/.copilot/hooks/aw-hooks.json"
+
+# VS Code Copilot: enable workspace/user AGENTS.md discovery without touching invalid JSONC or user false.
+AW_HOME="${AW_HOME}" node scripts/lib/vscode-jsonc.mjs install
 
 # Model split: Sonnet runs the main session (CLI default when no model is set), and in Sonnet
 # sessions a hook asks Opus first on review and decision prompts. Opus sessions are left alone.
@@ -825,6 +840,9 @@ Installed Agentic Workspace links:
   ${AGENTS_REFERENCES_TARGET} -> ${AGENTS_REFERENCES_SOURCE}
   ${CURSOR_SKILLS_TARGET} -> ${AGENTS_SKILLS_SOURCE}
   ${CURSOR_REFERENCES_TARGET} -> ${AGENTS_REFERENCES_SOURCE}
+  ${COPILOT_INSTRUCTIONS_TARGET} -> ${CODEX_INSTRUCTIONS_SOURCE}
+  ${COPILOT_SKILLS_TARGET} -> ${AGENTS_SKILLS_SOURCE}
+  ${COPILOT_AGENTS_TARGET}/<name>.md -> ${CLAUDE_AGENT_DEFS_SOURCE}/<name>.md (scout, runner, implementer, advisor)
   ${CLAUDE_SKILLS_TARGET} -> ${AGENTS_SKILLS_SOURCE}
   ${CLAUDE_REFERENCES_TARGET} -> ${AGENTS_REFERENCES_SOURCE}
   ${CODEX_INSTRUCTIONS_TARGET} -> ${CODEX_INSTRUCTIONS_SOURCE}

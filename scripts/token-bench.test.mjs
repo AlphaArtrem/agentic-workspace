@@ -13,6 +13,7 @@ import {
   readAntigravityTranscripts,
   readClaudeTranscripts,
   readCodexTranscripts,
+  readCopilotTranscripts,
   readOpenCodeTranscripts,
 } from './lib/token-bench/readers.mjs';
 import { buildReport, formatHumanReport, simulateCompactionCaps } from './lib/token-bench/report.mjs';
@@ -210,8 +211,9 @@ test('Report computes subagent p50/p95, Bash tool_result p50/p95, skillListings,
   assert.ok(human.includes('300k'));
 });
 
-test('CLI --json output contains ZERO fixture prompt/message/command/tool_result canary text and default --app all marks opencode not_read and copilot not_measurable', async (t) => {
+test('CLI --json output contains ZERO fixture prompt/message/command/tool_result canary text and default --app all marks opencode not_read and missing copilot missing', async (t) => {
   const outDir = await makeTempDir(t, 'aw-tb-out-');
+  const missingCopilotDir = join(outDir, 'no-copilot-state');
   const res = runCli([
     'report',
     '--days',
@@ -225,6 +227,8 @@ test('CLI --json output contains ZERO fixture prompt/message/command/tool_result
     claudeFixture,
     '--codex-dir',
     codexFixture,
+    '--copilot-dir',
+    missingCopilotDir,
     '--gemini-dir',
     antigravityFixture,
   ]);
@@ -233,7 +237,7 @@ test('CLI --json output contains ZERO fixture prompt/message/command/tool_result
   const parsed = JSON.parse(res.stdout);
 
   assert.equal(parsed.apps.opencode.status, 'not_read');
-  assert.equal(parsed.apps.copilot.status, 'not_measurable');
+  assert.equal(parsed.apps.copilot.status, 'missing');
   assert.equal(parsed.apps.cursor.status, 'not_measurable');
   assert.equal(parsed.apps.claude.requests.total, 9);
   assert.equal(parsed.apps.codex.requests.total, 2);
@@ -261,6 +265,8 @@ test('CLI --json output contains ZERO fixture prompt/message/command/tool_result
     claudeFixture,
     '--codex-dir',
     codexFixture,
+    '--copilot-dir',
+    missingCopilotDir,
     '--gemini-dir',
     antigravityFixture,
   ]);
@@ -547,4 +553,140 @@ test('cursorStatus and --app cursor report not_measurable status cleanly', () =>
   const parsed = JSON.parse(res.stdout);
   assert.deepEqual(Object.keys(parsed.apps), ['cursor']);
   assert.equal(parsed.apps.cursor.status, 'not_measurable');
+});
+
+test('Copilot reader parses events.jsonl, applies inputTokens>=cacheReadTokens invariant, deduplicates usageId, handles compaction & shutdown fallback', async (t) => {
+  const copilotDir = await makeTempDir(t, 'aw-tb-copilot-');
+  const sess1 = join(copilotDir, 'cop-sess-1');
+  const sess2 = join(copilotDir, 'cop-sess-2');
+  await mkdir(sess1, { recursive: true });
+  await mkdir(sess2, { recursive: true });
+
+  await writeFile(
+    join(sess1, 'events.jsonl'),
+    [
+      JSON.stringify({
+        type: 'session.start',
+        data: { sessionId: 'cop-sess-1', producer: 'copilot-agent', startTime: '2026-12-13T10:00:00Z' },
+      }),
+      JSON.stringify({
+        type: 'user.message',
+        data: { content: 'CANARY_COPILOT_USER_PROMPT_SECRET' },
+      }),
+      JSON.stringify({
+        id: 'rec-1',
+        type: 'session.usage_record',
+        timestamp: '2026-12-13T10:01:00Z',
+        data: {
+          accounting: { usageId: 'usage-1' },
+          usage: {
+            model: 'claude-sonnet-4.6',
+            inputTokens: 456239,
+            outputTokens: 200,
+            reasoningTokens: 50,
+            cacheReadTokens: 455040,
+            cacheWriteTokens: 0,
+          },
+        },
+      }),
+      // Duplicate usageId should deduplicate cleanly
+      JSON.stringify({
+        id: 'rec-1-dup',
+        type: 'session.usage_record',
+        timestamp: '2026-12-13T10:01:00Z',
+        data: {
+          accounting: { usageId: 'usage-1' },
+          usage: {
+            model: 'claude-sonnet-4.6',
+            inputTokens: 456239,
+            outputTokens: 200,
+            reasoningTokens: 50,
+            cacheReadTokens: 455040,
+            cacheWriteTokens: 0,
+          },
+        },
+      }),
+      JSON.stringify({
+        type: 'session.compaction_complete',
+        data: { success: false, preCompactionTokens: 999999, postCompactionTokens: 111111 },
+      }),
+      JSON.stringify({
+        type: 'session.compaction_complete',
+        data: { success: true, trigger: 'auto', preCompactionTokens: 456239, postCompactionTokens: 82000 },
+      }),
+      // Shutdown metrics must NOT double-count when usage_record exists
+      JSON.stringify({
+        type: 'session.shutdown',
+        data: {
+          modelMetrics: {
+            'claude-sonnet-4.6': {
+              usage: { inputTokens: 456239, outputTokens: 200, cacheReadTokens: 455040, cacheWriteTokens: 0 },
+            },
+          },
+        },
+      }),
+      '{malformed json line',
+    ].join('\n') + '\n',
+    'utf8',
+  );
+
+  // Session 2 has only session.shutdown modelMetrics and zero usage_records
+  await writeFile(
+    join(sess2, 'events.jsonl'),
+    [
+      JSON.stringify({
+        type: 'session.start',
+        data: { sessionId: 'cop-sess-2', producer: 'copilot', startTime: '2026-12-13T11:00:00Z' },
+      }),
+      JSON.stringify({
+        type: 'session.shutdown',
+        timestamp: '2026-12-13T11:05:00Z',
+        data: {
+          modelMetrics: {
+            'gpt-5': {
+              usage: { inputTokens: 10000, outputTokens: 400, reasoningTokens: 100, cacheReadTokens: 8000, cacheWriteTokens: 500 },
+            },
+          },
+        },
+      }),
+    ].join('\n') + '\n',
+    'utf8',
+  );
+
+  const res = await readCopilotTranscripts({ rootDir: copilotDir, days: 0 });
+  assert.equal(res.app, 'copilot');
+  assert.equal(res.status, 'ok');
+  assert.equal(res.filesScanned, 2);
+  assert.equal(res.malformedLines, 1);
+  assert.equal(res.sessions.length, 2);
+  assert.equal(res.requests.length, 2);
+  assert.equal(res.compactions.length, 1);
+  assert.equal(res.compactions[0].preTokens, 456239);
+  assert.equal(res.compactions[0].postTokens, 82000);
+
+  const r1 = res.requests.find((r) => r.sessionId === 'cop-sess-1');
+  assert.equal(r1.ctxTokens, 456239);
+  assert.equal(r1.uncachedInputTokens, 456239 - 455040);
+  assert.equal(r1.cacheReadTokens, 455040);
+  assert.equal(r1.outputTokens, 250);
+  assert.equal(r1.entrypoint, 'copilot-agent');
+
+  const r2 = res.requests.find((r) => r.sessionId === 'cop-sess-2');
+  assert.equal(r2.ctxTokens, 10000);
+  assert.equal(r2.uncachedInputTokens, 1500);
+  assert.equal(r2.cacheReadTokens, 8000);
+  assert.equal(r2.cacheCreationTokens, 500);
+  assert.equal(r2.outputTokens, 500);
+
+  const cliRes = runCli(['report', '--app', 'copilot', '--copilot-dir', copilotDir, '--days', '3650', '--no-write', '--json']);
+  assert.equal(cliRes.status, 0, cliRes.stderr);
+  assert.equal(cliRes.stdout.includes('CANARY_COPILOT_USER_PROMPT_SECRET'), false);
+  const parsed = JSON.parse(cliRes.stdout);
+  assert.equal(parsed.apps.copilot.status, 'ok');
+  assert.equal(parsed.apps.copilot.sessions.total, 2);
+  assert.equal(parsed.apps.copilot.requests.total, 2);
+  assert.equal(parsed.apps.copilot.tokens.totalCtx, 456239 + 10000);
+  assert.equal(parsed.apps.copilot.tokens.totalUncachedInput, 1199 + 1500);
+  assert.equal(parsed.apps.copilot.tokens.totalOutput, 250 + 500);
+  assert.equal(parsed.apps.copilot.compactions.count, 1);
 });

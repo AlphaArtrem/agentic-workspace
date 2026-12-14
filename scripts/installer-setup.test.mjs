@@ -12,6 +12,12 @@ import { stableNodePath as stableHookNodePath } from './lib/memory/hook-install.
 import { stableNodePath } from './lib/memory/schedule.mjs';
 import { repoRoot } from './lib/paths.mjs';
 import { antigravityNudgeCommand, mergeAntigravityNudgeHook } from './lib/skill-nudge-install.mjs';
+import {
+  applyVscodeAgentsMdSetting,
+  defaultVscodeUserDir,
+  parseJsoncObject,
+  uninstallVscodeAgentsMdSetting,
+} from './lib/vscode-jsonc.mjs';
 
 async function fileExists(path) {
   try {
@@ -51,6 +57,10 @@ test('installer scripts exist for Unix and Windows users', async () => {
     assert.match(contents, /\.agents[\\/]+references/);
     assert.match(contents, /\.cursor[\\/]+skills/);
     assert.match(contents, /\.cursor[\\/]+references/);
+    assert.match(contents, /\.copilot[\\/]+copilot-instructions\.md/);
+    assert.match(contents, /\.copilot[\\/]+skills/);
+    assert.match(contents, /\.copilot[\\/]+agents/);
+    assert.match(contents, /vscode-jsonc\.mjs/);
     assert.match(contents, /\.claude[\\/]+skills/);
     assert.match(contents, /\.claude[\\/]+references/);
     assert.match(contents, /(?:AW_CODEX_HOME|awCodexHome)[^\n]*AGENTS\.md/);
@@ -64,6 +74,10 @@ test('installer scripts exist for Unix and Windows users', async () => {
     assert.match(contents, /\.agents[\\/]+references/);
     assert.match(contents, /\.cursor[\\/]+skills/);
     assert.match(contents, /\.cursor[\\/]+references/);
+    assert.match(contents, /\.copilot[\\/]+copilot-instructions\.md/);
+    assert.match(contents, /\.copilot[\\/]+skills/);
+    assert.match(contents, /\.copilot[\\/]+agents/);
+    assert.match(contents, /vscode-jsonc\.mjs/);
     assert.match(contents, /\.claude[\\/]+skills/);
     assert.match(contents, /\.claude[\\/]+references/);
     assert.match(contents, /(?:AW_CODEX_HOME|awCodexHome)[^\n]*AGENTS\.md/);
@@ -135,6 +149,7 @@ test('README documents clone-and-run installer usage for both platforms', async 
 // Link targets the installers manage, relative to the user's home directory.
 const USER_LINK_TARGETS = [
   '.agents/skills', '.agents/references', '.cursor/skills', '.cursor/references',
+  '.copilot/copilot-instructions.md', '.copilot/skills',
   '.claude/skills', '.claude/references', '.codex/AGENTS.md', '.claude/CLAUDE.md', '.claude/rules',
   '.gemini/config/AGENTS.md', '.gemini/config/references',
 ];
@@ -152,11 +167,11 @@ async function createInstallSandbox(t) {
 
   const repo = join(root, 'repo');
   const home = join(root, 'home');
-  await mkdir(join(repo, 'scripts'), { recursive: true });
+  await mkdir(join(repo, 'scripts', 'lib'), { recursive: true });
   await mkdir(join(repo, '.agents', 'skills', 'aw-example'), { recursive: true });
   await mkdir(join(repo, '.agents', 'references'), { recursive: true });
   await mkdir(home);
-  for (const script of ['install-aw-unix.sh', 'uninstall-aw-unix.sh']) {
+  for (const script of ['install-aw-unix.sh', 'uninstall-aw-unix.sh', 'lib/vscode-jsonc.mjs']) {
     await copyFile(join(repoRoot, 'scripts', script), join(repo, 'scripts', script));
   }
   for (const script of ['sync-rules.mjs', 'sync-instructions.mjs', 'sync-skills.mjs']) {
@@ -201,10 +216,18 @@ async function createInstallSandbox(t) {
   await writeFile(join(repo, 'CLAUDE.md'), '# generated claude\n');
   await writeFile(join(repo, '.agents', 'skills', 'aw-example', 'SKILL.md'), '# example\n');
 
+  const vscodeUserDir = join(root, 'vscode-user');
   const run = (script, codexHome = '', geminiConfigDir = '', args = []) => execFileSync('bash', [join(repo, 'scripts', script), ...args], {
     cwd: home,
     encoding: 'utf8',
-    env: { ...process.env, HOME: home, AW_HOME: home, CODEX_HOME: codexHome, GEMINI_CONFIG_DIR: geminiConfigDir },
+    env: {
+      ...process.env,
+      HOME: home,
+      AW_HOME: home,
+      AW_VSCODE_USER_DIR: vscodeUserDir,
+      CODEX_HOME: codexHome,
+      GEMINI_CONFIG_DIR: geminiConfigDir,
+    },
   });
 
   return { repo, home, run };
@@ -258,6 +281,8 @@ test('unix installer backs up existing user paths instead of deleting them', uni
     '.agents/references': '.agents/references',
     '.cursor/skills': '.agents/skills',
     '.cursor/references': '.agents/references',
+    '.copilot/copilot-instructions.md': '.agents/global/AGENTS.md',
+    '.copilot/skills': '.agents/skills',
     '.claude/skills': '.agents/skills',
     '.claude/references': '.agents/references',
     '.codex/AGENTS.md': '.agents/global/AGENTS.md',
@@ -369,7 +394,7 @@ test('both installers back up instead of deleting, and both uninstallers mention
   }
 });
 
-test('unix installer and uninstaller call aw-skills against Claude, Codex, Antigravity, and Cursor user settings', unixOnly, async (t) => {
+test('unix installer and uninstaller call aw-skills against Claude, Codex, Antigravity, Cursor, and Copilot user settings', unixOnly, async (t) => {
   const { repo, home, run } = await createInstallSandbox(t);
   const log = join(repo, 'aw-skills-calls.log');
   const settings = join(home, '.claude', 'settings.json');
@@ -377,6 +402,7 @@ test('unix installer and uninstaller call aw-skills against Claude, Codex, Antig
   const geminiSkills = join(home, '.gemini', 'config', 'skills.json');
   const geminiHooks = join(home, '.gemini', 'config', 'hooks.json');
   const cursorHooks = join(home, '.cursor', 'hooks.json');
+  const copilotHooks = join(home, '.copilot', 'hooks', 'aw-hooks.json');
 
   run('install-aw-unix.sh');
   run('uninstall-aw-unix.sh');
@@ -394,6 +420,7 @@ test('unix installer and uninstaller call aw-skills against Claude, Codex, Antig
     + `hooks install --user --rtk --target codex --settings ${codexHooks}\n`
     + `hooks install --user --rtk --target antigravity --settings ${geminiHooks}\n`
     + `hooks install --user --rtk --target cursor --settings ${cursorHooks}\n`
+    + `hooks install --user --rtk --target copilot --settings ${copilotHooks}\n`
     + `apply --user --remove --settings ${settings}\n`
     + `apply --user --remove --target antigravity --settings ${geminiSkills}\n`
     + `hooks uninstall --user --settings ${settings}\n`
@@ -404,7 +431,8 @@ test('unix installer and uninstaller call aw-skills against Claude, Codex, Antig
     + `hooks uninstall --user --rtk --target claude --settings ${settings}\n`
     + `hooks uninstall --user --rtk --target codex --settings ${codexHooks}\n`
     + `hooks uninstall --user --rtk --target antigravity --settings ${geminiHooks}\n`
-    + `hooks uninstall --user --rtk --target cursor --settings ${cursorHooks}\n`,
+    + `hooks uninstall --user --rtk --target cursor --settings ${cursorHooks}\n`
+    + `hooks uninstall --user --rtk --target copilot --settings ${copilotHooks}\n`,
   );
 });
 
@@ -546,6 +574,7 @@ test('unix installer runs the user-level hook install and writes ~/.agents/bin s
   const codexHooks = join(home, '.codex', 'hooks.json');
   const geminiHooks = join(home, '.gemini', 'config', 'hooks.json');
   const cursorHooks = join(home, '.cursor', 'hooks.json');
+  const copilotHooks = join(home, '.copilot', 'hooks', 'aw-hooks.json');
 
   run('install-aw-unix.sh');
   for (const tool of ['aw-memory', 'aw-skills', 'token-bench']) {
@@ -573,12 +602,14 @@ test('unix installer runs the user-level hook install and writes ~/.agents/bin s
       `hooks install --user --targets codex --settings ${codexHooks}`,
       `hooks install --user --targets antigravity --settings ${geminiHooks}`,
       `hooks install --user --targets cursor --settings ${cursorHooks}`,
+      `hooks install --user --targets copilot --settings ${copilotHooks}`,
       ...(process.env.CI ? [] : ['schedule install --global --json']),
       'boot --lite',
       `hooks uninstall --user --settings ${settings}`,
       `hooks uninstall --user --targets codex --settings ${codexHooks}`,
       `hooks uninstall --user --targets antigravity --settings ${geminiHooks}`,
       `hooks uninstall --user --targets cursor --settings ${cursorHooks}`,
+      `hooks uninstall --user --targets copilot --settings ${copilotHooks}`,
       'schedule uninstall --global',
     ].join('\n') + '\n',
   );
@@ -617,6 +648,8 @@ test('windows installers wire the user-level hooks and .cmd shims', async () => 
   assert.match(install, /'install' '--user' '--targets' 'codex' '--settings' \(Join-Path \$awCodexHome 'hooks\.json'\)/);
   assert.match(install, /'install' '--user' '--targets' 'antigravity' '--settings' \(Join-Path \$awGeminiConfigDir 'hooks\.json'\)/);
   assert.match(install, /'install' '--user' '--targets' 'cursor' '--settings' \(Join-Path \$awHome '\.cursor\/hooks\.json'\)/);
+  assert.match(install, /'install' '--user' '--targets' 'copilot' '--settings' \(Join-Path \$awHome '\.copilot\/hooks\/aw-hooks\.json'\)/);
+  assert.match(install, /vscode-jsonc\.mjs'\s+'install'/);
   assert.match(install, /\.cmd/);
   assert.match(install, /'token-bench'/);
   assert.match(install, /'mnema\.cmd'/);
@@ -625,6 +658,8 @@ test('windows installers wire the user-level hooks and .cmd shims', async () => 
   assert.match(uninstall, /'uninstall' '--user' '--targets' 'codex' '--settings' \(Join-Path \$awCodexHome 'hooks\.json'\)/);
   assert.match(uninstall, /'uninstall' '--user' '--targets' 'antigravity' '--settings' \(Join-Path \$awGeminiConfigDir 'hooks\.json'\)/);
   assert.match(uninstall, /'uninstall' '--user' '--targets' 'cursor' '--settings' \(Join-Path \$awHome '\.cursor\/hooks\.json'\)/);
+  assert.match(uninstall, /'uninstall' '--user' '--targets' 'copilot' '--settings' \(Join-Path \$awHome '\.copilot\/hooks\/aw-hooks\.json'\)/);
+  assert.match(uninstall, /vscode-jsonc\.mjs'\)\s+'uninstall'/);
   assert.match(uninstall, /\.cmd/);
   assert.match(uninstall, /'token-bench'/);
   assert.match(uninstall, /'mnema'/);
@@ -706,7 +741,7 @@ test('unix installer fetches the Mnema submodule and warns, without failing, whe
   const result = spawnSync('bash', [join(repo, 'scripts', 'install-aw-unix.sh')], {
     cwd: home,
     encoding: 'utf8',
-    env: { ...process.env, HOME: home, AW_HOME: home, CODEX_HOME: '', GEMINI_CONFIG_DIR: '' },
+    env: { ...process.env, HOME: home, AW_HOME: home, AW_VSCODE_USER_DIR: join(home, '.vscode-test-user'), CODEX_HOME: '', GEMINI_CONFIG_DIR: '' },
   });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stderr, /could not fetch packages\/mnema; AW memory stays off until: git -C ".+" submodule update --init packages\/mnema/);
@@ -2251,4 +2286,358 @@ test('install-aw-unix.sh and uninstall-aw-unix.sh E2E manage Cursor memory + RTK
   });
   await assert.rejects(lstat(join(cursorDir, 'skills')), { code: 'ENOENT' });
   await assert.rejects(lstat(join(cursorDir, 'references')), { code: 'ENOENT' });
+});
+
+test('vscode-jsonc defaultVscodeUserDir resolves platform defaults and AW_VSCODE_USER_DIR override', () => {
+  assert.equal(
+    defaultVscodeUserDir({ platform: 'darwin', env: { AW_VSCODE_USER_DIR: '/tmp/custom-vscode' }, home: '/Users/alice' }),
+    resolve('/tmp/custom-vscode'),
+  );
+  assert.equal(
+    defaultVscodeUserDir({ platform: 'darwin', env: {}, home: '/Users/alice' }),
+    join('/Users/alice', 'Library', 'Application Support', 'Code', 'User'),
+  );
+  assert.equal(
+    defaultVscodeUserDir({ platform: 'win32', env: { APPDATA: 'C:\\Users\\alice\\AppData\\Roaming' }, home: 'C:\\Users\\alice' }),
+    join('C:\\Users\\alice\\AppData\\Roaming', 'Code', 'User'),
+  );
+  assert.equal(
+    defaultVscodeUserDir({ platform: 'win32', env: {}, home: 'C:\\Users\\alice' }),
+    join('C:\\Users\\alice', 'AppData', 'Roaming', 'Code', 'User'),
+  );
+  assert.equal(
+    defaultVscodeUserDir({ platform: 'linux', env: { XDG_CONFIG_HOME: '/home/alice/.xdg' }, home: '/home/alice' }),
+    join('/home/alice/.xdg', 'Code', 'User'),
+  );
+  assert.equal(
+    defaultVscodeUserDir({ platform: 'linux', env: {}, home: '/home/alice' }),
+    join('/home/alice', '.config', 'Code', 'User'),
+  );
+});
+
+test('vscode-jsonc parseJsoncObject parses comments/trailing commas, keeps string markers intact, and rejects invalid inputs', () => {
+  const parsed = parseJsoncObject(`{
+    // line comment
+    "url": "https://example.com/a/*keep*/b//still-string",
+    /* block
+       comment */
+    "arr": [1, 2, /* trailing */ ],
+    "nested": { "k": "v", },
+  }`);
+  assert.deepEqual(parsed, {
+    url: 'https://example.com/a/*keep*/b//still-string',
+    arr: [1, 2],
+    nested: { k: 'v' },
+  });
+
+  assert.throws(() => parseJsoncObject('{"unclosed": 1 /* nope'));
+  assert.throws(() => parseJsoncObject('{"bad": 1,,}'));
+  assert.throws(() => parseJsoncObject('["not", "an", "object"]'));
+  assert.throws(() => parseJsoncObject('"just a string"'));
+});
+
+test('vscode-jsonc preserves comments, trailing commas, existing true/false, corrupt JSONC, and uninstalls symmetrically', async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'aw-vscode-jsonc-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  // 1. JSONC with //, /* */, inline comments, and no trailing comma -> install + uninstall byte-restores original.
+  const dir1 = join(root, 'case1');
+  await mkdir(dir1, { recursive: true });
+  const settings1 = join(dir1, 'settings.json');
+  const added1 = join(dir1, 'aw-added-settings.json');
+  const original1 = [
+    '{',
+    '  // Editor settings',
+    '  "editor.fontSize": 14, // keep inline comment',
+    '  /* block comment */',
+    '  "editor.tabSize": 2 // last inline comment',
+    '}',
+    '',
+  ].join('\n');
+  await writeFile(settings1, original1, 'utf8');
+  await writeFile(added1, `${JSON.stringify({ skillOverrides: { keepMe: true } }, null, 2)}\n`, 'utf8');
+
+  const res1 = applyVscodeAgentsMdSetting({ settingsPath: settings1 });
+  assert.equal(res1.status, 'updated');
+  assert.equal(res1.changed, true);
+
+  const after1 = await readFile(settings1, 'utf8');
+  assert.match(after1, /\/\/ Editor settings/);
+  assert.match(after1, /\/\* block comment \*\//);
+  assert.match(after1, /"editor\.tabSize": 2, \/\/ last inline comment/);
+  assert.equal(parseJsoncObject(after1)['chat.useAgentsMdFile'], true);
+
+  const addedDoc1 = JSON.parse(await readFile(added1, 'utf8'));
+  assert.deepEqual(addedDoc1.skillOverrides, { keepMe: true });
+  assert.deepEqual(addedDoc1.vscodeSettings, {
+    'chat.useAgentsMdFile': { hadPrevious: false, value: true },
+  });
+
+  // Re-running install is byte-stable.
+  const rerun1 = applyVscodeAgentsMdSetting({ settingsPath: settings1 });
+  assert.equal(rerun1.status, 'unchanged');
+  assert.equal(rerun1.changed, false);
+  assert.equal(await readFile(settings1, 'utf8'), after1);
+
+  // Uninstall restores original JSONC byte-for-byte and keeps sibling keys in aw-added-settings.json.
+  const un1 = uninstallVscodeAgentsMdSetting({ settingsPath: settings1 });
+  assert.equal(un1.status, 'removed');
+  assert.equal(un1.changed, true);
+  assert.equal(await readFile(settings1, 'utf8'), original1);
+  assert.deepEqual(JSON.parse(await readFile(added1, 'utf8')), { skillOverrides: { keepMe: true } });
+
+  // 2. JSONC with trailing comma preserves trailing-comma style and deletes empty aw-added-settings.json on uninstall.
+  const dir2 = join(root, 'case2');
+  await mkdir(dir2, { recursive: true });
+  const settings2 = join(dir2, 'settings.json');
+  const added2 = join(dir2, 'aw-added-settings.json');
+  const original2 = '{\n  // trailing comma style\n  "files.autoSave": "afterDelay",\n}\n';
+  await writeFile(settings2, original2, 'utf8');
+  assert.equal(applyVscodeAgentsMdSetting({ settingsPath: settings2 }).status, 'updated');
+  const after2 = await readFile(settings2, 'utf8');
+  assert.match(after2, /"chat\.useAgentsMdFile": true,\n\}/);
+  assert.equal(uninstallVscodeAgentsMdSetting({ settingsPath: settings2 }).status, 'removed');
+  assert.equal(await readFile(settings2, 'utf8'), original2);
+  await assert.rejects(stat(added2), { code: 'ENOENT' });
+
+  // 3. Existing true is untouched (byte-stable) and does not claim ownership.
+  const dir3 = join(root, 'case3');
+  await mkdir(dir3, { recursive: true });
+  const settings3 = join(dir3, 'settings.json');
+  const original3 = '{\n  // already enabled by user\n  "chat.useAgentsMdFile": true\n}\n';
+  await writeFile(settings3, original3, 'utf8');
+  const res3 = applyVscodeAgentsMdSetting({ settingsPath: settings3 });
+  assert.equal(res3.status, 'unchanged');
+  assert.equal(await readFile(settings3, 'utf8'), original3);
+  await assert.rejects(stat(join(dir3, 'aw-added-settings.json')), { code: 'ENOENT' });
+  assert.equal(uninstallVscodeAgentsMdSetting({ settingsPath: settings3 }).status, 'unchanged');
+  assert.equal(await readFile(settings3, 'utf8'), original3);
+
+  // 4. Existing false is preserved (never overwritten).
+  const dir4 = join(root, 'case4');
+  await mkdir(dir4, { recursive: true });
+  const settings4 = join(dir4, 'settings.json');
+  const original4 = '{\n  "chat.useAgentsMdFile": false\n}\n';
+  await writeFile(settings4, original4, 'utf8');
+  const res4 = applyVscodeAgentsMdSetting({ settingsPath: settings4 });
+  assert.equal(res4.status, 'preserved');
+  assert.equal(await readFile(settings4, 'utf8'), original4);
+  await assert.rejects(stat(join(dir4, 'aw-added-settings.json')), { code: 'ENOENT' });
+
+  // 5. Corrupt JSONC is skipped safely without modifying file.
+  const dir5 = join(root, 'case5');
+  await mkdir(dir5, { recursive: true });
+  const settings5 = join(dir5, 'settings.json');
+  const original5 = '{ broken jsonc // unclosed\n';
+  await writeFile(settings5, original5, 'utf8');
+  const res5 = applyVscodeAgentsMdSetting({ settingsPath: settings5 });
+  assert.equal(res5.status, 'skipped');
+  assert.equal(res5.changed, false);
+  assert.equal(await readFile(settings5, 'utf8'), original5);
+
+  // 6. CLI install/uninstall respects AW_VSCODE_USER_DIR, writes trailing newline, and formats cleanly on uninstall.
+  const dir6 = join(root, 'case6');
+  await mkdir(dir6, { recursive: true });
+  const cliEnv = { ...process.env, AW_VSCODE_USER_DIR: dir6 };
+  const cliInstall = spawnSync(process.execPath, [join(repoRoot, 'scripts', 'lib', 'vscode-jsonc.mjs'), 'install'], {
+    encoding: 'utf8',
+    env: cliEnv,
+  });
+  assert.equal(cliInstall.status, 0, cliInstall.stderr || cliInstall.stdout);
+  assert.equal(
+    await readFile(join(dir6, 'settings.json'), 'utf8'),
+    '{\n  "chat.useAgentsMdFile": true\n}\n',
+  );
+
+  const cliUninstall = spawnSync(process.execPath, [join(repoRoot, 'scripts', 'lib', 'vscode-jsonc.mjs'), 'uninstall'], {
+    encoding: 'utf8',
+    env: cliEnv,
+  });
+  assert.equal(cliUninstall.status, 0, cliUninstall.stderr || cliUninstall.stdout);
+  assert.equal(await readFile(join(dir6, 'settings.json'), 'utf8'), '{}\n');
+
+  // 7. Dangling symlinks are skipped safely without throwing or creating targets.
+  if (process.platform !== 'win32') {
+    const dir7 = join(root, 'case7');
+    await mkdir(dir7, { recursive: true });
+    const danglingSettings = join(dir7, 'settings.json');
+    const missingTarget = join(dir7, 'missing-target.json');
+    await symlink(missingTarget, danglingSettings);
+    const res7Install = applyVscodeAgentsMdSetting({ settingsPath: danglingSettings });
+    assert.equal(res7Install.status, 'skipped');
+    assert.equal(res7Install.changed, false);
+    assert.equal((await lstat(danglingSettings)).isSymbolicLink(), true);
+    await assert.rejects(stat(missingTarget), { code: 'ENOENT' });
+    await assert.rejects(stat(join(dir7, 'aw-added-settings.json')), { code: 'ENOENT' });
+
+    const res7Uninstall = uninstallVscodeAgentsMdSetting({ settingsPath: danglingSettings });
+    assert.equal(res7Uninstall.status, 'skipped');
+    assert.equal(res7Uninstall.changed, false);
+
+    // 8. Symlinked settings.json preserves symlink and file mode (e.g. 0o600) across install & uninstall.
+    const dir8 = join(root, 'case8');
+    await mkdir(dir8, { recursive: true });
+    const realTarget8 = join(dir8, 'dotfiles-settings.json');
+    const link8 = join(dir8, 'settings.json');
+    const original8 = '{\n  "editor.tabSize": 4\n}\n';
+    await writeFile(realTarget8, original8, { mode: 0o600 });
+    await chmod(realTarget8, 0o600);
+    await symlink(realTarget8, link8);
+
+    const res8Install = applyVscodeAgentsMdSetting({ settingsPath: link8 });
+    assert.equal(res8Install.status, 'updated');
+    assert.equal((await lstat(link8)).isSymbolicLink(), true);
+    assert.equal((await stat(realTarget8)).mode & 0o777, 0o600);
+    assert.equal(parseJsoncObject(await readFile(realTarget8, 'utf8'))['chat.useAgentsMdFile'], true);
+
+    const res8Uninstall = uninstallVscodeAgentsMdSetting({ settingsPath: link8 });
+    assert.equal(res8Uninstall.status, 'removed');
+    assert.equal((await lstat(link8)).isSymbolicLink(), true);
+    assert.equal((await stat(realTarget8)).mode & 0o777, 0o600);
+    assert.equal(await readFile(realTarget8, 'utf8'), original8);
+  }
+});
+
+test('install-aw-unix.sh and uninstall-aw-unix.sh E2E manage Copilot links, gated hooks, RTK hook, and VS Code JSONC setting without MCP', unixOnly, async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'aw-copilot-e2e-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const repoCopy = join(root, 'repo');
+  const home = join(root, 'home');
+  const vscodeUserDir = join(root, 'vscode-user');
+  const stableBinDir = join(root, 'stable-bin');
+  await mkdir(repoCopy, { recursive: true });
+  await mkdir(home, { recursive: true });
+  await mkdir(vscodeUserDir, { recursive: true });
+  await mkdir(stableBinDir, { recursive: true });
+
+  const stableNode = join(stableBinDir, 'node');
+  await symlink(process.execPath, stableNode);
+  const stubRtk = join(stableBinDir, 'rtk');
+  await writeFile(stubRtk, '#!/bin/sh\nprintf \'{"continue":true,"permission":"allow"}\\n\'\n', { mode: 0o755 });
+
+  const noGitFilter = (src) => !src.endsWith(`${sep}.git`) && !src.includes(`${sep}.git${sep}`);
+  for (const rel of ['scripts', '.aw_registry', '.aw_rules']) {
+    await cp(join(repoRoot, rel), join(repoCopy, rel), { recursive: true, filter: noGitFilter });
+  }
+  await mkdir(join(repoCopy, 'packages'), { recursive: true });
+  await cp(join(repoRoot, 'packages', 'mnema'), join(repoCopy, 'packages', 'mnema'), { recursive: true, filter: noGitFilter });
+
+  const copilotDir = join(home, '.copilot');
+  await mkdir(join(copilotDir, 'agents'), { recursive: true });
+  await writeFile(join(copilotDir, 'agents', 'user-agent.md'), '# user agent\n', 'utf8');
+
+  const vscodeSettingsPath = join(vscodeUserDir, 'settings.json');
+  const initialVscodeSettings = [
+    '{',
+    '  // Keep user VS Code comment',
+    '  /* Keep block comment */',
+    '  "editor.fontSize": 14,',
+    '}',
+    '',
+  ].join('\n');
+  await writeFile(vscodeSettingsPath, initialVscodeSettings, 'utf8');
+
+  const env = {
+    ...process.env,
+    HOME: home,
+    AW_HOME: home,
+    AW_VSCODE_USER_DIR: vscodeUserDir,
+    CODEX_HOME: '',
+    GEMINI_CONFIG_DIR: '',
+    CI: 'true',
+    PATH: `${stableBinDir}:/usr/bin:/bin`,
+  };
+  for (const key of Object.keys(env)) {
+    if (/^(AW_MEMORY_|AW_USER_SETTINGS|CURSOR_HOOKS_PATH|MNEMA_)/.test(key)) delete env[key];
+  }
+
+  const runScript = (name) => spawnSync('bash', [join(repoCopy, 'scripts', name)], {
+    cwd: home,
+    encoding: 'utf8',
+    env,
+    timeout: 60_000,
+  });
+
+  const first = runScript('install-aw-unix.sh');
+  assert.equal(first.status, 0, first.stderr || first.stdout);
+
+  // 1. Copilot user links created and user's own agent preserved.
+  assert.equal(
+    await readlink(join(copilotDir, 'copilot-instructions.md')),
+    join(repoCopy, '.agents', 'global', 'AGENTS.md'),
+  );
+  assert.equal(
+    await readlink(join(copilotDir, 'skills')),
+    join(repoCopy, '.agents', 'skills'),
+  );
+  for (const role of ['advisor', 'implementer', 'runner', 'scout']) {
+    assert.equal(
+      await readlink(join(copilotDir, 'agents', `${role}.md`)),
+      join(repoCopy, '.agents', 'claude-agents', `${role}.md`),
+    );
+  }
+  assert.equal(await readFile(join(copilotDir, 'agents', 'user-agent.md'), 'utf8'), '# user agent\n');
+
+  // 2. Gated ~/.copilot/hooks/aw-hooks.json + RTK preToolUse hook installed.
+  const awHooksPath = join(copilotDir, 'hooks', 'aw-hooks.json');
+  const hooksAfterInstall = JSON.parse(await readFile(awHooksPath, 'utf8'));
+  const entryCommand = (entry) => entry?.bash ?? entry?.command ?? '';
+  assert.equal(
+    hooksAfterInstall.hooks?.sessionStart?.some((h) => entryCommand(h).includes('hook session-start --copilot-user')),
+    true,
+    'Copilot sessionStart memory hook installed',
+  );
+  assert.equal(
+    hooksAfterInstall.hooks?.preToolUse?.some((h) => entryCommand(h).includes('hook pre-tool-use --copilot-user')),
+    true,
+    'Copilot preToolUse memory hook installed',
+  );
+  assert.equal(
+    hooksAfterInstall.hooks?.preToolUse?.some((h) => entryCommand(h).includes('rtk')),
+    true,
+    'Copilot RTK preToolUse hook installed',
+  );
+
+  // 3. VS Code chat.useAgentsMdFile enabled while preserving JSONC comments/trailing comma.
+  const vscodeAfterInstall = await readFile(vscodeSettingsPath, 'utf8');
+  assert.match(vscodeAfterInstall, /\/\/ Keep user VS Code comment/);
+  assert.match(vscodeAfterInstall, /\/\* Keep block comment \*\//);
+  assert.equal(parseJsoncObject(vscodeAfterInstall)['chat.useAgentsMdFile'], true);
+
+  // 4. Zero MCP files created.
+  for (const absent of [
+    join(copilotDir, 'mcp-config.json'),
+    join(copilotDir, 'mcp.json'),
+    join(vscodeUserDir, 'mcp.json'),
+    join(home, '.mcp.json'),
+  ]) {
+    await assert.rejects(lstat(absent), { code: 'ENOENT' }, `${absent} must not be created`);
+  }
+
+  // 5. Re-run is idempotent (byte-stable hooks and VS Code settings, no extra backups).
+  const hooksBytes = await readFile(awHooksPath, 'utf8');
+  const copilotBackupsBefore = (await readdir(copilotDir)).filter((n) => n.includes('.aw-backup-'));
+  const second = runScript('install-aw-unix.sh');
+  assert.equal(second.status, 0, second.stderr || second.stdout);
+  assert.equal(await readFile(awHooksPath, 'utf8'), hooksBytes);
+  assert.equal(await readFile(vscodeSettingsPath, 'utf8'), vscodeAfterInstall);
+  assert.deepEqual((await readdir(copilotDir)).filter((n) => n.includes('.aw-backup-')), copilotBackupsBefore);
+
+  // 6. Uninstall cleanly removes Copilot links, AW hooks, and chat.useAgentsMdFile while preserving user files.
+  const uninstall = runScript('uninstall-aw-unix.sh');
+  assert.equal(uninstall.status, 0, uninstall.stderr || uninstall.stdout);
+
+  await assert.rejects(lstat(join(copilotDir, 'copilot-instructions.md')), { code: 'ENOENT' });
+  await assert.rejects(lstat(join(copilotDir, 'skills')), { code: 'ENOENT' });
+  for (const role of ['advisor', 'implementer', 'runner', 'scout']) {
+    await assert.rejects(lstat(join(copilotDir, 'agents', `${role}.md`)), { code: 'ENOENT' });
+  }
+  assert.equal(await readFile(join(copilotDir, 'agents', 'user-agent.md'), 'utf8'), '# user agent\n');
+  assert.equal(await readFile(vscodeSettingsPath, 'utf8'), initialVscodeSettings);
+  if (await fileExists(awHooksPath)) {
+    const hooksAfterUninstall = JSON.parse(await readFile(awHooksPath, 'utf8'));
+    assert.equal(hooksAfterUninstall.hooks?.sessionStart ?? undefined, undefined);
+    assert.equal(hooksAfterUninstall.hooks?.preToolUse ?? undefined, undefined);
+  }
 });

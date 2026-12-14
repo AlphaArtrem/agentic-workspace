@@ -68,13 +68,14 @@ import { promisify } from 'node:util';
 
 const execFile = promisify(execFileCallback);
 
-export const HOOK_TARGETS = Object.freeze(['claude', 'codex', 'cursor', 'antigravity', 'git', 'pre-commit']);
+export const HOOK_TARGETS = Object.freeze(['claude', 'codex', 'cursor', 'copilot', 'antigravity', 'git', 'pre-commit']);
 export const DEFAULT_HOOK_TARGETS = Object.freeze(['claude', 'git']);
 export const CLAUDE_SETTINGS_PATH = '.claude/settings.json';
 export const CODEX_HOOKS_PATH = '.codex/hooks.json';
 export const CURSOR_HOOKS_PATH = '.cursor/hooks.json';
 export const CURSOR_MCP_PATH = '.cursor/mcp.json';
 export const CURSOR_RULE_PATH = '.cursor/rules/aw-memory.mdc';
+export const COPILOT_HOOKS_PATH = '.github/hooks/aw-hooks.json';
 export const ANTIGRAVITY_HOOKS_PATH = '.agents/hooks.json';
 export const ANTIGRAVITY_HOOK_BUNDLE = 'aw-memory';
 export const CHAINED_SUFFIX = '.aw-chained';
@@ -84,6 +85,7 @@ const SHIM_MARKER = '# aw-memory command shim';
 const CODEX_USER_HOOK_MARKER = '# AW_CODEX_USER_MEMORY_HOOK';
 const ANTIGRAVITY_USER_HOOK_MARKER = 'AW_ANTIGRAVITY_USER_MEMORY_HOOK';
 const CURSOR_USER_HOOK_MARKER = '# AW_CURSOR_USER_MEMORY_HOOK';
+const COPILOT_USER_HOOK_MARKER = 'AW_COPILOT_USER_MEMORY_HOOK';
 
 // Default CLI paths: this workspace's scripts/aw-memory.mjs and scripts/aw-memory-mcp.mjs.
 export const DEFAULT_MEMORY_BIN = fileURLToPath(new URL('../../aw-memory.mjs', import.meta.url));
@@ -114,6 +116,14 @@ const CURSOR_ENTRIES = Object.freeze([
   ['preToolUse', 'Shell|Write|Edit|Read|Grep', 'pre-tool-use', 10],
   ['preCompact', null, 'pre-compact', 30],
   ['stop', null, 'stop', 30],
+]);
+const COPILOT_ENTRIES = Object.freeze([
+  ['sessionStart', null, 'session-start', 10],
+  ['userPromptSubmitted', null, 'user-prompt-submit', 10],
+  ['preToolUse', null, 'pre-tool-use', 10],
+  ['postToolUse', null, 'post-tool-use', 10],
+  ['agentStop', null, 'stop', 30],
+  ['sessionEnd', null, 'session-end', 30],
 ]);
 const ANTIGRAVITY_ENTRIES = Object.freeze([
   ['SessionStart', null, 'session-start', 10],
@@ -223,7 +233,7 @@ export function hookCommand(event, bin = DEFAULT_MEMORY_BIN, { gate = false, ext
 // worktree). git runs only when the direct check fails.
 export const USER_GATE = 'd="${CLAUDE_PROJECT_DIR:-$PWD}"; if [ ! -d "$d/.aw/memory" ] && [ ! -d "$d/.mnema" ]; then r=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null || printf \'%s\' "$d"); c=$(git -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); [ -d "$r/.aw/memory" ] || [ -d "$r/.mnema" ] || [ -d "${c%/.git}/.aw/memory" ] || [ -d "${c%/.git}/.mnema" ] || exit 0; fi';
 
-export const SESSION_START_USER_GATE = 'd="${CLAUDE_PROJECT_DIR:-$PWD}"; d="${d%/}"; d="${d%/}"; d="${d:-/}"; t="${TMPDIR:-}"; t="${t%/}"; t="${t%/}"; h="${HOME:-/__aw_no_home__}"; h="${h%/}"; h="${h%/}"; case "$d" in /|/Users|/home|/var|/etc|/opt|/usr|/bin|/sbin|/Applications|/Applications/*|/System|/System/*|/Library|/Library/*|"$h"|"$h"/.cache|"$h"/.cache/*|"$h"/.npm|"$h"/.npm/*|"$h"/.cargo|"$h"/.cargo/*|*/node_modules|*/node_modules/*|*tor_vm/shared*|*tor-vm/shared*|*tor_vm/vm-docs*|*tor-vm/vm-docs*|/Users/Shared/torvm-handoff*|/Users/vault*|*.utm|*.utm/*|/tmp|/private/tmp|/var/tmp|/private/var/tmp|/var/folders|/private/var/folders) exit 0 ;; esac; [ -n "$t" ] && [ "$d" = "$t" ] && exit 0; case "$d" in /tmp/*|/private/tmp/*|/var/tmp/*|/private/var/tmp/*|/var/folders/*|/private/var/folders/*) _tmp=1 ;; *) _tmp=0; [ -n "$t" ] && case "$d" in "$t"/*) _tmp=1 ;; esac ;; esac; if [ "$_tmp" -eq 1 ] && [ "${AW_MEMORY_AUTO_INIT_ALLOW_TMP:-}" != "1" ] && [ ! -d "$d/.mnema" ] && [ ! -d "$d/.aw/memory" ]; then r=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null || printf \'%s\' "$d"); c=$(git -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); [ -d "$r/.mnema" ] || [ -d "${c%/.git}/.mnema" ] || [ -d "$r/.aw/memory" ] || [ -d "${c%/.git}/.aw/memory" ] || exit 0; fi';
+export const SESSION_START_USER_GATE = 'd="${CLAUDE_PROJECT_DIR:-$PWD}"; d="${d%/}"; d="${d%/}"; d="${d:-/}"; t="${TMPDIR:-}"; t="${t%/}"; t="${t%/}"; h="${HOME:-/__aw_no_home__}"; h="${h%/}"; h="${h%/}"; case "$d" in /|/Users|/home|/var|/etc|/opt|/usr|/bin|/sbin|/Applications|/Applications/*|/System|/System/*|/Library|/Library/*|"$h"|"$h"/.cache|"$h"/.cache/*|"$h"/.npm|"$h"/.npm/*|"$h"/.cargo|"$h"/.cargo/*|*/node_modules|*/node_modules/*|*tor_vm/shared*|*tor-vm/shared*|*tor_vm/vm-docs*|*tor-vm/vm-docs*|/Users/Shared/torvm-handoff*|/Users/vault*|*.utm|*.utm/*|/tmp|/private/tmp|/var/tmp|/private/var/tmp|/var/folders|/private/var/folders) exit 0 ;; esac; [ -n "$t" ] && [ "$d" = "$t" ] && exit 0; case "$d" in /tmp/*|/private/tmp/*|/var/tmp/*|/private/var/tmp/*|/var/folders/*|/private/var/folders/*) _tmp=1 ;; *) _tmp=0; [ -n "$t" ] && case "$d" in "$t"/*) _tmp=1 ;; esac ;; esac; if [ "$_tmp" -eq 1 ] && [ "${AW_MEMORY_AUTO_INIT_ALLOW_TMP:-}" != "1" ] && [ ! -d "$d/.aw/memory" ] && [ ! -d "$d/.mnema" ]; then r=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null || printf \'%s\' "$d"); c=$(git -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); [ -d "$r/.aw/memory" ] || [ -d "$r/.mnema" ] || [ -d "${c%/.git}/.aw/memory" ] || [ -d "${c%/.git}/.mnema" ] || exit 0; fi';
 
 // The user-level Claude settings file; AW_USER_SETTINGS overrides it (tests).
 export function userSettingsPath(env = process.env, home) {
@@ -256,6 +266,19 @@ export function cursorUserSettingsPath(env = process.env, home) {
   return join(baseHome, '.cursor', 'hooks.json');
 }
 
+export function copilotUserSettingsPath(env = process.env, home) {
+  const customSettings = typeof env.AW_COPILOT_USER_SETTINGS === 'string' && env.AW_COPILOT_USER_SETTINGS.trim() !== ''
+    ? env.AW_COPILOT_USER_SETTINGS
+    : (typeof env.MNEMA_COPILOT_USER_SETTINGS === 'string' && env.MNEMA_COPILOT_USER_SETTINGS.trim() !== ''
+      ? env.MNEMA_COPILOT_USER_SETTINGS
+      : (typeof env.COPILOT_HOOKS_PATH === 'string' && env.COPILOT_HOOKS_PATH.trim() !== ''
+        ? env.COPILOT_HOOKS_PATH
+        : null));
+  if (customSettings) return resolve(process.cwd(), customSettings);
+  const baseHome = home || env.AW_HOME || env.HOME || env.USERPROFILE || homedir();
+  return join(baseHome, '.copilot', 'hooks', 'aw-hooks.json');
+}
+
 export function antigravityUserSettingsPath(env = process.env, home) {
   const customSettings = typeof env.MNEMA_ANTIGRAVITY_USER_SETTINGS === 'string' && env.MNEMA_ANTIGRAVITY_USER_SETTINGS.trim() !== ''
     ? env.MNEMA_ANTIGRAVITY_USER_SETTINGS
@@ -277,20 +300,31 @@ export function isAwHookCommand(command) {
 
 export const isMnemaHookCommand = isAwHookCommand;
 
-// Extracts the baked CLI path from a codex/cursor/antigravity user-level hook command.
+// Extracts the baked CLI path from a codex/cursor/copilot/antigravity user-level hook command.
 function userHookCommandBin(command) {
   if (typeof command !== 'string') return null;
-  const unixMatch = command.match(/^\[ -f '((?:[^']|'"'"')*)' \]/);
+  const unixMatch = command.match(/(?:^|;\s*)\[ -f '((?:[^']|'"'"')*)' \]/);
   if (unixMatch) return unixMatch[1].replaceAll(`'"'"'`, "'");
   const winMatch = command.match(/^if exist "[^"]*" \(if exist "([^"]*)"/);
   if (winMatch) return winMatch[1];
-  const psMatch = command.match(/Test-Path -LiteralPath '((?:[^']|'')*)' -PathType Leaf/);
+  const psMatch = /\bhook\s+[a-z-]+\b/.test(command)
+    ? command.match(/Test-Path -LiteralPath '((?:[^']|'')*)' -PathType Leaf/)
+    : null;
   if (psMatch) return psMatch[1].replaceAll("''", "'");
+  const psCallMatch = command.match(/&\s+'((?:[^']|'')*)'\s+'((?:[^']|'')*)'(?=\s+hook\s+[a-z-]+\b)/);
+  if (psCallMatch && /(?:^|[\\/])node(?:\.exe)?$/i.test(psCallMatch[1].replaceAll("''", "'"))) {
+    return psCallMatch[2].replaceAll("''", "'");
+  }
   return null;
 }
 
 // The path a hook command falls back to, or null when it is not ours.
-export function hookCommandBin(command) {
+export function hookCommandBin(commandOrHook) {
+  const command = typeof commandOrHook === 'string'
+    ? commandOrHook
+    : (process.platform === 'win32'
+      ? (commandOrHook?.powershell ?? commandOrHook?.commandWindows ?? commandOrHook?.bash ?? commandOrHook?.command)
+      : (commandOrHook?.bash ?? commandOrHook?.command ?? commandOrHook?.powershell));
   return isAwHookCommand(command) ? fallbackBin(command) : userHookCommandBin(command);
 }
 
@@ -815,6 +849,190 @@ async function cursorTargetStatus(root) {
   };
 }
 
+export function copilotProjectCommand(event, { shell = 'bash' } = {}) {
+  if (shell === 'powershell') {
+    return [
+      `$d = if ($env:CLAUDE_PROJECT_DIR) { $env:CLAUDE_PROJECT_DIR } else { $PWD.Path }`,
+      `$g = if (Test-Path -LiteralPath (Join-Path $d '.git') -PathType Container) { Join-Path $d '.git' } else { (git -C $d rev-parse --path-format=absolute --git-common-dir 2>$null | Select-Object -First 1) }`,
+      `$cmd = $null; $a = @()`,
+      `if ($env:AW_MEMORY_BIN -and (Test-Path -LiteralPath $env:AW_MEMORY_BIN -PathType Leaf)) { $cmd = 'node'; $a = @($env:AW_MEMORY_BIN) }`,
+      `elseif ($g -and (Test-Path -LiteralPath (Join-Path $g '${PIN_FILENAME}') -PathType Leaf)) { $p = (Get-Content -LiteralPath (Join-Path $g '${PIN_FILENAME}') -TotalCount 1).Trim(); if ($p -and (Test-Path -LiteralPath $p -PathType Leaf)) { $cmd = 'node'; $a = @($p) } }`,
+      `if (-not $cmd) { $found = Get-Command aw-memory -ErrorAction SilentlyContinue | Select-Object -First 1; if ($found) { $cmd = $found.Source } }`,
+      `if (-not $cmd) { $h = if ($env:HOME) { $env:HOME } elseif ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }; foreach ($n in @('aw-memory.cmd','aw-memory')) { $c = Join-Path (Join-Path (Join-Path $h '.agents') 'bin') $n; if (Test-Path -LiteralPath $c -PathType Leaf) { $cmd = $c; break } } }`,
+      `if ($cmd) { & $cmd @a hook ${event} --copilot; if ($LASTEXITCODE -ne 0) { Write-Output '{}' } } else { Write-Output '{}' }; exit 0`,
+    ].join('; ');
+  }
+  const fallback = "printf '%s\\n' '{}'; exit 0";
+  return `${gitDirLookup(PROJECT_DIR)}; ${resolveChain({ missing: fallback })}; exec "$@" hook ${event} --copilot`;
+}
+
+function copilotUserPowershellGate(event) {
+  if (event === 'session-start') {
+    return [
+      `$d = if ($env:CLAUDE_PROJECT_DIR) { $env:CLAUDE_PROJECT_DIR } else { $PWD.Path }`,
+      `$d = $d.TrimEnd('/', '\\')`,
+      `$up = if ($env:USERPROFILE) { $env:USERPROFILE.TrimEnd('/', '\\') } else { '' }`,
+      `if (-not $d -or $d -match '^[A-Za-z]:$' -or $d -eq $up -or $d -like '*\\Windows' -or $d -like '*\\Program Files*') { Write-Output '{}'; exit 0 }`,
+      `$tmp = [System.IO.Path]::GetTempPath().TrimEnd('/', '\\')`,
+      `$isTmp = ($tmp -and ($d -eq $tmp -or $d.StartsWith("$tmp\\") -or $d.StartsWith("$tmp/")))`,
+      `if ($isTmp -and $env:AW_MEMORY_AUTO_INIT_ALLOW_TMP -ne '1' -and -not (Test-Path -LiteralPath (Join-Path $d '.aw/memory') -PathType Container) -and -not (Test-Path -LiteralPath (Join-Path $d '.mnema') -PathType Container)) { $r = (git -C $d rev-parse --show-toplevel 2>$null | Select-Object -First 1); $c = (git -C $d rev-parse --path-format=absolute --git-common-dir 2>$null | Select-Object -First 1); $cr = if ($c) { Split-Path -Parent $c } else { '' }; if (-not ($r -and ((Test-Path -LiteralPath (Join-Path $r '.aw/memory') -PathType Container) -or (Test-Path -LiteralPath (Join-Path $r '.mnema') -PathType Container))) -and -not ($cr -and ((Test-Path -LiteralPath (Join-Path $cr '.aw/memory') -PathType Container) -or (Test-Path -LiteralPath (Join-Path $cr '.mnema') -PathType Container)))) { Write-Output '{}'; exit 0 } }`,
+    ].join('; ');
+  }
+  return [
+    `$d = if ($env:CLAUDE_PROJECT_DIR) { $env:CLAUDE_PROJECT_DIR } else { $PWD.Path }`,
+    `if (-not (Test-Path -LiteralPath (Join-Path $d '.aw/memory') -PathType Container) -and -not (Test-Path -LiteralPath (Join-Path $d '.mnema') -PathType Container)) { $r = (git -C $d rev-parse --show-toplevel 2>$null | Select-Object -First 1); $c = (git -C $d rev-parse --path-format=absolute --git-common-dir 2>$null | Select-Object -First 1); $cr = if ($c) { Split-Path -Parent $c } else { '' }; if (-not ($r -and ((Test-Path -LiteralPath (Join-Path $r '.aw/memory') -PathType Container) -or (Test-Path -LiteralPath (Join-Path $r '.mnema') -PathType Container))) -and -not ($cr -and ((Test-Path -LiteralPath (Join-Path $cr '.aw/memory') -PathType Container) -or (Test-Path -LiteralPath (Join-Path $cr '.mnema') -PathType Container)))) { Write-Output '{}'; exit 0 } }`,
+  ].join('; ');
+}
+
+function copilotUserBashGate(event) {
+  const base = event === 'session-start' ? SESSION_START_USER_GATE : USER_GATE;
+  return base.replaceAll('exit 0', "{ printf '%s\\n' '{}'; exit 0; }");
+}
+
+function copilotUserHookEntry(event, timeout, bin, { platform = process.platform, env = process.env, runtime = stableNodePath({ env, platform }) } = {}) {
+  const resolvedBin = /^[A-Za-z]:[\\/]/.test(String(bin)) ? String(bin) : resolve(String(bin));
+  const unixBin = shQuote(resolvedBin);
+  const unixRuntime = shQuote(runtime);
+  const windowsBin = psQuote(resolvedBin);
+  const windowsRuntime = psQuote(runtime);
+  const bashGate = copilotUserBashGate(event);
+  const psGate = copilotUserPowershellGate(event);
+  return {
+    type: 'command',
+    bash: `${bashGate}; [ -f ${unixBin} ] && [ -x ${unixRuntime} ] || { printf '%s\\n' '{}'; exit 0; }; ${unixRuntime} ${unixBin} hook ${event} --copilot-user || { printf '%s\\n' '{}'; exit 0; } # ${COPILOT_USER_HOOK_MARKER}`,
+    powershell: `${psGate}; if ((Test-Path -LiteralPath ${windowsBin} -PathType Leaf) -and (Test-Path -LiteralPath ${windowsRuntime} -PathType Leaf)) { & ${windowsRuntime} ${windowsBin} hook ${event} --copilot-user; if ($LASTEXITCODE -ne 0) { Write-Output '{}' } } else { Write-Output '{}' }; exit 0 # ${COPILOT_USER_HOOK_MARKER}`,
+    timeoutSec: timeout,
+  };
+}
+
+function copilotHookCommands(hook) {
+  if (!hook || typeof hook !== 'object') return [];
+  return [hook.bash, hook.powershell, hook.command].filter((val) => typeof val === 'string' && val.trim() !== '');
+}
+
+function isCopilotHookCommand(commandOrHook) {
+  if (typeof commandOrHook === 'string') {
+    return isAwHookCommand(commandOrHook) || commandOrHook.includes(COPILOT_USER_HOOK_MARKER) || commandOrHook.includes('MNEMA_COPILOT_USER_HOOK');
+  }
+  return copilotHookCommands(commandOrHook).some((cmd) => isAwHookCommand(cmd) || cmd.includes(COPILOT_USER_HOOK_MARKER) || cmd.includes('MNEMA_COPILOT_USER_HOOK'));
+}
+
+export function mergeCopilotSettings(settings, buildEntry) {
+  const next = structuredClone(settings);
+  if (next.version === undefined) next.version = 1;
+  if (next.hooks === undefined) next.hooks = {};
+  if (next.hooks === null || typeof next.hooks !== 'object' || Array.isArray(next.hooks)) {
+    throw new TypeError('"hooks" is not an object');
+  }
+  for (const [eventName, matcher, event, timeout] of COPILOT_ENTRIES) {
+    const existing = next.hooks[eventName];
+    if (existing !== undefined && !Array.isArray(existing)) {
+      throw new TypeError(`"hooks.${eventName}" is not an array`);
+    }
+    const list = Array.isArray(existing) ? existing : [];
+    const baseWanted = buildEntry(event, timeout);
+    const wanted = matcher === null ? baseWanted : { ...baseWanted, matcher };
+    const ownsEvent = (hook) => isCopilotHookCommand(hook) && copilotHookCommands(hook).some((cmd) => cmd.includes(`hook ${event}`));
+    if (list.some(ownsEvent)) {
+      next.hooks[eventName] = list.map((hook) => {
+        if (!ownsEvent(hook)) return hook;
+        const updated = { ...hook, ...wanted };
+        if (matcher === null) delete updated.matcher;
+        return updated;
+      });
+    } else {
+      next.hooks[eventName] = [...list, wanted];
+    }
+  }
+  return next;
+}
+
+export function removeCopilotSettings(settings) {
+  const next = structuredClone(settings);
+  if (!next.hooks || typeof next.hooks !== 'object' || Array.isArray(next.hooks)) return next;
+  for (const [eventName, list] of Object.entries(next.hooks)) {
+    if (!Array.isArray(list)) continue;
+    const kept = list.filter((hook) => !isCopilotHookCommand(hook));
+    if (kept.length === 0) delete next.hooks[eventName];
+    else next.hooks[eventName] = kept;
+  }
+  if (Object.keys(next.hooks).length === 0) delete next.hooks;
+  return next;
+}
+
+async function applyCopilotTarget(root, { action, dryRun }) {
+  const path = join(root, COPILOT_HOOKS_PATH);
+  const current = await readJsonObject(path);
+  if (current.invalid) {
+    return { target: 'copilot', path: COPILOT_HOOKS_PATH, result: 'skipped', reason: `${current.invalid}; fix it or add the hooks by hand` };
+  }
+  if (action === 'uninstall' && !current.exists) {
+    return { target: 'copilot', path: COPILOT_HOOKS_PATH, result: 'unchanged', reason: 'not installed' };
+  }
+  let next;
+  try {
+    next = action === 'install'
+      ? mergeCopilotSettings(current.value, (event, timeout) => ({
+        type: 'command',
+        bash: copilotProjectCommand(event),
+        powershell: copilotProjectCommand(event, { shell: 'powershell' }),
+        timeoutSec: timeout,
+      }))
+      : removeCopilotSettings(current.value);
+  } catch (error) {
+    return { target: 'copilot', path: COPILOT_HOOKS_PATH, result: 'skipped', reason: `${error.message}; fix it or add the hooks by hand` };
+  }
+  if (JSON.stringify(next) === JSON.stringify(current.value)) {
+    return { target: 'copilot', path: COPILOT_HOOKS_PATH, result: 'unchanged', reason: action === 'install' ? 'hooks already installed' : 'no aw-memory hooks' };
+  }
+  const result = action === 'install' ? (current.exists ? 'updated' : 'created') : 'removed';
+  if (!dryRun) {
+    if (action === 'uninstall' && Object.keys(next).every((key) => key === 'version') && !next.hooks) {
+      await rm(path, { force: true });
+    } else {
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, renderJson(next), 'utf8');
+    }
+  }
+  const events = COPILOT_ENTRIES.map(([eventName]) => eventName).join(', ');
+  return {
+    target: 'copilot',
+    path: COPILOT_HOOKS_PATH,
+    result,
+    reason: action === 'install' ? `aw-memory hooks for ${events}; other settings and hooks kept` : 'aw-memory hooks removed; other settings and hooks kept',
+  };
+}
+
+function inspectCopilotHooks(value, ownsCommand = isCopilotHookCommand) {
+  const hooks = value?.hooks && typeof value.hooks === 'object' && !Array.isArray(value.hooks) ? value.hooks : {};
+  const events = [];
+  const bins = new Set();
+  for (const [eventName, , event] of COPILOT_ENTRIES) {
+    const list = Array.isArray(hooks[eventName]) ? hooks[eventName] : [];
+    const ours = list.find((hook) => ownsCommand(hook) && copilotHookCommands(hook).some((cmd) => cmd.includes(`hook ${event}`)));
+    if (ours) {
+      events.push(eventName);
+      bins.add(hookCommandBin(ours));
+    }
+  }
+  return {
+    installed: events.length === COPILOT_ENTRIES.length,
+    events,
+    missing: COPILOT_ENTRIES.map(([eventName]) => eventName).filter((name) => !events.includes(name)),
+    bins: [...bins].filter(Boolean),
+  };
+}
+
+async function copilotTargetStatus(root) {
+  const current = await readJsonObject(join(root, COPILOT_HOOKS_PATH));
+  if (current.invalid) return { target: 'copilot', path: COPILOT_HOOKS_PATH, installed: false, detail: current.invalid, bins: [] };
+  return {
+    target: 'copilot',
+    path: COPILOT_HOOKS_PATH,
+    ...inspectCopilotHooks(current.value),
+  };
+}
+
 const CURSOR_RULE_HEADING = '## Project Memory (AW Memory)';
 const CURSOR_RULE_CONTENT = [
   '---',
@@ -965,16 +1183,18 @@ export async function applyCursorExtras(root, { action = 'install', user = false
 export async function applyUserHooks({ action = 'install', target = 'claude', settingsPath, bin = DEFAULT_MEMORY_BIN, dryRun = false, platform = process.platform, env = process.env, home } = {}) {
   const codex = target === 'codex';
   const cursor = target === 'cursor';
+  const copilot = target === 'copilot';
   const antigravity = target === 'antigravity';
   let defaultPath = userSettingsPath(env, home);
   if (codex) defaultPath = codexUserSettingsPath(env, home);
   else if (cursor) defaultPath = cursorUserSettingsPath(env, home);
+  else if (copilot) defaultPath = copilotUserSettingsPath(env, home);
   else if (antigravity) defaultPath = antigravityUserSettingsPath(env, home);
   const path = resolve(settingsPath ?? defaultPath);
   const base = { target, path };
   const done = (change) => ({ ok: true, action, dry_run: dryRun, bin, changes: [{ ...base, ...change }] });
   const current = await readJsonObject(path);
-  const repair = codex || antigravity || cursor ? 'correct the configuration before reinstalling' : 'fix it or add the hooks by hand';
+  const repair = codex || antigravity || cursor || copilot ? 'correct the configuration before reinstalling' : 'fix it or add the hooks by hand';
   if (current.invalid) return done({ result: 'skipped', reason: `${current.invalid}; ${repair}` });
   if (action === 'uninstall' && !current.exists) return done({ result: 'unchanged', reason: 'not installed' });
   let next;
@@ -987,6 +1207,10 @@ export async function applyUserHooks({ action = 'install', target = 'claude', se
       next = action === 'install'
         ? mergeCursorSettings(current.value, (event, timeout) => cursorUserHookEntry(event, timeout, bin, { platform, env }))
         : removeCursorSettings(current.value);
+    } else if (copilot) {
+      next = action === 'install'
+        ? mergeCopilotSettings(current.value, (event, timeout) => copilotUserHookEntry(event, timeout, bin, { platform, env }))
+        : removeCopilotSettings(current.value);
     } else {
       const entries = codex ? CODEX_USER_ENTRIES : CLAUDE_ENTRIES;
       const ownsCommand = codex ? isCodexUserHookCommand : isAwHookCommand;
@@ -1052,6 +1276,7 @@ const USER_HOOK_TARGET_SPECS = Object.freeze({
   claude: { pathFn: userSettingsPath, entries: CLAUDE_ENTRIES, inspect: (value) => inspectJsonHookGroups(value, CLAUDE_ENTRIES, isAwHookCommand) },
   codex: { pathFn: codexUserSettingsPath, entries: CODEX_USER_ENTRIES, inspect: (value) => inspectJsonHookGroups(value, CODEX_USER_ENTRIES, isCodexUserHookCommand) },
   cursor: { pathFn: cursorUserSettingsPath, entries: CURSOR_ENTRIES, inspect: (value) => inspectCursorHooks(value) },
+  copilot: { pathFn: copilotUserSettingsPath, entries: COPILOT_ENTRIES, inspect: (value) => inspectCopilotHooks(value) },
   antigravity: {
     pathFn: antigravityUserSettingsPath,
     entries: ANTIGRAVITY_ENTRIES,
@@ -1594,6 +1819,10 @@ export async function applyHooks(root, { action = 'install', targets = DEFAULT_H
       changes.push(await applyCursorTarget(projectRoot, { action, dryRun }));
       continue;
     }
+    if (target === 'copilot') {
+      changes.push(await applyCopilotTarget(projectRoot, { action, dryRun }));
+      continue;
+    }
     if (JSON_TARGETS[target]) {
       const [path, entries] = JSON_TARGETS[target];
       if (action === 'install' && target === 'claude' && await userHooksInstalled(userSettings)) {
@@ -1622,7 +1851,7 @@ export async function applyHooks(root, { action = 'install', targets = DEFAULT_H
     pin = await applyPin(projectRoot, { action, bin, dryRun, overwrite: true });
   }
   const hooksRemain = action === 'uninstall' && (await hookStatus(projectRoot)).targets.some((entry) => entry.installed && !targets.includes(entry.target));
-  if (action === 'uninstall' && !hooksRemain && targets.some((target) => JSON_TARGETS[target] || target === 'antigravity' || target === 'cursor')) {
+  if (action === 'uninstall' && !hooksRemain && targets.some((target) => JSON_TARGETS[target] || target === 'antigravity' || target === 'cursor' || target === 'copilot')) {
     shim = await applyShim(projectRoot, { action, bin, dryRun });
     pin = await applyPin(projectRoot, { action, bin, dryRun, overwrite: true });
   }
@@ -1677,6 +1906,8 @@ export async function hookStatus(root, { env = process.env, home, userOnly = fal
         targets.push({ target, path: ANTIGRAVITY_HOOKS_PATH, installed: false, events: [], missing: ANTIGRAVITY_ENTRIES.map(([name]) => name), bins: [] });
       } else if (target === 'cursor') {
         targets.push({ target, path: CURSOR_HOOKS_PATH, installed: false, events: [], missing: CURSOR_ENTRIES.map(([name]) => name), bins: [] });
+      } else if (target === 'copilot') {
+        targets.push({ target, path: COPILOT_HOOKS_PATH, installed: false, events: [], missing: COPILOT_ENTRIES.map(([name]) => name), bins: [] });
       } else if (JSON_TARGETS[target]) {
         const [path, entries] = JSON_TARGETS[target];
         targets.push({ target, path, installed: false, events: [], missing: entries.map(([name]) => name), bins: [] });
@@ -1691,6 +1922,10 @@ export async function hookStatus(root, { env = process.env, home, userOnly = fal
     }
     if (target === 'cursor') {
       targets.push(await cursorTargetStatus(projectRoot));
+      continue;
+    }
+    if (target === 'copilot') {
+      targets.push(await copilotTargetStatus(projectRoot));
       continue;
     }
     if (JSON_TARGETS[target]) {
@@ -1710,7 +1945,7 @@ export async function hookStatus(root, { env = process.env, home, userOnly = fal
   for (const entry of targets) {
     // Harness hooks resolve by the chain; git hooks use the baked path.
     let effective = override ?? entry.bins[0] ?? null;
-    if (JSON_TARGETS[entry.target] || entry.target === 'antigravity' || entry.target === 'cursor') {
+    if (JSON_TARGETS[entry.target] || entry.target === 'antigravity' || entry.target === 'cursor' || entry.target === 'copilot') {
       effective = overrideBin ?? chained ?? entry.bins[0] ?? null;
     }
     entry.bin = effective;
@@ -1740,7 +1975,7 @@ export async function hookStatus(root, { env = process.env, home, userOnly = fal
 // ---------------------------------------------------------------------------
 // Rendering
 
-export function renderHookChanges(result, { heading = '## Harness Hooks', codexUser = false, cursorUser = false, antigravityUser = false } = {}) {
+export function renderHookChanges(result, { heading = '## Harness Hooks', codexUser = false, cursorUser = false, copilotUser = false, antigravityUser = false } = {}) {
   const lines = [heading, ''];
   if (result.changes.length === 0) lines.push('- none requested (--hooks none)');
   for (const change of result.changes) {
@@ -1755,6 +1990,7 @@ export function renderHookChanges(result, { heading = '## Harness Hooks', codexU
     let runtimeNote = `Hooks run AW_MEMORY_BIN when set, else the pin in .git/${PIN_FILENAME}, else \`aw-memory\` on PATH, else ~/.agents/bin/aw-memory.`;
     if (codexUser) runtimeNote = `Codex user hooks use the installed Node runtime and \`${result.bin}\`.`;
     else if (cursorUser) runtimeNote = `Cursor user hooks use the installed Node runtime and \`${result.bin}\`.`;
+    else if (copilotUser) runtimeNote = `Copilot user hooks use the installed Node runtime and \`${result.bin}\`.`;
     else if (antigravityUser) runtimeNote = `Antigravity user hooks use the installed Node runtime and \`${result.bin}\`.`;
     lines.push('', runtimeNote);
   }

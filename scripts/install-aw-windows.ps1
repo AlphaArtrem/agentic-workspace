@@ -224,6 +224,8 @@ function Invoke-ManagedBackupPrune {
     '--dirs',
     (Join-Path $awHome '.agents'),
     (Join-Path $awHome '.cursor'),
+    (Join-Path $awHome '.copilot'),
+    $copilotAgentsTarget,
     (Join-Path $awHome '.claude'),
     $claudeAgentsTarget,
     $awCodexHome,
@@ -397,6 +399,8 @@ $agentsSkillsTarget = Join-Path $awHome '.agents/skills'
 $agentsReferencesTarget = Join-Path $awHome '.agents/references'
 $cursorSkillsTarget = Join-Path $awHome '.cursor/skills'
 $cursorReferencesTarget = Join-Path $awHome '.cursor/references'
+$copilotInstructionsTarget = Join-Path $awHome '.copilot/copilot-instructions.md'
+$copilotSkillsTarget = Join-Path $awHome '.copilot/skills'
 $claudeSkillsTarget = Join-Path $awHome '.claude/skills'
 $claudeReferencesTarget = Join-Path $awHome '.claude/references'
 $codexInstructionsTarget = Join-Path $awCodexHome 'AGENTS.md'
@@ -410,6 +414,8 @@ New-WorkspaceLink -SourcePath $agentsSkillsSource -TargetPath $agentsSkillsTarge
 New-WorkspaceLink -SourcePath $agentsReferencesSource -TargetPath $agentsReferencesTarget
 New-WorkspaceLink -SourcePath $agentsSkillsSource -TargetPath $cursorSkillsTarget
 New-WorkspaceLink -SourcePath $agentsReferencesSource -TargetPath $cursorReferencesTarget
+New-WorkspaceLink -SourcePath $codexInstructionsSource -TargetPath $copilotInstructionsTarget
+New-WorkspaceLink -SourcePath $agentsSkillsSource -TargetPath $copilotSkillsTarget
 New-WorkspaceLink -SourcePath $agentsSkillsSource -TargetPath $claudeSkillsTarget
 New-WorkspaceLink -SourcePath $agentsReferencesSource -TargetPath $claudeReferencesTarget
 New-WorkspaceLink -SourcePath $codexInstructionsSource -TargetPath $codexInstructionsTarget
@@ -425,14 +431,16 @@ if (Test-Path -LiteralPath $antigravityRulesSource) {
   }
 }
 
-# Subagents link file by file: ~/.claude/agents and ~/.gemini/config/agents may hold the user's own agents.
+# Subagents link file by file: ~/.claude/agents, ~/.copilot/agents, and ~/.gemini/config/agents may hold the user's own agents.
 $claudeAgentDefsSource = Join-Path $repoRoot '.agents/claude-agents'
 $agentDefsSource = Join-Path $repoRoot '.agents/agents'
 $claudeAgentsTarget = Join-Path $awHome '.claude/agents'
+$copilotAgentsTarget = Join-Path $awHome '.copilot/agents'
 $geminiAgentsTarget = Join-Path $awGeminiConfigDir 'agents'
 if (Test-Path -LiteralPath $claudeAgentDefsSource) {
   foreach ($agentFile in Get-ChildItem -LiteralPath $claudeAgentDefsSource -Filter '*.md' -File) {
     New-WorkspaceLink -SourcePath $agentFile.FullName -TargetPath (Join-Path $claudeAgentsTarget $agentFile.Name) -LegacySourcePath (Join-Path $agentDefsSource $agentFile.Name)
+    New-WorkspaceLink -SourcePath $agentFile.FullName -TargetPath (Join-Path $copilotAgentsTarget $agentFile.Name) -LegacySourcePath (Join-Path $agentDefsSource $agentFile.Name)
   }
 }
 if (Test-Path -LiteralPath $agentDefsSource) {
@@ -470,6 +478,9 @@ try {
   # Cursor user-level memory hooks.
   & node 'scripts/aw-memory.mjs' 'hooks' 'install' '--user' '--targets' 'cursor' '--settings' (Join-Path $awHome '.cursor/hooks.json')
   if ($LASTEXITCODE -ne 0) { throw 'aw-memory Cursor hooks install failed' }
+  # Copilot user-level memory hooks.
+  & node 'scripts/aw-memory.mjs' 'hooks' 'install' '--user' '--targets' 'copilot' '--settings' (Join-Path $awHome '.copilot/hooks/aw-hooks.json')
+  if ($LASTEXITCODE -ne 0) { throw 'aw-memory Copilot hooks install failed' }
   # Single global nightly upkeep schedule (migrating any legacy per-repo schedules).
   # Skipped on CI runners where no user scheduler exists; fail-open so a scheduler
   # issue never aborts installing links, hooks, or shims.
@@ -645,6 +656,17 @@ console.log(`modelSettings autoCompactWindow updated for ${updated.join(', ')}`)
   if ($LASTEXITCODE -ne 0) { throw 'aw-skills Antigravity rtk hook install failed' }
   & node 'scripts/aw-skills.mjs' 'hooks' 'install' '--user' '--rtk' '--target' 'cursor' '--settings' (Join-Path $awHome '.cursor/hooks.json')
   if ($LASTEXITCODE -ne 0) { throw 'aw-skills Cursor rtk hook install failed' }
+  & node 'scripts/aw-skills.mjs' 'hooks' 'install' '--user' '--rtk' '--target' 'copilot' '--settings' (Join-Path $awHome '.copilot/hooks/aw-hooks.json')
+  if ($LASTEXITCODE -ne 0) { throw 'aw-skills Copilot rtk hook install failed' }
+  # VS Code Copilot: enable workspace/user AGENTS.md discovery without touching invalid JSONC or user false.
+  $prevAwHomeVscode = $env:AW_HOME
+  $env:AW_HOME = $awHome
+  try {
+    & node 'scripts/lib/vscode-jsonc.mjs' 'install'
+    if ($LASTEXITCODE -ne 0) { throw 'vscode-jsonc install failed' }
+  } finally {
+    if ($null -eq $prevAwHomeVscode) { Remove-Item Env:AW_HOME -ErrorAction SilentlyContinue } else { $env:AW_HOME = $prevAwHomeVscode }
+  }
   # Model split: Sonnet main session (CLI default when no model is set); in Sonnet sessions a hook
   # asks Opus first on review and decision prompts. Opus sessions are left alone.
   & node 'scripts/aw-model-split.mjs' 'install' '--user' '--settings' (Join-Path $awHome '.claude/settings.json')
@@ -845,6 +867,9 @@ Write-Host "  $agentsSkillsTarget -> $agentsSkillsSource"
 Write-Host "  $agentsReferencesTarget -> $agentsReferencesSource"
 Write-Host "  $cursorSkillsTarget -> $agentsSkillsSource"
 Write-Host "  $cursorReferencesTarget -> $agentsReferencesSource"
+Write-Host "  $copilotInstructionsTarget -> $codexInstructionsSource"
+Write-Host "  $copilotSkillsTarget -> $agentsSkillsSource"
+Write-Host "  $copilotAgentsTarget\<name>.md -> $claudeAgentDefsSource\<name>.md (scout, runner, implementer, advisor)"
 Write-Host "  $claudeSkillsTarget -> $agentsSkillsSource"
 Write-Host "  $claudeReferencesTarget -> $agentsReferencesSource"
 Write-Host "  $codexInstructionsTarget -> $codexInstructionsSource"

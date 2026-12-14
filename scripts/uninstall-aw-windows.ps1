@@ -95,6 +95,8 @@ $userLinks = @(
   @{ Target = (Join-Path $awHome '.agents/references'); Source = $agentsReferencesSource },
   @{ Target = (Join-Path $awHome '.cursor/skills'); Source = $agentsSkillsSource },
   @{ Target = (Join-Path $awHome '.cursor/references'); Source = $agentsReferencesSource },
+  @{ Target = (Join-Path $awHome '.copilot/copilot-instructions.md'); Source = (Join-Path $repoRoot '.agents/global/AGENTS.md') },
+  @{ Target = (Join-Path $awHome '.copilot/skills'); Source = $agentsSkillsSource },
   @{ Target = (Join-Path $awHome '.claude/skills'); Source = $agentsSkillsSource },
   @{ Target = (Join-Path $awHome '.claude/references'); Source = $agentsReferencesSource },
   @{ Target = (Join-Path $awCodexHome 'AGENTS.md'); Source = (Join-Path $repoRoot '.agents/global/AGENTS.md') },
@@ -124,6 +126,8 @@ if (Test-Path -LiteralPath $claudeAgentDefsSource) {
   foreach ($agentFile in Get-ChildItem -LiteralPath $claudeAgentDefsSource -Filter '*.md' -File) {
     Remove-WorkspaceLink -SourcePath $agentFile.FullName -TargetPath (Join-Path $awHome ".claude/agents/$($agentFile.Name)") -LegacySourcePath (Join-Path $agentDefsSource $agentFile.Name)
     $userTargets += (Join-Path $awHome ".claude/agents/$($agentFile.Name)")
+    Remove-WorkspaceLink -SourcePath $agentFile.FullName -TargetPath (Join-Path $awHome ".copilot/agents/$($agentFile.Name)") -LegacySourcePath (Join-Path $agentDefsSource $agentFile.Name)
+    $userTargets += (Join-Path $awHome ".copilot/agents/$($agentFile.Name)")
   }
 }
 if (Test-Path -LiteralPath $agentDefsSource) {
@@ -131,6 +135,8 @@ if (Test-Path -LiteralPath $agentDefsSource) {
     if (-not (Test-Path -LiteralPath (Join-Path $claudeAgentDefsSource $agentFile.Name))) {
       Remove-WorkspaceLink -SourcePath $agentFile.FullName -TargetPath (Join-Path $awHome ".claude/agents/$($agentFile.Name)")
       $userTargets += (Join-Path $awHome ".claude/agents/$($agentFile.Name)")
+      Remove-WorkspaceLink -SourcePath $agentFile.FullName -TargetPath (Join-Path $awHome ".copilot/agents/$($agentFile.Name)")
+      $userTargets += (Join-Path $awHome ".copilot/agents/$($agentFile.Name)")
     }
     $geminiAgentTarget = Join-Path $awGeminiConfigDir "agents/$($agentFile.Name)"
     Remove-WorkspaceLink -SourcePath $agentFile.FullName -TargetPath $geminiAgentTarget
@@ -168,6 +174,8 @@ if (Get-Command node -ErrorAction SilentlyContinue) {
   if ($LASTEXITCODE -ne 0) { throw 'aw-memory Antigravity hooks uninstall failed' }
   & node (Join-Path $repoRoot 'scripts/aw-memory.mjs') 'hooks' 'uninstall' '--user' '--targets' 'cursor' '--settings' (Join-Path $awHome '.cursor/hooks.json')
   if ($LASTEXITCODE -ne 0) { throw 'aw-memory Cursor hooks uninstall failed' }
+  & node (Join-Path $repoRoot 'scripts/aw-memory.mjs') 'hooks' 'uninstall' '--user' '--targets' 'copilot' '--settings' (Join-Path $awHome '.copilot/hooks/aw-hooks.json')
+  if ($LASTEXITCODE -ne 0) { throw 'aw-memory Copilot hooks uninstall failed' }
   $prevAwHome = $env:AW_HOME
   $prevMnemaHome = $env:MNEMA_HOME
   $env:AW_HOME = $awHome
@@ -198,6 +206,16 @@ if (Get-Command node -ErrorAction SilentlyContinue) {
   if ($LASTEXITCODE -ne 0) { throw 'aw-skills Antigravity rtk hook uninstall failed' }
   & node (Join-Path $repoRoot 'scripts/aw-skills.mjs') 'hooks' 'uninstall' '--user' '--rtk' '--target' 'cursor' '--settings' (Join-Path $awHome '.cursor/hooks.json')
   if ($LASTEXITCODE -ne 0) { throw 'aw-skills Cursor rtk hook uninstall failed' }
+  & node (Join-Path $repoRoot 'scripts/aw-skills.mjs') 'hooks' 'uninstall' '--user' '--rtk' '--target' 'copilot' '--settings' (Join-Path $awHome '.copilot/hooks/aw-hooks.json')
+  if ($LASTEXITCODE -ne 0) { throw 'aw-skills Copilot rtk hook uninstall failed' }
+  $prevAwHomeVscode = $env:AW_HOME
+  $env:AW_HOME = $awHome
+  try {
+    & node (Join-Path $repoRoot 'scripts/lib/vscode-jsonc.mjs') 'uninstall'
+    if ($LASTEXITCODE -ne 0) { throw 'vscode-jsonc uninstall failed' }
+  } finally {
+    if ($null -eq $prevAwHomeVscode) { Remove-Item Env:AW_HOME -ErrorAction SilentlyContinue } else { $env:AW_HOME = $prevAwHomeVscode }
+  }
   & node (Join-Path $repoRoot 'scripts/aw-model-split.mjs') 'uninstall' '--user' '--settings' (Join-Path $awHome '.claude/settings.json')
   if ($LASTEXITCODE -ne 0) { throw 'aw-model-split uninstall failed' }
   $uninstallModelSettingsJs = @'
