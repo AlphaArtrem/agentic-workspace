@@ -1,5 +1,5 @@
 // Pure settings edits and PATH detection for wiring RTK (Rust Token Killer)
-// PreToolUse command-output filtering across Claude Code, Codex, Cursor, and Antigravity.
+// PreToolUse command-output filtering across Claude Code, Codex, Cursor, Copilot, and Antigravity.
 import { accessSync, constants as fsConstants, statSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -8,7 +8,7 @@ export const RTK_MARKER = 'AW_RTK_HOOK';
 export const RTK_TIMEOUT_SECONDS = 10;
 export const ANTIGRAVITY_RTK_BUNDLE = 'aw-rtk';
 export const RTK_ADDED_HOOK_KEY = 'aw-rtk';
-export const RTK_TARGETS = Object.freeze(['claude', 'codex', 'cursor', 'antigravity']);
+export const RTK_TARGETS = Object.freeze(['claude', 'codex', 'cursor', 'copilot', 'antigravity']);
 
 const USER_RTK_HOOK_RE = /(?:^|\s|['"/\\])rtk(?:\.exe)?['"]?\s+hook\b/;
 
@@ -55,8 +55,8 @@ export function rtkHookCommand(target, { platform = process.platform } = {}) {
     if (target === 'claude') {
       return `where rtk >nul 2>nul && rtk hook claude || ver >nul & rem ${RTK_MARKER}`;
     }
-    if (target === 'codex') {
-      return `if (Get-Command rtk -ErrorAction SilentlyContinue) { & rtk hook codex }; exit 0 # ${RTK_MARKER}`;
+    if (target === 'codex' || target === 'copilot') {
+      return `if (Get-Command rtk -ErrorAction SilentlyContinue) { & rtk hook ${target} }; exit 0 # ${RTK_MARKER}`;
     }
     if (target === 'cursor') {
       return `where rtk >nul 2>nul && rtk hook cursor || echo {"continue":true,"permission":"allow"} & rem ${RTK_MARKER}`;
@@ -65,6 +65,9 @@ export function rtkHookCommand(target, { platform = process.platform } = {}) {
   }
   if (target === 'cursor') {
     return `command -v rtk >/dev/null 2>&1 && rtk hook cursor || printf '%s\\n' '{"continue":true,"permission":"allow"}' # ${RTK_MARKER}`;
+  }
+  if (target === 'copilot') {
+    return `command -v rtk >/dev/null 2>&1 && rtk hook copilot || printf '%s\\n' '{}' # ${RTK_MARKER}`;
   }
   if (target === 'antigravity') {
     return `command -v rtk >/dev/null 2>&1 && rtk hook antigravity || printf '%s\\n' '{"decision":"allow"}' # ${RTK_MARKER}`;
@@ -82,11 +85,26 @@ export function codexRtkEntry({ platform = process.platform } = {}) {
   };
 }
 
+export function copilotRtkEntry({ platform = process.platform } = {}) {
+  void platform;
+  return {
+    type: 'command',
+    bash: rtkHookCommand('copilot', { platform: 'linux' }),
+    powershell: rtkHookCommand('copilot', { platform: 'win32' }),
+    timeoutSec: RTK_TIMEOUT_SECONDS,
+  };
+}
+
+function entryCommands(entry) {
+  if (!isPlainObject(entry)) return [];
+  return [entry.command, entry.bash, entry.powershell].filter((val) => typeof val === 'string' && val !== '');
+}
+
 function groupsHaveCommand(groups, predicate) {
   if (!Array.isArray(groups)) return false;
   return groups.some((group) => (
-    predicate(group?.command)
-    || (Array.isArray(group?.hooks) && group.hooks.some((hook) => predicate(hook?.command)))
+    entryCommands(group).some(predicate)
+    || (Array.isArray(group?.hooks) && group.hooks.some((hook) => entryCommands(hook).some(predicate)))
   ));
 }
 
@@ -112,7 +130,7 @@ function eventGroups(settings, target) {
   if (!isPlainObject(settings.hooks)) {
     throw new TypeError('"hooks" is not an object');
   }
-  const eventName = target === 'cursor' ? 'preToolUse' : RTK_EVENT;
+  const eventName = (target === 'cursor' || target === 'copilot') ? 'preToolUse' : RTK_EVENT;
   const groups = settings.hooks[eventName];
   if (groups === undefined) return [];
   if (!Array.isArray(groups)) {
@@ -150,7 +168,7 @@ export function hasExternalRtkHook(settings, target, { antigravityPluginHooks = 
     return false;
   }
 
-  const eventName = target === 'cursor' ? 'preToolUse' : RTK_EVENT;
+  const eventName = (target === 'cursor' || target === 'copilot') ? 'preToolUse' : RTK_EVENT;
   if (!isPlainObject(settings) || !isPlainObject(settings.hooks)) return false;
   return groupsHaveCommand(settings.hooks[eventName], isExternalRtkCommand);
 }
@@ -167,7 +185,7 @@ export function mergeRtkHook(settings, target, { platform = process.platform, an
 
   const next = structuredClone(settings);
   const groups = eventGroups(next, target);
-  const eventName = target === 'cursor' ? 'preToolUse' : RTK_EVENT;
+  const eventName = (target === 'cursor' || target === 'copilot') ? 'preToolUse' : RTK_EVENT;
   const matcher = target === 'antigravity' ? 'run_command' : (target === 'cursor' ? 'Shell' : 'Bash');
   const wantedHook = target === 'codex'
     ? codexRtkEntry({ platform })
@@ -179,8 +197,8 @@ export function mergeRtkHook(settings, target, { platform = process.platform, an
   };
 
   const ownerIndex = groups.findIndex((group) => (
-    isAwRtkHookCommand(group?.command)
-    || (Array.isArray(group?.hooks) && group.hooks.some((hook) => isAwRtkHookCommand(hook?.command)))
+    entryCommands(group).some(isAwRtkHookCommand)
+    || (Array.isArray(group?.hooks) && group.hooks.some((hook) => entryCommands(hook).some(isAwRtkHookCommand)))
   ));
 
   if (target === 'cursor') {
@@ -191,6 +209,19 @@ export function mergeRtkHook(settings, target, { platform = process.platform, an
         : { ...owner, ...wantedCursorEntry };
     } else {
       groups.push(wantedCursorEntry);
+    }
+    next.version ??= 1;
+    next.hooks ??= {};
+    next.hooks[eventName] = groups;
+  } else if (target === 'copilot') {
+    const wantedCopilotEntry = copilotRtkEntry({ platform });
+    if (ownerIndex !== -1) {
+      const owner = groups[ownerIndex];
+      groups[ownerIndex] = Array.isArray(owner?.hooks)
+        ? wantedCopilotEntry
+        : { ...owner, ...wantedCopilotEntry };
+    } else {
+      groups.push(wantedCopilotEntry);
     }
     next.version ??= 1;
     next.hooks ??= {};
@@ -226,7 +257,7 @@ export function removeRtkHook(settings, target, { addedHooks = null } = {}) {
   if (!isPlainObject(settings)) return settings;
 
   const next = structuredClone(settings);
-  const eventName = target === 'cursor' ? 'preToolUse' : RTK_EVENT;
+  const eventName = (target === 'cursor' || target === 'copilot') ? 'preToolUse' : RTK_EVENT;
   let groups;
   try {
     groups = eventGroups(next, target);
@@ -240,12 +271,13 @@ export function removeRtkHook(settings, target, { addedHooks = null } = {}) {
     ? addedHooks[RTK_ADDED_HOOK_KEY].command
     : null;
   const isOurs = (command) => isAwRtkHookCommand(command) || (recordedCommand !== null && command === recordedCommand);
+  const entryMatchesOurs = (entry) => entryCommands(entry).some(isOurs);
 
   const kept = groups.flatMap((group) => {
     if (!isPlainObject(group)) return [group];
-    if (typeof group.command === 'string' && isOurs(group.command)) return [];
+    if (entryMatchesOurs(group)) return [];
     if (!Array.isArray(group.hooks)) return [group];
-    const hooks = group.hooks.filter((hook) => !isOurs(hook?.command));
+    const hooks = group.hooks.filter((hook) => !entryMatchesOurs(hook));
     if (hooks.length === group.hooks.length) return [group];
     return hooks.length > 0 ? [{ ...group, hooks }] : [];
   });

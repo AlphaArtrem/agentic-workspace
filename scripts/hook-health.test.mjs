@@ -47,7 +47,8 @@ import {
   scanClaudeTranscriptErrors,
 } from './lib/hook-health.mjs';
 import { runHealthHookSessionStart } from './aw-health-hook.mjs';
-import { hookCommand, stableNodePath } from './lib/memory/hook-install.mjs';
+import { applyUserHooks, copilotProjectCommand, hookCommand, stableNodePath } from './lib/memory/hook-install.mjs';
+import { copilotRtkEntry } from './lib/rtk-wiring.mjs';
 import {
   NUDGE_HOOK_PATH,
   antigravityNudgeCommand,
@@ -277,20 +278,47 @@ test('flags missing_script, invalid_event, and invalid_json', async (t) => {
   assert.equal(codes.has('invalid_json'), true);
 });
 
-test('Copilot and OpenCode unverified configs are checked only when present without validating event names', async (t) => {
+test('Copilot validates event names, checks bash/powershell entries, ignores aw-added-settings.json, and OpenCode stays unverified', async (t) => {
   const { home, project } = await makeSandbox(t);
   await mkdir(join(home, '.copilot', 'hooks'), { recursive: true });
+  await mkdir(join(project, '.github', 'hooks'), { recursive: true });
   await mkdir(join(home, '.config', 'opencode'), { recursive: true });
 
   await writeFile(join(home, '.copilot', 'hooks', 'custom.json'), JSON.stringify({
-    AnyUnverifiedEventName: [{ command: `node ${join(project, 'nope.mjs')}` }],
+    AnyUnverifiedEventName: [{ type: 'command', bash: `node ${join(project, 'nope.mjs')}` }],
+  }));
+  await writeFile(join(home, '.copilot', 'hooks', 'aw-added-settings.json'), JSON.stringify({
+    hooks: {
+      'aw-rtk': { event: 'preToolUse', marker: 'AW_RTK_HOOK', command: 'rtk hook copilot' },
+    },
+  }));
+  await writeFile(join(project, '.github', 'hooks', 'aw-hooks.json'), JSON.stringify({
+    version: 1,
+    hooks: {
+      sessionStart: [{ type: 'command', bash: `node ${join(project, 'missing-copilot.mjs')} # AW_COPILOT_USER_MEMORY_HOOK`, powershell: 'exit 0 # AW_COPILOT_USER_MEMORY_HOOK' }],
+      userPromptTransformed: [{ type: 'command', bash: 'echo ok' }],
+      preToolUse: [{ type: 'command', bash: 'rtk hook copilot' }],
+      errorOccurred: [{ type: 'command', bash: 'echo err' }],
+    },
   }));
   await writeFile(join(home, '.config', 'opencode', 'opencode.jsonc'), '{\n  // comment\n  "plugin": [],\n}\n');
 
   const report = await runHookHealth({ home, projectDir: project });
-  assert.equal(report.issues.some((i) => i.app === 'copilot' && i.code === 'invalid_event'), false);
-  assert.equal(report.issues.some((i) => i.app === 'copilot' && i.code === 'missing_script'), true);
+  assert.equal(report.issues.some((i) => i.app === 'copilot' && i.code === 'invalid_event' && i.event === 'AnyUnverifiedEventName'), true);
+  assert.equal(report.issues.some((i) => i.app === 'copilot' && i.code === 'invalid_event' && i.event === 'aw-rtk'), false);
+  assert.equal(report.issues.some((i) => i.app === 'copilot' && i.code === 'invalid_event' && ['sessionStart', 'userPromptTransformed', 'preToolUse', 'errorOccurred'].includes(i.event)), false);
+  assert.equal(report.issues.some((i) => i.app === 'copilot' && i.code === 'missing_script' && i.details?.scriptPath?.endsWith('nope.mjs')), true);
+  const awMissing = report.issues.find((i) => i.app === 'copilot' && i.code === 'missing_script' && i.details?.scriptPath?.endsWith('missing-copilot.mjs'));
+  assert.ok(awMissing);
+  assert.equal(awMissing.awOwned, true);
+  assert.equal(report.notices.some((n) => n.app === 'copilot' && n.code === 'unguarded_external_rtk_hook'), true);
   assert.equal(report.issues.some((i) => i.app === 'opencode'), false);
+
+  const fixResult = await applySafeFixes(report, { home, projectDir: project });
+  assert.equal(fixResult.fixed.some((f) => f.path.endsWith('aw-hooks.json') && f.action === 'removed_broken_aw_hook'), true);
+  const fixedCopilot = JSON.parse(await readFile(join(project, '.github', 'hooks', 'aw-hooks.json'), 'utf8'));
+  assert.equal(fixedCopilot.hooks.sessionStart, undefined);
+  assert.equal(fixedCopilot.hooks.userPromptTransformed.length, 1);
 
   await writeFile(join(home, '.config', 'opencode', 'opencode.jsonc'), '{ broken jsonc');
   const bad = await runHookHealth({ home, projectDir: project });
@@ -1296,4 +1324,88 @@ test('hook-health validates all 21 Cursor events, discovers user/project .cursor
   const fixedCmd = fixedUser.hooks.sessionStart[0].command;
   assert.doesNotMatch(fixedCmd, /\/Cellar\/node\/23\.7\.0\/bin\/node/);
   assert.equal(fixedCmd.split(expectedStable).length - 1, 2);
+});
+
+test('hook-health parses PowerShell Copilot memory/RTK commands, validates PascalCase Copilot events, and discovers COPILOT_HOOKS_PATH overrides', async (t) => {
+  const { home, project } = await makeSandbox(t);
+  const winUserSettings = join(home, 'win-copilot-hooks.json');
+  const winBin = 'C:\\Users\\dev\\aw-memory.mjs';
+  await applyUserHooks({
+    action: 'install',
+    target: 'copilot',
+    settingsPath: winUserSettings,
+    bin: winBin,
+    platform: 'win32',
+    env: { HOME: home },
+    home,
+  });
+  const winDoc = JSON.parse(await readFile(winUserSettings, 'utf8'));
+  const psUserParsed = parseHookCommand(winDoc.hooks.sessionStart[0].powershell, { home, projectDir: project });
+  assert.equal(psUserParsed.interpreter, 'node');
+  assert.equal(psUserParsed.scriptPath, winBin);
+
+  const psProjParsed = parseHookCommand(copilotProjectCommand('pre-tool-use', { shell: 'powershell' }), { home, projectDir: project });
+  assert.equal(psProjParsed.interpreter, null);
+  assert.equal(psProjParsed.scriptPath, null);
+
+  const psRtkParsed = parseHookCommand(copilotRtkEntry({ platform: 'win32' }).powershell, { home, projectDir: project });
+  assert.equal(psRtkParsed.interpreter, 'rtk');
+  assert.equal(psRtkParsed.scriptPath, null);
+
+  const psGenericParsed = parseHookCommand("& 'C:\\Python312\\python.exe' 'C:\\scripts\\check.py'", { home, projectDir: project });
+  assert.equal(psGenericParsed.interpreter, 'C:\\Python312\\python.exe');
+  assert.equal(psGenericParsed.scriptPath, 'C:\\scripts\\check.py');
+
+  // VS Code Copilot PascalCase event names pass VALID_EVENTS.copilot, while COPILOT_HOOKS_PATH / AW_COPILOT_USER_SETTINGS / MNEMA_COPILOT_USER_SETTINGS are discovered and deduped
+  const customDir = join(home, 'custom-copilot');
+  await mkdir(customDir, { recursive: true });
+  await mkdir(join(home, '.copilot', 'hooks'), { recursive: true });
+  const overridePath = join(customDir, 'aw-hooks.json');
+  const defaultHooksPath = join(home, '.copilot', 'hooks', 'aw-hooks.json');
+  const mnemaOverridePath = join(customDir, 'mnema-hooks.json');
+
+  await writeFile(overridePath, JSON.stringify({
+    version: 1,
+    hooks: {
+      SessionStart: [{ type: 'command', bash: 'echo ok' }],
+      UserPromptSubmit: [{ type: 'command', bash: 'echo ok' }],
+      PreToolUse: [{ type: 'command', bash: 'echo ok' }],
+      PostToolUse: [{ type: 'command', bash: 'echo ok' }],
+      Stop: [{ type: 'command', bash: 'echo ok' }],
+      SessionEnd: [{ type: 'command', bash: 'echo ok' }],
+    },
+  }));
+  await writeFile(defaultHooksPath, JSON.stringify({
+    version: 1,
+    hooks: {
+      sessionStart: [{ type: 'command', bash: 'echo ok' }],
+    },
+  }));
+  await writeFile(mnemaOverridePath, JSON.stringify({
+    version: 1,
+    hooks: {
+      BogusPascalEvent: [{ type: 'command', bash: 'echo bad' }],
+    },
+  }));
+
+  const env = {
+    HOME: home,
+    AW_HOME: home,
+    PATH: '/usr/bin:/bin',
+    AW_COPILOT_USER_SETTINGS: defaultHooksPath, // should deduplicate with ~/.copilot/hooks/aw-hooks.json
+    MNEMA_COPILOT_USER_SETTINGS: mnemaOverridePath,
+    COPILOT_HOOKS_PATH: overridePath,
+  };
+  const discovered = await discoverHookConfigs({ home, projectDir: project, env });
+  const copilotPaths = discovered.filter((c) => c.app === 'copilot').map((c) => c.path);
+  assert.equal(copilotPaths.filter((p) => p === defaultHooksPath).length, 1);
+  assert.equal(copilotPaths.includes(overridePath), true);
+  assert.equal(copilotPaths.includes(mnemaOverridePath), true);
+
+  const report = await runHookHealth({ home, projectDir: project, env, psRunner: () => '' });
+  assert.equal(report.issues.some((i) => i.path === overridePath && i.code === 'invalid_event'), false);
+  assert.equal(report.issues.some((i) => i.path === mnemaOverridePath && i.code === 'invalid_event' && i.event === 'BogusPascalEvent'), true);
+  for (const ev of ['SessionStart', 'SessionEnd', 'UserPromptSubmit', 'UserPromptTransformed', 'PreToolUse', 'PostToolUse', 'PreCompact', 'SubagentStart', 'SubagentStop', 'Stop', 'ErrorOccurred']) {
+    assert.equal(VALID_EVENTS.copilot.has(ev), true, `missing PascalCase event ${ev}`);
+  }
 });

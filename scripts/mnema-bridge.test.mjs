@@ -96,16 +96,22 @@ test('AW-owned modules export every name Mnema imports from the module they repl
 
   const hookInstall = await import('./lib/memory/hook-install.mjs');
   for (const symbol of [
-    'DEFAULT_MCP_BIN', 'mcpLaunchCommand', 'cursorUserSettingsPath', 'stableNodePath',
-    'mergeCursorSettings', 'removeCursorSettings', 'applyCursorExtras', 'cursorProjectCommand',
-    'CURSOR_HOOKS_PATH', 'CURSOR_MCP_PATH', 'CURSOR_RULE_PATH', 'isMnemaHookCommand',
-    'ensureProjectSetup', 'ensureTeamFiles', 'USER_GATE', 'SESSION_START_USER_GATE',
+    'DEFAULT_MCP_BIN', 'mcpLaunchCommand', 'cursorUserSettingsPath', 'copilotUserSettingsPath',
+    'stableNodePath', 'mergeCursorSettings', 'removeCursorSettings', 'applyCursorExtras',
+    'cursorProjectCommand', 'CURSOR_HOOKS_PATH', 'CURSOR_MCP_PATH', 'CURSOR_RULE_PATH',
+    'COPILOT_HOOKS_PATH', 'copilotProjectCommand', 'mergeCopilotSettings', 'removeCopilotSettings',
+    'isMnemaHookCommand', 'ensureProjectSetup', 'ensureTeamFiles', 'USER_GATE', 'SESSION_START_USER_GATE',
   ]) {
     assert.ok(symbol in hookInstall, `scripts/lib/memory/hook-install.mjs must export ${symbol}`);
   }
   assert.match(hookInstall.SESSION_START_USER_GATE, /AW_MEMORY_AUTO_INIT_ALLOW_TMP/);
   assert.doesNotMatch(hookInstall.SESSION_START_USER_GATE, /__mnema_no_home__|MNEMA_AUTO_INIT_ALLOW_TMP/);
+  assert.ok(hookInstall.USER_GATE.indexOf('.aw/memory') < hookInstall.USER_GATE.indexOf('.mnema'));
   assert.ok(hookInstall.HOOK_TARGETS.includes('cursor'), 'HOOK_TARGETS must include cursor');
+  assert.ok(hookInstall.HOOK_TARGETS.includes('copilot'), 'HOOK_TARGETS must include copilot');
+
+  const setupDetect = await import('./lib/memory/setup-detect.mjs');
+  assert.ok(setupDetect.APP_IDS.includes('copilot'), 'APP_IDS must include copilot');
 
   const aiConfig = await import('./lib/memory/ai-config.mjs');
   for (const symbol of ['updateUserConfig', 'USER_PROJECTS_FILENAME', 'USER_NON_GIT_CHOICES_FILENAME', 'nonGitChoicesPath', 'projectsRegistryPath', 'machineContext']) {
@@ -300,6 +306,10 @@ test('hook-safe stdout is empty for non-hook calls and other harness events', ()
   assert.equal(hookSafeStdout(['hook', 'pre-tool-use', '--cursor'], 'n'), '{"permission":"allow"}\n');
   assert.equal(hookSafeStdout(['hook', 'stop', '--cursor-user'], 'n'), '{}\n');
   assert.equal(hookSafeStdout(['hook', 'session-start', '--cursor'], 'n'), '{}\n');
+  assert.equal(hookSafeStdout(['hook', 'session-start', '--copilot'], 'n'), '{"additionalContext":"n"}\n');
+  assert.equal(hookSafeStdout(['hook', 'session-start', '--copilot-user'], 'n'), '{"additionalContext":"n"}\n');
+  assert.equal(hookSafeStdout(['hook', 'pre-tool-use', '--copilot'], 'n'), '{}\n');
+  assert.equal(hookSafeStdout(['hook', 'stop', '--copilot-user'], 'n'), '{}\n');
 });
 
 test('setup cursor --dry-run plans AW Cursor hooks and rule without creating .mnema', async (t) => {
@@ -664,7 +674,7 @@ test('mnema-only repos pass USER_GATE, dynamically resolve .mnema, and emit aw-m
   assert.equal(resolveStoreDir({ argv: ['hook', 'session-start'], cwd: home, env: { ...cleanEnv, CLAUDE_PROJECT_DIR: dir } }), '.mnema');
   assert.equal(resolveStoreDir({ argv: ['boot', '--lite'], cwd: home, env: { ...cleanEnv, CLAUDE_PROJECT_DIR: dir } }), '.aw/memory');
   assert.equal(resolveStoreDir({ argv: ['hook', 'session-start', '--codex-user'], cwd: home, env: { ...cleanEnv, CLAUDE_PROJECT_DIR: dir } }), '.aw/memory');
-  for (const flag of ['--codex-user', '--antigravity-user', '--cursor-user']) {
+  for (const flag of ['--codex-user', '--antigravity-user', '--cursor-user', '--copilot-user']) {
     assert.equal(resolveStoreDir({ argv: ['hook', 'session-start', flag], cwd: dir, env: cleanEnv }), '.aw/memory');
   }
 

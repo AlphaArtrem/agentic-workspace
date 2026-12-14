@@ -359,6 +359,9 @@ function extractContext(harness, stdout) {
   if (harness === 'cursor') {
     return parsed.additional_context ?? '';
   }
+  if (harness === 'copilot-cli') {
+    return parsed.additionalContext ?? '';
+  }
   return parsed.hookSpecificOutput?.additionalContext ?? '';
 }
 
@@ -411,7 +414,7 @@ function heavyLedgerEvents() {
   return `${lines.join('\n')}\n`;
 }
 
-test('aw-memory hooks enforce SessionStart, resume, prompt compose, and non-git budgets across Claude, Codex, Cursor, and Antigravity', async (t) => {
+test('aw-memory hooks enforce SessionStart, resume, prompt compose, and non-git budgets across Claude, Codex, Cursor, Copilot, and Antigravity', async (t) => {
   const base = await realpath(await mkdtemp(join(tmpdir(), 'aw-memory-contract-')));
   t.after(() => rm(base, { recursive: true, force: true }));
 
@@ -529,6 +532,37 @@ test('aw-memory hooks enforce SessionStart, resume, prompt compose, and non-git 
         prompt: 'Please read docs/guide.md and check status',
       },
       nonGitInput: { hook_event_name: 'sessionStart', source: 'startup', conversation_id: 'contract-cursor-nongit', workspace_roots: [nonGitDir], cwd: nonGitDir },
+    },
+    {
+      name: 'copilot-cli',
+      userHook: true,
+      flags: ['--copilot-user'],
+      sessionId: 'contract-copilot-cli-1',
+      startupInput: { sessionId: 'contract-copilot-cli-1', source: 'startup', cwd: repo },
+      resumeInput: { sessionId: 'contract-copilot-cli-1', source: 'resume', cwd: repo },
+      promptInput: {
+        sessionId: 'contract-copilot-cli-1',
+        transcriptPath: claudeTx,
+        cwd: repo,
+        prompt: 'Please read docs/guide.md and check status',
+      },
+      nonGitInput: { sessionId: 'contract-copilot-cli-nongit', source: 'startup', cwd: nonGitDir },
+    },
+    {
+      name: 'copilot-vscode',
+      userHook: true,
+      flags: ['--copilot-user'],
+      sessionId: 'contract-copilot-vs-1',
+      startupInput: { hookEventName: 'SessionStart', session_id: 'contract-copilot-vs-1', source: 'startup', cwd: repo },
+      resumeInput: { hookEventName: 'SessionStart', session_id: 'contract-copilot-vs-1', source: 'resume', cwd: repo },
+      promptInput: {
+        hookEventName: 'UserPromptSubmit',
+        session_id: 'contract-copilot-vs-1',
+        transcript_path: claudeTx,
+        cwd: repo,
+        prompt: 'Please read docs/guide.md and check status',
+      },
+      nonGitInput: { hookEventName: 'SessionStart', session_id: 'contract-copilot-vs-nongit', source: 'startup', cwd: nonGitDir },
     },
   ];
 

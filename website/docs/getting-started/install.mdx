@@ -37,6 +37,9 @@ Run the installer from the cloned repository.
    | `~/.claude/references` | `.agents/references` | References the skills link to |
    | `~/.cursor/skills` | `.agents/skills` | Cursor |
    | `~/.cursor/references` | `.agents/references` | References the skills link to |
+   | `~/.copilot/copilot-instructions.md` | `.agents/global/AGENTS.md` | GitHub Copilot CLI and VS Code Copilot global instructions |
+   | `~/.copilot/skills` | `.agents/skills` | GitHub Copilot CLI and VS Code Copilot |
+   | `~/.copilot/agents/<name>.md` | `.agents/claude-agents/<name>.md` | Copilot subagents `scout`, `runner`, `implementer`, `advisor`, linked file by file so your own agents stay |
    | `~/.claude/CLAUDE.md` | `.agents/global/CLAUDE.md` | Claude Code user instructions (small, under 4,300 bytes) |
    | `~/.claude/rules` | `.agents/rules` | Domain rules Claude Code loads only when matching files are touched |
    | `~/.claude/agents/<name>.md` | `.agents/claude-agents/<name>.md` | Subagents `scout`, `runner`, `implementer`, `advisor`, linked file by file so your own agents stay |
@@ -62,7 +65,9 @@ For Google Antigravity (`$GEMINI_CONFIG_DIR`, default `~/.gemini/config`), both 
 
 For Cursor, alongside the `~/.cursor/skills` and `~/.cursor/references` symlinks, both installers merge user-level AW memory hooks (`sessionStart`, `beforeSubmitPrompt`, `preToolUse`, `preCompact`, `stop`) into `~/.cursor/hooks.json` (overridable via `CURSOR_HOOKS_PATH`), migrating any legacy AW `beforeShellExecution` hook while keeping third-party hooks untouched and without creating `~/.cursor/AGENTS.md`, `~/.cursor/rules/`, or `~/.cursor/mcp.json`.
 
-When `rtk` is available on `PATH`, the installers also call `aw-skills hooks install --user --rtk` to add a fail-open `PreToolUse` command-rewrite hook for Codex (`Bash`), Antigravity (`run_command`), Cursor (`preToolUse` with `Shell` matcher in `~/.cursor/hooks.json`), and Claude (`Bash`, only if you do not already have an `rtk` hook). Existing user-added `rtk` entries (including `~/.claude/settings.json` or `~/.gemini/config/plugins/rtk/hooks.json`) are left untouched, AW-added entries are tracked in `aw-added-settings.json` for clean uninstall, and OpenCode/Copilot are left untouched.
+For GitHub Copilot CLI and VS Code Copilot, alongside `~/.copilot/copilot-instructions.md`, `~/.copilot/skills`, and `~/.copilot/agents/<name>.md`, both installers merge user-level AW memory hooks (`sessionStart`, `userPromptSubmitted`, `preToolUse`, `postToolUse`, `agentStop`, `sessionEnd`) into `~/.copilot/hooks/aw-hooks.json` (overridable via `AW_COPILOT_USER_SETTINGS` or `COPILOT_HOOKS_PATH`) without writing any MCP config. For VS Code, the installers also run `scripts/lib/vscode-jsonc.mjs install` to enable `"chat.useAgentsMdFile": true` in VS Code's user `settings.json` (JSONC-safe, skipped if invalid JSONC or already `false`) and record the AW-added key in the sibling `aw-added-settings.json` so uninstall restores only AW-owned changes.
+
+When `rtk` is available on `PATH`, the installers also call `aw-skills hooks install --user --rtk` to add a fail-open `PreToolUse` command-rewrite hook for Codex (`Bash`), Antigravity (`run_command`), Cursor (`preToolUse` with `Shell` matcher in `~/.cursor/hooks.json`), Copilot (`preToolUse` in `~/.copilot/hooks/aw-hooks.json`), and Claude (`Bash`, only if you do not already have an `rtk` hook). Existing user-added `rtk` entries (including `~/.claude/settings.json` or `~/.gemini/config/plugins/rtk/hooks.json`) are left untouched, AW-added entries are tracked in `aw-added-settings.json` for clean uninstall, and OpenCode is left untouched until P5.
 
 The installer also sets `modelSettings.<model>.autoCompactWindow` in `~/.claude/settings.json` to `300,000` for Opus, Sonnet, and Fable (`claude-opus-5-5`, `claude-sonnet-5-5`, `claude-fable-5-2`) and `200,000` for Haiku (`claude-haiku-5-5`), migrating any unrecorded `400,000` defaults on Opus, Sonnet, and Fable once to `300,000` and recording AW-owned values in `~/.claude/aw-added-settings.json`. Any custom value you set—or any edit or deletion you make after install—is preserved untouched, and a `settings.json` that is not valid JSON is skipped with a message.
 
@@ -97,6 +102,7 @@ cd agentic-workspace
 ```bash
 for p in .agents/skills .agents/references \
          .cursor/skills .cursor/references \
+         .copilot/copilot-instructions.md .copilot/skills \
          .claude/skills .claude/references .claude/rules \
          .codex/AGENTS.md .claude/CLAUDE.md; do
   t="$HOME/$p"
@@ -110,6 +116,7 @@ done
 ```powershell
 $paths = '.agents\skills', '.agents\references',
          '.cursor\skills', '.cursor\references',
+         '.copilot\copilot-instructions.md', '.copilot\skills',
          '.claude\skills', '.claude\references', '.claude\rules',
          '.codex\AGENTS.md', '.claude\CLAUDE.md'
 foreach ($p in $paths) {

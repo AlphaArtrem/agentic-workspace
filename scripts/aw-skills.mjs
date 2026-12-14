@@ -45,6 +45,7 @@ import {
   RTK_EVENT,
   RTK_MARKER,
   codexRtkEntry,
+  copilotRtkEntry,
   findRtkOnPath,
   hasExternalRtkHook,
   mergeRtkHook,
@@ -77,18 +78,19 @@ const USAGE = `Usage:
   aw-skills find "<query>" [--limit N] [--type skill|reference] [--json]
   aw-skills use <stack...> [--project <dir>]
   aw-skills use --list | --clear [--project <dir>]
-  aw-skills hooks install|uninstall|status --user [--health|--rtk] [--target claude|codex|cursor|antigravity] [--settings <path>] [--dry-run] [--json]
+  aw-skills hooks install|uninstall|status --user [--health|--rtk] [--target claude|codex|cursor|copilot|antigravity] [--settings <path>] [--dry-run] [--json]
   aw-skills doctor hooks [--project <dir>] [--json] [--fix-safe]`;
 
 function userHome(env = process.env) {
   return env.AW_HOME || env.HOME || homedir();
 }
 
-function resolveTarget(rawTarget, { allowCodex = false, allowCursor = false } = {}) {
+function resolveTarget(rawTarget, { allowCodex = false, allowCursor = false, allowCopilot = false } = {}) {
   const target = rawTarget ?? 'claude';
   const allowed = ['claude'];
   if (allowCodex) allowed.push('codex');
   if (allowCursor) allowed.push('cursor');
+  if (allowCopilot) allowed.push('copilot');
   allowed.push('antigravity');
   if (!allowed.includes(target)) {
     throw new UsageError(`unknown target: ${target} (expected ${allowed.join(' or ')})`);
@@ -374,14 +376,16 @@ async function hooksCommand(argv) {
   if (flags['--health'] && flags['--rtk']) throw new UsageError('hooks cannot combine --health and --rtk');
 
   if (flags['--rtk']) {
-    const target = resolveTarget(flags['--target'], { allowCodex: true, allowCursor: true });
+    const target = resolveTarget(flags['--target'], { allowCodex: true, allowCursor: true, allowCopilot: true });
     const defaultPath = target === 'antigravity'
       ? join(antigravityConfigDir(), 'hooks.json')
       : target === 'codex'
         ? join(codexConfigDir(), 'hooks.json')
         : target === 'cursor'
           ? (process.env.CURSOR_HOOKS_PATH ? resolve(process.cwd(), process.env.CURSOR_HOOKS_PATH) : join(userHome(), '.cursor', 'hooks.json'))
-          : join(userHome(), '.claude', 'settings.json');
+          : target === 'copilot'
+            ? (process.env.COPILOT_HOOKS_PATH ? resolve(process.cwd(), process.env.COPILOT_HOOKS_PATH) : join(userHome(), '.copilot', 'hooks', 'aw-hooks.json'))
+            : join(userHome(), '.claude', 'settings.json');
     const path = resolve(flags['--settings'] ?? defaultPath);
     const rtkPath = findRtkOnPath({ env: process.env });
     const rtkOnPath = Boolean(rtkPath);
@@ -430,9 +434,11 @@ async function hooksCommand(argv) {
         return;
       }
       next = merged.settings;
-      const entryCommand = target === 'codex' ? codexRtkEntry().command : rtkHookCommand(target);
+      const entryCommand = target === 'codex'
+        ? codexRtkEntry().command
+        : (target === 'copilot' ? copilotRtkEntry().bash : rtkHookCommand(target));
       nextDoc = recordAddedHook(doc, RTK_ADDED_HOOK_KEY, {
-        event: target === 'cursor' ? 'preToolUse' : RTK_EVENT,
+        event: (target === 'cursor' || target === 'copilot') ? 'preToolUse' : RTK_EVENT,
         marker: RTK_MARKER,
         command: entryCommand,
       });

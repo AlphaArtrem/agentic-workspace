@@ -42,6 +42,14 @@ export const VALID_EVENTS = Object.freeze({
     'beforeReadFile', 'afterFileEdit', 'beforeTabFileRead', 'afterTabFileEdit',
     'afterAgentResponse', 'afterAgentThought', 'workspaceOpen',
   ]),
+  copilot: new Set([
+    'sessionStart', 'sessionEnd', 'userPromptSubmitted', 'userPromptTransformed',
+    'preToolUse', 'postToolUse', 'preCompact', 'subagentStart', 'subagentStop',
+    'agentStop', 'errorOccurred',
+    'SessionStart', 'SessionEnd', 'UserPromptSubmit', 'UserPromptTransformed',
+    'PreToolUse', 'PostToolUse', 'PreCompact', 'SubagentStart', 'SubagentStop',
+    'Stop', 'ErrorOccurred',
+  ]),
 });
 
 const SHELL_BUILTINS = new Set([
@@ -166,6 +174,7 @@ export function isAwOwnedCommand(command, addedHooks = {}) {
     || command.includes('AW_CODEX_USER_MEMORY_HOOK')
     || command.includes('AW_ANTIGRAVITY_USER_MEMORY_HOOK')
     || command.includes('AW_CURSOR_USER_MEMORY_HOOK')
+    || command.includes('AW_COPILOT_USER_MEMORY_HOOK')
     || isNudgeCommand(command)
     || command.includes(MODEL_SPLIT_MARKER)
     || isHealthHookCommand(command)
@@ -365,8 +374,78 @@ function looksLikePath(token) {
 }
 
 function isInterpreterToken(token) {
-  const base = basename(token);
+  const base = basename(String(token).replace(/\\/g, '/'));
   return KNOWN_INTERPRETERS.test(base);
+}
+
+function isPowerShellCommand(rawCommand) {
+  return /\b(?:Get-Command|Test-Path|Write-Output)\b|\$env:|\$LASTEXITCODE|(?:^|[;{\s])&\s+(?!rem\b)(?:['"$]|[A-Za-z_][\w./\\:-]*)/i.test(rawCommand);
+}
+
+function unquotePowerShellToken(token) {
+  if (token.startsWith("'") && token.endsWith("'") && token.length >= 2) {
+    return token.slice(1, -1).replaceAll("''", "'");
+  }
+  if (token.startsWith('"') && token.endsWith('"') && token.length >= 2) {
+    return token.slice(1, -1);
+  }
+  return token;
+}
+
+function parsePowerShellHookCommand(rawCommand, context, resolvedBaseDir) {
+  const awBin = hookCommandBin(rawCommand);
+  if (awBin) {
+    const resolvedAwBin = resolveMaybeRelative(expandTokenVars(awBin, context), resolvedBaseDir);
+    return { interpreter: 'node', scriptPath: resolvedAwBin, rawCommand };
+  }
+
+  if (
+    /\bGet-Command\s+['"]?rtk(?:\.exe)?['"]?(?=\s|$|[;|&)}])/i.test(rawCommand)
+    || /(?:^|[;{\s])&\s+['"]?(?:[^'";\s]*[/\\])?rtk(?:\.exe)?['"]?\s+hook\b/i.test(rawCommand)
+  ) {
+    return { interpreter: 'rtk', scriptPath: null, rawCommand };
+  }
+
+  const tokenRe = /'(?:[^']|'')*'|"[^"]*"|[^\s;{}]+/g;
+  const callRe = /(?:^|[;{\s])&\s+('(?:[^']|'')*'|"[^"]*"|[^\s;{}]+)/g;
+  let match;
+  while ((match = callRe.exec(rawCommand)) !== null) {
+    const rawHead = unquotePowerShellToken(match[1]);
+    const head = expandTokenVars(rawHead, context);
+    if (!head || head.startsWith('$')) continue;
+
+    const rest = rawCommand.slice(match.index + match[0].length);
+    const stmtEnd = rest.search(/[;}\r\n]/);
+    const tail = stmtEnd === -1 ? rest : rest.slice(0, stmtEnd);
+    const args = [];
+    let tok;
+    tokenRe.lastIndex = 0;
+    while ((tok = tokenRe.exec(tail)) !== null) {
+      args.push(expandTokenVars(unquotePowerShellToken(tok[0]), context));
+    }
+
+    if (isInterpreterToken(head)) {
+      let scriptPath = null;
+      for (const arg of args) {
+        if (arg === '-e' || arg === '--eval' || arg === '-c' || arg === '-Command') {
+          scriptPath = null;
+          break;
+        }
+        if (arg.startsWith('-')) continue;
+        if (looksLikePath(arg)) {
+          scriptPath = resolveMaybeRelative(arg, resolvedBaseDir);
+          break;
+        }
+      }
+      return { interpreter: head, scriptPath, rawCommand };
+    }
+    if (looksLikePath(head)) {
+      return { interpreter: null, scriptPath: resolveMaybeRelative(head, resolvedBaseDir), rawCommand };
+    }
+    return { interpreter: head, scriptPath: null, rawCommand };
+  }
+
+  return { interpreter: null, scriptPath: null, rawCommand };
 }
 
 export function parseHookCommand(command, { home = homedir(), projectDir = process.cwd(), baseDir, env = {} } = {}) {
@@ -383,6 +462,10 @@ export function parseHookCommand(command, { home = homedir(), projectDir = proce
       scriptPath: expandTokenVars(winIfExist[2], context),
       rawCommand,
     };
+  }
+
+  if (isPowerShellCommand(rawCommand)) {
+    return parsePowerShellHookCommand(rawCommand, context, resolvedBaseDir);
   }
 
   // Fast check for inline `node -e "..."` / `node --eval` / `python3 -c`
@@ -627,7 +710,13 @@ async function listJsonFilesIfExists(dir) {
   try {
     const entries = await readdir(dir, { withFileTypes: true });
     return entries
-      .filter((e) => e.isFile() && e.name.endsWith('.json') && !e.name.includes('.aw-backup-'))
+      .filter((e) => (
+        e.isFile()
+        && e.name.endsWith('.json')
+        && e.name !== 'aw-added-settings.json'
+        && !e.name.includes('.aw-backup-')
+        && !e.name.includes('.mnema-backup-')
+      ))
       .map((e) => join(dir, e.name))
       .sort();
   } catch (error) {
@@ -655,18 +744,33 @@ async function findClaudeProjectSettings(projectDir) {
   }
 }
 
+function entryCommand(entry, platform = process.platform) {
+  if (!isPlainObject(entry)) return null;
+  if (typeof entry.command === 'string') return entry.command;
+  if (platform === 'win32') {
+    if (typeof entry.powershell === 'string') return entry.powershell;
+    if (typeof entry.bash === 'string') return entry.bash;
+  } else {
+    if (typeof entry.bash === 'string') return entry.bash;
+    if (typeof entry.powershell === 'string') return entry.powershell;
+  }
+  return null;
+}
+
 function collectGroupEntries(groups, eventName, bundleName = null) {
   const entries = [];
   if (!Array.isArray(groups)) return entries;
   for (const group of groups) {
     if (!isPlainObject(group)) continue;
-    if (typeof group.command === 'string') {
-      entries.push({ event: eventName, bundle: bundleName, command: group.command });
+    const groupCmd = entryCommand(group);
+    if (groupCmd !== null) {
+      entries.push({ event: eventName, bundle: bundleName, command: groupCmd });
     }
     if (Array.isArray(group.hooks)) {
       for (const hook of group.hooks) {
-        if (isPlainObject(hook) && typeof hook.command === 'string') {
-          entries.push({ event: eventName, bundle: bundleName, command: hook.command });
+        const hookCmd = entryCommand(hook);
+        if (hookCmd !== null) {
+          entries.push({ event: eventName, bundle: bundleName, command: hookCmd });
         }
       }
     }
@@ -712,11 +816,19 @@ export async function discoverHookConfigs({
   }
 
   for (const p of await listJsonFilesIfExists(copilotDir ?? join(resolvedHome, '.copilot', 'hooks'))) {
-    targets.push({ app: 'copilot', scope: 'user', path: p, validateEvents: false });
+    targets.push({ app: 'copilot', scope: 'user', path: p, validateEvents: true });
+  }
+  if (!copilotDir) {
+    for (const envKey of ['AW_COPILOT_USER_SETTINGS', 'MNEMA_COPILOT_USER_SETTINGS', 'COPILOT_HOOKS_PATH']) {
+      const raw = env[envKey];
+      if (typeof raw === 'string' && raw.trim() !== '') {
+        targets.push({ app: 'copilot', scope: 'user', path: resolve(process.cwd(), raw.trim()), validateEvents: true });
+      }
+    }
   }
   if (projectDir) {
     for (const p of await listJsonFilesIfExists(join(baseDir, '.github', 'hooks'))) {
-      targets.push({ app: 'copilot', scope: 'project', path: p, validateEvents: false });
+      targets.push({ app: 'copilot', scope: 'project', path: p, validateEvents: true });
     }
   }
 
@@ -1338,6 +1450,16 @@ function rewriteInterpreterInCommand(command, oldInterpreter, newInterpreter) {
 
 function mutateConfigCommand(doc, app, oldCommand, newCommandOrNull) {
   let changed = false;
+  const matchesEntry = (obj) => isPlainObject(obj) && (
+    obj.command === oldCommand || obj.bash === oldCommand || obj.powershell === oldCommand
+  );
+  const rewriteEntry = (obj) => {
+    const next = { ...obj };
+    if (obj.command === oldCommand) next.command = newCommandOrNull;
+    if (obj.bash === oldCommand) next.bash = newCommandOrNull;
+    if (obj.powershell === oldCommand) next.powershell = newCommandOrNull;
+    return next;
+  };
   const updateList = (groups) => {
     if (!Array.isArray(groups)) return groups;
     const nextGroups = [];
@@ -1346,21 +1468,17 @@ function mutateConfigCommand(doc, app, oldCommand, newCommandOrNull) {
         nextGroups.push(group);
         continue;
       }
-      if (typeof group.command === 'string') {
-        if (group.command === oldCommand) {
-          changed = true;
-          if (newCommandOrNull !== null) nextGroups.push({ ...group, command: newCommandOrNull });
-          continue;
-        }
-        nextGroups.push(group);
+      if (matchesEntry(group)) {
+        changed = true;
+        if (newCommandOrNull !== null) nextGroups.push(rewriteEntry(group));
         continue;
       }
       if (Array.isArray(group.hooks)) {
         const nextHooks = [];
         for (const hook of group.hooks) {
-          if (isPlainObject(hook) && hook.command === oldCommand) {
+          if (matchesEntry(hook)) {
             changed = true;
-            if (newCommandOrNull !== null) nextHooks.push({ ...hook, command: newCommandOrNull });
+            if (newCommandOrNull !== null) nextHooks.push(rewriteEntry(hook));
           } else {
             nextHooks.push(hook);
           }
@@ -1383,13 +1501,23 @@ function mutateConfigCommand(doc, app, oldCommand, newCommandOrNull) {
       }
       if (Object.keys(topVal).length === 0) delete doc[topKey];
     }
-  } else if (isPlainObject(doc.hooks)) {
-    for (const [ev, groups] of Object.entries(doc.hooks)) {
-      const nextGroups = updateList(groups);
-      if (nextGroups.length > 0) doc.hooks[ev] = nextGroups;
-      else delete doc.hooks[ev];
+  } else {
+    if (isPlainObject(doc.hooks)) {
+      for (const [ev, groups] of Object.entries(doc.hooks)) {
+        const nextGroups = updateList(groups);
+        if (nextGroups.length > 0) doc.hooks[ev] = nextGroups;
+        else delete doc.hooks[ev];
+      }
+      if (Object.keys(doc.hooks).length === 0) delete doc.hooks;
     }
-    if (Object.keys(doc.hooks).length === 0) delete doc.hooks;
+    if (app === 'copilot') {
+      for (const [ev, groups] of Object.entries(doc)) {
+        if (!Array.isArray(groups)) continue;
+        const nextGroups = updateList(groups);
+        if (nextGroups.length > 0) doc[ev] = nextGroups;
+        else delete doc[ev];
+      }
+    }
   }
 
   return changed;

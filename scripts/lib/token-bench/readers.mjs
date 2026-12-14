@@ -801,6 +801,219 @@ export async function readOpenCodeTranscripts({
   };
 }
 
+export async function readCopilotTranscripts({
+  rootDir = join(homedir(), '.copilot', 'session-state'),
+  days = 30,
+  nowMs = Date.now(),
+} = {}) {
+  const rootsChecked = [rootDir];
+  if (!existsSync(rootDir)) {
+    return {
+      app: 'copilot',
+      status: 'missing',
+      rootsChecked,
+      rootsFound: [],
+      rootsMissing: [rootDir],
+      filesScanned: 0,
+      malformedLines: 0,
+      requests: [],
+      sessions: [],
+      subagentSessions: [],
+      compactions: [],
+      entrypointCounts: {},
+    };
+  }
+
+  const files = await collectFiles(
+    rootDir,
+    (fullPath, name) => name === 'events.jsonl' && relative(rootDir, fullPath).split(/[\\/]/).length === 2,
+    days,
+    nowMs,
+  );
+
+  const sessionMap = new Map();
+  const seenRequests = new Map();
+  const requests = [];
+  const compactions = [];
+  const entrypointCounts = {};
+  let malformedLines = 0;
+
+  for (const filePath of files) {
+    let currentSessionId = basename(dirname(filePath));
+    let currentEntrypoint = 'copilot';
+    let startTimeMs = null;
+    let sessionUsageCount = 0;
+    let shutdownMetrics = null;
+
+    await streamJsonl(
+      filePath,
+      (record, lineNo) => {
+        if (record.type === 'session.start' && record.data && typeof record.data === 'object') {
+          const data = record.data;
+          if (typeof data.sessionId === 'string' && data.sessionId) {
+            currentSessionId = data.sessionId;
+          }
+          if (typeof data.producer === 'string' && data.producer) {
+            currentEntrypoint = data.producer;
+          }
+          if (typeof data.startTime === 'string') {
+            startTimeMs = Date.parse(data.startTime) || startTimeMs;
+          }
+          ensureSession(sessionMap, currentSessionId, {
+            sessionId: currentSessionId,
+            isSubagent: false,
+            entrypoint: currentEntrypoint,
+          });
+          return;
+        }
+
+        if (record.type === 'session.compaction_complete' && record.data && typeof record.data === 'object') {
+          const data = record.data;
+          if (data.success !== true) return;
+          const session = ensureSession(sessionMap, currentSessionId, {
+            sessionId: currentSessionId,
+            isSubagent: false,
+            entrypoint: currentEntrypoint,
+          });
+          session.compactions += 1;
+          compactions.push({
+            sessionId: currentSessionId,
+            trigger: typeof data.trigger === 'string' && data.trigger ? data.trigger : 'auto',
+            preTokens: Number(data.preCompactionTokens) || 0,
+            postTokens: Number(data.postCompactionTokens) || 0,
+          });
+          return;
+        }
+
+        if (record.type === 'session.usage_record' && record.data?.usage && typeof record.data.usage === 'object') {
+          const data = record.data;
+          const usage = data.usage;
+          const usageId = (typeof data.accounting?.usageId === 'string' && data.accounting.usageId)
+            || (typeof record.id === 'string' && record.id)
+            || `${filePath}:${lineNo}`;
+          const inputTokens = Number(usage.inputTokens) || 0;
+          const cacheReadTokens = Number(usage.cacheReadTokens) || 0;
+          const cacheWriteTokens = Number(usage.cacheWriteTokens) || 0;
+          const outputTokens = (Number(usage.outputTokens) || 0) + (Number(usage.reasoningTokens) || 0);
+          // Copilot inputTokens already includes cacheReadTokens (and cacheWriteTokens when reported).
+          const ctxTokens = inputTokens;
+          const uncachedInputTokens = Math.max(0, inputTokens - cacheReadTokens - cacheWriteTokens);
+          const model = typeof usage.model === 'string' && usage.model
+            ? usage.model
+            : (typeof data.model === 'string' && data.model ? data.model : 'unknown');
+          const timestampMs = (typeof record.timestamp === 'string' ? Date.parse(record.timestamp) : null)
+            || (typeof data.timestamp === 'string' ? Date.parse(data.timestamp) : null)
+            || startTimeMs;
+
+          const existing = seenRequests.get(usageId);
+          if (existing) {
+            if (ctxTokens > existing.ctxTokens || (ctxTokens === existing.ctxTokens && outputTokens > existing.outputTokens)) {
+              existing.inputTokens = inputTokens;
+              existing.uncachedInputTokens = uncachedInputTokens;
+              existing.cacheCreationTokens = cacheWriteTokens;
+              existing.cacheReadTokens = cacheReadTokens;
+              existing.outputTokens = outputTokens;
+              existing.ctxTokens = ctxTokens;
+              if (model !== 'unknown') existing.model = model;
+              if (timestampMs != null) existing.timestampMs = timestampMs;
+            }
+            return;
+          }
+
+          const req = {
+            requestId: usageId,
+            sessionId: currentSessionId,
+            isSubagent: false,
+            entrypoint: currentEntrypoint,
+            model,
+            inputTokens,
+            uncachedInputTokens,
+            cacheCreationTokens: cacheWriteTokens,
+            cacheReadTokens,
+            outputTokens,
+            ctxTokens,
+            timestampMs,
+          };
+
+          seenRequests.set(usageId, req);
+          requests.push(req);
+          const session = ensureSession(sessionMap, currentSessionId, {
+            sessionId: currentSessionId,
+            isSubagent: false,
+            entrypoint: currentEntrypoint,
+          });
+          session.requests.push(req);
+          entrypointCounts[currentEntrypoint] = (entrypointCounts[currentEntrypoint] || 0) + 1;
+          sessionUsageCount += 1;
+          return;
+        }
+
+        if (record.type === 'session.shutdown' && record.data?.modelMetrics && typeof record.data.modelMetrics === 'object') {
+          shutdownMetrics = {
+            metrics: record.data.modelMetrics,
+            timestampMs: (typeof record.timestamp === 'string' ? Date.parse(record.timestamp) : null) || startTimeMs,
+          };
+        }
+      },
+      () => {
+        malformedLines += 1;
+      },
+    );
+
+    if (sessionUsageCount === 0 && shutdownMetrics) {
+      for (const [modelName, metric] of Object.entries(shutdownMetrics.metrics)) {
+        const u = metric?.usage && typeof metric.usage === 'object' ? metric.usage : metric;
+        if (!u || typeof u !== 'object') continue;
+        const inputTokens = Number(u.inputTokens) || 0;
+        const cacheReadTokens = Number(u.cacheReadTokens) || 0;
+        const cacheWriteTokens = Number(u.cacheWriteTokens) || 0;
+        const outputTokens = (Number(u.outputTokens) || 0) + (Number(u.reasoningTokens) || 0);
+        if (inputTokens === 0 && outputTokens === 0 && cacheReadTokens === 0 && cacheWriteTokens === 0) continue;
+
+        const ctxTokens = inputTokens;
+        const uncachedInputTokens = Math.max(0, inputTokens - cacheReadTokens - cacheWriteTokens);
+        const req = {
+          requestId: `shutdown:${currentSessionId}:${modelName}`,
+          sessionId: currentSessionId,
+          isSubagent: false,
+          entrypoint: currentEntrypoint,
+          model: modelName || 'unknown',
+          inputTokens,
+          uncachedInputTokens,
+          cacheCreationTokens: cacheWriteTokens,
+          cacheReadTokens,
+          outputTokens,
+          ctxTokens,
+          timestampMs: shutdownMetrics.timestampMs,
+        };
+        requests.push(req);
+        const session = ensureSession(sessionMap, currentSessionId, {
+          sessionId: currentSessionId,
+          isSubagent: false,
+          entrypoint: currentEntrypoint,
+        });
+        session.requests.push(req);
+        entrypointCounts[currentEntrypoint] = (entrypointCounts[currentEntrypoint] || 0) + 1;
+      }
+    }
+  }
+
+  return {
+    app: 'copilot',
+    status: 'ok',
+    rootsChecked,
+    rootsFound: [rootDir],
+    rootsMissing: [],
+    filesScanned: files.length,
+    malformedLines,
+    requests,
+    sessions: [...sessionMap.values()],
+    subagentSessions: [],
+    compactions,
+    entrypointCounts,
+  };
+}
+
 export function copilotStatus() {
   return {
     app: 'copilot',
