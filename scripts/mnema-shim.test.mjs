@@ -38,6 +38,15 @@ test('scripts/aw-memory.mjs shim preserves .aw/memory layout and delegates to pa
 
   const mcp = await execFile(process.execPath, [fromRepoRoot('scripts', 'aw-memory-mcp.mjs'), '--help'], { env });
   assert.match(mcp.stdout, /Usage:/);
+
+  const schedStatus = await execFile(process.execPath, [cli, 'schedule', 'status', '--global', '--json'], { env });
+  const schedJson = JSON.parse(schedStatus.stdout);
+  assert.equal(schedJson.bin, cli);
+
+  const pruneDry = await execFile(process.execPath, [cli, 'schedule', 'prune', '--dry-run', '--json'], { env });
+  const pruneJson = JSON.parse(pruneDry.stdout);
+  assert.equal(pruneJson.action, 'prune');
+  assert.equal(pruneJson.dry_run, true);
 });
 
 test('the global Project Context rule reaches every generated instruction file', async () => {

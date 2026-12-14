@@ -1750,8 +1750,24 @@ esac
   const plistContents = await readFile(globalPlist, 'utf8');
   assert.doesNotMatch(scriptContents, /23\.7\.0/);
   assert.doesNotMatch(plistContents, /23\.7\.0/);
+  assert.doesNotMatch(scriptContents, /AW_HOME=/);
+  assert.doesNotMatch(scriptContents, /MNEMA_HOME=/);
   assert.ok(scriptContents.includes(expectedNode), `upkeep.sh should use stableNodePath (${expectedNode})`);
   assert.match(callsAfterFirst, new RegExp(`^bootstrap gui/\\d+ ${globalPlist.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'));
+
+  // Plain `aw-memory schedule status` without AW_HOME/MNEMA_HOME (normal user shell after install-aw-unix.sh) matches upkeep.sh.
+  const plainEnv = { ...process.env, HOME: awHome, PATH: `${binDir}:${process.env.PATH}` };
+  delete plainEnv.AW_HOME;
+  delete plainEnv.MNEMA_HOME;
+  const plainStatus = spawnSync(process.execPath, [join(repoRoot, 'scripts', 'aw-memory.mjs'), 'schedule', 'status', '--global', '--json'], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+    env: plainEnv,
+  });
+  assert.equal(plainStatus.status, 0, plainStatus.stderr);
+  const plainJson = JSON.parse(plainStatus.stdout);
+  assert.equal(plainJson.script.installed, true);
+  assert.equal(plainJson.script.current, true);
 
   // Second run must be idempotent.
   await writeFile(launchctlLog, '');
