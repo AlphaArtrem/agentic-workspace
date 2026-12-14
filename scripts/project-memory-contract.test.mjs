@@ -356,6 +356,9 @@ function extractContext(harness, stdout) {
   if (harness === 'antigravity') {
     return parsed.injectSteps?.[0]?.systemMessage?.systemMessage ?? '';
   }
+  if (harness === 'cursor') {
+    return parsed.additional_context ?? '';
+  }
   return parsed.hookSpecificOutput?.additionalContext ?? '';
 }
 
@@ -408,7 +411,7 @@ function heavyLedgerEvents() {
   return `${lines.join('\n')}\n`;
 }
 
-test('aw-memory hooks enforce SessionStart, resume, prompt compose, and non-git budgets across Claude, Codex, and Antigravity', async (t) => {
+test('aw-memory hooks enforce SessionStart, resume, prompt compose, and non-git budgets across Claude, Codex, Cursor, and Antigravity', async (t) => {
   const base = await realpath(await mkdtemp(join(tmpdir(), 'aw-memory-contract-')));
   t.after(() => rm(base, { recursive: true, force: true }));
 
@@ -509,6 +512,23 @@ test('aw-memory hooks enforce SessionStart, resume, prompt compose, and non-git 
         lastUserInput: '<USER_REQUEST>Please read docs/guide.md and check status</USER_REQUEST>',
       },
       nonGitInput: { conversationId: 'contract-agy-nongit', hookEventName: 'SessionStart', source: 'startup', workspacePaths: [nonGitDir], cwd: nonGitDir },
+    },
+    {
+      name: 'cursor',
+      userHook: true,
+      flags: ['--cursor-user'],
+      sessionId: 'contract-cursor-1',
+      startupInput: { hook_event_name: 'sessionStart', source: 'startup', conversation_id: 'contract-cursor-1', workspace_roots: [repo], cwd: repo },
+      resumeInput: { hook_event_name: 'sessionStart', source: 'resume', conversation_id: 'contract-cursor-1', workspace_roots: [repo], cwd: repo },
+      promptInput: {
+        hook_event_name: 'beforeSubmitPrompt',
+        conversation_id: 'contract-cursor-1',
+        transcript_path: claudeTx,
+        workspace_roots: [repo],
+        cwd: repo,
+        prompt: 'Please read docs/guide.md and check status',
+      },
+      nonGitInput: { hook_event_name: 'sessionStart', source: 'startup', conversation_id: 'contract-cursor-nongit', workspace_roots: [nonGitDir], cwd: nonGitDir },
     },
   ];
 

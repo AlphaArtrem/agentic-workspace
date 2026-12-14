@@ -369,13 +369,14 @@ test('both installers back up instead of deleting, and both uninstallers mention
   }
 });
 
-test('unix installer and uninstaller call aw-skills against Claude, Codex, and Antigravity user settings', unixOnly, async (t) => {
+test('unix installer and uninstaller call aw-skills against Claude, Codex, Antigravity, and Cursor user settings', unixOnly, async (t) => {
   const { repo, home, run } = await createInstallSandbox(t);
   const log = join(repo, 'aw-skills-calls.log');
   const settings = join(home, '.claude', 'settings.json');
   const codexHooks = join(home, '.codex', 'hooks.json');
   const geminiSkills = join(home, '.gemini', 'config', 'skills.json');
   const geminiHooks = join(home, '.gemini', 'config', 'hooks.json');
+  const cursorHooks = join(home, '.cursor', 'hooks.json');
 
   run('install-aw-unix.sh');
   run('uninstall-aw-unix.sh');
@@ -392,6 +393,7 @@ test('unix installer and uninstaller call aw-skills against Claude, Codex, and A
     + `hooks install --user --rtk --target claude --settings ${settings}\n`
     + `hooks install --user --rtk --target codex --settings ${codexHooks}\n`
     + `hooks install --user --rtk --target antigravity --settings ${geminiHooks}\n`
+    + `hooks install --user --rtk --target cursor --settings ${cursorHooks}\n`
     + `apply --user --remove --settings ${settings}\n`
     + `apply --user --remove --target antigravity --settings ${geminiSkills}\n`
     + `hooks uninstall --user --settings ${settings}\n`
@@ -401,7 +403,8 @@ test('unix installer and uninstaller call aw-skills against Claude, Codex, and A
     + `hooks uninstall --user --health --target antigravity --settings ${geminiHooks}\n`
     + `hooks uninstall --user --rtk --target claude --settings ${settings}\n`
     + `hooks uninstall --user --rtk --target codex --settings ${codexHooks}\n`
-    + `hooks uninstall --user --rtk --target antigravity --settings ${geminiHooks}\n`,
+    + `hooks uninstall --user --rtk --target antigravity --settings ${geminiHooks}\n`
+    + `hooks uninstall --user --rtk --target cursor --settings ${cursorHooks}\n`,
   );
 });
 
@@ -529,6 +532,8 @@ test('windows installer and uninstaller call aw-skills apply and hooks', async (
   for (const target of ['claude', 'codex', 'antigravity']) {
     assert.match(install, new RegExp(`aw-skills\\.mjs'\\s+'hooks'\\s+'install'\\s+'--user'\\s+'--health'\\s+'--target'\\s+'${target}'`));
     assert.match(uninstall, new RegExp(`aw-skills\\.mjs'\\)\\s+'hooks'\\s+'uninstall'\\s+'--user'\\s+'--health'\\s+'--target'\\s+'${target}'`));
+  }
+  for (const target of ['claude', 'codex', 'antigravity', 'cursor']) {
     assert.match(install, new RegExp(`aw-skills\\.mjs'\\s+'hooks'\\s+'install'\\s+'--user'\\s+'--rtk'\\s+'--target'\\s+'${target}'`));
     assert.match(uninstall, new RegExp(`aw-skills\\.mjs'\\)\\s+'hooks'\\s+'uninstall'\\s+'--user'\\s+'--rtk'\\s+'--target'\\s+'${target}'`));
   }
@@ -540,6 +545,7 @@ test('unix installer runs the user-level hook install and writes ~/.agents/bin s
   const settings = join(home, '.claude', 'settings.json');
   const codexHooks = join(home, '.codex', 'hooks.json');
   const geminiHooks = join(home, '.gemini', 'config', 'hooks.json');
+  const cursorHooks = join(home, '.cursor', 'hooks.json');
 
   run('install-aw-unix.sh');
   for (const tool of ['aw-memory', 'aw-skills', 'token-bench']) {
@@ -566,11 +572,13 @@ test('unix installer runs the user-level hook install and writes ~/.agents/bin s
       `hooks install --user --settings ${settings}`,
       `hooks install --user --targets codex --settings ${codexHooks}`,
       `hooks install --user --targets antigravity --settings ${geminiHooks}`,
+      `hooks install --user --targets cursor --settings ${cursorHooks}`,
       ...(process.env.CI ? [] : ['schedule install --global --json']),
       'boot --lite',
       `hooks uninstall --user --settings ${settings}`,
       `hooks uninstall --user --targets codex --settings ${codexHooks}`,
       `hooks uninstall --user --targets antigravity --settings ${geminiHooks}`,
+      `hooks uninstall --user --targets cursor --settings ${cursorHooks}`,
       'schedule uninstall --global',
     ].join('\n') + '\n',
   );
@@ -608,6 +616,7 @@ test('windows installers wire the user-level hooks and .cmd shims', async () => 
   assert.match(install, /aw-memory\.mjs'\s+'hooks'\s+'install'\s+'--user'/);
   assert.match(install, /'install' '--user' '--targets' 'codex' '--settings' \(Join-Path \$awCodexHome 'hooks\.json'\)/);
   assert.match(install, /'install' '--user' '--targets' 'antigravity' '--settings' \(Join-Path \$awGeminiConfigDir 'hooks\.json'\)/);
+  assert.match(install, /'install' '--user' '--targets' 'cursor' '--settings' \(Join-Path \$awHome '\.cursor\/hooks\.json'\)/);
   assert.match(install, /\.cmd/);
   assert.match(install, /'token-bench'/);
   assert.match(install, /'mnema\.cmd'/);
@@ -615,6 +624,7 @@ test('windows installers wire the user-level hooks and .cmd shims', async () => 
   assert.match(uninstall, /aw-memory\.mjs'\)\s+'hooks'\s+'uninstall'\s+'--user'/);
   assert.match(uninstall, /'uninstall' '--user' '--targets' 'codex' '--settings' \(Join-Path \$awCodexHome 'hooks\.json'\)/);
   assert.match(uninstall, /'uninstall' '--user' '--targets' 'antigravity' '--settings' \(Join-Path \$awGeminiConfigDir 'hooks\.json'\)/);
+  assert.match(uninstall, /'uninstall' '--user' '--targets' 'cursor' '--settings' \(Join-Path \$awHome '\.cursor\/hooks\.json'\)/);
   assert.match(uninstall, /\.cmd/);
   assert.match(uninstall, /'token-bench'/);
   assert.match(uninstall, /'mnema'/);
@@ -2123,4 +2133,122 @@ test('install-aw-unix.sh E2E idempotently migrates Cellar Node in Antigravity aw
   for (const role of ['advisor', 'implementer', 'runner', 'scout']) {
     assert.equal((await lstat(join(codexDir, 'agents', `${role}.toml`))).ino, roleInodes[role]);
   }
+});
+
+test('install-aw-unix.sh and uninstall-aw-unix.sh E2E manage Cursor memory + RTK hooks, migrate legacy beforeShellExecution, and preserve third-party hooks', unixOnly, async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'aw-cursor-e2e-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const repoCopy = join(root, 'repo');
+  const home = join(root, 'home');
+  const stableBinDir = join(root, 'stable-bin');
+  await mkdir(repoCopy, { recursive: true });
+  await mkdir(home, { recursive: true });
+  await mkdir(stableBinDir, { recursive: true });
+
+  const stableNode = join(stableBinDir, 'node');
+  await symlink(process.execPath, stableNode);
+  const stubRtk = join(stableBinDir, 'rtk');
+  await writeFile(stubRtk, '#!/bin/sh\nprintf \'{"continue":true,"permission":"allow"}\\n\'\n', { mode: 0o755 });
+
+  const noGitFilter = (src) => !src.endsWith(`${sep}.git`) && !src.includes(`${sep}.git${sep}`);
+  for (const rel of ['scripts', '.aw_registry', '.aw_rules']) {
+    await cp(join(repoRoot, rel), join(repoCopy, rel), { recursive: true, filter: noGitFilter });
+  }
+  await mkdir(join(repoCopy, 'packages'), { recursive: true });
+  await cp(join(repoRoot, 'packages', 'mnema'), join(repoCopy, 'packages', 'mnema'), { recursive: true, filter: noGitFilter });
+
+  const env = {
+    ...process.env,
+    HOME: home,
+    AW_HOME: home,
+    CODEX_HOME: '',
+    GEMINI_CONFIG_DIR: '',
+    CI: 'true',
+    PATH: `${stableBinDir}:/usr/bin:/bin`,
+  };
+  for (const key of Object.keys(env)) {
+    if (/^(AW_MEMORY_|AW_USER_SETTINGS|CURSOR_HOOKS_PATH|MNEMA_)/.test(key)) delete env[key];
+  }
+
+  const cursorDir = join(home, '.cursor');
+  const cursorHooksPath = join(cursorDir, 'hooks.json');
+  await mkdir(cursorDir, { recursive: true });
+  const initialCursorHooks = {
+    version: 1,
+    hooks: {
+      beforeShellExecution: [
+        { command: 'AW_MEMORY_BIN=old hook pre-tool-use --cursor-user # AW_CURSOR_USER_MEMORY_HOOK', timeout: 10 },
+        { command: 'echo keep-user-legacy-shell', timeout: 5 },
+      ],
+      preToolUse: [
+        { matcher: 'Read', command: 'echo keep-user-pretool', timeout: 5 },
+      ],
+    },
+  };
+  await writeFile(cursorHooksPath, `${JSON.stringify(initialCursorHooks, null, 2)}\n`, 'utf8');
+
+  const runScript = (name) => spawnSync('bash', [join(repoCopy, 'scripts', name)], {
+    cwd: home,
+    encoding: 'utf8',
+    env,
+    timeout: 60_000,
+  });
+
+  const first = runScript('install-aw-unix.sh');
+  assert.equal(first.status, 0, first.stderr || first.stdout);
+
+  const hooksAfterInstall = JSON.parse(await readFile(cursorHooksPath, 'utf8'));
+  assert.deepEqual(
+    hooksAfterInstall.hooks.beforeShellExecution,
+    [{ command: 'echo keep-user-legacy-shell', timeout: 5 }],
+    'legacy AW beforeShellExecution hook removed while third-party hook preserved',
+  );
+  assert.equal(hooksAfterInstall.hooks.sessionStart?.some((h) => h.command.includes('hook session-start --cursor-user')), true);
+  assert.equal(hooksAfterInstall.hooks.beforeSubmitPrompt?.some((h) => h.command.includes('hook user-prompt-submit --cursor-user')), true);
+  assert.equal(
+    hooksAfterInstall.hooks.preToolUse?.some((h) => h.matcher === 'Shell|Write|Edit|Read|Grep' && h.command.includes('hook pre-tool-use --cursor-user')),
+    true,
+  );
+  assert.equal(hooksAfterInstall.hooks.preCompact?.some((h) => h.command.includes('hook pre-compact --cursor-user')), true);
+  assert.equal(hooksAfterInstall.hooks.stop?.some((h) => h.command.includes('hook stop --cursor-user')), true);
+  assert.equal(
+    hooksAfterInstall.hooks.preToolUse?.some((h) => h.matcher === 'Shell' && h.command.includes('rtk hook cursor')),
+    true,
+    'Cursor RTK preToolUse hook installed with Shell matcher',
+  );
+  assert.equal(
+    hooksAfterInstall.hooks.preToolUse?.some((h) => h.matcher === 'Read' && h.command === 'echo keep-user-pretool'),
+    true,
+    'third-party preToolUse hook preserved',
+  );
+
+  assert.equal(await readlink(join(cursorDir, 'skills')), join(repoCopy, '.agents', 'skills'));
+  assert.equal(await readlink(join(cursorDir, 'references')), join(repoCopy, '.agents', 'references'));
+  for (const absent of ['mcp.json', 'AGENTS.md', 'rules']) {
+    await assert.rejects(lstat(join(cursorDir, absent)), { code: 'ENOENT' }, `~/.cursor/${absent} must not be created`);
+  }
+
+  // Re-run is idempotent (byte-stable hooks.json, no extra backups).
+  const cursorHooksBytes = await readFile(cursorHooksPath, 'utf8');
+  const cursorBackupsBefore = (await readdir(cursorDir)).filter((n) => n.includes('.aw-backup-'));
+  const second = runScript('install-aw-unix.sh');
+  assert.equal(second.status, 0, second.stderr || second.stdout);
+  assert.equal(await readFile(cursorHooksPath, 'utf8'), cursorHooksBytes);
+  assert.deepEqual((await readdir(cursorDir)).filter((n) => n.includes('.aw-backup-')), cursorBackupsBefore);
+
+  // Uninstall cleanly removes AW Cursor memory + RTK hooks while keeping third-party hooks.
+  const uninstall = runScript('uninstall-aw-unix.sh');
+  assert.equal(uninstall.status, 0, uninstall.stderr || uninstall.stdout);
+
+  const hooksAfterUninstall = JSON.parse(await readFile(cursorHooksPath, 'utf8'));
+  assert.deepEqual(hooksAfterUninstall, {
+    version: 1,
+    hooks: {
+      beforeShellExecution: [{ command: 'echo keep-user-legacy-shell', timeout: 5 }],
+      preToolUse: [{ matcher: 'Read', command: 'echo keep-user-pretool', timeout: 5 }],
+    },
+  });
+  await assert.rejects(lstat(join(cursorDir, 'skills')), { code: 'ENOENT' });
+  await assert.rejects(lstat(join(cursorDir, 'references')), { code: 'ENOENT' });
 });

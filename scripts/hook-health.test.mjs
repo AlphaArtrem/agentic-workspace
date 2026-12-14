@@ -1229,3 +1229,71 @@ test('runHookHealth + applySafeFixes detects broken Cellar Node path in Antigrav
   assert.equal(recheck.healthy, true, JSON.stringify(recheck.issues));
   assert.deepEqual(recheck.issues, []);
 });
+
+test('hook-health validates all 21 Cursor events, discovers user/project .cursor/hooks.json, and fixes broken Cellar Node in Cursor', { skip: process.platform === 'win32' }, async (t) => {
+  const expectedCursorEvents = [
+    'sessionStart', 'sessionEnd', 'beforeSubmitPrompt', 'preToolUse', 'postToolUse',
+    'postToolUseFailure', 'preCompact', 'subagentStart', 'subagentStop', 'stop',
+    'beforeShellExecution', 'afterShellExecution', 'beforeMCPExecution', 'afterMCPExecution',
+    'beforeReadFile', 'afterFileEdit', 'beforeTabFileRead', 'afterTabFileEdit',
+    'afterAgentResponse', 'afterAgentThought', 'workspaceOpen',
+  ];
+  assert.equal(VALID_EVENTS.cursor instanceof Set, true);
+  assert.equal(VALID_EVENTS.cursor.size, 21);
+  for (const ev of expectedCursorEvents) {
+    assert.equal(VALID_EVENTS.cursor.has(ev), true, `missing Cursor event ${ev}`);
+  }
+
+  const { home, project, bin } = await makeSandbox(t);
+  const stableDir = join(bin, 'stable-node');
+  await mkdir(stableDir, { recursive: true });
+  const stableNode = join(stableDir, 'node');
+  await symlink(process.execPath, stableNode);
+  const env = { ...process.env, HOME: home, AW_HOME: home, PATH: `${stableDir}:/usr/bin:/bin` };
+  const expectedStable = stableNodePath({ env });
+  assert.equal(expectedStable, stableNode);
+
+  await mkdir(join(home, '.cursor'), { recursive: true });
+  await mkdir(join(project, '.cursor'), { recursive: true });
+  const userCursorPath = join(home, '.cursor', 'hooks.json');
+  const projectCursorPath = join(project, '.cursor', 'hooks.json');
+  const brokenCellarNode = join(home, 'opt', 'homebrew', 'Cellar', 'node', '23.7.0', 'bin', 'node');
+  const awMemoryCli = join(repo, 'scripts', 'aw-memory.mjs');
+
+  await writeFile(userCursorPath, JSON.stringify({
+    version: 1,
+    hooks: {
+      sessionStart: [{
+        command: `[ -f '${awMemoryCli}' ] && [ -x '${brokenCellarNode}' ] || { printf '%s\\n' '{}'; exit 0; }; '${brokenCellarNode}' '${awMemoryCli}' hook session-start --cursor-user || { printf '%s\\n' '{}'; exit 0; } # AW_CURSOR_USER_MEMORY_HOOK`,
+        timeout: 10,
+      }],
+      BogusCursorEvent: [{ command: 'echo ok', timeout: 5 }],
+    },
+  }, null, 2), 'utf8');
+
+  await writeFile(projectCursorPath, JSON.stringify({
+    version: 1,
+    hooks: {
+      preToolUse: [{ matcher: 'Shell', command: `node ${join(project, 'missing-cursor.mjs')}`, timeout: 10 }],
+    },
+  }, null, 2), 'utf8');
+
+  const discovered = await discoverHookConfigs({ home, projectDir: project, env });
+  assert.equal(discovered.some((c) => c.app === 'cursor' && c.scope === 'user' && c.path === userCursorPath), true);
+  assert.equal(discovered.some((c) => c.app === 'cursor' && c.scope === 'project' && c.path === projectCursorPath), true);
+
+  const report = await runHookHealth({ home, projectDir: project, env, psRunner: () => '' });
+  assert.equal(report.healthy, false);
+  assert.equal(report.issues.some((i) => i.app === 'cursor' && i.code === 'invalid_event' && i.event === 'BogusCursorEvent'), true);
+  assert.equal(report.issues.some((i) => i.app === 'cursor' && i.code === 'missing_script' && i.path === projectCursorPath), true);
+  const cellarIssue = report.issues.find((i) => i.app === 'cursor' && i.code === 'missing_interpreter' && i.details?.interpreter === brokenCellarNode);
+  assert.ok(cellarIssue, `expected Cursor Cellar Node issue, got: ${JSON.stringify(report.issues)}`);
+  assert.equal(cellarIssue.awOwned, true);
+
+  const fixResult = await applySafeFixes(report, { home, projectDir: project, env });
+  assert.ok(fixResult.fixed.some((f) => f.path === userCursorPath && f.code === 'missing_interpreter'));
+  const fixedUser = JSON.parse(await readFile(userCursorPath, 'utf8'));
+  const fixedCmd = fixedUser.hooks.sessionStart[0].command;
+  assert.doesNotMatch(fixedCmd, /\/Cellar\/node\/23\.7\.0\/bin\/node/);
+  assert.equal(fixedCmd.split(expectedStable).length - 1, 2);
+});

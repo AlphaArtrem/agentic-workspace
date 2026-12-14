@@ -64,7 +64,7 @@ test('rtk constants and command predicates', () => {
   assert.equal(RTK_TIMEOUT_SECONDS, 10);
   assert.equal(ANTIGRAVITY_RTK_BUNDLE, 'aw-rtk');
   assert.equal(RTK_ADDED_HOOK_KEY, 'aw-rtk');
-  assert.deepEqual(RTK_TARGETS, ['claude', 'codex', 'antigravity']);
+  assert.deepEqual(RTK_TARGETS, ['claude', 'codex', 'cursor', 'antigravity']);
 
   const claudeCmd = rtkHookCommand('claude', { platform: 'darwin' });
   assert.equal(isAwRtkHookCommand(claudeCmd), true);
@@ -104,6 +104,14 @@ test('rtkHookCommand and codexRtkEntry emit exact Unix and Win32 commands', () =
     rtkHookCommand('antigravity', { platform: 'win32' }),
     'where rtk >nul 2>nul && rtk hook antigravity || echo {"decision":"allow"} & rem AW_RTK_HOOK',
   );
+  assert.equal(
+    rtkHookCommand('cursor', { platform: 'linux' }),
+    `command -v rtk >/dev/null 2>&1 && rtk hook cursor || printf '%s\\n' '{"continue":true,"permission":"allow"}' # AW_RTK_HOOK`,
+  );
+  assert.equal(
+    rtkHookCommand('cursor', { platform: 'win32' }),
+    'where rtk >nul 2>nul && rtk hook cursor || echo {"continue":true,"permission":"allow"} & rem AW_RTK_HOOK',
+  );
 
   assert.deepEqual(codexRtkEntry(), {
     type: 'command',
@@ -134,10 +142,11 @@ test('findRtkOnPath detects executable rtk and ignores missing or non-executable
   assert.equal(findRtkOnPath({ env: { PATH: `${otherDir};${bin}` }, platform: 'win32' }), winExe);
 });
 
-test('mergeRtkHook and removeRtkHook are idempotent and clean across claude, codex, and antigravity', () => {
+test('mergeRtkHook and removeRtkHook are idempotent and clean across claude, codex, cursor, and antigravity', () => {
   for (const target of RTK_TARGETS) {
     const initial = { theme: 'dark', hooks: target === 'antigravity' ? undefined : { Stop: [{ hooks: [{ type: 'command', command: 'echo stop' }] }] } };
     if (target === 'antigravity') delete initial.hooks;
+    if (target === 'cursor') initial.version = 1;
 
     const first = mergeRtkHook(initial, target, { platform: 'linux' });
     assert.equal(first.changed, true);
@@ -146,6 +155,14 @@ test('mergeRtkHook and removeRtkHook are idempotent and clean across claude, cod
 
     if (target === 'antigravity') {
       assert.equal(first.settings[ANTIGRAVITY_RTK_BUNDLE].PreToolUse[0].matcher, 'run_command');
+    } else if (target === 'cursor') {
+      assert.equal(first.settings.version, 1);
+      assert.equal(first.settings.hooks.PreToolUse, undefined);
+      assert.deepEqual(first.settings.hooks.preToolUse, [{
+        command: rtkHookCommand('cursor', { platform: 'linux' }),
+        matcher: 'Shell',
+        timeout: RTK_TIMEOUT_SECONDS,
+      }]);
     } else {
       assert.equal(first.settings.hooks.PreToolUse[0].matcher, 'Bash');
       if (target === 'codex') {
@@ -162,6 +179,11 @@ test('mergeRtkHook and removeRtkHook are idempotent and clean across claude, cod
     assert.equal(rtkHookInstalled(removed, target), false);
     assert.deepEqual(removed, initial);
   }
+
+  // Cursor merge sets version: 1 when missing
+  const cursorFresh = mergeRtkHook({}, 'cursor', { platform: 'linux' });
+  assert.equal(cursorFresh.settings.version, 1);
+  assert.equal(rtkHookInstalled(cursorFresh.settings, 'cursor'), true);
 });
 
 test('mergeRtkHook preserves existing user rtk hooks across claude, codex, and antigravity', () => {
@@ -202,6 +224,19 @@ test('mergeRtkHook preserves existing user rtk hooks across claude, codex, and a
   // removeRtkHook leaves user rtk entries intact even when called directly
   assert.deepEqual(removeRtkHook(claudeUser, 'claude'), claudeUser);
   assert.deepEqual(removeRtkHook(codexUser, 'codex'), codexUser);
+
+  const cursorUserFlat = {
+    version: 1,
+    hooks: {
+      preToolUse: [{ matcher: 'Shell', command: 'rtk hook cursor' }],
+    },
+  };
+  assert.equal(hasExternalRtkHook(cursorUserFlat, 'cursor'), true);
+  const cursorRes = mergeRtkHook(cursorUserFlat, 'cursor');
+  assert.equal(cursorRes.changed, false);
+  assert.equal(cursorRes.skippedReason, 'user-rtk-present');
+  assert.deepEqual(cursorRes.settings, cursorUserFlat);
+  assert.deepEqual(removeRtkHook(cursorUserFlat, 'cursor'), cursorUserFlat);
 });
 
 test('mergeRtkHook validates malformed settings shapes with TypeError', () => {
@@ -217,12 +252,14 @@ test('fail-open shell fallback works when rtk is missing at runtime and delegate
 
   const claudeCmd = rtkHookCommand('claude', { platform: 'linux' });
   const codexCmd = rtkHookCommand('codex', { platform: 'linux' });
+  const cursorCmd = rtkHookCommand('cursor', { platform: 'linux' });
   const agCmd = rtkHookCommand('antigravity', { platform: 'linux' });
 
   // Missing rtk on PATH -> fail-open
   for (const [name, cmd, expectedStdout] of [
     ['claude', claudeCmd, ''],
     ['codex', codexCmd, ''],
+    ['cursor', cursorCmd, '{"continue":true,"permission":"allow"}\n'],
     ['antigravity', agCmd, '{"decision":"allow"}\n'],
   ]) {
     const res = spawnSync('sh', ['-c', cmd], {
@@ -247,6 +284,7 @@ test('fail-open shell fallback works when rtk is missing at runtime and delegate
   for (const [name, cmd, expectedStdout] of [
     ['claude', claudeCmd, ''],
     ['codex', codexCmd, ''],
+    ['cursor', cursorCmd, '{"continue":true,"permission":"allow"}\n'],
     ['antigravity', agCmd, '{"decision":"allow"}\n'],
   ]) {
     const res = spawnSync('sh', ['-c', cmd], {
@@ -325,9 +363,37 @@ test('aw-skills hooks --rtk CLI handles missing rtk, user rtk preservation, stat
   assert.equal(codexUninstall.status, 0, codexUninstall.stderr);
   assert.deepEqual(JSON.parse(await readFile(codexHooks, 'utf8')), {});
   await assert.rejects(readFile(join(home, '.codex', 'aw-added-settings.json'), 'utf8'), { code: 'ENOENT' });
+
+  // Fresh install & uninstall on Cursor (using default ~/.cursor/hooks.json)
+  const cursorHooks = join(home, '.cursor', 'hooks.json');
+  const cursorInstall = runAwSkills(['hooks', 'install', '--user', '--rtk', '--target', 'cursor'], rtkEnv);
+  assert.equal(cursorInstall.status, 0, cursorInstall.stderr);
+  const cursorDoc = JSON.parse(await readFile(cursorHooks, 'utf8'));
+  assert.equal(cursorDoc.version, 1);
+  assert.equal(rtkHookInstalled(cursorDoc, 'cursor'), true);
+  assert.equal(cursorDoc.hooks.preToolUse[0].matcher, 'Shell');
+  const cursorAdded = JSON.parse(await readFile(join(home, '.cursor', 'aw-added-settings.json'), 'utf8'));
+  assert.equal(cursorAdded.hooks[RTK_ADDED_HOOK_KEY].event, 'preToolUse');
+  assert.equal(cursorAdded.hooks[RTK_ADDED_HOOK_KEY].marker, RTK_MARKER);
+
+  const cursorStatus = runAwSkills(['hooks', 'status', '--user', '--rtk', '--target', 'cursor', '--json'], rtkEnv);
+  assert.equal(cursorStatus.status, 0);
+  assert.deepEqual(JSON.parse(cursorStatus.stdout), {
+    path: cursorHooks,
+    target: 'cursor',
+    rtk: true,
+    rtkOnPath: true,
+    installed: true,
+    userRtkPresent: false,
+  });
+
+  const cursorUninstall = runAwSkills(['hooks', 'uninstall', '--user', '--rtk', '--target', 'cursor'], rtkEnv);
+  assert.equal(cursorUninstall.status, 0, cursorUninstall.stderr);
+  assert.deepEqual(JSON.parse(await readFile(cursorHooks, 'utf8')), { version: 1 });
+  await assert.rejects(readFile(join(home, '.cursor', 'aw-added-settings.json'), 'utf8'), { code: 'ENOENT' });
 });
 
-test('runHookHealth reports healthy when aw-rtk is installed across claude, codex, and antigravity with rtk on PATH', async (t) => {
+test('runHookHealth reports healthy when aw-rtk is installed across claude, codex, cursor, and antigravity with rtk on PATH', async (t) => {
   const { home, bin, project } = await makeSandbox(t);
   await writeStubExec(bin, 'rtk', 'exit 0');
   const env = { ...process.env, HOME: home, AW_HOME: home, PATH: `${bin}:/usr/bin:/bin` };
@@ -335,6 +401,7 @@ test('runHookHealth reports healthy when aw-rtk is installed across claude, code
   for (const [target, settingsPath] of [
     ['claude', join(home, '.claude', 'settings.json')],
     ['codex', join(home, '.codex', 'hooks.json')],
+    ['cursor', join(home, '.cursor', 'hooks.json')],
     ['antigravity', join(home, '.gemini', 'config', 'hooks.json')],
   ]) {
     const res = runAwSkills(['hooks', 'install', '--user', '--rtk', '--target', target, '--settings', settingsPath], env);
@@ -352,20 +419,22 @@ test('runHookHealth reports healthy when aw-rtk is installed across claude, code
   });
   assert.equal(unhealthyReport.healthy, false);
   const rtkIssues = unhealthyReport.issues.filter((i) => i.code === 'missing_interpreter' && i.details?.interpreter === 'rtk');
-  assert.equal(rtkIssues.length, 3);
+  assert.equal(rtkIssues.length, 4);
   assert.equal(rtkIssues.every((i) => i.awOwned === true), true);
 
   // applySafeFixes must leave aw-rtk entries untouched (in skipped, never rewritten to node)
   const beforeClaude = await readFile(join(home, '.claude', 'settings.json'), 'utf8');
   const beforeCodex = await readFile(join(home, '.codex', 'hooks.json'), 'utf8');
+  const beforeCursor = await readFile(join(home, '.cursor', 'hooks.json'), 'utf8');
   const beforeAg = await readFile(join(home, '.gemini', 'config', 'hooks.json'), 'utf8');
 
   const fixResult = await applySafeFixes(unhealthyReport, {
     env: { ...process.env, HOME: home, AW_HOME: home, PATH: '/usr/bin:/bin' },
   });
   assert.equal(fixResult.fixed.length, 0);
-  assert.equal(fixResult.skipped.length, 3);
+  assert.equal(fixResult.skipped.length, 4);
   assert.equal(await readFile(join(home, '.claude', 'settings.json'), 'utf8'), beforeClaude);
   assert.equal(await readFile(join(home, '.codex', 'hooks.json'), 'utf8'), beforeCodex);
+  assert.equal(await readFile(join(home, '.cursor', 'hooks.json'), 'utf8'), beforeCursor);
   assert.equal(await readFile(join(home, '.gemini', 'config', 'hooks.json'), 'utf8'), beforeAg);
 });

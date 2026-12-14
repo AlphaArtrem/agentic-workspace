@@ -466,6 +466,9 @@ node scripts/aw-memory.mjs hooks install --user --targets codex --settings "${AW
 # Antigravity user-level memory hooks across App, CLI, and IDE.
 node scripts/aw-memory.mjs hooks install --user --targets antigravity --settings "${AW_GEMINI_CONFIG_DIR}/hooks.json"
 
+# Cursor user-level memory hooks.
+node scripts/aw-memory.mjs hooks install --user --targets cursor --settings "${AW_HOME}/.cursor/hooks.json"
+
 # Single global nightly upkeep schedule (migrating any legacy per-repo schedules).
 # Skipped on CI runners where no user scheduler exists; fail-open so a scheduler
 # issue never aborts installing links, hooks, or shims.
@@ -621,6 +624,7 @@ node scripts/aw-skills.mjs hooks install --user --health --target antigravity --
 node scripts/aw-skills.mjs hooks install --user --rtk --target claude --settings "${AW_HOME}/.claude/settings.json"
 node scripts/aw-skills.mjs hooks install --user --rtk --target codex --settings "${AW_CODEX_HOME}/hooks.json"
 node scripts/aw-skills.mjs hooks install --user --rtk --target antigravity --settings "${AW_GEMINI_CONFIG_DIR}/hooks.json"
+node scripts/aw-skills.mjs hooks install --user --rtk --target cursor --settings "${AW_HOME}/.cursor/hooks.json"
 
 # Model split: Sonnet runs the main session (CLI default when no model is set), and in Sonnet
 # sessions a hook asks Opus first on review and decision prompts. Opus sessions are left alone.

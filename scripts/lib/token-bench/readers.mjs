@@ -818,3 +818,21 @@ export function copilotStatus() {
     entrypointCounts: {},
   };
 }
+
+export function cursorStatus() {
+  return {
+    app: 'cursor',
+    status: 'not_measurable',
+    reason: 'Cursor store.db lacks token-usage metrics',
+    rootsChecked: [],
+    rootsFound: [],
+    rootsMissing: [],
+    filesScanned: 0,
+    malformedLines: 0,
+    requests: [],
+    sessions: [],
+    subagentSessions: [],
+    compactions: [],
+    entrypointCounts: {},
+  };
+}

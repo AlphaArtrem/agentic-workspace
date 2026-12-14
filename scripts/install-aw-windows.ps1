@@ -467,6 +467,9 @@ try {
   # Antigravity user-level memory hooks across App, CLI, and IDE.
   & node 'scripts/aw-memory.mjs' 'hooks' 'install' '--user' '--targets' 'antigravity' '--settings' (Join-Path $awGeminiConfigDir 'hooks.json')
   if ($LASTEXITCODE -ne 0) { throw 'aw-memory Antigravity hooks install failed' }
+  # Cursor user-level memory hooks.
+  & node 'scripts/aw-memory.mjs' 'hooks' 'install' '--user' '--targets' 'cursor' '--settings' (Join-Path $awHome '.cursor/hooks.json')
+  if ($LASTEXITCODE -ne 0) { throw 'aw-memory Cursor hooks install failed' }
   # Single global nightly upkeep schedule (migrating any legacy per-repo schedules).
   # Skipped on CI runners where no user scheduler exists; fail-open so a scheduler
   # issue never aborts installing links, hooks, or shims.
@@ -640,6 +643,8 @@ console.log(`modelSettings autoCompactWindow updated for ${updated.join(', ')}`)
   if ($LASTEXITCODE -ne 0) { throw 'aw-skills Codex rtk hook install failed' }
   & node 'scripts/aw-skills.mjs' 'hooks' 'install' '--user' '--rtk' '--target' 'antigravity' '--settings' (Join-Path $awGeminiConfigDir 'hooks.json')
   if ($LASTEXITCODE -ne 0) { throw 'aw-skills Antigravity rtk hook install failed' }
+  & node 'scripts/aw-skills.mjs' 'hooks' 'install' '--user' '--rtk' '--target' 'cursor' '--settings' (Join-Path $awHome '.cursor/hooks.json')
+  if ($LASTEXITCODE -ne 0) { throw 'aw-skills Cursor rtk hook install failed' }
   # Model split: Sonnet main session (CLI default when no model is set); in Sonnet sessions a hook
   # asks Opus first on review and decision prompts. Opus sessions are left alone.
   & node 'scripts/aw-model-split.mjs' 'install' '--user' '--settings' (Join-Path $awHome '.claude/settings.json')

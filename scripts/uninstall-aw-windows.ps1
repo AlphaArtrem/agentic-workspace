@@ -166,6 +166,8 @@ if (Get-Command node -ErrorAction SilentlyContinue) {
   if ($LASTEXITCODE -ne 0) { throw 'aw-memory Codex hooks uninstall failed' }
   & node (Join-Path $repoRoot 'scripts/aw-memory.mjs') 'hooks' 'uninstall' '--user' '--targets' 'antigravity' '--settings' (Join-Path $awGeminiConfigDir 'hooks.json')
   if ($LASTEXITCODE -ne 0) { throw 'aw-memory Antigravity hooks uninstall failed' }
+  & node (Join-Path $repoRoot 'scripts/aw-memory.mjs') 'hooks' 'uninstall' '--user' '--targets' 'cursor' '--settings' (Join-Path $awHome '.cursor/hooks.json')
+  if ($LASTEXITCODE -ne 0) { throw 'aw-memory Cursor hooks uninstall failed' }
   $prevAwHome = $env:AW_HOME
   $prevMnemaHome = $env:MNEMA_HOME
   $env:AW_HOME = $awHome
@@ -194,6 +196,8 @@ if (Get-Command node -ErrorAction SilentlyContinue) {
   if ($LASTEXITCODE -ne 0) { throw 'aw-skills Codex rtk hook uninstall failed' }
   & node (Join-Path $repoRoot 'scripts/aw-skills.mjs') 'hooks' 'uninstall' '--user' '--rtk' '--target' 'antigravity' '--settings' (Join-Path $awGeminiConfigDir 'hooks.json')
   if ($LASTEXITCODE -ne 0) { throw 'aw-skills Antigravity rtk hook uninstall failed' }
+  & node (Join-Path $repoRoot 'scripts/aw-skills.mjs') 'hooks' 'uninstall' '--user' '--rtk' '--target' 'cursor' '--settings' (Join-Path $awHome '.cursor/hooks.json')
+  if ($LASTEXITCODE -ne 0) { throw 'aw-skills Cursor rtk hook uninstall failed' }
   & node (Join-Path $repoRoot 'scripts/aw-model-split.mjs') 'uninstall' '--user' '--settings' (Join-Path $awHome '.claude/settings.json')
   if ($LASTEXITCODE -ne 0) { throw 'aw-model-split uninstall failed' }
   $uninstallModelSettingsJs = @'

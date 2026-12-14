@@ -15,15 +15,15 @@ Examples use the `aw-memory` alias from the [Quickstart](./quickstart.mdx) and `
 | When | Trigger | What runs | Default |
 | --- | --- | --- | --- |
 | Session start, and again after `/compact` and `/clear` | Claude Code, Codex, Cursor, or Antigravity `SessionStart` (`sessionStart` in Cursor) | Boot context injected into the session, the review queue size, a "may be stale" count, and the "items need your review" note. Starts a catch-up upkeep when the last run is overdue. | On |
-| When the user sends a prompt | `UserPromptSubmit` (`PreInvocation` in Antigravity, turn 0 `invocationNum === 0` only) | Notes whether the user asked for the project docs so reading them is allowed for the session, and runs the context-window watchdog (`150K` warn / `200K` handoff prompt / completeness check). | On |
-| Before each shell command, file read, or file edit | `PreToolUse` (`beforeShellExecution` in Cursor; plus `PostInvocation` in Antigravity for non-blocking warnings) | The docs-access check on reads of human docs (see [Memory And Docs](./memory-and-docs.md)), then the guard on the command or the edited path. | On |
+| When the user sends a prompt | `UserPromptSubmit` (`beforeSubmitPrompt` in Cursor; `PreInvocation` in Antigravity, turn 0 `invocationNum === 0` only) | Notes whether the user asked for the project docs so reading them is allowed for the session, and runs the context-window watchdog (`150K` warn / `200K` handoff prompt / completeness check). | On |
+| Before each shell command, file read, or file edit | `PreToolUse` (`preToolUse` in Cursor; plus `PostInvocation` in Antigravity for non-blocking warnings) | The docs-access check on reads of human docs (see [Memory And Docs](./memory-and-docs.md)), then the guard on the command or the edited path. | On |
 | When the agent stops | `Stop` (`stop` in Cursor), and `SessionEnd` in Claude Code | Transcript capture into candidates, then background auto-review. Once per session, a request to update docs that describe changed files. | On |
 | Before the harness compacts the conversation | `PreCompact` (`manual` and `auto` in Claude Code and Codex; `preCompact` in Cursor) | Transcript capture into candidates, then background auto-review, and instructions for the summariser: keep every test result, decision and running job, and end with a "Not yet in memory" section. | On (Claude Code, Codex, Cursor) |
 | After each commit | git `post-commit` | The commit imported as a candidate, then background auto-review and a freshness check of the records whose evidence the commit touched. | On |
 | Before each commit | git `pre-commit` | The guard on the staged paths. | Opt-in |
 | Nightly | launchd, systemd timer, cron, or Windows Task Scheduler | `aw-memory upkeep --all`: freshness, doc import (continues imported docs), auto-review, embeddings, index, projections, drift, compaction, digest, report across registered projects. See [Scheduled Upkeep](./project-memory-maintenance.md#scheduled-upkeep). | On |
 
-The scaffold installs the Claude Code and git hooks and the global nightly schedule. The workspace installer adds the user-level Claude Code, Codex, and Antigravity hooks and configures the global nightly schedule. Project-level Codex, Cursor, and Antigravity hooks and the git `pre-commit` guard are optional.
+The scaffold installs the Claude Code and git hooks and the global nightly schedule. The workspace installer adds the user-level Claude Code, Codex, Cursor, and Antigravity hooks and configures the global nightly schedule. Project-level Codex, Cursor, and Antigravity hooks and the git `pre-commit` guard are optional.
 
 :::note[Project-scoped files from the scaffold]
 The scaffold writes project hooks under the repository. User-level hook setup belongs to the workspace installer. See [Local Schedule](./project-memory-maintenance.md#local-schedule) for the machine-wide nightly job.
@@ -98,7 +98,7 @@ Each target, and what it runs through the single entrypoint `aw-memory hook <eve
 | `git` (default) | `post-commit` in `git rev-parse --git-path hooks` | imports each commit as a candidate |
 | `pre-commit` (opt-in) | `pre-commit` in the same directory | guards the staged paths |
 | `codex` (opt-in) | merges into `<project>/.codex/hooks.json` | `SessionStart` (`startup\|resume\|clear\|compact\|fork`), `UserPromptSubmit`, `PreToolUse` (`Bash\|apply_patch\|Edit\|Write\|Read\|Grep\|Glob\|exec_command\|shell\|local_shell`), `Stop`, `PreCompact` (`manual\|auto`), `SubagentStart` |
-| `cursor` (opt-in) | merges into `<project>/.cursor/hooks.json` | `sessionStart` → `session-start`, `beforeShellExecution` → `pre-tool-use`, `preCompact` → `pre-compact`, `stop` → `stop` |
+| `cursor` (opt-in) | merges into `<project>/.cursor/hooks.json` | `sessionStart` → `session-start`, `beforeSubmitPrompt` → `user-prompt-submit`, `preToolUse` (`Shell\|Write\|Edit\|Read\|Grep`) → `pre-tool-use`, `preCompact` → `pre-compact`, `stop` → `stop` |
 | `antigravity` (opt-in) | merges `"aw-memory"` into `<project>/.agents/hooks.json` | `SessionStart`, `PreInvocation`, `PreToolUse` (`run_command\|edit_file\|write_file\|read_file`), `PostInvocation`, `Stop` |
 
 What each event does:
@@ -190,9 +190,9 @@ Where hooks are not trusted or not wanted, the `AGENTS.md` protocol from the sca
 
 ### Cursor Hooks
 
-`aw-memory setup cursor` writes `<project>/.cursor/hooks.json` (`sessionStart`, `beforeShellExecution`, `preCompact`, and `stop`) and installs `.cursor/rules/aw-memory.mdc` (`alwaysApply: true`); `aw-memory hooks install --targets cursor` writes `.cursor/hooks.json` only. Pass `--mcp` to `aw-memory setup cursor` to also write the opt-in `"aw-memory"` server entry in `.cursor/mcp.json` running `scripts/aw-memory-mcp.mjs`.
+The workspace installer registers user-level Cursor memory hooks in `~/.cursor/hooks.json` (overridable via `CURSOR_HOOKS_PATH`) across all five lifecycle events: `sessionStart`, `beforeSubmitPrompt`, `preToolUse` (`Shell|Write|Edit|Read|Grep`), `preCompact` (`user_message`), and `stop` (plus `preToolUse` `Shell` RTK wiring when `rtk` is on `PATH`). Re-running install or `aw-memory hooks install --user --targets cursor` migrates any legacy AW `beforeShellExecution` hook to `preToolUse` while keeping third-party hooks untouched.
 
-For user-level hooks, `aw-memory hooks install --user --targets cursor` (or `aw-memory setup --user cursor`) merges the same four events into `~/.cursor/hooks.json` (overridable via `CURSOR_HOOKS_PATH`), and with `--mcp` writes `~/.cursor/mcp.json` using `--root ${workspaceFolder}`. Like Codex and Antigravity user hooks, user-level Cursor hooks stay read-only in untrusted projects and exit silently with `{}` or `{"permission":"allow"}` when no `.aw/memory` store is present.
+For project-level setup, `aw-memory setup cursor` writes `<project>/.cursor/hooks.json` with the same five events and installs `.cursor/rules/aw-memory.mdc` (`alwaysApply: true`); `aw-memory hooks install --targets cursor` writes `.cursor/hooks.json` only. Pass `--mcp` to `aw-memory setup cursor` (or `aw-memory setup --user cursor --mcp`) to also write the opt-in `"aw-memory"` server entry in `.cursor/mcp.json` (or `~/.cursor/mcp.json` using `--root ${workspaceFolder}`) running `scripts/aw-memory-mcp.mjs`. Like Codex and Antigravity user hooks, user-level Cursor hooks stay read-only in untrusted projects and exit silently with `{}` or `{"permission":"allow"}` when no `.aw/memory` store is present.
 
 ### Antigravity Hooks
 

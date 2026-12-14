@@ -139,6 +139,7 @@ if command -v node >/dev/null 2>&1; then
   node "${REPO_ROOT}/scripts/aw-memory.mjs" hooks uninstall --user --settings "${AW_HOME}/.claude/settings.json"
   node "${REPO_ROOT}/scripts/aw-memory.mjs" hooks uninstall --user --targets codex --settings "${AW_CODEX_HOME}/hooks.json"
   node "${REPO_ROOT}/scripts/aw-memory.mjs" hooks uninstall --user --targets antigravity --settings "${AW_GEMINI_CONFIG_DIR}/hooks.json"
+  node "${REPO_ROOT}/scripts/aw-memory.mjs" hooks uninstall --user --targets cursor --settings "${AW_HOME}/.cursor/hooks.json"
   AW_HOME="${AW_HOME}" MNEMA_HOME="${AW_HOME}" node "${REPO_ROOT}/scripts/aw-memory.mjs" schedule uninstall --global >/dev/null || true
   node "${REPO_ROOT}/scripts/aw-skills.mjs" hooks uninstall --user --settings "${AW_HOME}/.claude/settings.json"
   node "${REPO_ROOT}/scripts/aw-skills.mjs" hooks uninstall --user --target antigravity --settings "${AW_GEMINI_CONFIG_DIR}/hooks.json"
@@ -148,6 +149,7 @@ if command -v node >/dev/null 2>&1; then
   node "${REPO_ROOT}/scripts/aw-skills.mjs" hooks uninstall --user --rtk --target claude --settings "${AW_HOME}/.claude/settings.json"
   node "${REPO_ROOT}/scripts/aw-skills.mjs" hooks uninstall --user --rtk --target codex --settings "${AW_CODEX_HOME}/hooks.json"
   node "${REPO_ROOT}/scripts/aw-skills.mjs" hooks uninstall --user --rtk --target antigravity --settings "${AW_GEMINI_CONFIG_DIR}/hooks.json"
+  node "${REPO_ROOT}/scripts/aw-skills.mjs" hooks uninstall --user --rtk --target cursor --settings "${AW_HOME}/.cursor/hooks.json"
   node "${REPO_ROOT}/scripts/aw-model-split.mjs" uninstall --user --settings "${AW_HOME}/.claude/settings.json"
   node - "${AW_HOME}/.claude/settings.json" <<'UNINSTALL_MODEL_SETTINGS_JS'
 // Removes only AW-owned modelSettings.<model>.autoCompactWindow values

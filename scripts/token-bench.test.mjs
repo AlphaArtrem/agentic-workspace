@@ -9,6 +9,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   copilotStatus,
+  cursorStatus,
   readAntigravityTranscripts,
   readClaudeTranscripts,
   readCodexTranscripts,
@@ -138,12 +139,14 @@ test('Report computes subagent p50/p95, Bash tool_result p50/p95, skillListings,
   const antigravity = await readAntigravityTranscripts({ geminiDir: antigravityFixture, days: 0 });
   const opencode = await readOpenCodeTranscripts({ include: false });
   const copilot = copilotStatus();
+  const cursor = cursorStatus();
 
   const report = buildReport({
-    appResults: [claude, codex, antigravity, opencode, copilot],
+    appResults: [claude, codex, antigravity, opencode, copilot, cursor],
     days: 30,
     generatedAt: '2026-12-13T00:00:00Z',
   });
+  assert.equal(report.apps.cursor.status, 'not_measurable');
 
   // Subagent p50/p95 stats
   const sub = report.apps.claude.subagents;
@@ -231,6 +234,7 @@ test('CLI --json output contains ZERO fixture prompt/message/command/tool_result
 
   assert.equal(parsed.apps.opencode.status, 'not_read');
   assert.equal(parsed.apps.copilot.status, 'not_measurable');
+  assert.equal(parsed.apps.cursor.status, 'not_measurable');
   assert.equal(parsed.apps.claude.requests.total, 9);
   assert.equal(parsed.apps.codex.requests.total, 2);
   assert.equal(parsed.apps.antigravity.requests.total, 2);
@@ -530,4 +534,17 @@ test('Antigravity supports created_at timestamp and keeps highest usage for dupl
   assert.equal(res.requests[0].ctxTokens, 10000);
   assert.equal(res.requests[0].outputTokens, 300);
   assert.equal(res.requests[0].timestampMs, Date.parse('2026-12-12T10:00:05Z'));
+});
+
+test('cursorStatus and --app cursor report not_measurable status cleanly', () => {
+  const status = cursorStatus();
+  assert.equal(status.app, 'cursor');
+  assert.equal(status.status, 'not_measurable');
+  assert.match(status.reason, /store\.db/);
+
+  const res = runCli(['report', '--app', 'cursor', '--no-write', '--json']);
+  assert.equal(res.status, 0, res.stderr);
+  const parsed = JSON.parse(res.stdout);
+  assert.deepEqual(Object.keys(parsed.apps), ['cursor']);
+  assert.equal(parsed.apps.cursor.status, 'not_measurable');
 });
