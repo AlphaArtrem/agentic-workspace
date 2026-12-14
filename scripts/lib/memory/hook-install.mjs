@@ -60,7 +60,7 @@ import { execFile as execFileCallback } from 'node:child_process';
 import { accessSync, constants as fsConstants, realpathSync } from 'node:fs';
 import { chmod, copyFile, lstat, mkdir, readdir, readFile, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { atomicWriteFile } from '../../../packages/mnema/lib/memory/atomic-file.mjs';
 import { resolveFor } from '../../../packages/mnema/lib/memory/platform-path.mjs';
@@ -319,14 +319,9 @@ export function opencodeUserConfigDir(env = process.env, home) {
   const envHome = nonEmptyString(env.HOME) ?? nonEmptyString(env.USERPROFILE);
   if (awHome && awHome !== envHome) return join(awHome, '.config', 'opencode');
   const baseHome = awHome || envHome || homedir();
-  const xdgRaw = nonEmptyString(env.XDG_CONFIG_HOME);
-  const xdgResolved = xdgRaw ? resolve(process.cwd(), xdgRaw) : null;
-  const awResolved = awHome ? resolve(process.cwd(), awHome) : null;
-  const useXdg = Boolean(
-    xdgResolved
-    && (!awResolved || xdgResolved === awResolved || xdgResolved.startsWith(`${awResolved}${sep}`)),
-  );
-  const xdgConfig = useXdg ? xdgResolved : join(baseHome, '.config');
+  const xdgConfig = nonEmptyString(env.XDG_CONFIG_HOME)
+    ? resolve(process.cwd(), env.XDG_CONFIG_HOME)
+    : join(baseHome, '.config');
   return join(xdgConfig, 'opencode');
 }
 
@@ -1339,9 +1334,10 @@ function isRtkEnabled() {
 async function rewriteWithRtk(command) {
   if (typeof command !== 'string' || command.trim() === '') return null;
   const res = await execWithTimeout('rtk', ['rewrite', command], null, 3000);
-  if (res.status !== 0) return null;
+  // rtk rewrite docs specify exit 0, while rtk 0.51.0 exits 3 when rewriting.
+  if (res.status !== 0 && res.status !== 3) return null;
   const rewritten = res.stdout.trim();
-  return rewritten || null;
+  return rewritten && rewritten !== command ? rewritten : null;
 }
 
 function extractLatestUserPrompt(messages) {

@@ -209,8 +209,9 @@ test('Generated OpenCode plugin index.mjs executes mock v2.5.1 ctx with RTK rewr
     upkeep: { enabled: false, catch_up_hours: 0 },
   }, null, 2)}\n`, 'utf8');
 
+  // Fake rtk binary testing rtk 0.51.0 exit 3 ("git status"), exit 0 ("git diff"), and exit 1 no-op ("echo hi")
   const rtkPath = join(fakeBinDir, 'rtk');
-  await writeFile(rtkPath, '#!/bin/sh\nif [ "$1" = "rewrite" ]; then shift; echo "rtk $*"; exit 0; fi\nexit 1\n', 'utf8');
+  await writeFile(rtkPath, '#!/bin/sh\nif [ "$1" = "rewrite" ]; then\n  shift\n  case "$*" in\n    "git diff"*) printf "rtk %s" "$*"; exit 0 ;;\n    git*) printf "rtk %s" "$*"; exit 3 ;;\n    *) exit 1 ;;\n  esac\nfi\nexit 1\n', 'utf8');
   await chmod(rtkPath, 0o755);
 
   const pluginDir = join(dir, 'plugin');
@@ -301,10 +302,13 @@ test('Generated OpenCode plugin index.mjs executes mock v2.5.1 ctx with RTK rewr
   await registered.session.context(turn2);
   assert.ok(turn2.system.some((p) => /rm -rf|blocked/i.test(p.text)));
 
-  // shell.create.before rewrites with RTK
+  // shell.create.before rewrites with RTK (exit 0) and skips unsupported commands (exit 1)
   const shellCtx = { sessionID: 'ses-aw-live-1', command: 'git diff', cwd: root };
   await registered.shell['create.before'](shellCtx);
   assert.equal(shellCtx.command, 'rtk git diff');
+  const noopShellCtx = { sessionID: 'ses-aw-live-1', command: 'echo hi', cwd: root };
+  await registered.shell['create.before'](noopShellCtx);
+  assert.equal(noopShellCtx.command, 'echo hi');
 
   // Compaction resets state & injects compactInstructions
   const compactPayload = { sessionID: 'ses-aw-live-1', system: [] };
