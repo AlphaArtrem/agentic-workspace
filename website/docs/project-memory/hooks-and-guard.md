@@ -216,7 +216,7 @@ The workspace installer installs an OpenCode v2 native plugin under `~/.config/o
 
 - `session.hook("context")` injects the `session-start` boot card, drains queued `pre-tool-use` advisory notes, and runs `user-prompt-submit` (docs-access intent and context-window watchdog) on the latest user prompt.
 - `session.hook("compaction")` resets session boot state, captures transcript evidence (`pre-compact`), and injects summariser instructions into `payload.system`.
-- `tool.hook("execute.before")` and `shell.hook("create.before")` run `pre-tool-use`: `docs.block` and project-mode (`--opencode`) throw on `deny`/`ask` matches, while user-level (`--opencode-user`) runs guard findings in advisory mode (`additionalContext` queued to the next `session.hook("context")` turn), and shell commands rewrite via `rtk rewrite` when `rtk.json` is enabled.
+- `tool.hook("execute.before")` and `shell.hook("create.before")` run `pre-tool-use`: `docs.block` and project-mode (`--opencode`) throw on `deny`/`ask` matches, while user-level (`--opencode-user`) runs guard findings in advisory mode (`additionalContext` queued to the next `session.hook("context")` turn), and shell commands rewrite via `rtk rewrite` (accepting exit codes `0` and `3`) when `rtk.json` is enabled.
 - `session.idle` runs `stop`, reading `session_v2`, `session_message`, and `session_part` from `~/.local/share/opencode/opencode.db` (`OPENCODE_DB_PATH` overrides) to capture repeated shell failures and new scripts. Audit live OpenCode configuration with `aw-memory doctor --harness opencode` (`--json` or text).
 
 ## Pre-Action Guard

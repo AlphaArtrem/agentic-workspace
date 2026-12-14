@@ -190,7 +190,7 @@ Run by Claude Code, not by hand: the hook `aw-model-split install --user` adds.
 
 `node --test scripts/memory-opencode-hooks.test.mjs`
 
-- **Checks**: OpenCode project (`<project>/.opencode/plugins/aw-memory/`) and user-level (`~/.config/opencode/plugins/aw-memory/`, `AW_OPENCODE_CONFIG_DIR` / `OPENCODE_CONFIG_DIR` / `XDG_CONFIG_HOME`) plugin install/uninstall with `opencode.jsonc` preservation and safe backup, `session.hook("context")`, `session.hook("compaction")`, `tool.hook("execute.before")`, `shell.hook("create.before")`, and `session.idle` runtime flows, `opencode.db` SQLite transcript capture, `rtk rewrite`, `aw-memory doctor --harness opencode --json`, and `setup-detect` OpenCode detection.
+- **Checks**: OpenCode project (`<project>/.opencode/plugins/aw-memory/`) and user-level (`~/.config/opencode/plugins/aw-memory/`, `AW_OPENCODE_CONFIG_DIR` / `OPENCODE_CONFIG_DIR` / `XDG_CONFIG_HOME`) plugin install/uninstall with `opencode.jsonc` preservation and safe backup, `session.hook("context")`, `session.hook("compaction")`, `tool.hook("execute.before")`, `shell.hook("create.before")`, and `session.idle` runtime flows, `opencode.db` SQLite transcript capture, `rtk rewrite` (accepting both exit codes `0` and `3`), `aw-memory doctor --harness opencode --json`, and `setup-detect` OpenCode detection.
 - **When**: after changing OpenCode plugin wiring, `scripts/lib/memory/hook-install.mjs`, `scripts/lib/memory/setup-detect.mjs`, or updating `packages/mnema`.
 
 ### `aw-skills.test.mjs`

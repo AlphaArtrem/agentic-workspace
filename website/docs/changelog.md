@@ -8,6 +8,13 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-14: OpenCode RTK rewrite exit-3 and config-dir parity fix
+
+`rtk 0.51.0` prints the rewritten command to stdout and exits `3` (even though `rtk rewrite --help` documents exit `0`), causing the OpenCode `aw-memory` plugin helper `rewriteWithRtk` to skip rewriting in live `opencode run` sessions, while `opencodeUserConfigDir` also skipped `XDG_CONFIG_HOME` when `AW_HOME` differed from `HOME`. This update bumps `packages/mnema` (`b699623`) and keeps `scripts/lib/memory/hook-install.mjs` in parity.
+
+- **Fixed:** `rewriteWithRtk` in `scripts/lib/memory/hook-install.mjs` and the `packages/mnema` (`b699623`) submodule now accept both exit `0` and exit `3` from `rtk rewrite`, restore `opencodeUserConfigDir` `AW_OPENCODE_CONFIG_DIR` -> `OPENCODE_CONFIG_DIR` -> `XDG_CONFIG_HOME` precedence, and add exit `3`/`0`/`1` coverage in `scripts/memory-opencode-hooks.test.mjs` alongside updated OpenCode docs (`website/docs/project-memory/hooks-and-guard.md`, `website/docs/project-memory/index.md`, and `website/docs/reference/scripts.md`).
+- **How to use:** nothing to configure by hand; the next workspace install regenerates the OpenCode plugin helper (`~/.config/opencode/plugins/aw-memory/index.mjs`) with exit-`0`/exit-`3` `rtk rewrite` support automatically.
+
 ## 2026-12-14: OpenCode v2 native-plugin, RTK rewrite, token-bench, and doctor parity (P5)
 
 OpenCode previously relied on manual `AGENTS.md`, skills, and stdio MCP setup with no installer-managed user links, native v2 lifecycle plugin, `compaction` capture, `rtk rewrite` filtering, `aw-memory doctor --harness opencode`, or default `token-bench` `--app all` coverage. This update bumps `packages/mnema` (`fccef98`) and brings OpenCode into parity with Claude Code, Codex, Antigravity, Cursor, and Copilot across user-level links, native v2 plugin hooks, SQLite transcript capture, RTK wiring, hook health, `doctor`, `token-bench`, and installers.
