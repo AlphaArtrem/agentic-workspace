@@ -56,10 +56,14 @@ async function writeStubExec(binDir, name, scriptBody, mode = 0o755) {
 }
 
 function runAwSkills(args, env = {}) {
+  const merged = { ...process.env, ...env };
+  if (env.HOME && env.XDG_CONFIG_HOME === undefined) {
+    merged.XDG_CONFIG_HOME = join(env.HOME, '.config');
+  }
   return spawnSync(process.execPath, [awSkillsCli, ...args], {
     encoding: 'utf8',
     cwd: repo,
-    env: { ...process.env, ...env },
+    env: merged,
   });
 }
 
