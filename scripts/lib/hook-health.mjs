@@ -35,6 +35,13 @@ export const VALID_EVENTS = Object.freeze({
   antigravity: new Set([
     'SessionStart', 'PreInvocation', 'PostInvocation', 'PreToolUse', 'PostToolUse', 'Stop',
   ]),
+  cursor: new Set([
+    'sessionStart', 'sessionEnd', 'beforeSubmitPrompt', 'preToolUse', 'postToolUse',
+    'postToolUseFailure', 'preCompact', 'subagentStart', 'subagentStop', 'stop',
+    'beforeShellExecution', 'afterShellExecution', 'beforeMCPExecution', 'afterMCPExecution',
+    'beforeReadFile', 'afterFileEdit', 'beforeTabFileRead', 'afterTabFileEdit',
+    'afterAgentResponse', 'afterAgentThought', 'workspaceOpen',
+  ]),
 });
 
 const SHELL_BUILTINS = new Set([
@@ -673,6 +680,7 @@ export async function discoverHookConfigs({
   projectDir,
   claudeSettingsPath,
   codexHooksPath,
+  cursorHooksPath,
   antigravityHooksPath,
   copilotDir,
   opencodeDir,
@@ -685,6 +693,12 @@ export async function discoverHookConfigs({
   const targets = [
     { app: 'claude', scope: 'user', path: claudeSettingsPath ?? join(resolvedHome, '.claude', 'settings.json'), validateEvents: true },
     { app: 'codex', scope: 'user', path: codexHooksPath ?? join(codexHome, 'hooks.json'), validateEvents: true },
+    {
+      app: 'cursor',
+      scope: 'user',
+      path: cursorHooksPath ?? (env.CURSOR_HOOKS_PATH ? resolveEnvDir(env.CURSOR_HOOKS_PATH, process.cwd(), join(resolvedHome, '.cursor', 'hooks.json')) : join(resolvedHome, '.cursor', 'hooks.json')),
+      validateEvents: true,
+    },
     { app: 'antigravity', scope: 'user', path: antigravityHooksPath ?? join(geminiDir, 'hooks.json'), validateEvents: true },
   ];
 
@@ -693,6 +707,7 @@ export async function discoverHookConfigs({
       targets.push({ app: 'claude', scope: 'project', path: p, validateEvents: true });
     }
     targets.push({ app: 'codex', scope: 'project', path: join(baseDir, '.codex', 'hooks.json'), validateEvents: true });
+    targets.push({ app: 'cursor', scope: 'project', path: join(baseDir, '.cursor', 'hooks.json'), validateEvents: true });
     targets.push({ app: 'antigravity', scope: 'project', path: join(baseDir, '.agents', 'hooks.json'), validateEvents: true });
   }
 

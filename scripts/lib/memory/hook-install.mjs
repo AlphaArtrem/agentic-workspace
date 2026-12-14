@@ -109,10 +109,11 @@ const CODEX_ENTRIES = Object.freeze([
 ]);
 const CODEX_USER_ENTRIES = CODEX_ENTRIES;
 const CURSOR_ENTRIES = Object.freeze([
-  ['sessionStart', 'session-start', 10],
-  ['beforeShellExecution', 'pre-tool-use', 10],
-  ['preCompact', 'pre-compact', 30],
-  ['stop', 'stop', 30],
+  ['sessionStart', null, 'session-start', 10],
+  ['beforeSubmitPrompt', null, 'user-prompt-submit', 10],
+  ['preToolUse', 'Shell|Write|Edit|Read|Grep', 'pre-tool-use', 10],
+  ['preCompact', null, 'pre-compact', 30],
+  ['stop', null, 'stop', 30],
 ]);
 const ANTIGRAVITY_ENTRIES = Object.freeze([
   ['SessionStart', null, 'session-start', 10],
@@ -243,8 +244,16 @@ export function codexUserSettingsPath(env = process.env, home) {
 }
 
 export function cursorUserSettingsPath(env = process.env, home) {
-  const baseHome = home || env.HOME || env.USERPROFILE || homedir();
-  return env.CURSOR_HOOKS_PATH || join(baseHome, '.cursor', 'hooks.json');
+  const customSettings = typeof env.AW_CURSOR_USER_SETTINGS === 'string' && env.AW_CURSOR_USER_SETTINGS.trim() !== ''
+    ? env.AW_CURSOR_USER_SETTINGS
+    : (typeof env.MNEMA_CURSOR_USER_SETTINGS === 'string' && env.MNEMA_CURSOR_USER_SETTINGS.trim() !== ''
+      ? env.MNEMA_CURSOR_USER_SETTINGS
+      : (typeof env.CURSOR_HOOKS_PATH === 'string' && env.CURSOR_HOOKS_PATH.trim() !== ''
+        ? env.CURSOR_HOOKS_PATH
+        : null));
+  if (customSettings) return resolve(process.cwd(), customSettings);
+  const baseHome = home || env.AW_HOME || env.HOME || env.USERPROFILE || homedir();
+  return join(baseHome, '.cursor', 'hooks.json');
 }
 
 export function antigravityUserSettingsPath(env = process.env, home) {
@@ -683,7 +692,11 @@ function cursorUserHookEntry(event, timeout, bin, { platform = process.platform,
 }
 
 function isCursorHookCommand(command) {
-  return typeof command === 'string' && (isAwHookCommand(command) || command.includes('AW_CURSOR_USER_MEMORY_HOOK'));
+  return typeof command === 'string' && (
+    isAwHookCommand(command)
+    || command.includes('AW_CURSOR_USER_MEMORY_HOOK')
+    || command.includes('MNEMA_CURSOR_USER_HOOK')
+  );
 }
 
 export function mergeCursorSettings(settings, buildEntry) {
@@ -693,16 +706,27 @@ export function mergeCursorSettings(settings, buildEntry) {
   if (next.hooks === null || typeof next.hooks !== 'object' || Array.isArray(next.hooks)) {
     throw new TypeError('"hooks" is not an object');
   }
-  for (const [eventName, event, timeout] of CURSOR_ENTRIES) {
+  if (Array.isArray(next.hooks.beforeShellExecution)) {
+    const keptLegacy = next.hooks.beforeShellExecution.filter((hook) => !isCursorHookCommand(hook?.command));
+    if (keptLegacy.length === 0) delete next.hooks.beforeShellExecution;
+    else next.hooks.beforeShellExecution = keptLegacy;
+  }
+  for (const [eventName, matcher, event, timeout] of CURSOR_ENTRIES) {
     const existing = next.hooks[eventName];
     if (existing !== undefined && !Array.isArray(existing)) {
       throw new TypeError(`"hooks.${eventName}" is not an array`);
     }
     const list = Array.isArray(existing) ? existing : [];
-    const wanted = buildEntry(event, timeout);
+    const baseWanted = buildEntry(event, timeout);
+    const wanted = matcher === null ? baseWanted : { ...baseWanted, matcher };
     const ownsEvent = (hook) => isCursorHookCommand(hook?.command) && hook.command.includes(`hook ${event}`);
     if (list.some(ownsEvent)) {
-      next.hooks[eventName] = list.map((hook) => (ownsEvent(hook) ? { ...hook, ...wanted } : hook));
+      next.hooks[eventName] = list.map((hook) => {
+        if (!ownsEvent(hook)) return hook;
+        const updated = { ...hook, ...wanted };
+        if (matcher === null) delete updated.matcher;
+        return updated;
+      });
     } else {
       next.hooks[eventName] = [...list, wanted];
     }
@@ -765,7 +789,7 @@ function inspectCursorHooks(value) {
   const hooks = value?.hooks && typeof value.hooks === 'object' && !Array.isArray(value.hooks) ? value.hooks : {};
   const events = [];
   const bins = new Set();
-  for (const [eventName, event] of CURSOR_ENTRIES) {
+  for (const [eventName, , event] of CURSOR_ENTRIES) {
     const list = Array.isArray(hooks[eventName]) ? hooks[eventName] : [];
     const ours = list.find((hook) => isCursorHookCommand(hook?.command) && hook.command.includes(`hook ${event}`));
     if (ours) {
@@ -1716,7 +1740,7 @@ export async function hookStatus(root, { env = process.env, home, userOnly = fal
 // ---------------------------------------------------------------------------
 // Rendering
 
-export function renderHookChanges(result, { heading = '## Harness Hooks', codexUser = false, antigravityUser = false } = {}) {
+export function renderHookChanges(result, { heading = '## Harness Hooks', codexUser = false, cursorUser = false, antigravityUser = false } = {}) {
   const lines = [heading, ''];
   if (result.changes.length === 0) lines.push('- none requested (--hooks none)');
   for (const change of result.changes) {
@@ -1730,6 +1754,7 @@ export function renderHookChanges(result, { heading = '## Harness Hooks', codexU
   if (result.changes.some((change) => change.result !== 'skipped' && change.result !== 'removed') && result.action === 'install') {
     let runtimeNote = `Hooks run AW_MEMORY_BIN when set, else the pin in .git/${PIN_FILENAME}, else \`aw-memory\` on PATH, else ~/.agents/bin/aw-memory.`;
     if (codexUser) runtimeNote = `Codex user hooks use the installed Node runtime and \`${result.bin}\`.`;
+    else if (cursorUser) runtimeNote = `Cursor user hooks use the installed Node runtime and \`${result.bin}\`.`;
     else if (antigravityUser) runtimeNote = `Antigravity user hooks use the installed Node runtime and \`${result.bin}\`.`;
     lines.push('', runtimeNote);
   }

@@ -463,7 +463,10 @@ test('Cursor helpers merge/remove hooks and applyCursorExtras writes AW MCP & ru
     (event, timeout) => ({ command: `AW_MEMORY_BIN=/x hook ${event} --cursor`, timeout }),
   );
   assert.equal(merged.hooks.sessionStart.length, 1);
-  assert.equal(merged.hooks.beforeShellExecution.length, 1);
+  assert.equal(merged.hooks.beforeSubmitPrompt.length, 1);
+  assert.equal(merged.hooks.preToolUse.length, 1);
+  assert.equal(merged.hooks.preToolUse[0].matcher, 'Shell|Write|Edit|Read|Grep');
+  assert.equal(merged.hooks.beforeShellExecution, undefined);
   assert.equal(merged.hooks.preCompact.length, 1);
   assert.equal(merged.hooks.stop.length, 2);
   const removed = removeCursorSettings(merged);
@@ -2020,4 +2023,113 @@ test('aw-memory doctor --harness antigravity reports healthy and detects hook, C
   assert.match(failTextRes.stdout, /Harness doctor \(antigravity\): \d+ issue\(s\)/);
   assert.match(failTextRes.stdout, /\[fail\] hooks:/);
   assert.match(failTextRes.stdout, /\[fail\] rtk:/);
+});
+
+test('aw-memory doctor --harness cursor supports AW_CURSOR_USER_SETTINGS and MNEMA_CURSOR_USER_SETTINGS, detects failures, and leaks no mnema paths', async (t) => {
+  const { dir, home, env, run } = await memoryProject(t);
+  const cursorDir = join(home, 'custom-cursor');
+  const agentsRoot = join(home, '.agents');
+  const fakeBin = await createFakeSchedulerBin(home);
+  await createFakeRtkBin(fakeBin);
+
+  await mkdir(cursorDir, { recursive: true });
+  await mkdir(join(agentsRoot, 'skills'), { recursive: true });
+  await mkdir(join(agentsRoot, 'references'), { recursive: true });
+  await symlink(join(agentsRoot, 'skills'), join(cursorDir, 'skills'));
+  await symlink(join(agentsRoot, 'references'), join(cursorDir, 'references'));
+
+  const awHooksPath = join(cursorDir, 'aw-hooks.json');
+  const extraEnv = {
+    AW_HOME: home,
+    AW_CURSOR_USER_SETTINGS: awHooksPath,
+    AW_MEMORY_BIN: CLI,
+    PATH: `${fakeBin}:${env.PATH ?? ''}`,
+  };
+
+  assert.equal(run(['hooks', 'install', '--user', '--targets', 'cursor'], { extraEnv }).status, 0);
+  const awSkillsCli = fromRepoRoot('scripts', 'aw-skills.mjs');
+  const rtkRes = spawnSync(
+    process.execPath,
+    [awSkillsCli, 'hooks', 'install', '--user', '--rtk', '--target', 'cursor', '--settings', awHooksPath],
+    { cwd: dir, encoding: 'utf8', env: { ...env, ...extraEnv } },
+  );
+  assert.equal(rtkRes.status, 0, rtkRes.stderr);
+
+  await writeFile(join(dir, 'sample.txt'), 'cursor doctor sample\n', 'utf8');
+  assert.equal(
+    run(['record', 'decision', '--subject', 'cursor-doctor', '--statement', 'Use AW memory.', '--evidence', 'file:sample.txt'], { extraEnv }).status,
+    0,
+  );
+  assert.equal(run(['schedule', 'install'], { extraEnv }).status, 0);
+
+  const cacheDir = join(dir, '.aw', 'memory', 'cache');
+  await mkdir(cacheDir, { recursive: true });
+  await writeFile(
+    join(cacheDir, 'upkeep-last.json'),
+    `${JSON.stringify({ schema: 'mnema.upkeep-run.v1', finished_at: new Date().toISOString(), status: 'ok' }, null, 2)}\n`,
+    'utf8',
+  );
+
+  const okJsonRes = run(['doctor', '--harness', 'cursor', '--json'], { extraEnv });
+  assert.equal(okJsonRes.status, 0, okJsonRes.stderr);
+  const okReport = JSON.parse(okJsonRes.stdout);
+  assert.equal(okReport.ok, true);
+  assert.equal(okReport.harness, 'cursor');
+  assert.equal(okReport.healthy, true, JSON.stringify(okReport.issues));
+  assert.equal(okReport.summary.passed, 5);
+  assert.equal(okReport.summary.total, 5);
+  assert.equal(okReport.checks.hooks.ok, true);
+  assert.equal(okReport.checks.hooks.path, awHooksPath);
+  assert.equal(okReport.checks.rtk.ok, true);
+  assert.equal(okReport.checks.rtk.hook_configured, true);
+  assert.equal(okReport.checks.scheduler.ok, true);
+  assert.equal(okReport.checks.global_files.ok, true);
+  assert.equal(okReport.checks.hook_errors.ok, true);
+
+  // Also verify MNEMA_CURSOR_USER_SETTINGS routes through the bridge when AW_CURSOR_USER_SETTINGS is unset.
+  const mnemaHooksPath = join(cursorDir, 'mnema-hooks.json');
+  const mnemaEnv = {
+    AW_HOME: home,
+    MNEMA_CURSOR_USER_SETTINGS: mnemaHooksPath,
+    AW_MEMORY_BIN: CLI,
+    PATH: `${fakeBin}:${env.PATH ?? ''}`,
+  };
+  assert.equal(run(['hooks', 'install', '--user', '--targets', 'cursor'], { extraEnv: mnemaEnv }).status, 0);
+  const mnemaDocRes = run(['doctor', '--harness', 'cursor', '--json'], { extraEnv: mnemaEnv });
+  assert.equal(mnemaDocRes.status, 0, mnemaDocRes.stderr);
+  const mnemaDoc = JSON.parse(mnemaDocRes.stdout);
+  assert.equal(mnemaDoc.checks.hooks.path, mnemaHooksPath);
+  assert.equal(mnemaDoc.checks.hooks.installed, true);
+
+  // Inject failures on awHooksPath: missing stop hook, Cellar Node path, missing RTK, missing global symlink, hook.log error
+  const hooksDoc = JSON.parse(await readFile(awHooksPath, 'utf8'));
+  delete hooksDoc.hooks.stop;
+  hooksDoc.hooks.preToolUse = hooksDoc.hooks.preToolUse.filter((entry) => !String(entry.command).includes('AW_RTK_HOOK'));
+  const cellarNode = '/opt/homebrew/Cellar/node/23.7.0/bin/node';
+  hooksDoc.hooks.sessionStart[0].command = `[ -f '${CLI}' ] && [ -x '${cellarNode}' ] || { printf '%s\\n' '{}'; exit 0; }; '${cellarNode}' '${CLI}' hook session-start --cursor-user || { printf '%s\\n' '{}'; exit 0; } # AW_CURSOR_USER_MEMORY_HOOK`;
+  await writeFile(awHooksPath, `${JSON.stringify(hooksDoc, null, 2)}\n`, 'utf8');
+  await rm(join(cursorDir, 'references'));
+  await writeFile(
+    join(cacheDir, 'hook.log'),
+    `${new Date().toISOString()} session-start error simulated cursor failure\n`,
+    'utf8',
+  );
+
+  const failJsonRes = run(['doctor', '--harness', 'cursor', '--json'], { extraEnv });
+  assert.equal(failJsonRes.status, 0, failJsonRes.stderr);
+  const failReport = JSON.parse(failJsonRes.stdout);
+  assert.equal(failReport.healthy, false);
+  assert.equal(failReport.checks.hooks.ok, false);
+  assert.ok(failReport.checks.hooks.missing.includes('stop'));
+  assert.ok(
+    failReport.checks.hooks.cellar_node_paths.some((item) => item.path.includes('/opt/homebrew/Cellar/node/23.7.0/bin/node')),
+    JSON.stringify(failReport.checks.hooks.cellar_node_paths),
+  );
+  assert.equal(failReport.checks.rtk.ok, false);
+  assert.equal(failReport.checks.rtk.hook_configured, false);
+  assert.equal(failReport.checks.global_files.ok, false);
+  assert.equal(failReport.checks.hook_errors.ok, false);
+  assert.equal(failReport.checks.hook_errors.hook_log_errors.length, 1);
+
+  assert.deepEqual(await mnemaNamedPaths(join(dir, '.aw', 'memory')), []);
 });

@@ -9,7 +9,7 @@ sidebar_position: 0
 
 AW project memory gives a repository a local, cited, reviewable record of what its sessions learned: decisions, traps, failed approaches, invariants, scripts, and open questions. Agents read it at the start of a session, it checks risky commands before they run, and new learning goes through review before anyone relies on it.
 
-AW project memory is powered by the standalone Mnema engine (`packages/mnema/`, commit `a5bc92f`), wired into this workspace through thin compatibility shims (`scripts/aw-memory.mjs` and `scripts/aw-memory-mcp.mjs`). Consuming projects using `aw-memory` keep their `.aw/memory/` store unchanged, while standalone `mnema` projects use `.mnema/`. The workspace installer registers user-level memory hooks for Claude Code, Codex CLI, and Antigravity; `aw-memory setup cursor` (or `hooks install --targets cursor`) also wires native Cursor hooks, `.cursor/rules/aw-memory.mdc`, and opt-in `.cursor/mcp.json` (`--mcp`).
+AW project memory is powered by the standalone Mnema engine (`packages/mnema/`, commit `a932a1c`), wired into this workspace through thin compatibility shims (`scripts/aw-memory.mjs` and `scripts/aw-memory-mcp.mjs`). Consuming projects using `aw-memory` keep their `.aw/memory/` store unchanged, while standalone `mnema` projects use `.mnema/`. The workspace installer registers user-level memory hooks for Claude Code, Codex CLI, Antigravity, and Cursor (`~/.cursor/hooks.json`); `aw-memory setup cursor` also installs `.cursor/rules/aw-memory.mdc` and opt-in `.cursor/mcp.json` (`--mcp`).
 
 :::tip[Start here]
 To try it on a project, follow the [Quickstart](./quickstart.mdx). It is one scaffold command plus a short review.
