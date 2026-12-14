@@ -688,7 +688,7 @@ export async function readOpenCodeTranscripts({
   dbPath = join(homedir(), '.local', 'share', 'opencode', 'opencode.db'),
   days = 30,
   nowMs = Date.now(),
-  include = false,
+  include = true,
 } = {}) {
   const rootsChecked = [dbPath];
   if (!include) {

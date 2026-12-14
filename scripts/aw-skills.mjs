@@ -9,8 +9,9 @@
 import { realpathSync } from 'node:fs';
 import { copyFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { opencodeUserConfigDir, opencodeUserPluginDir } from './lib/memory/hook-install.mjs';
 import { buildReferenceMirrorMap } from './lib/mirror.mjs';
 import { repoRoot } from './lib/paths.mjs';
 import { KNOWN_STACKS, loadRegisteredReferences, loadRegisteredSkills } from './lib/registry.mjs';
@@ -41,14 +42,18 @@ import {
   runHookHealth,
 } from './lib/hook-health.mjs';
 import {
+  OPENCODE_RTK_CONFIG_FILENAME,
   RTK_ADDED_HOOK_KEY,
   RTK_EVENT,
   RTK_MARKER,
+  applyOpencodeRtk,
   codexRtkEntry,
   copilotRtkEntry,
   findRtkOnPath,
+  hasExternalOpencodeRtk,
   hasExternalRtkHook,
   mergeRtkHook,
+  opencodeRtkConfigPath,
   removeRtkHook,
   rtkHookCommand,
   rtkHookInstalled,
@@ -78,20 +83,21 @@ const USAGE = `Usage:
   aw-skills find "<query>" [--limit N] [--type skill|reference] [--json]
   aw-skills use <stack...> [--project <dir>]
   aw-skills use --list | --clear [--project <dir>]
-  aw-skills hooks install|uninstall|status --user [--health|--rtk] [--target claude|codex|cursor|copilot|antigravity] [--settings <path>] [--dry-run] [--json]
+  aw-skills hooks install|uninstall|status --user [--health|--rtk] [--target claude|codex|cursor|copilot|antigravity|opencode] [--settings <path>] [--dry-run] [--json]
   aw-skills doctor hooks [--project <dir>] [--json] [--fix-safe]`;
 
 function userHome(env = process.env) {
   return env.AW_HOME || env.HOME || homedir();
 }
 
-function resolveTarget(rawTarget, { allowCodex = false, allowCursor = false, allowCopilot = false } = {}) {
+function resolveTarget(rawTarget, { allowCodex = false, allowCursor = false, allowCopilot = false, allowOpencode = false } = {}) {
   const target = rawTarget ?? 'claude';
   const allowed = ['claude'];
   if (allowCodex) allowed.push('codex');
   if (allowCursor) allowed.push('cursor');
   if (allowCopilot) allowed.push('copilot');
   allowed.push('antigravity');
+  if (allowOpencode) allowed.push('opencode');
   if (!allowed.includes(target)) {
     throw new UsageError(`unknown target: ${target} (expected ${allowed.join(' or ')})`);
   }
@@ -376,7 +382,80 @@ async function hooksCommand(argv) {
   if (flags['--health'] && flags['--rtk']) throw new UsageError('hooks cannot combine --health and --rtk');
 
   if (flags['--rtk']) {
-    const target = resolveTarget(flags['--target'], { allowCodex: true, allowCursor: true, allowCopilot: true });
+    const target = resolveTarget(flags['--target'], { allowCodex: true, allowCursor: true, allowCopilot: true, allowOpencode: true });
+    if (target === 'opencode') {
+      const resolvedSetting = flags['--settings'] ? resolve(flags['--settings']) : null;
+      const pluginDir = resolvedSetting
+        ? (basename(resolvedSetting) === OPENCODE_RTK_CONFIG_FILENAME ? dirname(resolvedSetting) : resolvedSetting)
+        : opencodeUserPluginDir(process.env);
+      const configPath = opencodeRtkConfigPath(pluginDir);
+      const opencodeDir = resolvedSetting
+        ? (basename(dirname(pluginDir)) === 'plugins' ? dirname(dirname(pluginDir)) : dirname(pluginDir))
+        : opencodeUserConfigDir(process.env);
+      const rtkPath = findRtkOnPath({ env: process.env });
+      const rtkOnPath = Boolean(rtkPath);
+
+      if (action === 'install' && rtkPath === null) {
+        console.log(`No change: ${configPath} (rtk not on PATH)`);
+        return;
+      }
+
+      const currentCfg = await readSettings(configPath);
+      const installed = rtkHookInstalled(currentCfg, 'opencode');
+      const userRtkPresent = hasExternalRtkHook(currentCfg, 'opencode') || await hasExternalOpencodeRtk({ opencodeDir, pluginDir });
+
+      if (action === 'status') {
+        if (flags['--json']) {
+          console.log(JSON.stringify({ path: configPath, target, rtk: true, rtkOnPath, installed, userRtkPresent }, null, 2));
+        } else {
+          console.log(`rtk hook (${target}) ${installed ? 'installed' : 'not installed'}: ${configPath}`);
+        }
+        return;
+      }
+
+      const install = action === 'install';
+      const trackPath = addedSettingsPath(join(opencodeDir, 'aw-memory-rtk.json'));
+      const { doc, exists } = await readAddedDoc(trackPath);
+      const res = await applyOpencodeRtk({
+        action,
+        pluginDir,
+        opencodeDir,
+        addedHooks: doc.hooks ?? null,
+        dryRun: Boolean(flags['--dry-run']),
+      });
+      if (install && res.skippedReason === 'user-rtk-present') {
+        console.log(`No change: ${configPath} (user rtk hook preserved)`);
+        return;
+      }
+
+      const nextDoc = install
+        ? recordAddedHook(doc, RTK_ADDED_HOOK_KEY, { event: RTK_EVENT, marker: RTK_MARKER, command: configPath })
+        : removeAddedHook(doc, RTK_ADDED_HOOK_KEY);
+      const trackChanged = install
+        ? JSON.stringify(nextDoc) !== JSON.stringify(doc)
+        : (exists && JSON.stringify(nextDoc) !== JSON.stringify(doc));
+
+      if (!res.changed && !trackChanged) {
+        console.log(`No change: ${configPath}`);
+        return;
+      }
+      const verb = install ? 'install' : 'remove';
+      if (flags['--dry-run']) {
+        console.log(`Would update ${configPath} (${verb} rtk hook)`);
+        return;
+      }
+      if (trackChanged) {
+        if (!install && Object.keys(nextDoc).length === 0) {
+          await rm(trackPath, { force: true });
+        } else {
+          await mkdir(dirname(trackPath), { recursive: true });
+          await writeFile(trackPath, `${JSON.stringify(nextDoc, null, 2)}\n`, 'utf8');
+        }
+      }
+      console.log(`Updated ${configPath} (${install ? 'installed' : 'removed'} rtk hook)`);
+      return;
+    }
+
     const defaultPath = target === 'antigravity'
       ? join(antigravityConfigDir(), 'hooks.json')
       : target === 'codex'

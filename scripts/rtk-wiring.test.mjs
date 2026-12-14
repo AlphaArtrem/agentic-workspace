@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
-  chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile,
+  chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,18 +11,22 @@ import { fileURLToPath } from 'node:url';
 import { applySafeFixes, isAwOwnedCommand, runHookHealth } from './lib/hook-health.mjs';
 import {
   ANTIGRAVITY_RTK_BUNDLE,
+  OPENCODE_RTK_CONFIG_FILENAME,
   RTK_ADDED_HOOK_KEY,
   RTK_EVENT,
   RTK_MARKER,
   RTK_TARGETS,
   RTK_TIMEOUT_SECONDS,
+  applyOpencodeRtk,
   codexRtkEntry,
   copilotRtkEntry,
   findRtkOnPath,
+  hasExternalOpencodeRtk,
   hasExternalRtkHook,
   isAnyRtkHookCommand,
   isAwRtkHookCommand,
   mergeRtkHook,
+  opencodeRtkConfigPath,
   removeRtkHook,
   rtkHookCommand,
   rtkHookInstalled,
@@ -65,7 +69,8 @@ test('rtk constants and command predicates', () => {
   assert.equal(RTK_TIMEOUT_SECONDS, 10);
   assert.equal(ANTIGRAVITY_RTK_BUNDLE, 'aw-rtk');
   assert.equal(RTK_ADDED_HOOK_KEY, 'aw-rtk');
-  assert.deepEqual(RTK_TARGETS, ['claude', 'codex', 'cursor', 'copilot', 'antigravity']);
+  assert.deepEqual(RTK_TARGETS, ['claude', 'codex', 'cursor', 'copilot', 'antigravity', 'opencode']);
+  assert.equal(OPENCODE_RTK_CONFIG_FILENAME, 'rtk.json');
 
   const claudeCmd = rtkHookCommand('claude', { platform: 'darwin' });
   assert.equal(isAwRtkHookCommand(claudeCmd), true);
@@ -158,7 +163,7 @@ test('findRtkOnPath detects executable rtk and ignores missing or non-executable
 });
 
 test('mergeRtkHook and removeRtkHook are idempotent and clean across claude, codex, cursor, copilot, and antigravity', () => {
-  for (const target of RTK_TARGETS) {
+  for (const target of RTK_TARGETS.filter((t) => t !== 'opencode')) {
     const initial = { theme: 'dark', hooks: target === 'antigravity' ? undefined : { Stop: [{ hooks: [{ type: 'command', command: 'echo stop' }] }] } };
     if (target === 'antigravity') delete initial.hooks;
     if (target === 'cursor' || target === 'copilot') initial.version = 1;
@@ -508,4 +513,123 @@ test('runHookHealth reports healthy when aw-rtk is installed across claude, code
   assert.equal(await readFile(join(home, '.cursor', 'hooks.json'), 'utf8'), beforeCursor);
   assert.equal(await readFile(join(home, '.copilot', 'hooks', 'aw-hooks.json'), 'utf8'), beforeCopilot);
   assert.equal(await readFile(join(home, '.gemini', 'config', 'hooks.json'), 'utf8'), beforeAg);
+});
+
+test('OpenCode RTK wiring (rtk.json), external RTK preservation, aw-skills CLI, and hook-health checks', async (t) => {
+  const { home, bin, project } = await makeSandbox(t);
+  const ocDir = join(home, '.config', 'opencode');
+  const pluginDir = join(ocDir, 'plugins', 'aw-memory');
+  const rtkJsonPath = opencodeRtkConfigPath(pluginDir);
+  assert.equal(rtkJsonPath, join(pluginDir, 'rtk.json'));
+
+  // Missing rtk on PATH -> no-op
+  const noRtkEnv = { HOME: home, AW_HOME: home, PATH: '/usr/bin:/bin' };
+  const skipped = runAwSkills(['hooks', 'install', '--user', '--rtk', '--target', 'opencode'], noRtkEnv);
+  assert.equal(skipped.status, 0, skipped.stderr);
+  assert.match(skipped.stdout, /No change: .* \(rtk not on PATH\)/);
+  await assert.rejects(readFile(rtkJsonPath, 'utf8'), { code: 'ENOENT' });
+
+  // Stub rtk on PATH
+  await writeStubExec(bin, 'rtk', 'exit 0');
+  const rtkEnv = { HOME: home, AW_HOME: home, PATH: `${bin}:/usr/bin:/bin` };
+
+  // External sibling *rtk* plugin in plugins/ -> preserved
+  await mkdir(join(ocDir, 'plugins', 'rtk-plugin'), { recursive: true });
+  assert.equal(await hasExternalOpencodeRtk({ opencodeDir: ocDir, pluginDir }), true);
+  const preservedSibling = runAwSkills(['hooks', 'install', '--user', '--rtk', '--target', 'opencode'], rtkEnv);
+  assert.equal(preservedSibling.status, 0, preservedSibling.stderr);
+  assert.match(preservedSibling.stdout, /No change: .* \(user rtk hook preserved\)/);
+  await assert.rejects(readFile(rtkJsonPath, 'utf8'), { code: 'ENOENT' });
+
+  const statusExt = runAwSkills(['hooks', 'status', '--user', '--rtk', '--target', 'opencode', '--json'], rtkEnv);
+  assert.equal(statusExt.status, 0);
+  assert.deepEqual(JSON.parse(statusExt.stdout), {
+    path: rtkJsonPath,
+    target: 'opencode',
+    rtk: true,
+    rtkOnPath: true,
+    installed: false,
+    userRtkPresent: true,
+  });
+
+  await rm(join(ocDir, 'plugins', 'rtk-plugin'), { recursive: true, force: true });
+
+  // External rtk entry in opencode.jsonc plugins array -> preserved
+  await writeFile(join(ocDir, 'opencode.jsonc'), '{\n  // user config\n  "plugins": ["@custom/opencode-rtk"],\n}\n', 'utf8');
+  assert.equal(await hasExternalOpencodeRtk({ opencodeDir: ocDir, pluginDir }), true);
+  const preservedJsonc = await applyOpencodeRtk({ action: 'install', pluginDir, opencodeDir: ocDir });
+  assert.equal(preservedJsonc.skippedReason, 'user-rtk-present');
+  await rm(join(ocDir, 'opencode.jsonc'), { force: true });
+
+  // Fresh install, byte-stable re-run, status, hook-health, and uninstall
+  const installed = runAwSkills(['hooks', 'install', '--user', '--rtk', '--target', 'opencode'], rtkEnv);
+  assert.equal(installed.status, 0, installed.stderr);
+  const cfg = JSON.parse(await readFile(rtkJsonPath, 'utf8'));
+  assert.deepEqual(cfg, { enabled: true, marker: RTK_MARKER });
+  assert.equal(rtkHookInstalled(cfg, 'opencode'), true);
+
+  const trackDoc = JSON.parse(await readFile(join(ocDir, 'aw-added-settings.json'), 'utf8'));
+  assert.equal(trackDoc.hooks[RTK_ADDED_HOOK_KEY].marker, RTK_MARKER);
+
+  const reInstall = runAwSkills(['hooks', 'install', '--user', '--rtk', '--target', 'opencode'], rtkEnv);
+  assert.equal(reInstall.status, 0, reInstall.stderr);
+  assert.match(reInstall.stdout, /^No change:/);
+
+  const statusOk = runAwSkills(['hooks', 'status', '--user', '--rtk', '--target', 'opencode', '--json'], rtkEnv);
+  assert.equal(statusOk.status, 0);
+  assert.deepEqual(JSON.parse(statusOk.stdout), {
+    path: rtkJsonPath,
+    target: 'opencode',
+    rtk: true,
+    rtkOnPath: true,
+    installed: true,
+    userRtkPresent: false,
+  });
+
+  // runHookHealth healthy with rtk on PATH, missing_interpreter when rtk removed
+  const healthy = await runHookHealth({ home, projectDir: project, env: rtkEnv });
+  assert.equal(healthy.healthy, true, JSON.stringify(healthy.issues));
+  const missingRtk = await runHookHealth({ home, projectDir: project, env: noRtkEnv });
+  assert.equal(missingRtk.healthy, false);
+  const rtkIssue = missingRtk.issues.find((i) => i.app === 'opencode' && i.code === 'missing_interpreter' && i.details?.interpreter === 'rtk');
+  assert.ok(rtkIssue);
+  assert.equal(rtkIssue.awOwned, true);
+
+  const uninstalled = runAwSkills(['hooks', 'uninstall', '--user', '--rtk', '--target', 'opencode'], rtkEnv);
+  assert.equal(uninstalled.status, 0, uninstalled.stderr);
+  await assert.rejects(readFile(rtkJsonPath, 'utf8'), { code: 'ENOENT' });
+  await assert.rejects(lstat(pluginDir), { code: 'ENOENT' });
+  await assert.rejects(readFile(join(ocDir, 'aw-added-settings.json'), 'utf8'), { code: 'ENOENT' });
+
+  // External rtk entry in JSONC opencode.json -> detected via stripJsonc
+  await writeFile(join(ocDir, 'opencode.json'), '{\n  // JSONC in opencode.json\n  "plugin": ["@custom/opencode-rtk"],\n}\n', 'utf8');
+  assert.equal(await hasExternalOpencodeRtk({ opencodeDir: ocDir, pluginDir }), true);
+  await rm(join(ocDir, 'opencode.json'), { force: true });
+
+  // User-authored rtk.json (no AW_RTK_HOOK marker) is preserved on both install and uninstall
+  await mkdir(pluginDir, { recursive: true });
+  const userRtkBytes = '{\n  "enabled": true,\n  "custom": "keep"\n}\n';
+  await writeFile(rtkJsonPath, userRtkBytes, 'utf8');
+  assert.equal(hasExternalRtkHook(JSON.parse(userRtkBytes), 'opencode'), true);
+
+  const preserveOnInstall = runAwSkills(['hooks', 'install', '--user', '--rtk', '--target', 'opencode'], rtkEnv);
+  assert.equal(preserveOnInstall.status, 0, preserveOnInstall.stderr);
+  assert.match(preserveOnInstall.stdout, /No change: .* \(user rtk hook preserved\)/);
+  assert.equal(await readFile(rtkJsonPath, 'utf8'), userRtkBytes);
+
+  const statusUserRtk = runAwSkills(['hooks', 'status', '--user', '--rtk', '--target', 'opencode', '--json'], rtkEnv);
+  assert.equal(statusUserRtk.status, 0);
+  assert.deepEqual(JSON.parse(statusUserRtk.stdout), {
+    path: rtkJsonPath,
+    target: 'opencode',
+    rtk: true,
+    rtkOnPath: true,
+    installed: false,
+    userRtkPresent: true,
+  });
+
+  const preserveOnUninstall = runAwSkills(['hooks', 'uninstall', '--user', '--rtk', '--target', 'opencode'], rtkEnv);
+  assert.equal(preserveOnUninstall.status, 0, preserveOnUninstall.stderr);
+  assert.match(preserveOnUninstall.stdout, /^No change:/);
+  assert.equal(await readFile(rtkJsonPath, 'utf8'), userRtkBytes);
 });

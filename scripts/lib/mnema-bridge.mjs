@@ -105,6 +105,7 @@ export function resolveStoreDir({ argv = [], env = process.env, cwd = process.cw
     || argv.includes('--antigravity-user')
     || argv.includes('--cursor-user')
     || argv.includes('--copilot-user')
+    || argv.includes('--opencode-user')
   );
   // Untrusted user-level hooks resolve their target from stdin (`input.cwd`)
   // inside Mnema rather than `process.cwd()` or `CLAUDE_PROJECT_DIR`, so avoid
@@ -178,6 +179,9 @@ export function hookSafeStdout(argv, notice) {
     return event === 'pre-tool-use' ? '{"permission":"allow"}\n' : '{}\n';
   }
   if (argv.includes('--copilot-user') || argv.includes('--copilot')) {
+    return event === 'session-start' ? `${JSON.stringify({ additionalContext: notice })}\n` : '{}\n';
+  }
+  if (argv.includes('--opencode-user') || argv.includes('--opencode')) {
     return event === 'session-start' ? `${JSON.stringify({ additionalContext: notice })}\n` : '{}\n';
   }
   if (event !== 'session-start') return '';

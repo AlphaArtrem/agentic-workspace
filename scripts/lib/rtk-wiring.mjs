@@ -1,14 +1,16 @@
 // Pure settings edits and PATH detection for wiring RTK (Rust Token Killer)
-// PreToolUse command-output filtering across Claude Code, Codex, Cursor, Copilot, and Antigravity.
+// PreToolUse command-output filtering across Claude Code, Codex, Cursor, Copilot, Antigravity, and OpenCode.
 import { accessSync, constants as fsConstants, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { basename, dirname, join, resolve } from 'node:path';
 
 export const RTK_EVENT = 'PreToolUse';
 export const RTK_MARKER = 'AW_RTK_HOOK';
 export const RTK_TIMEOUT_SECONDS = 10;
 export const ANTIGRAVITY_RTK_BUNDLE = 'aw-rtk';
 export const RTK_ADDED_HOOK_KEY = 'aw-rtk';
-export const RTK_TARGETS = Object.freeze(['claude', 'codex', 'cursor', 'copilot', 'antigravity']);
+export const OPENCODE_RTK_CONFIG_FILENAME = 'rtk.json';
+export const RTK_TARGETS = Object.freeze(['claude', 'codex', 'cursor', 'copilot', 'antigravity', 'opencode']);
 
 const USER_RTK_HOOK_RE = /(?:^|\s|['"/\\])rtk(?:\.exe)?['"]?\s+hook\b/;
 
@@ -51,6 +53,9 @@ export function isAnyRtkHookCommand(command) {
 
 export function rtkHookCommand(target, { platform = process.platform } = {}) {
   assertValidTarget(target);
+  if (target === 'opencode') {
+    throw new TypeError('opencode uses rtk.json via applyOpencodeRtk, not a shell hook command');
+  }
   if (platform === 'win32') {
     if (target === 'claude') {
       return `where rtk >nul 2>nul && rtk hook claude || ver >nul & rem ${RTK_MARKER}`;
@@ -143,6 +148,9 @@ export function rtkHookInstalled(settings, target) {
   assertValidTarget(target);
   try {
     if (!isPlainObject(settings)) return false;
+    if (target === 'opencode') {
+      return settings.enabled === true && settings.marker === RTK_MARKER;
+    }
     return groupsHaveCommand(eventGroups(settings, target), isAwRtkHookCommand);
   } catch {
     return false;
@@ -151,6 +159,9 @@ export function rtkHookInstalled(settings, target) {
 
 export function hasExternalRtkHook(settings, target, { antigravityPluginHooks = null } = {}) {
   assertValidTarget(target);
+  if (target === 'opencode') {
+    return isPlainObject(settings) && settings.enabled === true && settings.marker !== RTK_MARKER;
+  }
   if (target === 'antigravity') {
     if (isPlainObject(settings)) {
       for (const topVal of Object.values(settings)) {
@@ -296,4 +307,179 @@ export function removeRtkHook(settings, target, { addedHooks = null } = {}) {
   }
 
   return next;
+}
+
+export function opencodeRtkConfigPath(pluginDir) {
+  return join(pluginDir, OPENCODE_RTK_CONFIG_FILENAME);
+}
+
+function stripJsonc(text) {
+  let out = '';
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    const next = text[i + 1];
+    if (inString) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      i += 1;
+      while (i + 1 < text.length && text[i + 1] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i + 1 < text.length && !(text[i] === '*' && text[i + 1] === '/')) i += 1;
+      i += 1;
+      continue;
+    }
+    out += ch;
+  }
+  let cleaned = '';
+  inString = false;
+  escaped = false;
+  for (let j = 0; j < out.length; j += 1) {
+    const ch = out[j];
+    if (inString) {
+      cleaned += ch;
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      cleaned += ch;
+      continue;
+    }
+    if (ch === ',') {
+      let k = j + 1;
+      while (k < out.length && /\s/.test(out[k])) k += 1;
+      if (out[k] === '}' || out[k] === ']') continue;
+    }
+    cleaned += ch;
+  }
+  return cleaned;
+}
+
+async function readJson(filePath, { jsonc = false } = {}) {
+  let text = null;
+  try {
+    text = await readFile(filePath, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return { exists: false, text: null, data: null };
+    throw error;
+  }
+  try {
+    const raw = jsonc ? stripJsonc(text) : text;
+    return { exists: true, text, data: JSON.parse(raw) };
+  } catch {
+    return { exists: true, text, data: null };
+  }
+}
+
+function pluginListHasRtk(list) {
+  if (!Array.isArray(list)) return false;
+  return list.some((entry) => {
+    if (typeof entry === 'string') return /(?:^|[^a-z])rtk(?:[^a-z]|$)/i.test(entry);
+    if (isPlainObject(entry) && typeof entry.name === 'string') return /(?:^|[^a-z])rtk(?:[^a-z]|$)/i.test(entry.name);
+    return false;
+  });
+}
+
+export async function hasExternalOpencodeRtk({ opencodeDir, pluginDir } = {}) {
+  const resolvedPluginDir = pluginDir ? resolve(pluginDir) : null;
+  const pluginsParent = resolvedPluginDir
+    ? dirname(resolvedPluginDir)
+    : (opencodeDir ? join(resolve(opencodeDir), 'plugins') : null);
+  const resolvedOcDir = opencodeDir
+    ? resolve(opencodeDir)
+    : (pluginsParent && basename(pluginsParent) === 'plugins' ? dirname(pluginsParent) : null);
+
+  if (pluginsParent) {
+    try {
+      const entries = await readdir(pluginsParent, { withFileTypes: true });
+      const selfName = resolvedPluginDir ? basename(resolvedPluginDir) : null;
+      for (const entry of entries) {
+        if (selfName && entry.name === selfName) continue;
+        if (entry.name.includes('.aw-backup-') || entry.name.includes('.mnema-backup-')) continue;
+        if ((entry.isDirectory() || entry.isFile() || entry.isSymbolicLink()) && entry.name.toLowerCase().includes('rtk')) {
+          return true;
+        }
+      }
+    } catch {
+      // Missing or unreadable plugins dir.
+    }
+  }
+
+  if (resolvedOcDir) {
+    for (const fileName of ['opencode.json', 'opencode.jsonc']) {
+      const { data: parsed } = await readJson(join(resolvedOcDir, fileName), { jsonc: true });
+      if (isPlainObject(parsed) && (pluginListHasRtk(parsed.plugins) || pluginListHasRtk(parsed.plugin))) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+export async function applyOpencodeRtk({ action = 'install', pluginDir, opencodeDir, addedHooks = null, dryRun = false } = {}) {
+  const resolvedPluginDir = resolve(pluginDir);
+  const configPath = opencodeRtkConfigPath(resolvedPluginDir);
+  const { exists, text: currentText, data: currentObj } = await readJson(configPath);
+
+  if (action === 'uninstall') {
+    if (!exists) {
+      return { path: configPath, result: 'unchanged', changed: false, installed: false, skippedReason: null };
+    }
+    const isAwOwned = rtkHookInstalled(currentObj, 'opencode') || Boolean(addedHooks?.[RTK_ADDED_HOOK_KEY]);
+    if (!isAwOwned) {
+      return { path: configPath, result: 'unchanged', changed: false, installed: false, skippedReason: 'user-rtk-present' };
+    }
+    if (!dryRun) {
+      await rm(configPath, { force: true });
+      try {
+        if ((await readdir(resolvedPluginDir)).length === 0) {
+          await rm(resolvedPluginDir, { recursive: true, force: true });
+        }
+      } catch {
+        // Ignore missing or unreadable pluginDir.
+      }
+    }
+    return { path: configPath, result: 'removed', changed: true, installed: false, skippedReason: null };
+  }
+
+  const wanted = `${JSON.stringify({ enabled: true, marker: RTK_MARKER }, null, 2)}\n`;
+  if (exists && hasExternalRtkHook(currentObj, 'opencode')) {
+    return { path: configPath, result: 'unchanged', changed: false, installed: false, skippedReason: 'user-rtk-present' };
+  }
+  const alreadyInstalled = rtkHookInstalled(currentObj, 'opencode');
+  if (!alreadyInstalled && await hasExternalOpencodeRtk({ opencodeDir, pluginDir: resolvedPluginDir })) {
+    return { path: configPath, result: 'unchanged', changed: false, installed: false, skippedReason: 'user-rtk-present' };
+  }
+  if (currentText === wanted) {
+    return { path: configPath, result: 'unchanged', changed: false, installed: true, skippedReason: null };
+  }
+  if (!dryRun) {
+    await mkdir(dirname(configPath), { recursive: true });
+    await writeFile(configPath, wanted, 'utf8');
+  }
+  return {
+    path: configPath,
+    result: !exists ? 'created' : 'updated',
+    changed: true,
+    installed: true,
+    skippedReason: null,
+  };
 }

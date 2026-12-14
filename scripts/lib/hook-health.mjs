@@ -14,9 +14,22 @@ import {
   parseAddedSettingsDoc,
   removeAddedHook,
 } from './health-hook-install.mjs';
-import { hookCommandBin, isAwHookCommand, stableNodePath } from './memory/hook-install.mjs';
+import {
+  OPENCODE_PLUGIN_DIR_NAME,
+  OPENCODE_PROJECT_HOOK_MARKER,
+  OPENCODE_USER_HOOK_MARKER,
+  hookCommandBin,
+  isAwHookCommand,
+  opencodeUserConfigDir,
+  stableNodePath,
+} from './memory/hook-install.mjs';
 import { MODEL_SPLIT_MARKER } from './model-split.mjs';
-import { isAnyRtkHookCommand, isAwRtkHookCommand } from './rtk-wiring.mjs';
+import {
+  OPENCODE_RTK_CONFIG_FILENAME,
+  RTK_MARKER,
+  isAnyRtkHookCommand,
+  isAwRtkHookCommand,
+} from './rtk-wiring.mjs';
 import { isNudgeCommand } from './skill-nudge-install.mjs';
 import { addedSettingsPath } from './skill-overrides.mjs';
 
@@ -60,6 +73,7 @@ const SHELL_BUILTINS = new Set([
 const SHELL_LEADING_KEYWORDS = new Set(['if', 'elif', 'then', 'else', 'do', '{']);
 const KNOWN_INTERPRETERS = /^(?:node|nodejs|python|python3(?:\.\d+)?|bash|sh|zsh|dash|ruby|perl|deno|bun|uv)(?:\.exe)?$/i;
 const SCRIPT_EXT_RE = /\.(?:mjs|cjs|js|ts|mts|cts|py|sh|bash|zsh|rb|pl)$/i;
+const CELLAR_NODE_RE = /[/\\]Cellar[/\\]node(?:@[^/\\]+)?[/\\][^/\\]+[/\\]bin[/\\]node(?:\.exe)?$/i;
 
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
@@ -832,12 +846,18 @@ export async function discoverHookConfigs({
     }
   }
 
-  const ocUserDir = opencodeDir ?? join(resolvedHome, '.config', 'opencode');
+  const ocUserDir = opencodeDir ? resolve(opencodeDir) : opencodeUserConfigDir(env, home);
   for (const name of ['opencode.json', 'opencode.jsonc']) {
-    targets.push({ app: 'opencode', scope: 'user', path: join(ocUserDir, name), validateEvents: false, jsonc: name.endsWith('.jsonc'), presenceOnly: true });
+    targets.push({ app: 'opencode', scope: 'user', path: join(ocUserDir, name), validateEvents: false, jsonc: true, presenceOnly: true });
     if (projectDir) {
-      targets.push({ app: 'opencode', scope: 'project', path: join(baseDir, name), validateEvents: false, jsonc: name.endsWith('.jsonc'), presenceOnly: true });
+      targets.push({ app: 'opencode', scope: 'project', path: join(baseDir, name), validateEvents: false, jsonc: true, presenceOnly: true });
     }
+  }
+  const ocPluginTargets = [
+    { app: 'opencode', scope: 'user', path: join(ocUserDir, 'plugins', OPENCODE_PLUGIN_DIR_NAME), isPluginDir: true },
+  ];
+  if (projectDir) {
+    ocPluginTargets.push({ app: 'opencode', scope: 'project', path: join(baseDir, '.opencode', 'plugins', OPENCODE_PLUGIN_DIR_NAME), isPluginDir: true });
   }
 
   const seenPaths = new Set();
@@ -917,6 +937,29 @@ export async function discoverHookConfigs({
         ...e,
         awOwned: e.statusLine ? false : isAwOwnedCommand(e.command, addedHooks),
       })),
+    });
+  }
+
+  for (const ocPlugin of ocPluginTargets) {
+    const resolvedPath = resolve(ocPlugin.path);
+    if (seenPaths.has(resolvedPath)) continue;
+    let dirExists = false;
+    try {
+      dirExists = (await stat(resolvedPath)).isDirectory();
+    } catch {
+      dirExists = false;
+    }
+    if (!dirExists) continue;
+    seenPaths.add(resolvedPath);
+    configs.push({
+      app: 'opencode',
+      scope: ocPlugin.scope,
+      path: resolvedPath,
+      valid: true,
+      validateEvents: false,
+      isPluginDir: true,
+      events: [],
+      entries: [],
     });
   }
 
@@ -1058,6 +1101,212 @@ async function fileExistsRegular(path) {
   }
 }
 
+async function validateOpenCodePluginConfig(cfg, { pathEnv, versionCache, issues }) {
+  const pluginDir = cfg.path;
+  const pkgPath = join(pluginDir, 'package.json');
+  const idxPath = join(pluginDir, 'index.mjs');
+  const rtkPath = join(pluginDir, OPENCODE_RTK_CONFIG_FILENAME);
+
+  const pkg = await readJsonFile(pkgPath);
+  let idxText = null;
+  let idxReadError = null;
+  try {
+    idxText = await readFile(idxPath, 'utf8');
+  } catch (error) {
+    if (error.code !== 'ENOENT') idxReadError = error.message;
+  }
+
+  if (pkg.exists || idxText !== null || idxReadError !== null) {
+    if (!pkg.exists) {
+      issues.push({
+        code: 'invalid_json',
+        severity: 'error',
+        app: 'opencode',
+        path: pkgPath,
+        event: null,
+        command: '',
+        awOwned: true,
+        message: `OpenCode plugin is missing package.json at ${pkgPath}`,
+        details: { error: 'missing package.json' },
+      });
+    } else if (pkg.invalid) {
+      issues.push({
+        code: 'invalid_json',
+        severity: 'error',
+        app: 'opencode',
+        path: pkgPath,
+        event: null,
+        command: '',
+        awOwned: true,
+        message: `OpenCode plugin package.json is invalid JSON: ${pkg.invalid}`,
+        details: { error: pkg.invalid },
+      });
+    } else if (
+      pkg.value.type !== 'module'
+      || pkg.value.exports?.['.'] !== './index.mjs'
+      || pkg.value.exports?.['./server'] !== './index.mjs'
+    ) {
+      issues.push({
+        code: 'invalid_json',
+        severity: 'error',
+        app: 'opencode',
+        path: pkgPath,
+        event: null,
+        command: '',
+        awOwned: true,
+        message: `OpenCode plugin package.json missing type/exports for ./index.mjs in ${pkgPath}`,
+        details: { error: 'invalid package.json exports' },
+      });
+    }
+
+    if (idxText === null) {
+      issues.push({
+        code: 'missing_script',
+        severity: 'error',
+        app: 'opencode',
+        path: idxPath,
+        event: null,
+        command: '',
+        awOwned: true,
+        message: idxReadError ? `Cannot read OpenCode plugin "${idxPath}": ${idxReadError}` : `Missing OpenCode plugin script "${idxPath}"`,
+        details: { scriptPath: idxPath },
+      });
+    } else {
+      const isUserPlugin = /const\s+IS_USER_PLUGIN\s*=\s*true\b/.test(idxText)
+        || idxText.includes(OPENCODE_USER_HOOK_MARKER);
+      if (!/define\(\s*\{\s*id\s*:/.test(idxText)) {
+        issues.push({
+          code: 'missing_script',
+          severity: 'error',
+          app: 'opencode',
+          path: idxPath,
+          event: null,
+          command: '',
+          awOwned: true,
+          message: `OpenCode plugin "${idxPath}" is missing define({ id: ... })`,
+          details: { scriptPath: idxPath },
+        });
+      }
+
+      let nodeBin = null;
+      let cliBin = null;
+      const nodeMatch = idxText.match(/const\s+NODE_BIN\s*=\s*("(?:[^"\\]|\\.)*")/);
+      const cliMatch = idxText.match(/const\s+CLI_BIN\s*=\s*("(?:[^"\\]|\\.)*")/);
+      if (nodeMatch) {
+        try { nodeBin = JSON.parse(nodeMatch[1]) || null; } catch {}
+      }
+      if (cliMatch) {
+        try { cliBin = JSON.parse(cliMatch[1]) || null; } catch {}
+      }
+
+      if ((isUserPlugin && !cliBin) || (cliBin && !(await fileExistsRegular(cliBin)))) {
+        issues.push({
+          code: 'missing_script',
+          severity: 'error',
+          app: 'opencode',
+          path: idxPath,
+          event: null,
+          command: cliBin ?? '',
+          awOwned: true,
+          message: `Missing OpenCode plugin CLI "${cliBin || ''}" in ${idxPath}`,
+          details: { scriptPath: cliBin || idxPath, interpreter: nodeBin },
+        });
+      }
+
+      const isCellarNode = (p) => typeof p === 'string' && CELLAR_NODE_RE.test(p);
+      if (isUserPlugin && !nodeBin) {
+        issues.push({
+          code: 'missing_interpreter',
+          severity: 'error',
+          app: 'opencode',
+          path: idxPath,
+          event: null,
+          command: 'NODE_BIN',
+          awOwned: true,
+          message: `Missing NODE_BIN in OpenCode plugin ${idxPath}`,
+          details: { runtime: 'node', interpreter: 'node', minVersion: '22.5.0', scriptPath: idxPath },
+        });
+      } else if (nodeBin) {
+        const resolvedBin = resolveExecutableOnPath(nodeBin, pathEnv);
+        if (!resolvedBin || isCellarNode(nodeBin)) {
+          issues.push({
+            code: 'missing_interpreter',
+            severity: 'error',
+            app: 'opencode',
+            path: idxPath,
+            event: null,
+            command: nodeBin,
+            awOwned: true,
+            message: isCellarNode(nodeBin)
+              ? `OpenCode plugin "${idxPath}" uses fragile Homebrew Cellar Node path "${nodeBin}"`
+              : `Missing Node interpreter "${nodeBin}" for OpenCode plugin ${idxPath}`,
+            details: {
+              runtime: 'node',
+              interpreter: nodeBin,
+              minVersion: '22.5.0',
+              ...(isCellarNode(nodeBin) ? { cellarPath: true } : {}),
+              scriptPath: idxPath,
+            },
+          });
+        } else {
+          const actual = getInterpreterVersion(resolvedBin, versionCache);
+          if (actual && compareSemver(actual, '22.5.0') < 0) {
+            issues.push({
+              code: 'interpreter_too_old',
+              severity: 'error',
+              app: 'opencode',
+              path: idxPath,
+              event: null,
+              command: nodeBin,
+              awOwned: true,
+              message: `Node ${actual} at "${resolvedBin}" is older than required 22.5.0 for OpenCode plugin ${idxPath}`,
+              details: {
+                runtime: 'node',
+                interpreter: nodeBin,
+                resolvedBin,
+                actualVersion: actual,
+                minVersion: '22.5.0',
+                scriptPath: idxPath,
+              },
+            });
+          }
+        }
+      }
+    }
+  }
+
+  const rtkJson = await readJsonFile(rtkPath);
+  if (rtkJson.exists) {
+    if (rtkJson.invalid) {
+      issues.push({
+        code: 'invalid_json',
+        severity: 'error',
+        app: 'opencode',
+        path: rtkPath,
+        event: null,
+        command: '',
+        awOwned: true,
+        message: `OpenCode RTK config ${rtkPath} is invalid JSON: ${rtkJson.invalid}`,
+        details: { error: rtkJson.invalid },
+      });
+    } else if (rtkJson.value.enabled === true && rtkJson.value.marker === RTK_MARKER) {
+      if (!resolveExecutableOnPath('rtk', pathEnv)) {
+        issues.push({
+          code: 'missing_interpreter',
+          severity: 'error',
+          app: 'opencode',
+          path: rtkPath,
+          event: null,
+          command: 'rtk',
+          awOwned: true,
+          message: `Missing interpreter/command "rtk" for OpenCode RTK config ${rtkPath}`,
+          details: { interpreter: 'rtk', scriptPath: null },
+        });
+      }
+    }
+  }
+}
+
 export async function runHookHealth(options = {}) {
   const home = resolveHome(options);
   const env = options.env ?? process.env;
@@ -1073,6 +1322,11 @@ export async function runHookHealth(options = {}) {
   const pathEnv = env.PATH ?? process.env.PATH ?? '';
 
   for (const cfg of configs) {
+    if (cfg.isPluginDir) {
+      await validateOpenCodePluginConfig(cfg, { pathEnv, versionCache, issues });
+      continue;
+    }
+
     if (!cfg.valid) {
       issues.push({
         code: 'invalid_json',
@@ -1589,6 +1843,67 @@ export async function applySafeFixes(report, options = {}) {
   }
 
   for (const [filePath, fileIssues] of issuesByPath.entries()) {
+    if (fileIssues.some((issue) => issue.app === 'opencode' && basename(issue.path) === 'index.mjs')) {
+      let idxText = null;
+      try {
+        idxText = await readFile(filePath, 'utf8');
+      } catch {
+        for (const issue of fileIssues) skipped.push({ issue, reason: 'OpenCode index.mjs unreadable' });
+        continue;
+      }
+      const isAwPlugin = idxText.includes(OPENCODE_USER_HOOK_MARKER) || idxText.includes(OPENCODE_PROJECT_HOOK_MARKER);
+      if (!isAwPlugin) {
+        for (const issue of fileIssues) skipped.push({ issue, reason: 'not AW-owned' });
+        continue;
+      }
+      let nextIdxText = idxText;
+      let fileChanged = false;
+      for (const issue of fileIssues) {
+        if (!['interpreter_too_old', 'missing_interpreter'].includes(issue.code)) {
+          skipped.push({ issue, reason: `no safe auto-fix for ${issue.code}` });
+          continue;
+        }
+        const minVersion = issue.details?.minVersion ?? '22.5.0';
+        const found = findCandidateInterpreter('node', minVersion, { env });
+        if (!found) {
+          skipped.push({ issue, reason: `no node >= ${minVersion} found on PATH` });
+          continue;
+        }
+        if (issue.details?.cellarPath && CELLAR_NODE_RE.test(found.resolved)) {
+          skipped.push({ issue, reason: 'no non-Cellar node found on PATH' });
+          continue;
+        }
+        const replaced = nextIdxText.replace(
+          /^(const\s+NODE_BIN\s*=\s*)("(?:[^"\\]|\\.)*")(\s*;?)$/m,
+          (_, prefix, _old, suffix) => `${prefix}${JSON.stringify(found.resolved)}${suffix}`,
+        );
+        if (replaced === nextIdxText) {
+          skipped.push({ issue, reason: 'could not rewrite NODE_BIN in index.mjs' });
+          continue;
+        }
+        nextIdxText = replaced;
+        fileChanged = true;
+        fixed.push({
+          code: issue.code,
+          path: filePath,
+          action: 'pinned_interpreter',
+          interpreter: found.resolved,
+          version: found.version,
+        });
+      }
+      if (fileChanged) {
+        const pluginDir = dirname(filePath);
+        const pluginsParent = dirname(pluginDir);
+        const backupPath = join(pluginsParent, `${basename(pluginDir)}-index.mjs.aw-backup-${stamp}`);
+        await copyFile(filePath, backupPath);
+        backups.push(backupPath);
+        const tmpPath = join(pluginsParent, `.${basename(pluginDir)}-index.mjs.aw-tmp-${process.pid}`);
+        await writeFile(tmpPath, nextIdxText, 'utf8');
+        await rename(tmpPath, filePath);
+      }
+      continue;
+    }
+
     const parsed = await readJsonFile(filePath);
     if (!parsed.exists || parsed.invalid) {
       for (const issue of fileIssues) skipped.push({ issue, reason: 'config unreadable or invalid JSON' });
