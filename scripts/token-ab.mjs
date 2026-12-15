@@ -1359,6 +1359,55 @@ export async function runDeterministicSliceChecks({ repoDir = process.cwd() } = 
       && aboveThresholdChars <= 200
       && repeatChars === 0;
 
+    // --- S10: cross-app resume keeps the prompt cache: another app's work on the
+    // branch changes no SessionStart card (Claude and Codex), reaches the next
+    // session only through its first prompt (<= 2,500 chars, once), and names
+    // the Claude session after the branch thread.
+    const s10Dir = join(tmpRoot, 's10-repo');
+    await mkdir(s10Dir, { recursive: true });
+    execFileSync('git', ['init', '-q', '-b', 'feat/resume-probe'], { cwd: s10Dir, stdio: 'ignore' });
+    execFileSync('git', ['-c', 'user.name=probe', '-c', 'user.email=probe@localhost', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: s10Dir, stdio: 'ignore' });
+    await runMnemaProbe(mnemaCli, ['init', '--root', s10Dir], { cwd: s10Dir, homeDir: fakeHome });
+    const s10Hook = (event, input, flags = []) => runMnemaProbe(mnemaCli, ['hook', event, ...flags, '--root', s10Dir], {
+      cwd: s10Dir, homeDir: fakeHome, stdinText: JSON.stringify({ cwd: s10Dir, ...input }),
+    });
+    const s10Card = async (id, flags) => (await s10Hook('session-start', { session_id: id, source: 'startup' }, flags)).stdout;
+    const claudeCardBefore = await s10Card('s10-claude-before', []);
+    const codexCardBefore = await s10Card('s10-codex-before', ['--codex-user']);
+    // A Claude Code session changes a file and ends its turn: one checkpoint on the branch thread.
+    await s10Hook('user-prompt-submit', { session_id: 's10-claude-work', prompt: 'refactor the cache layer' });
+    const s10Transcript = join(tmpRoot, 's10-claude.jsonl');
+    await writeFile(s10Transcript, [
+      { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'e1', name: 'Edit', input: { file_path: join(s10Dir, 'cache.mjs') } }] } },
+      { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'e1', content: 'ok' }] } },
+    ].map((line) => JSON.stringify(line)).join('\n') + '\n', 'utf8');
+    await s10Hook('stop', { session_id: 's10-claude-work', transcript_path: s10Transcript });
+    const claudeCardAfter = await s10Card('s10-claude-after', []);
+    const codexCardAfter = await s10Card('s10-codex-after', ['--codex-user']);
+    const codexFirst = await s10Hook('user-prompt-submit', { session_id: 's10-codex-after', prompt: 'continue' }, ['--codex-user']);
+    const codexSecond = await s10Hook('user-prompt-submit', { session_id: 's10-codex-after', prompt: 'and then?' }, ['--codex-user']);
+    const claudeFirst = await s10Hook('user-prompt-submit', { session_id: 's10-claude-after', prompt: 'continue' });
+    const CATCHUP_MARK = 'Recent work on this branch';
+    const codexFirstCtx = extractAdditionalContext(codexFirst.stdout);
+    const catchupStart = codexFirstCtx.indexOf(CATCHUP_MARK);
+    const catchupChars = catchupStart >= 0 ? codexFirstCtx.slice(catchupStart).split('\n\n')[0].length : 0;
+    let claudeTitle = '';
+    try {
+      claudeTitle = String(JSON.parse(claudeFirst.stdout.trim() || '{}')?.hookSpecificOutput?.sessionTitle ?? '');
+    } catch {
+      claudeTitle = '';
+    }
+    const s10 = {
+      claudeCardUnchanged: claudeCardBefore !== '' && claudeCardAfter === claudeCardBefore,
+      codexCardUnchanged: codexCardBefore !== '' && codexCardAfter === codexCardBefore,
+      cardHasCatchup: claudeCardAfter.includes(CATCHUP_MARK) || codexCardAfter.includes(CATCHUP_MARK),
+      catchupChars,
+      catchupOnce: !extractAdditionalContext(codexSecond.stdout).includes(CATCHUP_MARK),
+      claudeTitle,
+    };
+    const s10Passed = s10.claudeCardUnchanged && s10.codexCardUnchanged && !s10.cardHasCatchup
+      && s10.catchupChars > 0 && s10.catchupChars <= 2500 && s10.catchupOnce && s10.claudeTitle === 'refactor the cache layer';
+
     return {
       s1_session_start_resume: {
         passed: s1SessionPassed,
@@ -1415,6 +1464,10 @@ export async function runDeterministicSliceChecks({ repoDir = process.cwd() } = 
         aboveThresholdChars,
         repeatChars,
         maxNudgeChars: 200,
+      },      s10_cross_app_resume_cache: {
+        passed: s10Passed,
+        ...s10,
+        maxCatchupChars: 2500,
       },
     };
   } finally {
@@ -1540,6 +1593,17 @@ export function compareReports({ baseline = null, abReport = null, sliceChecks }
           repeatChars: s8?.repeatChars,
         },
         expected: 'belowThresholdChars === 0 && 0 < aboveThresholdChars <= 200 && repeatChars === 0',
+      });
+    }
+
+    const s10 = sliceChecks.s10_cross_app_resume_cache;
+    if (!s10?.passed) {
+      findings.push({
+        code: 'S10_CROSS_APP_RESUME_REGRESSION',
+        area: 's10_cross_app_resume_cache',
+        message: 'Cross-app resume broke the prompt-cache contract: a SessionStart card changed, the catch-up left the first prompt or its 2,500-char cap, or the Claude session was not named after the branch thread.',
+        actual: s10 ?? null,
+        expected: 'cards unchanged and catch-up-free; 0 < catchupChars <= 2500 on the first prompt only; claudeTitle is the thread title',
       });
     }
   }
