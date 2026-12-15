@@ -17,7 +17,7 @@ Notable changes, newest first. Each milestone names the pull request or commits 
 - `aw-memory swarm run` starts the board, or reuses the one already running, and prints its address. `--no-board` or `AW_SWARM_BOARD=off` skips it.
 
 ### Security
-- Listens on `127.0.0.1` only and refuses any other `Host` header. A per-run random token in the printed address becomes an `HttpOnly`, `SameSite=Strict` cookie; every data route needs it. `GET` only, a strict Content-Security-Policy, no external requests, and the page renders data as text. Prompts, environment, worktree paths, keys and worker output never reach the page.
+- Listens on `127.0.0.1` only and refuses any other `Host` header. A random token made when the board starts, carried in the printed address, becomes an `HttpOnly`, `SameSite=Strict` cookie; every data route needs it. `GET` only, a strict Content-Security-Policy, no external requests, and the page renders data as text. Prompts, environment, worktree paths, keys and worker output never reach the page.
 
 ### How to use
 Run a swarm as before; the board address appears on its output. The board closes itself 30 minutes after the last worker and the last open page are gone. `aw-memory board --status` shows whether one is running.

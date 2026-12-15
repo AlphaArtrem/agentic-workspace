@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { cleanupActiveProcessGroups, signalKillSync } from './lib/process-supervisor.mjs';
 import {
-  MAX_SSE_CLIENTS, MAX_THREADS, buildSnapshot, createBoardServer, ensureBoard, readBoardFile,
+  MAX_SSE_CLIENTS, MAX_THREADS, boardRunning, buildSnapshot, createBoardServer, ensureBoard, readBoardFile,
 } from './lib/swarm-board-server.mjs';
 import { SWARM_STATE_SCHEMA, registerRepoForBoard, swarmHome, writeSwarmState, writeVerdicts } from './lib/swarm-orchestrator.mjs';
 
@@ -115,7 +115,7 @@ test('Host header other than 127.0.0.1:port or localhost:port is 403', async () 
 
 test('auth: bad token 401, good token 303 with strict HttpOnly cookie', async () => {
   const board = await startServer(makeEnv());
-  assert.equal((await get(board.port, '/healthz')).body, '{"ok":true}');
+  assert.deepEqual(JSON.parse((await get(board.port, '/healthz')).body), { ok: true, pid: process.pid });
   assert.equal((await get(board.port, '/auth?token=wrong')).status, 401);
   assert.equal((await get(board.port, '/auth')).status, 401);
   const ok = await get(board.port, `/auth?token=${board.token}`);
@@ -325,4 +325,45 @@ test('board CLI usage errors exit 2 and --help exits 0', async () => {
   assert.equal(await main(['--port', 'abc'], { stdout: sink, stderr: sink }), 2);
   assert.equal(await main(['--status', '--stop'], { stdout: sink, stderr: sink }), 2);
   assert.equal(await main(['--help'], { stdout: sink, stderr: sink }), 0);
+});
+
+test('hostile state files (FIFO, symlink, unreadable folder) are skipped without hanging or failing', { skip: process.platform === 'win32' }, () => {
+  const env = makeEnv();
+  const repo = seedRepo(env, { threadId: 'good', workers: { w: { status: 'done' } } });
+  const threads = join(repo, '.aw', 'memory', 'cache', 'threads');
+  mkdirSync(join(threads, 'fifo'), { recursive: true });
+  execFileSync('mkfifo', [join(threads, 'fifo', 'swarm-state.json')]);
+  mkdirSync(join(threads, 'link'), { recursive: true });
+  symlinkSync(join(threads, 'good', 'swarm-state.json'), join(threads, 'link', 'swarm-state.json'));
+  const locked = seedRepo(env, { threadId: 'hidden', workers: { w: { status: 'done' } } });
+  const lockedThreads = join(locked, '.aw', 'memory', 'cache', 'threads');
+  chmodSync(lockedThreads, 0o000);
+  try {
+    const started = Date.now();
+    const snapshot = buildSnapshot({ env });
+    assert.ok(Date.now() - started < 2000, 'a FIFO must not block the read');
+    const ids = snapshot.repos.flatMap((r) => r.threads.map((t) => t.threadId)).sort();
+    assert.deepEqual(ids, ['good']);
+    assert.equal(snapshot.repos.length, 2, 'the repo with the unreadable folder is still listed, with no threads');
+  } finally {
+    chmodSync(lockedThreads, 0o700);
+  }
+});
+
+test('a running worker with a live group but no recent activity does not count as alive', () => {
+  const env = makeEnv();
+  const old = new Date(Date.now() - 20 * 60 * 1000).toISOString();
+  seedRepo(env, { workers: { stale: { status: 'running', pgid: process.pid, lastActivityAt: old }, fresh: { status: 'running', pgid: process.pid, lastActivityAt: new Date().toISOString() } } });
+  const workers = buildSnapshot({ env, isAlive: () => true }).repos[0].threads[0].workers;
+  assert.deepEqual(workers.map((w) => [w.id, w.alive]).sort(), [['fresh', true], ['stale', false]]);
+});
+
+test('/healthz reports the pid, and a board.json whose pid does not match the answering board is not reused', async () => {
+  const env = makeEnv();
+  const board = await startServer(env);
+  const health = JSON.parse((await get(board.port, '/healthz')).body);
+  assert.equal(health.pid, process.pid);
+  // board.json now names a live process (this test's parent) that is not the board answering on the port.
+  writeFileSync(env.AW_BOARD_FILE, JSON.stringify({ ...readBoardFile(env), pid: process.ppid }), { mode: 0o600 });
+  assert.equal(await boardRunning(env), null);
 });

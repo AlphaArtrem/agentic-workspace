@@ -4,7 +4,7 @@
 // env, adminDir, worktreePath, keys or output). Verdicts come from the home verdict store only.
 import { spawn as nodeSpawn } from 'node:child_process';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, constants as fsConstants, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer, request as httpRequest } from 'node:http';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join } from 'node:path';
@@ -18,6 +18,9 @@ export const MAX_THREADS = 50;
 export const MAX_WORKERS = 64;
 export const MAX_SSE_CLIENTS = 16;
 const MAX_STRING = 200;
+const MAX_JSON_BYTES = 1024 * 1024;
+// A worker that has not written state for this long no longer keeps the board open (a forged or stale pgid).
+const STALE_WORKER_MS = 15 * 60 * 1000;
 const THREAD_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const REPO_ID_RE = /^[0-9a-f]{16}$/;
 const ACTIVE_STATUSES = new Set(['running', 'queued']);
@@ -37,22 +40,34 @@ const intOrNull = (value) => (Number.isInteger(value) ? value : null);
 const isoOrNull = (value) => (typeof value === 'string' && !Number.isNaN(Date.parse(value)) ? value.slice(0, 40) : null);
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
+// Reads a small regular JSON file a worker may have tampered with. Opened without following symlinks
+// and non-blocking, then checked on the open descriptor, so a FIFO, device, symlink or huge file is
+// skipped (null) instead of hanging or flooding the board.
 function readJsonFile(file) {
+  let fd;
   try {
-    return JSON.parse(readFileSync(file, 'utf8'));
+    fd = openSync(file, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0));
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > MAX_JSON_BYTES) return null;
+    const buffer = Buffer.alloc(stat.size);
+    const read = readSync(fd, buffer, 0, stat.size, 0);
+    return JSON.parse(buffer.subarray(0, read).toString('utf8'));
   } catch (error) {
-    // Missing or half-written/garbled files are normal while a swarm is writing; the caller skips them.
-    if (error.code === 'ENOENT' || error instanceof SyntaxError) return null;
+    // Missing, half-written, garbled or refused (symlink: ELOOP) files are normal or hostile; skip them.
+    if (['ENOENT', 'ELOOP', 'EACCES', 'EPERM', 'ENOTDIR', 'EISDIR', 'ENXIO', 'EMLINK'].includes(error.code) || error instanceof SyntaxError) return null;
     throw error;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
 }
 
 // A worker is alive only when its recorded process group still exists and it claims to be active.
-function workerAlive(status, pgid, isAlive) {
-  return ACTIVE_STATUSES.has(status) && Number.isInteger(pgid) && isAlive(pgid);
+function workerAlive(status, pgid, lastActivityAt, isAlive, now) {
+  const fresh = lastActivityAt !== null && now - Date.parse(lastActivityAt) < STALE_WORKER_MS;
+  return ACTIVE_STATUSES.has(status) && fresh && Number.isInteger(pgid) && pgid > 1 && isAlive(pgid);
 }
 
-export function sanitizeWorker(id, raw, isAlive = isGroupAlive) {
+export function sanitizeWorker(id, raw, isAlive = isGroupAlive, now = Date.now()) {
   if (!isPlainObject(raw)) return null;
   const status = clip(raw.status);
   return {
@@ -65,7 +80,7 @@ export function sanitizeWorker(id, raw, isAlive = isGroupAlive) {
     commitSha: clip(raw.commitSha),
     exitCode: intOrNull(raw.exitCode),
     lastActivityAt: isoOrNull(raw.lastActivityAt),
-    alive: workerAlive(status, raw.pgid ?? raw.pid, isAlive),
+    alive: workerAlive(status, raw.pgid ?? raw.pid, isoOrNull(raw.lastActivityAt), isAlive, now),
   };
 }
 
@@ -101,9 +116,10 @@ function readThread(root, threadId, env, isAlive) {
 
 function listThreadIds(root) {
   try {
-    return readdirSync(join(root, '.aw', 'memory', 'cache', 'threads')).filter((id) => THREAD_ID_RE.test(id));
+    return readdirSync(join(root, '.aw', 'memory', 'cache', 'threads')).filter((id) => THREAD_ID_RE.test(id)).sort().slice(0, MAX_THREADS * 4);
   } catch (error) {
-    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return [];
+    // A worker can make this folder unreadable; that repo shows no threads, the board stays up.
+    if (['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ELOOP'].includes(error.code)) return [];
     throw error;
   }
 }
@@ -144,8 +160,19 @@ export function buildSnapshot({ env = process.env, now = new Date(), isAlive = i
     }
     if (!root) continue;
     const threads = [];
-    for (const threadId of listThreadIds(root)) {
-      const thread = readThread(root, threadId, env, isAlive);
+    let threadIds;
+    try {
+      threadIds = listThreadIds(root);
+    } catch (error) {
+      continue; // unexpected read failure: skip this repo, keep the board up
+    }
+    for (const threadId of threadIds) {
+      let thread = null;
+      try {
+        thread = readThread(root, threadId, env, isAlive);
+      } catch (error) {
+        thread = null; // one bad thread never takes the board down
+      }
       if (thread) threads.push(thread);
     }
     threads.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
@@ -244,7 +271,7 @@ export async function createBoardServer({
     if (!hostAllowed(req.headers.host)) return send(res, 403, 'forbidden host\n');
     if (req.method !== 'GET') return send(res, 405, 'method not allowed\n', { Allow: 'GET' });
     const url = new URL(req.url, `http://127.0.0.1:${boundPort}`);
-    if (url.pathname === '/healthz') return sendJson(res, 200, { ok: true });
+    if (url.pathname === '/healthz') return sendJson(res, 200, { ok: true, pid: process.pid });
     if (url.pathname === '/auth') {
       const given = url.searchParams.get('token');
       if (given === null || !safeEqual(given, token)) return send(res, 401, 'unauthorized\n');
@@ -303,9 +330,17 @@ export async function createBoardServer({
   });
   boundPort = server.address().port;
   const url = `http://127.0.0.1:${boundPort}`;
-  timers.push(setInterval(pushIfChanged, pollMs), setInterval(() => {
+  // An uncaught throw inside a timer would end the board and leave board.json behind, so each tick is guarded.
+  const guarded = (name, fn) => () => {
+    try {
+      fn();
+    } catch (error) {
+      process.stderr.write(`aw-memory board: ${name} failed: ${error?.message ?? error}\n`);
+    }
+  };
+  timers.push(setInterval(guarded('poll', pushIfChanged), pollMs), setInterval(guarded('ping', () => {
     for (const client of clients.keys()) client.write(': ping\n\n');
-  }, pingMs), setInterval(checkIdle, idleCheckMs));
+  }), pingMs), setInterval(guarded('idle check', checkIdle), idleCheckMs));
   try {
     writeBoardFile(env, { pid: process.pid, port: boundPort, url, startedAt: new Date().toISOString(), token });
   } catch (error) {
@@ -317,11 +352,23 @@ export async function createBoardServer({
 
 // ---------------------------------------------------------------- ensureBoard (used by `swarm run`)
 
-function healthy(port, timeoutMs = 1000) {
+// True only when the board on `port` reports the pid board.json recorded, so a reused pid or port
+// never passes for the board (and --stop never signals another process).
+function healthy(port, pid, timeoutMs = 1000) {
   return new Promise((resolve) => {
     const req = httpRequest({ host: '127.0.0.1', port, path: '/healthz', timeout: timeoutMs }, (res) => {
-      res.resume();
-      resolve(res.statusCode === 200);
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => { if (body.length < 256) body += chunk; });
+      res.on('end', () => {
+        let reported = null;
+        try {
+          reported = JSON.parse(body)?.pid;
+        } catch (error) {
+          reported = null; // not our board
+        }
+        resolve(res.statusCode === 200 && reported === pid);
+      });
     });
     req.on('timeout', () => req.destroy());
     req.on('error', () => resolve(false));
@@ -334,7 +381,7 @@ const BOARD_CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'aw-board.
 
 export async function boardRunning(env = process.env) {
   const info = readBoardFile(env);
-  return info && pidAlive(info.pid) && await healthy(info.port) ? info : null;
+  return info && pidAlive(info.pid) && await healthy(info.port, info.pid) ? info : null;
 }
 
 // Never throws: returns { url, reused } or { error }. The board is its own detached process group, so
@@ -351,7 +398,7 @@ export async function ensureBoard({ env = process.env, spawn = nodeSpawn, waitMs
     const end = Date.now() + waitMs;
     while (Date.now() < end && !spawnError) {
       const info = readBoardFile(env);
-      if (info && info.pid !== stale?.pid && await healthy(info.port)) return { url: authUrl(info), reused: false };
+      if (info && info.pid !== stale?.pid && await healthy(info.port, info.pid)) return { url: authUrl(info), reused: false };
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     return { error: spawnError ? `board spawn failed: ${spawnError.message}` : 'board did not start within the wait limit' };
