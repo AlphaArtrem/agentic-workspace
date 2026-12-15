@@ -64,6 +64,10 @@ const DEFAULT_FALLBACKS = Object.freeze({
   opencode: ['claude', 'codex'],
 });
 
+// Harnesses that confine a writer to its cwd: claude (acceptEdits, no Bash) and codex (-s workspace-write).
+// Wave-2 writers are limited to these because verdicts live outside the repo only against confined writers.
+const SANDBOXED_WRITER_HARNESSES = new Set(['claude', 'codex']);
+
 export const NATIVE_PROFILES = Object.freeze(Object.fromEntries(HARNESSES.map((harness) => [harness, Object.freeze({
   id: harness,
   kind: 'native',
@@ -71,6 +75,7 @@ export const NATIVE_PROFILES = Object.freeze(Object.fromEntries(HARNESSES.map((h
   model: null,
   family: modelFamily(null, harness),
   healthKey: harness,
+  ...(SANDBOXED_WRITER_HARNESSES.has(harness) ? { sandboxedWriter: true } : {}),
   fallbackProfileIds: Object.freeze([...DEFAULT_FALLBACKS[harness]]),
 })])));
 
@@ -162,6 +167,7 @@ export function validateProfile(raw) {
     model,
     family: raw.family ?? modelFamily(model, raw.harness),
     ...extra,
+    ...(SANDBOXED_WRITER_HARNESSES.has(raw.harness) ? { sandboxedWriter: true } : {}),
     healthKey: kind === 'native' ? id : `${kind === 'anthropic-relay' ? 'relay' : 'local'}:${baseUrlId(extra.baseUrl)}`,
     fallbackProfileIds: [...(fallbacks ?? (kind === 'native' ? DEFAULT_FALLBACKS[raw.harness]?.filter((item) => item !== id) ?? [] : []))],
   };
@@ -258,7 +264,7 @@ function claudeLaunch(profile, { readOnly }) {
 }
 
 function codexLaunch(profile, { cwd, readOnly, outputFile }) {
-  const args = ['exec', '--json', '-C', cwd, ...modelArgs('-m', profile), '-s', readOnly ? 'read-only' : 'workspace-write'];
+  const args = ['exec', '--json', '--skip-git-repo-check', '-C', cwd, ...modelArgs('-m', profile), '-s', readOnly ? 'read-only' : 'workspace-write'];
   if (profile.kind === 'openai-local') {
     // UNVERIFIED: codex 0.177.4 help marks -c deprecated and does not list these provider keys.
     args.push('-c', 'model_provider="aw_local"', '-c', 'model_providers.aw_local.name="aw_local"',
@@ -291,7 +297,9 @@ export function buildWorkerLaunch(profile, { prompt, cwd, readOnly = true, outpu
   if (profile.harness === 'claude') return { bin, ...withStdin(claudeLaunch(profile, options), prompt), cwd };
   if (profile.harness === 'codex') return { bin, ...withStdin(codexLaunch(profile, options), prompt), cwd };
   if (prompt.length > MAX_ARGV_PROMPT_CHARS) throw new Error('prompt_too_long');
-  return { bin, args: ARGV_BUILDERS[profile.harness](profile, options, prompt), stdin: null, cwd };
+  // A prompt that starts with '-' could parse as a flag when it is the value of -p.
+  const argvPrompt = profile.harness !== 'opencode' && prompt.trimStart().startsWith('-') ? `Task: ${prompt}` : prompt;
+  return { bin, args: ARGV_BUILDERS[profile.harness](profile, options, argvPrompt), stdin: null, cwd };
 }
 
 function withStdin({ args }, prompt) {
@@ -391,12 +399,13 @@ export function recordProfileSuccess(file, profile, now = new Date()) {
 // ---------------------------------------------------------------------------
 // Selection
 
-function evaluateProfile(profile, { health, now, excludeFamily, requireReadOnlyHarness }) {
+function evaluateProfile(profile, { health, now, excludeFamily, requireReadOnlyHarness, requireSandboxedWriter }) {
   if (excludeFamily !== undefined) {
     if (profile.family === 'unknown') return { reason: 'unknown_family' };
     if (profile.family === excludeFamily) return { reason: 'same_family' };
   }
   if (requireReadOnlyHarness && !READ_ONLY_HARNESSES.has(profile.harness)) return { reason: 'no_read_only' };
+  if (requireSandboxedWriter && profile.sandboxedWriter !== true) return { reason: 'unsandboxed_writer' };
   const availability = providerAvailability(health, profile.healthKey, now);
   if (!availability.available) return { reason: 'unavailable', until: availability.until };
   return null;
@@ -407,11 +416,11 @@ const READ_ONLY_HARNESSES = new Set(HARNESSES.filter((harness) => harness !== 'o
 
 // The preferred profile, else its fallbacks depth-first in listed order, each
 // id visited once. { profile|null, skipped: [{ id, reason, until? }] }.
-export function selectProfile(registry, preferredId, { health = emptyHealth(), now = new Date(), excludeFamily, requireReadOnlyHarness = false } = {}) {
+export function selectProfile(registry, preferredId, { health = emptyHealth(), now = new Date(), excludeFamily, requireReadOnlyHarness = false, requireSandboxedWriter = false } = {}) {
   if (excludeFamily !== undefined && !MODEL_FAMILIES.includes(excludeFamily)) throw new Error(`unknown_family_name: ${String(excludeFamily)}`);
   const skipped = [];
   const seen = new Set();
-  const rules = { health, now, excludeFamily, requireReadOnlyHarness };
+  const rules = { health, now, excludeFamily, requireReadOnlyHarness, requireSandboxedWriter };
   const visit = (id) => {
     if (seen.has(id)) return null;
     seen.add(id);

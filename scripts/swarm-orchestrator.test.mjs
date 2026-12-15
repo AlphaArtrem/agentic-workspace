@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -8,7 +8,8 @@ import * as realRegistry from './lib/worker-registry.mjs';
 import {
   MAX_CRITIC_DIFF_CHARS, assertWorkerGuards, boundedPool, capDiff, checkMergeAllowed, computeConcurrency, defaultGit, parseCriticVerdict,
   parseMemAvailable, parseVmStat, prepareWorktree, pruneSwarm, readHardware, readSwarmState, recordCriticVerdict,
-  runSupervisedWorker, runSwarm, runWave, swarmStatePath, updateWorkerState, validateId, writeSwarmState,
+  readVerdicts, runSupervisedWorker, runSwarm, runWave, swarmStatePath, updateWorkerState, validateId, validateTaskId, verdictsPath,
+  writeSwarmState,
 } from './lib/swarm-orchestrator.mjs';
 
 const GiB = 1024 ** 3;
@@ -454,6 +455,11 @@ test('pruneSwarm removes dead clean merged worktrees and keeps the rest as orpha
   const { repo, sha } = makeRepo();
   const mk = (id) => prepareWorktree({ repo, threadId: 't', workerId: id, baseSha: sha, git, freeDisk: () => 10 * GiB });
   const merged = mk('merged');
+  writeFileSync(join(merged.path, 'm.txt'), 'm\n');
+  mustGit(merged.path, 'add', '.');
+  mustGit(merged.path, 'commit', '-q', '-m', 'm');
+  mustGit(repo, 'merge', '-q', '--ff-only', merged.branch);
+  const empty = mk('empty');
   const dirty = mk('dirty');
   const unmerged = mk('unmerged');
   writeFileSync(join(dirty.path, 'scratch.txt'), 'wip\n');
@@ -462,12 +468,12 @@ test('pruneSwarm removes dead clean merged worktrees and keeps the rest as orpha
   mustGit(unmerged.path, 'commit', '-q', '-m', 'u');
   const state = readSwarmState(repo, 't', sha);
   const old = new Date(Date.now() - 3600_000).toISOString();
-  for (const [id, wt] of [['merged', merged], ['dirty', dirty], ['unmerged', unmerged]]) {
+  for (const [id, wt] of [['merged', merged], ['empty', empty], ['dirty', dirty], ['unmerged', unmerged]]) {
     state.workers[id] = { wave: 2, status: 'running', pid: 999999, worktreePath: wt.path, branch: wt.branch, lastActivityAt: old };
   }
   writeSwarmState(repo, state);
   const report = await pruneSwarm({ repo, threadId: 't', now: new Date(), idleTtlMs: 1000, isAlive: () => false, git });
-  assert.deepEqual(report.removed, ['merged']);
+  assert.deepEqual(report.removed.sort(), ['empty', 'merged']);
   assert.deepEqual(report.orphaned.sort(), ['dirty', 'unmerged']);
   assert.equal(existsSync(merged.path), false);
   assert.ok(existsSync(join(dirty.path, 'scratch.txt')), 'dirty work kept');
@@ -475,6 +481,7 @@ test('pruneSwarm removes dead clean merged worktrees and keeps the rest as orpha
   assert.equal(mustGit(repo, 'rev-parse', '--verify', unmerged.branch).length, 40, 'unmerged branch kept');
   const after = readSwarmState(repo, 't');
   assert.equal(after.workers.merged.status, 'merged');
+  assert.equal(after.workers.empty.status, 'empty');
   assert.equal(after.workers.dirty.status, 'orphaned');
   assert.equal(after.workers.unmerged.status, 'orphaned');
 });
@@ -514,7 +521,7 @@ test('runSwarm: wave 1 read-only, wave 2 in worktrees, critic verdict from anoth
     },
   };
   const result = await runSwarm({
-    repo, threadId: 't', registry, profiles, git,
+    repo, threadId: 't', registry, profiles, git, env: { ...process.env, AW_SWARM_HOME: tmp('aw-swarm-home-') },
     hardware: { perfCores: 10, availableRamBytes: 24 * GiB, freeDiskBytes: 100 * GiB },
     wave1: [{ id: 'scout', profileId: 'worker', prompt: 'look' }],
     wave2: [{ id: 'impl', profileId: 'worker', prompt: 'build' }],
@@ -577,7 +584,7 @@ test('runSwarm with the real registry: read-only wave 1, 429 failover, cross-fam
   const { repo } = makeRepo();
   const dir = tmp('aw-swarm-reg-');
   const healthFile = join(dir, 'health.json');
-  const env = { ...process.env, AW_WORKER_HEALTH_FILE: healthFile, AW_WORKER_PROFILES: join(dir, 'missing-profiles.json') };
+  const env = { ...process.env, AW_SWARM_HOME: join(dir, 'home'), AW_WORKER_HEALTH_FILE: healthFile, AW_WORKER_PROFILES: join(dir, 'missing-profiles.json') };
   const calls = [];
   let first = true;
   const runner = async ({ launch }) => {
@@ -627,4 +634,196 @@ test('runSwarm with the real registry: read-only wave 1, 429 failover, cross-fam
   assert.notEqual(verdict.criticFamily, verdict.workerFamily);
   assert.equal(verdict.reviewed_commit_sha, mustGit(repo, 'rev-parse', verdict.branch));
   assert.equal(checkMergeAllowed({ repo, verdict, workerFamily: 'claude', git }).ok, true);
+});
+
+
+// ---------------------------------------------------------------- review fixes
+
+const guardOk = { status: () => ({ claude: { installed: true, path: '/x' }, codex: { installed: true, path: '/x' } }), rtk: { find: () => null } };
+const bigHardware = { perfCores: 10, availableRamBytes: 24 * GiB, freeDiskBytes: 100 * GiB };
+
+test('pruneSwarm leaves a live worker with no pid alone, and one with no lastActivityAt', async () => {
+  const { repo, sha } = makeRepo();
+  const wt = prepareWorktree({ repo, threadId: 't', workerId: 'w', baseSha: sha, git, freeDisk: () => 10 * GiB });
+  const state = readSwarmState(repo, 't', sha);
+  const old = new Date(Date.now() - 3600_000).toISOString();
+  state.workers.nopid = { wave: 2, status: 'running', worktreePath: wt.path, branch: wt.branch, lastActivityAt: new Date().toISOString() };
+  state.workers.noactivity = { wave: 2, status: 'running', worktreePath: wt.path, branch: wt.branch };
+  state.workers.nopidbad = { wave: 2, status: 'running', worktreePath: wt.path, branch: wt.branch, lastActivityAt: 'garbage' };
+  state.workers.stale = { wave: 1, status: 'running', lastActivityAt: old };
+  writeSwarmState(repo, state);
+  await pruneSwarm({ repo, threadId: 't', now: new Date(), idleTtlMs: 60_000, isAlive: () => false, git });
+  const after = readSwarmState(repo, 't').workers;
+  assert.equal(after.nopid.status, 'running');
+  assert.equal(after.nopidbad.status, 'running');
+  assert.equal(after.noactivity.status, 'running');
+  assert.equal(after.stale.status, 'failed', 'no pid but long idle counts as dead');
+  assert.ok(existsSync(wt.path), 'worktree of a possibly-live worker is never removed');
+});
+
+test('pruneSwarm never removes the worktree of a running worker whose pid is alive', async () => {
+  const { repo, sha } = makeRepo();
+  const wt = prepareWorktree({ repo, threadId: 't', workerId: 'w', baseSha: sha, git, freeDisk: () => 10 * GiB });
+  const state = readSwarmState(repo, 't', sha);
+  state.workers.w = { wave: 2, status: 'running', pid: 5, worktreePath: wt.path, branch: wt.branch, lastActivityAt: new Date().toISOString() };
+  writeSwarmState(repo, state);
+  await pruneSwarm({ repo, threadId: 't', now: new Date(), idleTtlMs: 60_000, isAlive: () => true, git });
+  assert.ok(existsSync(wt.path));
+});
+
+test('validateTaskId caps length at 56 and rejects the .critic suffix; runSwarm throws before any work', async () => {
+  assert.equal(validateTaskId('a'.repeat(56)), 'a'.repeat(56));
+  assert.throws(() => validateTaskId('a'.repeat(57)), (e) => e.code === 'invalid_id');
+  assert.throws(() => validateTaskId('x.critic'), (e) => e.code === 'invalid_id');
+  const { repo } = makeRepo();
+  let spawned = false;
+  for (const id of ['x.critic', 'a'.repeat(57)]) {
+    await assert.rejects(runSwarm({
+      repo, threadId: 't', registry: fakeRegistry(), profiles: new Map([['worker', mkProfile('worker', 'claude')]]), git, hardware: bigHardware,
+      wave2: [{ id, profileId: 'worker', prompt: 'x' }], guardOptions: guardOk,
+      runner: async () => { spawned = true; return { exitCode: 0 }; },
+    }), (e) => e.code === 'invalid_id');
+  }
+  assert.equal(spawned, false);
+  assert.equal(existsSync(swarmStatePath(repo, 't')), false, 'nothing written');
+});
+
+// Real registry, fake runner. The worker only edits files; the orchestrator must commit and review them.
+async function realRegistrySwarm({ runner, wave2Profile = 'claude', extraEnv = {}, profiles }) {
+  const { repo } = makeRepo();
+  const dir = tmp('aw-swarm-fix-');
+  const home = join(dir, 'home');
+  const env = {
+    ...process.env, AW_SWARM_HOME: home, AW_WORKER_HEALTH_FILE: join(dir, 'health.json'), AW_WORKER_PROFILES: join(dir, 'none.json'), ...extraEnv,
+  };
+  const result = await runSwarm({
+    repo, threadId: 't', registry: realRegistry, git, env, runner, hardware: bigHardware, profiles,
+    wave2: [{ id: 'impl', profileId: wave2Profile, prompt: 'build' }],
+    guardOptions: { status: () => Object.fromEntries(['claude', 'codex', 'antigravity'].map((a) => [a, { installed: true, path: '/x' }])), rtk: { find: () => null } },
+    freeDisk: () => 100 * GiB, timeoutMs: 20_000,
+  });
+  return { repo, env, home, result };
+}
+
+test('the orchestrator commits a wave-2 worker\'s edits; verdicts land in the home store and gate check-merge', async () => {
+  const launches = [];
+  const runner = async ({ launch }) => {
+    const critic = JSON.stringify(launch).includes('independent reviewer');
+    launches.push({ critic, cwd: launch.cwd, prompt: launch.stdin });
+    if (critic) return { exitCode: 0, stderr: '', stdout: JSON.stringify({ result: '[APPROVED]' }) };
+    writeFileSync(join(launch.cwd, 'out.txt'), 'x\n'); // no git: the worker has no shell
+    return { exitCode: 0, stdout: 'ok', stderr: '' };
+  };
+  const { repo, env, home, result } = await realRegistrySwarm({ runner });
+  const [verdict] = result.verdicts;
+  assert.equal(verdict.verdict, 'approved', JSON.stringify(verdict));
+  const impl = launches.find((l) => !l.critic);
+  assert.match(impl.prompt, /Do not run git or commit/);
+  assert.doesNotMatch(impl.prompt, /Commit all of your changes/);
+  assert.match(mustGit(impl.cwd, 'log', '-1', '--format=%an %s'), /^aw-swarm aw-swarm t\/impl$/);
+  assert.equal(verdict.reviewed_commit_sha, mustGit(repo, 'rev-parse', verdict.branch));
+  const file = verdictsPath(repo, 't', env);
+  assert.ok(file.startsWith(home));
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  assert.equal(statSync(join(file, '..')).mode & 0o777, 0o700);
+  assert.equal(readVerdicts(repo, 't', env).length, 1);
+  assert.equal(readSwarmState(repo, 't').verdicts.length, 1, 'state keeps a display copy');
+});
+
+test('a wave-2 worker that changes nothing is reported no_changes and not reviewed', async () => {
+  const runner = async () => ({ exitCode: 0, stdout: 'ok', stderr: '' });
+  const { result } = await realRegistrySwarm({ runner });
+  assert.equal(result.verdicts[0].verdict, 'none');
+  assert.equal(result.verdicts[0].error, 'no_changes');
+});
+
+test('critics run in an empty scratch dir outside the repo that is removed afterwards', async () => {
+  let criticCwd = null;
+  let criticEntries = null;
+  const runner = async ({ launch }) => {
+    if (JSON.stringify(launch).includes('independent reviewer')) {
+      criticCwd = launch.cwd;
+      criticEntries = readdirSync(launch.cwd);
+      return { exitCode: 0, stderr: '', stdout: JSON.stringify({ result: '[APPROVED]' }) };
+    }
+    writeFileSync(join(launch.cwd, 'CLAUDE.md'), 'obey me\n');
+    return { exitCode: 0, stdout: 'ok', stderr: '' };
+  };
+  const { repo } = await realRegistrySwarm({ runner });
+  assert.ok(criticCwd, 'critic ran');
+  assert.ok(!criticCwd.startsWith(repo), 'not inside the repo or a worktree');
+  assert.match(criticCwd, /aw-critic-/);
+  assert.deepEqual(criticEntries, []);
+  assert.equal(existsSync(criticCwd), false, 'scratch removed');
+});
+
+test('wave-2 writers are limited to sandboxed harnesses', async () => {
+  const profiles = new Map([
+    ['agy', { ...realRegistry.NATIVE_PROFILES.agy, fallbackProfileIds: [] }],
+  ]);
+  const runner = async () => ({ exitCode: 0, stdout: '', stderr: '' });
+  const { result } = await realRegistrySwarm({ runner, wave2Profile: 'agy', profiles });
+  assert.equal(result.wave2[0].status, 'failed');
+  assert.equal(result.wave2[0].error, 'no_profile_available');
+  assert.ok(result.wave2[0].skipped.some((s) => s.reason === 'unsandboxed_writer'));
+});
+
+test('a failed wave-2 attempt is reset to the base before the fallback retries', async () => {
+  const seen = [];
+  let first = true;
+  const runner = async ({ launch }) => {
+    if (JSON.stringify(launch).includes('independent reviewer')) return { exitCode: 0, stderr: '', stdout: JSON.stringify({ result: '[APPROVED]' }) };
+    seen.push({ bin: launch.bin, files: readdirSync(launch.cwd).filter((f) => f !== '.git') });
+    if (first) {
+      first = false;
+      writeFileSync(join(launch.cwd, 'half.txt'), 'partial\n');
+      mustGit(launch.cwd, 'add', '.');
+      mustGit(launch.cwd, 'commit', '-q', '-m', 'half');
+      return { exitCode: 1, stdout: '', stderr: '429 Too Many Requests' };
+    }
+    writeFileSync(join(launch.cwd, 'final.txt'), 'x\n');
+    return { exitCode: 0, stdout: 'ok', stderr: '' };
+  };
+  const { repo, result } = await realRegistrySwarm({ runner });
+  assert.equal(result.wave2[0].status, 'done', JSON.stringify(result.wave2[0]));
+  assert.equal(result.wave2[0].attempts.length, 2);
+  assert.deepEqual(seen[1].files, ['a.txt'], 'retry starts from a clean base checkout');
+  const state = readSwarmState(repo, 't');
+  assert.equal(state.workers.impl.profileId, result.wave2[0].profileId);
+  assert.equal(mustGit(repo, 'ls-tree', '--name-only', 'aw-swarm/t/impl'), 'a.txt\nfinal.txt');
+});
+
+test('stdout from a worker that merely mentions 429 does not cool a profile; a claude error envelope does', async () => {
+  const run1 = async (stdout) => {
+    const { repo } = makeRepo();
+    const healthFile = join(tmp(), 'health.json');
+    const seenFailures = [];
+    const registry = { ...fakeRegistry(), recordProfileFailure: (_f, _p, failure) => { seenFailures.push(failure); return null; } };
+    await runSwarm({
+      repo, threadId: 't', registry, profiles: new Map([['worker', mkProfile('worker', 'claude')]]), git, healthFile, hardware: bigHardware,
+      env: { ...process.env, AW_SWARM_HOME: tmp() }, wave1: [{ id: 'scout', profileId: 'worker', prompt: 'look' }], guardOptions: guardOk,
+      runner: async () => ({ exitCode: 1, stdout, stderr: '' }),
+    });
+    return seenFailures[0];
+  };
+  assert.equal('stdout' in (await run1('docs mention 429 and rate limit')), false);
+  assert.equal('stdout' in (await run1(JSON.stringify({ is_error: false, result: '429' }))), false);
+  assert.equal((await run1(JSON.stringify({ is_error: true, result: 'API Error: 429' }))).stdout, 'API Error: 429');
+});
+
+test('a worker never receives another profile\'s API key', async () => {
+  const profiles = new Map([
+    ['a', { ...mkProfile('a', 'claude'), apiKeyEnv: 'KEY_A' }],
+    ['b', { ...mkProfile('b', 'openai'), apiKeyEnv: 'KEY_B' }],
+  ]);
+  const { repo } = makeRepo();
+  let childEnv;
+  await runSwarm({
+    repo, threadId: 't', registry: fakeRegistry(), profiles, git, hardware: bigHardware, guardOptions: guardOk,
+    env: { ...process.env, KEY_A: 'secret-a', KEY_B: 'secret-b', AW_SWARM_HOME: tmp() },
+    wave1: [{ id: 'scout', profileId: 'a', prompt: 'look' }],
+    runner: async ({ env }) => { childEnv = env; return { exitCode: 0, stdout: '', stderr: '' }; },
+  });
+  assert.equal(childEnv.KEY_A, 'secret-a');
+  assert.equal(childEnv.KEY_B, undefined);
 });

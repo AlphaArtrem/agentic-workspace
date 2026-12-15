@@ -191,7 +191,7 @@ test('buildWorkerLaunch: claude read-only and write use stdin', () => {
 
 test('buildWorkerLaunch: codex exec with sandbox, output file and local provider', () => {
   const ro = buildWorkerLaunch(NATIVE_PROFILES.codex, { prompt: 'p', cwd: '/w', readOnly: true, outputFile: '/o.txt' });
-  assert.deepEqual(ro.args, ['exec', '--json', '-C', '/w', '-s', 'read-only', '-o', '/o.txt', '-']);
+  assert.deepEqual(ro.args, ['exec', '--json', '--skip-git-repo-check', '-C', '/w', '-s', 'read-only', '-o', '/o.txt', '-']);
   assert.equal(ro.stdin, 'p');
   const local = validateProfile({ id: 'l', kind: 'openai-local', harness: 'codex', model: 'qwen3', baseUrl: 'http://127.0.0.1:8080/v1' }).profile;
   const rw = buildWorkerLaunch(local, { prompt: 'p', cwd: '/w', readOnly: false });
@@ -456,4 +456,38 @@ test('openai-local codex launch names the key variable only when the profile has
   assert.match(keyed, /model_providers\.aw_local\.env_key="AW_LOCAL_API_KEY"/);
   assert.doesNotMatch(keyed, /LMSTUDIO_KEY/, 'the user variable name stays out of argv; resolveLaunchEnv copies it');
   assert.doesNotMatch(buildWorkerLaunch(without, { prompt: 'p', cwd: '/tmp/x' }).args.join(' '), /env_key/);
+});
+
+test('selectProfile requireSandboxedWriter skips harnesses that do not confine writes', () => {
+  const registry = { profiles: new Map(Object.entries(NATIVE_PROFILES)) };
+  const agy = selectProfile(registry, 'agy', { requireSandboxedWriter: true });
+  assert.equal(agy.profile.harness, 'claude');
+  assert.ok(agy.skipped.some((s) => s.id === 'agy' && s.reason === 'unsandboxed_writer'));
+  assert.equal(selectProfile(registry, 'cursor', { requireSandboxedWriter: true }).profile.harness, 'claude');
+  assert.equal(selectProfile(registry, 'agy').profile.id, 'agy');
+});
+
+test('sandboxedWriter is set on claude, codex, relay and local profiles only', () => {
+  assert.equal(NATIVE_PROFILES.claude.sandboxedWriter, true);
+  assert.equal(NATIVE_PROFILES.codex.sandboxedWriter, true);
+  assert.notEqual(NATIVE_PROFILES.agy.sandboxedWriter, true);
+  assert.equal(validateProfile(relayRaw()).profile.sandboxedWriter, true);
+  const local = validateProfile({ id: 'loc', kind: 'openai-local', harness: 'codex', model: 'm', baseUrl: 'http://127.0.0.1:1234/v1' });
+  assert.equal(local.profile.sandboxedWriter, true);
+});
+
+test('codex exec always skips the git repo check', () => {
+  for (const readOnly of [true, false]) {
+    const l = buildWorkerLaunch(NATIVE_PROFILES.codex, { prompt: 'p', cwd: '/w', readOnly });
+    assert.ok(l.args.includes('--skip-git-repo-check'));
+  }
+});
+
+test('argv prompts that start with a dash are prefixed so they cannot parse as flags', () => {
+  for (const h of ['agy', 'cursor', 'copilot']) {
+    const l = buildWorkerLaunch(NATIVE_PROFILES[h], { prompt: '  --help me', cwd: '/w' });
+    assert.equal(l.args[l.args.indexOf('-p') + 1], 'Task:   --help me');
+  }
+  const plain = buildWorkerLaunch(NATIVE_PROFILES.agy, { prompt: 'fine', cwd: '/w' });
+  assert.equal(plain.args[1], 'fine');
 });

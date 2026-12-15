@@ -13,7 +13,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { providerAvailability } from '../packages/mnema/lib/memory/ai-health.mjs';
 import {
-  checkMergeAllowed, computeConcurrency, pruneSwarm, readHardware, readSwarmState, runSwarm, validateId,
+  checkMergeAllowed, computeConcurrency, pruneSwarm, readHardware, readSwarmState, readVerdicts, runSwarm, validateId, validateTaskId,
 } from './lib/swarm-orchestrator.mjs';
 import * as registry from './lib/worker-registry.mjs';
 
@@ -68,7 +68,7 @@ export function validatePlan(plan, { threadId: threadOverride } = {}) {
     return tasks.map((task, index) => {
       const where = `${name}[${index}]`;
       if (!task || typeof task !== 'object' || Array.isArray(task)) throw new UsageError(`${where} must be an object`);
-      checkId(task.id, `${where}.id`);
+      checkTaskId(task.id, `${where}.id`);
       if (seen.has(task.id)) throw new UsageError(`${where}.id ${task.id} is used twice`);
       seen.add(task.id);
       if (typeof task.prompt !== 'string' || task.prompt.trim() === '') throw new UsageError(`${where}.prompt must be a non-empty string`);
@@ -81,6 +81,14 @@ export function validatePlan(plan, { threadId: threadOverride } = {}) {
   const wave2 = wave('wave2');
   if (wave1.length + wave2.length === 0) throw new UsageError('plan has no tasks');
   return { threadId, wave1, wave2 };
+}
+
+function checkTaskId(id, label) {
+  try {
+    validateTaskId(id);
+  } catch {
+    throw new UsageError(`${label} must match [A-Za-z0-9._-], at most 56 characters, without "..", and not end in ".critic"`);
+  }
 }
 
 function checkId(id, label) {
@@ -127,8 +135,8 @@ export function describeProfiles({ env, now = new Date() } = {}) {
   return { profiles: rows, errors };
 }
 
-function latestVerdict(state, workerId) {
-  return [...(state.verdicts ?? [])].reverse().find((v) => v.workerId === workerId) ?? null;
+function latestVerdict(verdicts, workerId) {
+  return [...verdicts].reverse().find((v) => v.workerId === workerId) ?? null;
 }
 
 async function dispatch({ command, flags }, { env, cwd }) {
@@ -149,10 +157,10 @@ async function dispatch({ command, flags }, { env, cwd }) {
   if (command === 'check-merge') {
     const workerId = requireFlag(flags, '--worker');
     checkId(workerId, '--worker');
-    const state = readSwarmState(repo, threadId);
-    const verdict = latestVerdict(state, workerId);
+    // Gate ONLY on the home-level verdict store: swarm-state.json is repo-writable and display-only.
+    const verdict = latestVerdict(readVerdicts(repo, threadId, env), workerId);
     if (!verdict) return { ok: false, reason: 'no_verdict' };
-    return checkMergeAllowed({ repo, verdict, workerFamily: verdict.workerFamily ?? state.workers?.[workerId]?.family });
+    return checkMergeAllowed({ repo, verdict, workerFamily: verdict.workerFamily });
   }
   throw new UsageError(command ? `unknown command: ${command}` : 'a command is required');
 }
