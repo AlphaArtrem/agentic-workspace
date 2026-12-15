@@ -142,7 +142,7 @@ Two features keep test results across a long session. The [attempt ledger](./pro
 
 ### Worker Swarms
 
-`aw-memory swarm` is handled by the workspace itself, not by the memory engine: it runs headless coding-app CLIs as a swarm, with each Wave-2 worker in its own worktree and a critic from another model family approving the exact commit that merges. Each worker's state is kept next to the branch's work threads, in `.aw/memory/cache/threads/<thread>/swarm-state.json`, and workers run with the memory hooks, the VM guard and rtk loaded like any other session. See [`aw-swarm.mjs`](../reference/scripts.md#aw-swarmmjs-aw-memory-swarm).
+`aw-memory swarm` is handled by the workspace itself, not by the memory engine: it runs headless coding-app CLIs as a swarm, with each Wave-2 worker in its own worktree and a critic from another model family approving the exact commit that merges. Each worker's state is kept next to the branch's work threads, in `.aw/memory/cache/threads/<thread>/swarm-state.json`, and workers run with the memory hooks, the VM guard and rtk loaded like any other session. See [`aw-swarm.mjs`](../reference/scripts.md#aw-swarmmjs-aw-memory-swarm). While a swarm runs, `aw-memory board` serves a read-only live view of its workers and verdicts on `127.0.0.1`; `aw-memory swarm run` starts it and prints the address, and it exits on its own after 30 minutes with nothing to show.
 
 ## Current Limitations
 
