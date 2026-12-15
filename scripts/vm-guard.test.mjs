@@ -1,0 +1,419 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+import {
+  VM_GUARD_NOTICE,
+  checkCommand,
+  checkToolCall,
+  protectedPathReason,
+} from './lib/vm-guard.mjs';
+
+const HOOK = fileURLToPath(new URL('./aw-vm-guard-hook.mjs', import.meta.url));
+// A fake home keeps most tests pure-string; protected paths never touch the real disk.
+const HOME = '/Users/tester';
+const CWD = `${HOME}/Desktop/workspace`;
+const ctx = { cwd: CWD, home: HOME, platform: 'darwin' };
+const call = (toolName, toolInput, extra = {}) => checkToolCall({ toolName, toolInput, ...ctx, ...extra });
+const bash = (command) => call('Bash', { command });
+
+test('notice text names aw-vm-guard and keeps the legacy rule', () => {
+  assert.match(VM_GUARD_NOTICE, /^tor-vm is off limits\./);
+  assert.match(VM_GUARD_NOTICE, /If aw-vm-guard blocks a call/);
+  assert.doesNotMatch(VM_GUARD_NOTICE, /claude-vm-block/);
+});
+
+// Every token the two legacy scripts matched, as a Bash command.
+const LEGACY_TOKENS = [
+  'cat ~/Desktop/workspace/tor_vm/shared/a',
+  'cat ~/Desktop/workspace/tor_vm/shared',
+  'ls tor_vm/vm-docs',
+  'cat /Users/Shared/torvm-handoff/x',
+  'ls ~/Library/Containers/com.utmapp.UTM',
+  'open tor-vm.utm',
+  'ls /Volumes/x/box.utm/Data',
+  'cat /Users/vault/.ssh/id',
+  'utmctl list',
+  'open -a UTM',
+  'open /Applications/UTM.app',
+  'bash vpn-guard.sh start-vm',
+  'vm-ssh whoami',
+  'CAT /USERS/VAULT/x',
+];
+
+test('every legacy token is denied for shell', () => {
+  for (const c of LEGACY_TOKENS) assert.equal(bash(c).deny, true, c);
+});
+
+test('allowed ordinary work', () => {
+  const allowed = [
+    ['Read', { file_path: `${HOME}/Desktop/workspace/crypto/a.js` }],
+    ['Edit', { file_path: `${HOME}/Desktop/workspace/crypto/a.js` }],
+    ['Read', { file_path: `${HOME}/Desktop/workspace/tor_vm/README.md` }],
+    ['Write', { file_path: '~/Desktop/workspace/tor_vm/scripts/x.sh' }],
+    ['Read', { file_path: `${HOME}/Desktop/workspace/other/shared/a.txt` }],
+    ['Bash', { command: 'ls ~/Desktop/workspace/crypto' }],
+    ['Bash', { command: 'cat ~/Desktop/workspace/tor_vm/scripts/x.sh' }],
+    ['Bash', { command: 'cd ~/Desktop/workspace/tor_vm && cat scripts/a.sh' }],
+    ['Bash', { command: 'git status' }],
+    ['Bash', { command: 'npm test' }],
+    ['Bash', { command: 'kill -9 1234' }],
+    ['Bash', { command: 'rg utmost' }],
+    ['Bash', { command: 'bash -c "echo hi; ls crypto"' }],
+    ['Grep', { pattern: 'foo', path: `${HOME}/Desktop/workspace/crypto` }],
+  ];
+  for (const [name, input] of allowed) assert.equal(call(name, input).deny, false, `${name} ${JSON.stringify(input)}`);
+});
+
+test('file and search tools deny protected paths in every field', () => {
+  const z = `${HOME}/Desktop/workspace/tor_vm/shared/foo`;
+  for (const [name, input] of [
+    ['Read', { file_path: z }],
+    ['Edit', { file_path: z }],
+    ['MultiEdit', { file_path: z }],
+    ['NotebookEdit', { notebook_path: z }],
+    ['Grep', { pattern: 'x', path: z }],
+    ['Glob', { pattern: '**/*', path: `${HOME}/Desktop/workspace/tor_vm/vm-docs` }],
+    ['read_file', { paths: ['/ok/a', z] }],
+    ['write_to_file', { TargetFile: z }],
+    ['view_file', { AbsolutePath: '/Users/vault/x' }],
+    ['replace_file_content', { target_file: '/Users/Shared/torvm-handoff/a' }],
+    ['Delete', { path: z }],
+    ['StrReplace', { path: 'a/b.utm/c' }],
+    ['Glob', { pattern: 'shared/*', path: `${HOME}/Desktop/workspace/tor_vm` }],
+  ]) assert.equal(call(name, input).deny, true, name);
+});
+
+test('apply_patch headers are parsed', () => {
+  const patch = '*** Begin Patch\n*** Update File: ~/Desktop/workspace/tor_vm/shared/a.txt\n@@\n-a\n+b\n*** End Patch';
+  assert.equal(call('apply_patch', { input: patch }).deny, true);
+  assert.equal(call('ApplyPatch', patch).deny, true);
+  const ok = '*** Begin Patch\n*** Add File: crypto/new.txt\n+x\n*** End Patch';
+  assert.equal(call('apply_patch', { input: ok }).deny, false);
+  assert.equal(call('apply_patch', { input: '*** Delete File: /Users/vault/x' }).deny, true);
+});
+
+test('relative chains and cd tracking', () => {
+  assert.equal(bash('cd ~/Desktop/workspace/tor_vm && cat ./shared/foo').deny, true);
+  assert.equal(bash('cd tor_vm; cd shared; ls').deny, true);
+  assert.equal(bash('cd tor_vm\ncat vm-docs/a').deny, true);
+  assert.equal(bash('cd tor_vm/../crypto && cat shared/x').deny, false);
+  assert.equal(call('Bash', { command: 'cat shared/a' }, { cwd: `${CWD}/tor_vm` }).deny, true);
+  assert.equal(call('Bash', { command: 'cat scripts/a.sh' }, { cwd: `${CWD}/tor_vm` }).deny, false);
+});
+
+test('nested interpreters and substitutions', () => {
+  for (const c of [
+    'bash -c "cat ~/Desktop/workspace/tor_vm/vm-docs/x"',
+    `python3 -c 'open("/Users/vault/x")'`,
+    `node -e "require('fs').readFileSync('/Users/vault/x')"`,
+    `ruby -e 'File.read("/Users/vault/x")'`,
+    `perl -e 'open F,"/Users/vault/x"'`,
+    `sh -c 'cd tor_vm && cat shared/a'`,
+    'pwsh -Command "Get-Content C:/Users/vault/x"',
+    '$(cat /Users/Shared/torvm-handoff/a)',
+    'echo `cat /Users/vault/x`',
+    'echo "$(cat /Users/vault/x)"',
+    'cat a | cat /Users/vault/x',
+    'true || cat /Users/vault/x',
+    `bash -c "bash -c 'bash -c \\"cat /Users/vault/x\\"'"`,
+  ]) assert.equal(bash(c).deny, true, c);
+  const enc = Buffer.from('cat /Users/vault/x', 'utf16le').toString('base64');
+  assert.equal(bash(`pwsh -EncodedCommand ${enc}`).deny, true);
+  assert.equal(bash(`eval "cat /Users/vault/x"`).deny, true);
+});
+
+test('interpreter nesting beyond depth 3 is denied', () => {
+  const nest = (n, inner) => (n === 0 ? inner : `bash -c '${nest(n - 1, inner).replace(/'/g, `'\\''`)}'`);
+  assert.equal(bash(nest(3, 'echo hi')).deny, false);
+  assert.equal(bash(nest(4, 'echo hi')).deny, true);
+  assert.equal(checkCommand('bash -c "echo hi"', { ...ctx, depth: 3 }).deny, true);
+});
+
+test('copy and link tools check source and target', () => {
+  assert.equal(bash('ln -s ~/Desktop/workspace/tor_vm/shared /tmp/x').deny, true);
+  assert.equal(bash('cp /tmp/x ~/Desktop/workspace/tor_vm/shared/x').deny, true);
+  assert.equal(bash('mv /Users/vault/a /tmp/b').deny, true);
+  assert.equal(bash('tar cf /tmp/a.tar /Users/vault').deny, true);
+  assert.equal(bash('rsync -a --exclude=x /Users/vault/ /tmp/y').deny, true);
+  assert.equal(bash('ditto a.utm /tmp/z').deny, true);
+  assert.equal(bash('cp /tmp/x /tmp/y').deny, false);
+});
+
+test('lifecycle: utm, osascript, kill', () => {
+  for (const c of [
+    'utmctl stop tor-vm',
+    'open -a UTM',
+    'open -a "UTM"',
+    'pkill -f Codex',
+    'killall ChatGPT',
+    'kill $(pgrep -f antigravity)',
+    `osascript -e 'quit app "ChatGPT"'`,
+    `osascript -e 'tell application "UTM" to quit'`,
+    `osascript -e 'tell application "Codex" to quit'`,
+    'sudo pkill utm',
+  ]) assert.equal(bash(c).deny, true, c);
+  assert.equal(bash('pkill -f node').deny, false);
+  assert.equal(bash('kill 99').deny, false);
+});
+
+test('computer-use tools deny any VM mention', () => {
+  assert.equal(call('mcp__computer-use__screenshot', { app: 'UTM' }).deny, true);
+  assert.equal(call('mcp__computer-use__click', { target: 'tor_vm window' }).deny, true);
+  assert.equal(call('mcp__remote-devices__computer_use', { note: 'tor-vm' }).deny, true);
+  assert.equal(call('mcp__computer-use__screenshot', { app: 'Safari' }).deny, false);
+});
+
+test('windows paths', () => {
+  const win = { platform: 'win32', cwd: 'C:\\Users\\x\\Desktop\\workspace', home: 'C:\\Users\\x' };
+  assert.equal(checkToolCall({ toolName: 'Read', toolInput: { file_path: 'C:\\Users\\x\\Desktop\\workspace\\tor_vm\\shared\\a' }, ...win }).deny, true);
+  assert.equal(checkToolCall({ toolName: 'Read', toolInput: { file_path: 'c:\\USERS\\x\\desktop\\workspace\\TOR_VM\\Shared\\a' }, ...win }).deny, true);
+  assert.equal(checkToolCall({ toolName: 'Read', toolInput: { file_path: '\\\\?\\C:\\a\\tor-vm\\vm-docs' }, ...win }).deny, true);
+  assert.equal(checkToolCall({ toolName: 'Bash', toolInput: { command: 'type \\\\?\\C:\\a\\tor-vm\\vm-docs\\x' }, ...win }).deny, true);
+  assert.equal(checkToolCall({ toolName: 'Read', toolInput: { file_path: 'C:\\Users\\x\\Desktop\\workspace\\crypto\\a' }, ...win }).deny, false);
+  assert.equal(checkToolCall({ toolName: 'Read', toolInput: { file_path: 'tor_vm\\shared\\a' }, ...win }).deny, true);
+});
+
+test('symlink into a protected zone is caught (temp fixtures only)', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aw-vm-guard-'));
+  try {
+    const zone = path.join(root, 'tor_vm', 'shared');
+    fs.mkdirSync(zone, { recursive: true });
+    const link = path.join(root, 'innocent');
+    fs.symlinkSync(zone, link);
+    const reason = protectedPathReason(path.join(link, 'missing.txt'), { cwd: root, home: HOME, platform: process.platform });
+    assert.ok(reason, 'symlinked zone must be denied');
+    assert.equal(call('Read', { file_path: 'innocent/missing.txt' }, { cwd: root, platform: process.platform }).deny, true);
+    assert.equal(call('Bash', { command: 'cat innocent/a' }, { cwd: root, platform: process.platform }).deny, true);
+    const plain = path.join(root, 'plain');
+    fs.mkdirSync(plain);
+    assert.equal(protectedPathReason(path.join(plain, 'x'), { cwd: root, home: HOME, platform: process.platform }), null);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('fails closed on bad input', () => {
+  assert.equal(checkToolCall({ toolName: 'Bash', toolInput: { get command() { throw new Error('boom'); } }, ...ctx }).deny, true);
+  assert.equal(call('Bash', { command: ['bash', '-lc', 'cat /Users/vault/x'] }).deny, true);
+  assert.equal(protectedPathReason('', ctx), null);
+});
+
+// ---- hook CLI -------------------------------------------------------------
+
+function runHook(harness, stdin, args = []) {
+  const argv = [HOOK, ...(harness ? ['--harness', harness] : []), ...args];
+  return spawnSync(process.execPath, argv, { input: stdin, encoding: 'utf8', timeout: 15000, killSignal: 'SIGKILL' });
+}
+const claudeInput = (command) => JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: CWD });
+
+test('hook notice is byte-identical and harness-shaped', () => {
+  const a = runHook('claude', '', ['notice']);
+  const b = runHook('codex', '', ['notice']);
+  assert.equal(a.status, 0);
+  assert.equal(a.stdout, b.stdout);
+  const parsed = JSON.parse(a.stdout);
+  assert.equal(parsed.hookSpecificOutput.hookEventName, 'SessionStart');
+  assert.equal(parsed.hookSpecificOutput.additionalContext, VM_GUARD_NOTICE);
+  for (const h of ['cursor', 'copilot', 'opencode', 'antigravity']) {
+    const r = runHook(h, '', ['notice']);
+    assert.equal(r.status, 0);
+    assert.equal(r.stdout.trim(), '{}');
+  }
+});
+
+test('legacy-denied corpus is denied by claude and codex hooks', () => {
+  for (const harness of ['claude', 'codex']) {
+    for (const c of LEGACY_TOKENS) {
+      const r = runHook(harness, claudeInput(c));
+      assert.equal(r.status, 2, `${harness}: ${c}`);
+      assert.match(r.stderr, /aw-vm-guard/);
+    }
+  }
+});
+
+test('allow corpus passes the hooks silently', () => {
+  for (const harness of ['claude', 'codex']) {
+    for (const c of ['git status', 'npm test', 'kill -9 1234', 'rg utmost', 'ls ~/Desktop/workspace/crypto']) {
+      const r = runHook(harness, claudeInput(c));
+      assert.equal(r.status, 0, `${harness}: ${c} ${r.stderr}`);
+      assert.equal(r.stdout, '');
+    }
+  }
+  // Empty stdin in PreToolUse mode is a broken harness: fail closed.
+  assert.equal(runHook('claude', '').status, 2);
+  assert.equal(runHook('claude', '   \n').status, 2);
+  assert.equal(runHook('codex', '').status, 2);
+  assert.equal(JSON.parse(runHook('cursor', '').stdout).permission, 'deny');
+});
+
+test('codex hook also scans raw stdin like the legacy script', () => {
+  const raw = JSON.stringify({ tool_name: 'Write', tool_input: { file_path: '/tmp/ok.md', content: 'see TOR_VM/VM-DOCS' }, cwd: CWD });
+  assert.equal(runHook('codex', raw).status, 2);
+  assert.equal(runHook('claude', raw).status, 0);
+});
+
+test('hook fails closed on unparsable stdin', () => {
+  const r = runHook('claude', '{not json');
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /aw-vm-guard: could not inspect the call/);
+  assert.equal(runHook('codex', '{not json').status, 2);
+});
+
+test('hook deny formats per harness', () => {
+  const cmd = 'cat /Users/vault/x';
+  const cursor = runHook('cursor', JSON.stringify({ command: cmd, cwd: CWD }));
+  assert.equal(cursor.status, 0);
+  const cj = JSON.parse(cursor.stdout);
+  assert.equal(cj.permission, 'deny');
+  assert.ok(cj.user_message && cj.agent_message);
+  assert.equal(JSON.parse(runHook('cursor', JSON.stringify({ file_path: '/Users/vault/x' })).stdout).permission, 'deny');
+  assert.deepEqual(JSON.parse(runHook('cursor', JSON.stringify({ command: 'git status', cwd: CWD })).stdout), { permission: 'allow' });
+
+  const cp = JSON.parse(runHook('copilot', JSON.stringify({ toolName: 'bash', toolArgs: JSON.stringify({ command: cmd }), cwd: CWD })).stdout);
+  assert.equal(cp.permissionDecision, 'deny');
+  assert.ok(cp.permissionDecisionReason);
+  const cp2 = JSON.parse(runHook('copilot', JSON.stringify({ tool_name: 'Read', tool_input: { file_path: '/Users/vault/x' } })).stdout);
+  assert.equal(cp2.permissionDecision, 'deny');
+
+  const oc = JSON.parse(runHook('opencode', JSON.stringify({ tool: 'bash', args: { command: cmd } })).stdout);
+  assert.equal(oc.decision, 'deny');
+  assert.ok(oc.reason);
+
+  const ag = JSON.parse(runHook('antigravity', JSON.stringify({ tool_name: 'run_command', tool_input: { CommandLine: cmd } })).stdout);
+  assert.equal(ag.decision, 'deny');
+  const ag2 = JSON.parse(runHook('antigravity', JSON.stringify({ toolCall: { name: 'view_file', args: { AbsolutePath: '/Users/vault/x' } } })).stdout);
+  assert.equal(ag2.decision, 'deny');
+  assert.equal(runHook('opencode', JSON.stringify({ tool: 'bash', args: { command: 'git status' } })).stdout, '');
+  assert.equal(JSON.parse(runHook('opencode', '{bad').stdout).decision, 'deny');
+});
+
+// ---- review round 1 ---------------------------------------------------------
+
+const PROJECT = `${CWD}/tor_vm`;
+
+test('unknown tools: path keys are resolved against cwd, dot-dot and symlinks', () => {
+  assert.equal(call('view', { path: 'shared/x' }, { cwd: PROJECT }).deny, true);
+  assert.equal(call('view', { path: `${PROJECT}/x/../shared` }).deny, true);
+  assert.equal(call('view', { path: `${PROJECT}/x/../shared/a` }).deny, true);
+  assert.equal(call('some_tool', { nested: { filePath: '/Users/vault/x' } }).deny, true);
+  assert.equal(call('some_tool', { items: [{ directory: 'vm-docs' }] }, { cwd: PROJECT }).deny, true);
+  assert.equal(call('view', { path: 'scripts/a.sh' }, { cwd: PROJECT }).deny, false);
+  assert.equal(call('view', { path: `${CWD}/crypto/a` }).deny, false);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aw-vm-guard-'));
+  try {
+    fs.mkdirSync(path.join(root, 'tor_vm', 'shared'), { recursive: true });
+    fs.symlinkSync(path.join(root, 'tor_vm', 'shared'), path.join(root, 'ln'));
+    assert.equal(call('view', { path: 'ln/a' }, { cwd: root, platform: process.platform }).deny, true);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('~user expands to a sibling of home', () => {
+  assert.equal(call('Read', { file_path: '~vault/.ssh/id' }).deny, true);
+  assert.equal(bash('cat ~vault/x').deny, true);
+  assert.equal(protectedPathReason('~vault', ctx) !== null, true);
+  assert.equal(call('Read', { file_path: '~tester/notes.txt' }).deny, false);
+});
+
+test('recursive search or listing of the tor_vm project is denied', () => {
+  assert.equal(call('Grep', { pattern: 'x', path: PROJECT }).deny, true);
+  assert.equal(call('Grep', { pattern: 'x' }, { cwd: PROJECT }).deny, true);
+  assert.equal(call('Glob', { pattern: '**/*.md', path: PROJECT }).deny, true);
+  assert.equal(call('Glob', { pattern: `${PROJECT}/**/*.md` }).deny, true);
+  assert.equal(call('Grep', { pattern: 'x', path: `${PROJECT}/scripts` }).deny, false);
+  assert.equal(call('Glob', { pattern: '*.md', path: PROJECT }).deny, false);
+  // Known gap: a parent of the project (the workspace folder) is allowed.
+  assert.equal(call('Grep', { pattern: 'x', path: CWD }).deny, false);
+  for (const [c, cwd] of [
+    [`rg foo ${PROJECT}`, CWD],
+    ['rg foo', PROJECT],
+    ['grep -rn foo .', PROJECT],
+    ['grep -R foo tor_vm', CWD],
+    ['find . -name x', PROJECT],
+    [`find ${PROJECT} -name x`, CWD],
+    ['ls -R', PROJECT],
+    ['ls -laR tor_vm', CWD],
+    ['du -sh tor_vm', CWD],
+    [`tree ${PROJECT}`, CWD],
+  ]) assert.equal(call('Bash', { command: c }, { cwd }).deny, true, c);
+  for (const [c, cwd] of [
+    ['ls', PROJECT],
+    ['cat README.md', PROJECT],
+    ['rg foo scripts', PROJECT],
+    ['grep -r foo crypto', CWD],
+    ['grep -r foo .', CWD],
+    ['find scripts -name x', PROJECT],
+  ]) assert.equal(call('Bash', { command: c }, { cwd }).deny, false, c);
+});
+
+test('value-taking search flags do not hide the root', () => {
+  for (const c of [
+    'rg -n -A 2 foo', 'grep -rn -A 2 foo', 'rg --files', `rg --files ${PROJECT}`, 'grep -r -e foo',
+    'rg --glob=*.md foo', 'rg -g "*.md" foo', 'rg -e foo', 'grep -r --max-count=3 foo',
+  ]) assert.equal(call('Bash', { command: c }, { cwd: PROJECT }).deny, true, c);
+  for (const c of ['rg -n -A 2 foo scripts', 'grep -rn -A 2 foo scripts', 'rg --files scripts', 'grep -r -e foo scripts']) {
+    assert.equal(call('Bash', { command: c }, { cwd: PROJECT }).deny, false, c);
+  }
+});
+
+test('antigravity search and list tools check the project root', () => {
+  assert.equal(call('grep_search', { SearchPath: PROJECT, Query: 'x' }).deny, true);
+  assert.equal(call('grep_search', { Query: 'x' }, { cwd: PROJECT }).deny, true);
+  assert.equal(call('find_by_name', { SearchDirectory: PROJECT, Pattern: '*.md' }).deny, true);
+  assert.equal(call('list_dir', { DirectoryPath: PROJECT }).deny, true);
+  assert.equal(call('list_dir', { DirectoryPath: `${PROJECT}/shared` }).deny, true);
+  assert.equal(call('list_dir', { DirectoryPath: `${PROJECT}/scripts` }).deny, false);
+  assert.equal(call('grep_search', { SearchPath: `${PROJECT}/scripts`, Query: 'shared' }).deny, false);
+  assert.equal(call('find_by_name', { SearchDirectory: `${PROJECT}/scripts`, Pattern: '*.sh' }).deny, false);
+});
+
+test('bare words are only paths when used as path arguments', () => {
+  for (const c of ['echo shared', 'printf "%s" vm-docs', 'grep -n shared scripts/x.sh', 'rg shared scripts']) {
+    assert.equal(call('Bash', { command: c }, { cwd: PROJECT }).deny, false, c);
+  }
+  assert.equal(call('Grep', { pattern: 'shared', path: 'scripts' }, { cwd: PROJECT }).deny, false);
+  assert.equal(call('Grep', { pattern: 'vm-docs' }, { cwd: `${PROJECT}/scripts` }).deny, false);
+  for (const c of ['cat shared/x', 'ls shared', 'cd shared && ls', 'grep -n foo shared/x', 'grep -e foo shared']) {
+    assert.equal(call('Bash', { command: c }, { cwd: PROJECT }).deny, true, c);
+  }
+  assert.equal(call('Read', { file_path: 'shared/x' }, { cwd: PROJECT }).deny, true);
+  assert.equal(call('Glob', { pattern: 'shared/*' }, { cwd: PROJECT }).deny, true);
+});
+
+test('cd behind { builtin command, and -C dir, still resolve relative paths', () => {
+  const parent = path.dirname(PROJECT);
+  const proj = path.basename(PROJECT);
+  for (const c of [`{ cd ${proj}; cat shared/f; }`, `builtin cd ${proj} && cat shared/f`, `command cd ${proj}; ls shared`, `git -C ${proj} show HEAD:x -- shared/f`, `make -C ${PROJECT} -f shared/Makefile`]) {
+    assert.equal(call('Bash', { command: c }, { cwd: parent }).deny, true, c);
+  }
+  // Ordinary work in the project root stays allowed.
+  for (const c of [`git -C ${PROJECT} status`, `{ cd ${proj}; cat scripts/x.sh; }`, `command -v node`]) {
+    assert.equal(call('Bash', { command: c }, { cwd: parent }).deny, false, c);
+  }
+});
+
+test('hook fails closed when the guard library cannot be imported', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aw-vm-guard-hook-'));
+  try {
+    const copy = path.join(dir, 'aw-vm-guard-hook.mjs');
+    fs.copyFileSync(HOOK, copy);
+    const run = (harness) => spawnSync(process.execPath, [copy, '--harness', harness], {
+      input: claudeInput('git status'), encoding: 'utf8', timeout: 15000, killSignal: 'SIGKILL',
+    });
+    for (const h of ['claude', 'codex']) {
+      const r = run(h);
+      assert.equal(r.status, 2, h);
+      assert.match(r.stderr, /could not inspect the call/);
+    }
+    assert.equal(JSON.parse(run('cursor').stdout).permission, 'deny');
+    assert.equal(JSON.parse(run('opencode').stdout).decision, 'deny');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

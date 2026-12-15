@@ -436,6 +436,7 @@ async function installSandbox(t) {
     await writeFile(join(repo, 'scripts', script), '// stub\n');
   }
   await writeFile(join(repo, 'scripts', 'lib', 'vscode-jsonc.mjs'), '// stub\n');
+  await writeFile(join(repo, 'scripts', 'lib', 'vm-guard-install.mjs'), '// stub\n');
   for (const dir of ['.agents/skills', '.agents/references', '.agents/global', '.agents/rules', '.agents/antigravity-rules', '.agents/claude-agents', '.agents/agents', '.agents/codex-agents']) {
     await mkdir(join(repo, dir), { recursive: true });
   }

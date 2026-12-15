@@ -29,7 +29,7 @@ The machine that maintains the workspace also runs it: the user-level links, hoo
    ```
 
    Then, in any project with project memory, `aw-memory boot --lite` should print the session card. New agent sessions pick up the release; open sessions keep what they loaded. If `git pull --ff-only` refuses, the main checkout has local commits: put them on a branch and release them through this procedure, instead of merging them in place.
-7. **Record the stage.** Run `aw-memory stage "<date>: <what was released>"` so the next session starts from the new state.
+7. **Record the stage and what you verified.** Run `aw-memory stage "<date>: <what was released>"` so the next session starts from the new state, and record the slice's verified results, decisions and traps with `aw-memory record` (test runs with `aw-memory attempt`) or `aw-memory close-session`.
 
 **Pinned projects.** A project that runs its own checkout of the workspace (for example one whose hooks set `AW_MEMORY_BIN` to a worktree at a fixed commit) does not move with step 6. Move its pin only when its owner says yes.
 

@@ -1086,7 +1086,14 @@ test('tracked .aw/memory copy in linked worktree is shadowed with one-time Sessi
   const firstCtx = JSON.parse(firstStart.stdout).hookSpecificOutput.additionalContext;
   assert.match(firstCtx, /Main live stage only/);
   assert.doesNotMatch(firstCtx, /Stale worktree store stage/);
-  assert.match(firstCtx, /Shadowed store in worktree .* is ignored; using main checkout store/);
+  // The notice is volatile (mnema M1): SessionStart stays cache-stable and the first prompt carries it, once.
+  assert.doesNotMatch(firstCtx, /Shadowed store in worktree/);
+  const firstPrompt = run(['hook', 'user-prompt-submit'], {
+    cwd: wt,
+    input: JSON.stringify({ session_id: 'aw-shadow-s1', prompt: 'go', cwd: wt }),
+  });
+  assert.equal(firstPrompt.status, 0, firstPrompt.stderr);
+  assert.match(JSON.parse(firstPrompt.stdout).hookSpecificOutput.additionalContext, /Shadowed store in worktree .* is ignored; using main checkout store/);
 
   const hookState = JSON.parse(await readFile(join(dir, '.aw', 'memory', 'cache', 'hook-state.json'), 'utf8'));
   assert.equal(hookState.sessions['aw-shadow-s1']?.worktree_shadow_noticed, true);
@@ -2839,8 +2846,10 @@ test('aw-memory hooks install --hooks git emits portable resolveChain and doctor
   assert.equal(doctorRes.status, 0, doctorRes.stderr);
   const report = JSON.parse(doctorRes.stdout);
   assert.equal(report.checks.hooks.ok, false);
-  assert.equal(report.checks.hooks.git_hooks.stale.length, 1);
-  assert.equal(report.checks.hooks.git_hooks.stale[0].name, 'post-commit');
-  assert.ok(report.checks.hooks.git_hooks.stale[0].reasons.some((r) => /stale worktree path/.test(r)));
+  // Look the hook up by name: when the suite itself runs from a ~/.cache/aw-worktrees checkout (as every
+  // release does), the freshly installed post-merge hook also names that path and is flagged too.
+  const staleCommit = report.checks.hooks.git_hooks.stale.find((hook) => hook.name === 'post-commit');
+  assert.ok(staleCommit, JSON.stringify(report.checks.hooks.git_hooks.stale));
+  assert.ok(staleCommit.reasons.some((r) => /stale worktree path/.test(r)));
   assert.ok(report.checks.hooks.problems.some((p) => /Stale git hook\(s\) \(post-commit:/.test(p)));
 });

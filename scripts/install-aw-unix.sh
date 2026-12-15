@@ -675,6 +675,11 @@ AW_HOME="${AW_HOME}" node scripts/lib/vscode-jsonc.mjs install
 # sessions a hook asks Opus first on review and decision prompts. Opus sessions are left alone.
 node scripts/aw-model-split.mjs install --user --settings "${AW_HOME}/.claude/settings.json"
 
+# tor-vm guard: one fail-closed PreToolUse guard for all six apps. Replaces the legacy
+# claude-vm-block.sh / codex-vm-block.sh entries (backed up under ~/.cache/aw-vm-guard-backups).
+# Runs after the other hook installers so it merges into their files last.
+node scripts/lib/vm-guard-install.mjs install --home "${AW_HOME}"
+
 # Claude Code auto-memory: when ~/.claude existed before install, ask interactively
 # whether to disable it and import its notes into AW memory (or honor --claude-auto-memory).
 if [ "${CLAUDE_DIR_EXISTED}" -eq 1 ]; then

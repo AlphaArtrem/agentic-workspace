@@ -5,7 +5,7 @@ In any project with AW memory (`.aw/memory/`), project context comes from memory
 - **Memory first, code to confirm.** Facts, stage, handoff, traps and decisions come from the boot card, `aw-memory search "<topic>"`, `aw-memory tool find "<intent>"`, and the guard. Then check the file it names: code beats memory and docs (say which is stale). Memory silent: search code. Save project facts there, not in Claude's auto memory.
 - **Instruction files for how to work.** The project's `AGENTS.md`/`CLAUDE.md` govern working style, output, validation, and safety.
 - **Docs for humans.** Read project docs (`docs/`, handoff, tracker) only when the user explicitly asks for it in this session for a task they define, or to edit them.
-- **Memory is SSOT.** Save learnings with `aw-memory close-session`; update built product/API docs, not internal docs unless asked.
+- **Memory is SSOT.** Save verified learnings with `aw-memory close-session`; update built product/API docs, not internal docs unless asked.
 - **Start memory.** In any git project, record `aw-memory stage` when the stage changes and `aw-memory handoff` before ending unfinished work; the first write starts project memory. If it is not on PATH, run `~/.agents/bin/aw-memory`.
 
 ## Answer Shape

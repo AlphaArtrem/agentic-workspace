@@ -196,6 +196,11 @@ async function createInstallSandbox(t) {
     join(repo, 'scripts', 'aw-skills.mjs'),
     "import { appendFileSync } from 'node:fs';\nappendFileSync(new URL('../aw-skills-calls.log', import.meta.url), process.argv.slice(2).join(' ') + '\\n');\n",
   );
+  // Records its arguments so tests can assert the installers wire the VM guard.
+  await writeFile(
+    join(repo, 'scripts', 'lib', 'vm-guard-install.mjs'),
+    "import { appendFileSync } from 'node:fs';\nappendFileSync(new URL('../../vm-guard-calls.log', import.meta.url), process.argv.slice(2).join(' ') + '\\n');\n",
+  );
   await writeFile(
     join(repo, 'scripts', 'aw-model-split.mjs'),
     "import { appendFileSync } from 'node:fs';\nappendFileSync(new URL('../aw-model-split-calls.log', import.meta.url), process.argv.slice(2).join(' ') + '\\n');\n",
@@ -560,6 +565,28 @@ test('unix installer and uninstaller install and remove the model-split hooks in
     await readFile(join(repo, 'aw-model-split-calls.log'), 'utf8'),
     `install --user --settings ${settings}\nuninstall --user --settings ${settings}\n`,
   );
+});
+
+test('unix installer and uninstaller install and remove the VM guard for every app, after the other hooks', unixOnly, async (t) => {
+  const { repo, home, run } = await createInstallSandbox(t);
+
+  run('install-aw-unix.sh');
+  run('uninstall-aw-unix.sh');
+
+  assert.equal(
+    await readFile(join(repo, 'vm-guard-calls.log'), 'utf8'),
+    `install --home ${home}\nuninstall --home ${home}\n`,
+  );
+  // The guard merges into hook files the other installers write, so it must run last.
+  const installer = await readFile(join(repoRoot, 'scripts', 'install-aw-unix.sh'), 'utf8');
+  assert.ok(installer.indexOf('vm-guard-install.mjs install') > installer.lastIndexOf('hooks install'));
+});
+
+test('windows installer and uninstaller call the VM guard installer and fail on error', async () => {
+  const install = await readFile(join(repoRoot, 'scripts', 'install-aw-windows.ps1'), 'utf8');
+  const uninstall = await readFile(join(repoRoot, 'scripts', 'uninstall-aw-windows.ps1'), 'utf8');
+  assert.match(install, /vm-guard-install\.mjs'\s+'install'\s+'--home'\s+\$awHome[\s\S]{0,200}LASTEXITCODE/);
+  assert.match(uninstall, /vm-guard-install\.mjs'\)\s+'uninstall'\s+'--home'\s+\$awHome[\s\S]{0,200}LASTEXITCODE/);
 });
 
 test('windows installer and uninstaller call aw-model-split', async () => {

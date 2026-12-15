@@ -5,7 +5,7 @@
 // - Never writes --out or --runs-dir inside any git working tree.
 // - Never emits raw prompt text, task instructions, or model/transcript message text.
 // - Runs every child in an isolated process group and kills the full group on pass, fail, timeout, or signal.
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
@@ -13,6 +13,9 @@ import { basename, dirname, join, resolve, sep } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runHealthHookSessionStart } from './aw-health-hook.mjs';
+import {
+  cleanupActiveProcessGroups as cleanupSharedGroups, installSignalCleanup, killProcessGroup, spawnInProcessGroup as spawnGrouped,
+} from './lib/process-supervisor.mjs';
 import { findRtkOnPath, rtkHookCommand } from './lib/rtk-wiring.mjs';
 
 const VALID_DRIVERS = new Set(['stub', 'codex', 'agy']);
@@ -104,64 +107,14 @@ async function writeAtomicJson(outDir, filename, payload) {
 // ---------------------------------------------------------------------------
 // Process-group isolation & guaranteed teardown
 
-const activePgids = new Set();
-let signalHandlersRegistered = false;
+const reportKillError = (err, pid) => {
+  process.stderr.write(`[token-ab] kill(${pid}) failed: ${err?.code || err?.message || String(err)}\n`);
+};
 
-function signalKillSync(pid, sig = 'SIGKILL') {
-  if (!Number.isInteger(pid) || pid <= 0) return;
-  try {
-    if (process.platform === 'win32') process.kill(pid, sig);
-    else process.kill(-pid, sig);
-  } catch (err) {
-    if (err?.code !== 'ESRCH') {
-      process.stderr.write(`[token-ab] signalKillSync(${pid}) failed: ${err?.code || err?.message || String(err)}\n`);
-    }
-  }
-}
-
-function isGroupAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    if (process.platform === 'win32') process.kill(pid, 0);
-    else process.kill(-pid, 0);
-    return true;
-  } catch (err) {
-    return err?.code !== 'ESRCH';
-  }
-}
-
-export async function killProcessGroup(pid, graceMs = 150) {
-  if (!Number.isInteger(pid) || pid <= 0) return;
-  signalKillSync(pid, 'SIGTERM');
-  const deadline = Date.now() + Math.max(20, graceMs);
-  while (Date.now() < deadline) {
-    if (!isGroupAlive(pid)) {
-      activePgids.delete(pid);
-      return;
-    }
-    await new Promise((r) => setTimeout(r, 15));
-  }
-  signalKillSync(pid, 'SIGKILL');
-  activePgids.delete(pid);
-}
-
-export function cleanupActiveProcessGroups() {
-  for (const pid of [...activePgids]) {
-    signalKillSync(pid, 'SIGKILL');
-    activePgids.delete(pid);
-  }
-}
+export const cleanupActiveProcessGroups = () => cleanupSharedGroups(reportKillError);
 
 function ensureSignalHandlers() {
-  if (signalHandlersRegistered) return;
-  signalHandlersRegistered = true;
-  process.on('exit', cleanupActiveProcessGroups);
-  for (const [sig, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]]) {
-    process.on(sig, () => {
-      cleanupActiveProcessGroups();
-      process.exit(code);
-    });
-  }
+  installSignalCleanup({ onError: reportKillError });
 }
 
 export function spawnInProcessGroup(cmd, args, {
@@ -178,11 +131,9 @@ export function spawnInProcessGroup(cmd, args, {
   return new Promise((resolveRun) => {
     let child;
     try {
-      child = spawn(cmd, args, {
+      child = spawnGrouped(cmd, args, {
         cwd,
         env,
-        detached: process.platform !== 'win32',
-        windowsHide: true,
         stdio: [stdinText !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'],
       });
     } catch (err) {
@@ -197,9 +148,6 @@ export function spawnInProcessGroup(cmd, args, {
       });
       return;
     }
-
-    const pid = child.pid;
-    if (Number.isInteger(pid) && pid > 0) activePgids.add(pid);
 
     if (stdinText !== undefined && child.stdin) {
       child.stdin.on('error', (err) => { void err; });
@@ -223,7 +171,7 @@ export function spawnInProcessGroup(cmd, args, {
       clearTimeout(timeoutTimer);
       clearTimeout(drainTimer);
       // Always reap the entire process group (child + grandchildren) on pass, fail, or timeout.
-      await killProcessGroup(pid, graceMs);
+      await killProcessGroup(child, { graceMs, onError: reportKillError });
       resolveRun({
         code: exitCode,
         signal: exitSignal,

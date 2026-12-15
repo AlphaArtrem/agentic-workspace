@@ -8,6 +8,22 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-15: One VM guard for all six apps, shared process supervisor, trusted-only background memory work (v3 M1 + AW1)
+
+Previously each app had its own VM guard script (Claude Code and Codex only, with different matching rules), `model-split-hook.mjs` and `token-ab.mjs` each carried their own process-group and watchdog code, and the user-level memory hooks of Codex, Cursor, Copilot, OpenCode and Antigravity ran with a blanket off switch. This release bumps `packages/mnema` to `3adba2d` (mnema PR #25) and adds a single fail-closed guard and a shared supervisor.
+
+- **Added:**
+  - `scripts/aw-vm-guard-hook.mjs` and `scripts/lib/vm-guard.mjs`: one `PreToolUse` guard for Claude Code, Codex, Antigravity, Cursor, Copilot and OpenCode that resolves paths (cd chains, nested interpreters, symlinks, Windows paths), blocks VM lifecycle commands, and denies on unreadable input.
+  - `scripts/lib/vm-guard-install.mjs`: installs the guard per app, backs up and replaces the earlier per-app guard entries in one write, and restores them on uninstall.
+  - `scripts/lib/process-supervisor.mjs`: process-group spawn and kill (Windows `taskkill /T /F`), exit and signal cleanup, and a deadline watchdog, now used by `model-split-hook.mjs` and `token-ab.mjs`.
+  - mnema: cache-stable `SessionStart` (UTC dates, ledger clock, one header for every source; volatile notes move to the first prompt, or into `SessionStart` on Cursor and Copilot CLI), session-verified capture of fixes, commits and new scripts at Stop and PreCompact, a `post-merge` git hook, Copilot and OpenCode context-usage readers, and process-tree kill for headless AI CLI runs.
+- **Improved:**
+  - Release Step 7 and the global instructions now ask for verified results, decisions and traps to be recorded alongside the stage.
+  - mnema git hooks install only into untracked hook folders: a tracked `core.hooksPath` is left alone with a note.
+- **Fixed:**
+  - User-level hooks no longer start background work, accept captures directly, or run SSOT self-healing in a repository: `policy.yaml` can name commands that background work runs. Claude project hooks, MCP boot and nightly `upkeep --all` keep doing these.
+- **How to use:** nothing to run. After the installer runs, every app shows the same guard (`aw-vm-guard`) in its hook list, the earlier guard entries are gone from `~/.claude/settings.json` and `~/.codex/hooks.json` (copies under `~/.cache/aw-vm-guard-backups/`), and Codex asks once in `/hooks` to review the changed hooks. Memory cards no longer change between session starts unless memory itself changed.
+
 ## 2026-12-14: Memory SSOT integration, direct agent acceptance, symmetric docs-access block, and cold-archive compaction (SSOT Phases 2–4)
 
 Previously, agents were told to dual-write between project memory and internal prose docs, `aw-memory record` and `close-session` always wrote unreviewed candidates to `inbox.jsonl`, `context.docs_access` defaulted to `warn` on reads without protecting internal docs from unasked writes or distinguishing built documentation frameworks (`website/docs/**`, MkDocs, Sphinx, Storybook, OpenAPI), and bloated `doc_fact` records and oversized projections accumulated indefinitely in `events.jsonl`. This release bumps `packages/mnema` (`1c3d4ba`, Phases 2–3) and updates workspace rules, instructions, skills, references, tests, and documentation (Phase 4) so `.aw/memory/` is the sole operational source of truth for project context while built product/API documentation remains editable normally.

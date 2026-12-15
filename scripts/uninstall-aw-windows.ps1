@@ -215,6 +215,9 @@ if (Get-Command node -ErrorAction SilentlyContinue) {
     if ($null -eq $prevAwHome) { Remove-Item Env:AW_HOME -ErrorAction SilentlyContinue } else { $env:AW_HOME = $prevAwHome }
     if ($null -eq $prevMnemaHome) { Remove-Item Env:MNEMA_HOME -ErrorAction SilentlyContinue } else { $env:MNEMA_HOME = $prevMnemaHome }
   }
+  # Removes the AW tor-vm guard and restores any legacy guard entries it replaced.
+  & node (Join-Path $repoRoot 'scripts/lib/vm-guard-install.mjs') 'uninstall' '--home' $awHome
+  if ($LASTEXITCODE -ne 0) { throw 'aw-vm-guard uninstall failed' }
   & node (Join-Path $repoRoot 'scripts/aw-skills.mjs') 'hooks' 'uninstall' '--user' '--settings' (Join-Path $awHome '.claude/settings.json')
   if ($LASTEXITCODE -ne 0) { throw 'aw-skills hooks uninstall failed' }
   & node (Join-Path $repoRoot 'scripts/aw-skills.mjs') 'hooks' 'uninstall' '--user' '--target' 'antigravity' '--settings' (Join-Path $awGeminiConfigDir 'hooks.json')

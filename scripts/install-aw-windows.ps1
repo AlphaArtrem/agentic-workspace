@@ -713,6 +713,9 @@ console.log(`modelSettings autoCompactWindow updated for ${updated.join(', ')}`)
   # asks Opus first on review and decision prompts. Opus sessions are left alone.
   & node 'scripts/aw-model-split.mjs' 'install' '--user' '--settings' (Join-Path $awHome '.claude/settings.json')
   if ($LASTEXITCODE -ne 0) { throw 'aw-model-split install failed' }
+  # tor-vm guard: one fail-closed PreToolUse guard for all six apps; replaces legacy guard entries (backed up).
+  & node 'scripts/lib/vm-guard-install.mjs' 'install' '--home' $awHome
+  if ($LASTEXITCODE -ne 0) { throw 'aw-vm-guard install failed' }
   # Claude Code auto-memory: when ~/.claude existed before install, ask interactively
   # whether to disable it and import its notes into AW memory (or honor -ClaudeAutoMemory).
   if ($claudeDirExisted) {

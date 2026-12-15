@@ -11,7 +11,7 @@
 // Orphan protection: the advisor runs in its own process group. Catchable kills (SIGTERM, SIGINT, SIGHUP)
 // kill that group before exiting; SIGKILL cannot be caught, so a detached watchdog kills the group at a
 // deadline and exits as soon as the group is gone.
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import {
   appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
@@ -21,6 +21,7 @@ import {
   ADVISOR_SYSTEM, SONNET_GUIDE, buildBrief, canInvokeAdvisor, isDecisionPrompt, isInteractive, isSonnet,
   packetContext, recentMessagesFromTranscript, recordAdvisorCall, recordPrompt, resolveModel, sanitizeSessionId,
 } from './lib/model-split.mjs';
+import { installSignalCleanup, killProcessGroup, spawnInProcessGroup, startDeadlineWatchdog } from './lib/process-supervisor.mjs';
 
 const MAX_FILE_BYTES = 256 * 1024;
 const ADVISOR_TIMEOUT_MS = 75_000; // below the hook's own 85 s timeout in settings
@@ -29,51 +30,14 @@ const WATCHDOG_GRACE_MS = 5000; // watchdog deadline = advisor timeout + grace (
 const DAY_MS = 24 * 60 * 60 * 1000;
 const SESSION_RETENTION_MS = 7 * DAY_MS;
 
-// The running advisor, so a signal handler can kill it.
-let advisor = null;
-function killAdvisor(child = advisor) {
-  if (!child || !Number.isInteger(child.pid)) return; // never started (e.g. ENOENT): nothing to kill
-  try {
-    // Windows has no process groups: kill the advisor itself there.
-    if (process.platform === 'win32') child.kill('SIGKILL');
-    else process.kill(-child.pid, 'SIGKILL');
-  } catch (error) {
-    if (error.code !== 'ESRCH') logError(`kill failed: ${error.message}`);
-  }
-}
-for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
-  process.on(signal, () => {
-    killAdvisor();
-    process.exit(0); // fail open: never a non-zero exit
-  });
-}
+// Catchable kills (SIGTERM, SIGINT, SIGHUP) SIGKILL the advisor group, then exit 0 (fail open).
+installSignalCleanup({ exitCodes: { SIGTERM: 0, SIGINT: 0, SIGHUP: 0 }, onError: (error) => logError(`kill failed: ${error.message}`) });
 
-// Detached watchdog (aw-model-split-watchdog): kills the advisor group at the deadline and exits
-// as soon as the group is gone, so it covers a SIGKILLed hook without lingering.
-const WATCHDOG_CODE = `// aw-model-split-watchdog
-const pgid = Number(process.argv[1]);
-if (!Number.isInteger(pgid) || pgid <= 0) process.exit(0); // nothing to watch
-const deadline = Date.now() + Number(process.argv[2]);
-const gone = () => { try { process.kill(-pgid, 0); return false; } catch (error) { return error.code === 'ESRCH'; } };
-setInterval(() => {
-  if (gone()) process.exit(0);
-  if (Date.now() >= deadline) {
-    try { process.kill(-pgid, 'SIGKILL'); } catch (error) { if (error.code !== 'ESRCH') process.exit(1); }
-    process.exit(0);
-  }
-}, 1000);
-`;
+// Detached watchdog: kills the advisor group at the deadline (advisor timeout + grace) so it covers a
+// SIGKILLed hook without lingering.
 function startWatchdog(pgid) {
-  if (process.platform === 'win32') return; // process groups only exist on POSIX
-  if (!Number.isInteger(pgid) || pgid <= 0) return; // spawn failed (e.g. ENOENT): no group to watch
-  try {
-    const grace = process.env.AW_MODEL_SPLIT_WATCHDOG_GRACE_MS === undefined ? WATCHDOG_GRACE_MS : Number(process.env.AW_MODEL_SPLIT_WATCHDOG_GRACE_MS);
-    const dog = spawn(process.execPath, ['-e', WATCHDOG_CODE, String(pgid), String(advisorTimeoutMs() + grace)], { detached: true, stdio: 'ignore' });
-    dog.on('error', (error) => logError(`watchdog error: ${error.message}`));
-    dog.unref();
-  } catch (error) {
-    logError(`watchdog spawn failed: ${error.message}`);
-  }
+  const grace = process.env.AW_MODEL_SPLIT_WATCHDOG_GRACE_MS === undefined ? WATCHDOG_GRACE_MS : Number(process.env.AW_MODEL_SPLIT_WATCHDOG_GRACE_MS);
+  startDeadlineWatchdog(pgid, advisorTimeoutMs(), { graceMs: grace, onError: (error) => logError(`watchdog error: ${error.message}`) });
 }
 
 const stateDir = () => process.env.AW_MODEL_SPLIT_STATE_DIR || join(homedir(), '.cache', 'aw-model-split');
@@ -216,15 +180,14 @@ function runAdvisor(brief, cwd) {
   return new Promise((resolve) => {
     let child;
     try {
-      child = spawn(bin, args, {
-        cwd, detached: process.platform !== 'win32', windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, AW_MODEL_SPLIT_INNER: '1' },
+      child = spawnInProcessGroup(bin, args, {
+        cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, AW_MODEL_SPLIT_INNER: '1' },
       });
     } catch (error) {
       logError(`spawn failed: ${error.message}`);
       resolve(null);
       return;
     }
-    advisor = child;
     startWatchdog(child.pid);
     // The advisor may exit before reading the brief (EPIPE); that surfaces through its exit status.
     child.stdin.on('error', (error) => logError(`advisor stdin: ${error.message}`));
@@ -232,7 +195,7 @@ function runAdvisor(brief, cwd) {
     let stdout = '';
     let stderr = '';
     let settled = false;
-    const killGroup = () => killAdvisor(child);
+    const killGroup = () => void killProcessGroup(child, { signal: 'SIGKILL', onError: (error) => logError(`kill failed: ${error.message}`) });
     const finish = (value) => {
       if (settled) return;
       settled = true;
