@@ -7,7 +7,8 @@ import { authUrl, boardRunning, createBoardServer, readBoardFile } from './lib/s
 import { signalKillSync } from './lib/process-supervisor.mjs';
 
 const USAGE = [
-  'Usage: aw-memory board [--port N] [--idle-ttl-ms N] [--no-open] [--status] [--stop]',
+  'Usage: aw-memory board [options]',
+  '  aw-memory board [--port N] [--idle-ttl-ms N] [--no-open] [--status] [--stop]',
   '  (no flag)       start the board, print its URL, open the browser, exit after the idle TTL',
   '  --port N        listen port on 127.0.0.1 (default: any free port)',
   '  --idle-ttl-ms N exit after this long with no live workers and no viewers (default 1800000)',
