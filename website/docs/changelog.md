@@ -8,6 +8,23 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-15: Domain rules arrive with the file, and a smaller AGENTS.md (AW4a)
+
+Codex, Cursor, Copilot and OpenCode read `AGENTS.md`, which used to carry every domain's rules (backend, frontend, data and the rest) in every session, about 6.9 KB. Those apps have no path-scoped rule files, so the rules were sent whether or not the session touched such a file.
+
+### Improved
+
+- `~/.codex/AGENTS.md` (and the copies Cursor, Copilot and OpenCode read) now holds only `global.md` and the Always, Never and Security rules, capped at 4,300 bytes like `CLAUDE.md` and `GEMINI.md`.
+
+### Added
+
+- In a project with AW memory, the memory `PreToolUse` hook adds a domain's rules (from `.agents/rules-compact.json`) the first time the agent reads or edits a matching file in a session, in Codex, Cursor, Copilot and OpenCode. Claude Code and Antigravity already load these rules by path, so their hooks do not repeat them. Each domain appears at most once per session. It never changes whether a tool call is allowed. `AW_MEMORY_PATH_RULES` points it at another file.
+- Outside memory projects, `AGENTS.md` tells the agent to read `~/.claude/rules/aw-<domain>.md` before editing such files.
+
+### How to use
+
+Nothing to run. After the next update, open a memory project in Codex, Cursor, Copilot or OpenCode and edit a `.tsx` or SQL file: the first edit shows that domain's rules once, and later edits in the session do not repeat them.
+
 ## 2026-12-15: Native subagents in all six apps, Copilot path rules and compact rules (AW3)
 
 Every app now gets `scout`, `runner`, `implementer` and `advisor` in its own format. A read-only role stays read-only in every app, and Codex roles no longer share a model across tiers.

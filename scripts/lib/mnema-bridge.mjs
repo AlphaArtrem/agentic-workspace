@@ -22,6 +22,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { wantsPathRules } from './aw-brand-env.mjs';
 
 const AW_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const MNEMA_DIR = join(AW_ROOT, 'packages', 'mnema');
@@ -152,6 +153,8 @@ export function mapEnvironment(env = process.env, { awRoot = AW_ROOT, argv = [],
   env.MNEMA_CLI_NAME ??= 'aw-memory';
   env.MNEMA_DEFAULT_BIN ??= join(awRoot, 'scripts', 'aw-memory.mjs');
   env.MNEMA_DEFAULT_MCP_BIN ??= join(awRoot, 'scripts', 'aw-memory-mcp.mjs');
+  // Per-file domain rules for hooks of apps without path-scoped rule files.
+  if (wantsPathRules(argv)) env.MNEMA_PATH_RULES ??= join(awRoot, '.agents', 'rules-compact.json');
   env.MNEMA_STORE_DIR = explicitMnema || explicitAw || resolveStoreDir({ argv, env, cwd });
   // AW's default shared lesson store (federation.mjs on main) lived in the
   // workspace checkout; Mnema's default is ~/.mnema/shared-memory.

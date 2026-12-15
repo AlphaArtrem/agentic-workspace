@@ -12,7 +12,9 @@ const MAX_RULES_DIGEST_BYTES = 8 * 1024;
 // User-level files load into every project, so they carry a hard size cap.
 const MAX_GLOBAL_CLAUDE_BYTES = 4300;
 export const MAX_GLOBAL_GEMINI_BYTES = 4300;
-const MAX_GLOBAL_AGENTS_BYTES = 7000;
+// AGENTS.md carries no domain rules: the memory PreToolUse hook adds a domain's
+// rules on the first matching file (MNEMA_PATH_RULES), so it shares CLAUDE.md's cap.
+const MAX_GLOBAL_AGENTS_BYTES = 4300;
 const rulesDir = fromRepoRoot('.agents', 'rules');
 const antigravityRulesDir = fromRepoRoot('.agents', 'antigravity-rules');
 const agentsSourceDir = fromRepoRoot('.aw_registry', 'workspace', 'agents');
@@ -214,10 +216,13 @@ export async function buildGlobalInstructions() {
     rules(globalSections), '',
     'Domain rules (backend, frontend, data, ...) load by file path.', '',
   ].join('\n');
-  const scopedSections = [...scoped.values()].map((d) => `### ${d.title}\n\n${d.lines.join('\n')}`).join('\n\n');
+  // Codex, Cursor, Copilot and OpenCode read AGENTS.md and have no path-scoped
+  // rule files, so the memory PreToolUse hook adds a domain's rules on its first
+  // matching file; outside memory projects the agent reads the Claude rule file.
   const agents = [
-    '# AGENTS.md', '', generatedFrom, '', global.replace(CLAUDE_AUTO_MEMORY, 'harness memory'), '',
-    rules(`${globalSections}\n\n${scopedSections}`), '',
+    `<!-- ${generatedFrom} -->`, '', global.replace(CLAUDE_AUTO_MEMORY, 'harness memory'), '',
+    rules(globalSections), '',
+    'Domain rules arrive per file; else read `~/.claude/rules/aw-<domain>.md`.', '',
   ].join('\n');
   assertWithinCap('.agents/global/CLAUDE.md', claude, MAX_GLOBAL_CLAUDE_BYTES);
   assertWithinCap('.agents/global/GEMINI.md', gemini, MAX_GLOBAL_GEMINI_BYTES);

@@ -12,7 +12,7 @@ import { fromRepoRoot } from './lib/paths.mjs';
 import {
   hookSafeStdout, mapEnvironment, prepareMnema, resolveStoreDir, submoduleFixCommand, withPreload,
 } from './lib/mnema-bridge.mjs';
-import { AW_DEFAULT_BIN, AW_DEFAULT_MCP_BIN, applyAwBrandDefaults } from './lib/aw-brand-env.mjs';
+import { AW_DEFAULT_BIN, AW_DEFAULT_MCP_BIN, AW_PATH_RULES, applyAwBrandDefaults } from './lib/aw-brand-env.mjs';
 
 const execFile = promisify(execFileCallback);
 const CLI = fromRepoRoot('scripts', 'aw-memory.mjs');
@@ -77,6 +77,14 @@ test('the bridge maps AW variables onto Mnema ones without overriding explicit M
   }, { awRoot: '/aw' });
   assert.equal(customEnv.MNEMA_DEFAULT_BIN, '/custom/bin.mjs');
   assert.equal(customEnv.MNEMA_DEFAULT_MCP_BIN, '/custom/mcp.mjs');
+
+  // The CLI bridge (not only the child preload) sets per-file domain rules for
+  // hooks of apps without path-scoped rule files, and never for Claude Code.
+  assert.equal(env.MNEMA_PATH_RULES, undefined);
+  const codex = mapEnvironment({}, { awRoot: '/aw', argv: ['hook', 'pre-tool-use', '--codex-user'] });
+  assert.equal(codex.MNEMA_PATH_RULES, join('/aw', '.agents', 'rules-compact.json'));
+  assert.equal(mapEnvironment({}, { awRoot: '/aw', argv: ['hook', 'pre-tool-use'] }).MNEMA_PATH_RULES, undefined);
+  assert.equal(mapEnvironment({ AW_MEMORY_PATH_RULES: '/r.json' }, { awRoot: '/aw', argv: ['hook', 'pre-tool-use', '--cursor-user'] }).MNEMA_PATH_RULES, '/r.json');
 });
 
 const SHIMMED_MODULES = Object.freeze([
@@ -177,12 +185,24 @@ test('aw-brand-env sets AW brand defaults without overriding explicit MNEMA_ val
   assert.equal(defaulted.MNEMA_CLI_NAME, 'aw-memory');
   assert.equal(defaulted.MNEMA_DEFAULT_BIN, AW_DEFAULT_BIN);
   assert.equal(defaulted.MNEMA_DEFAULT_MCP_BIN, AW_DEFAULT_MCP_BIN);
+  assert.equal(AW_PATH_RULES, fromRepoRoot('.agents', 'rules-compact.json'));
+  // Path rules only for hooks of apps without path-scoped rule files.
+  assert.equal(defaulted.MNEMA_PATH_RULES, undefined);
+  for (const flag of ['--codex-user', '--cursor-user', '--copilot-user', '--opencode-user', '--cursor', '--copilot', '--opencode']) {
+    assert.equal(applyAwBrandDefaults({}, ['node', 'aw-memory.mjs', 'hook', 'pre-tool-use', flag]).MNEMA_PATH_RULES, AW_PATH_RULES, flag);
+  }
+  for (const flag of ['--antigravity', '--antigravity-user']) {
+    assert.equal(applyAwBrandDefaults({}, ['node', 'aw-memory.mjs', 'hook', 'pre-tool-use', flag]).MNEMA_PATH_RULES, undefined, flag);
+  }
+  assert.equal(applyAwBrandDefaults({}, ['node', 'aw-memory.mjs', 'hook', 'pre-tool-use']).MNEMA_PATH_RULES, undefined, 'Claude Code');
 
   const preserved = applyAwBrandDefaults({
     MNEMA_CLI_NAME: 'mnema',
     MNEMA_DEFAULT_BIN: '/x/mnema.mjs',
     MNEMA_DEFAULT_MCP_BIN: '/x/mnema-mcp.mjs',
-  });
+    MNEMA_PATH_RULES: '/x/rules.json',
+  }, ['node', 'x', '--codex-user']);
+  assert.equal(preserved.MNEMA_PATH_RULES, '/x/rules.json');
   assert.equal(preserved.MNEMA_CLI_NAME, 'mnema');
   assert.equal(preserved.MNEMA_DEFAULT_BIN, '/x/mnema.mjs');
   assert.equal(preserved.MNEMA_DEFAULT_MCP_BIN, '/x/mnema-mcp.mjs');
