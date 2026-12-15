@@ -8,6 +8,19 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-16: A live board for worker swarms
+
+`aw-memory swarm run` now opens a live view of the swarm in your browser, so you can watch each worker and the critic's verdicts without reading state files.
+
+### Added
+- `aw-memory board`: a read-only page on `127.0.0.1` showing, for every repository that ran a swarm, each thread's workers (wave, status, profile, app, branch, commit, whether the process is alive) and the critic verdicts. It updates within a second of a change.
+- `aw-memory swarm run` starts the board, or reuses the one already running, and prints its address. `--no-board` or `AW_SWARM_BOARD=off` skips it.
+
+### Security
+- Listens on `127.0.0.1` only and refuses any other `Host` header. A random token made when the board starts, carried in the printed address, becomes an `HttpOnly`, `SameSite=Strict` cookie; every data route needs it. `GET` only, a strict Content-Security-Policy, no external requests, and the page renders data as text. Prompts, environment, worktree paths, keys and worker output never reach the page.
+
+### How to use
+Run a swarm as before; the board address appears on its output. The board closes itself 30 minutes after the last worker and the last open page are gone. `aw-memory board --status` shows whether one is running.
 ## 2026-12-16: One session title across apps, and a check that switching apps keeps the prompt cache
 
 When you pick up a branch's work in another app, that session now carries the same name as the work it continues. A new check also proves that switching apps never costs a prompt-cache miss.
