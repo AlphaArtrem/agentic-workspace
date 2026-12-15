@@ -215,6 +215,23 @@ aw-memory attempt --thread speed     # one thread, every attempt; --all for ever
 - **Kept out of the boot briefing and projections.** Attempts do not appear in `boot`, `boot --task`, `boot --lite`, the session card's traps and decisions, or the generated `current-state.md`, `handoff.md` and `traps.md`: a disproved idea such as "priority fee is set to 0" would read as live state. `search` and `show` still find them, and `search` labels them `agent-recorded`.
 - **An unreadable ledger is reported, not hidden.** If the ledger fails validation (a bad merge), `aw-memory attempt` prints the diagnostics instead of a partial list, and the session-start hook says memory is unreadable and to run `validate`.
 
+## Work Threads
+
+A work thread is a running journal of one piece of work that any of the six apps, and any swarm worker, can add to. The hooks write to it on their own: at the end of each turn that changed files, ran commands or left a command failing, every app adds a checkpoint (the last prompt with secrets removed, up to 20 changed files, the last 5 commands, up to 3 still failing) to the thread for the current git branch. The next session on that branch, in any app, gets a short "Recent work on this branch" catch-up (at most 2,500 characters, from up to 3 other sessions in the last 7 days) with its first prompt. A session on the branch that never finished its turn in the last day (still running in another app, or closed or crashed mid-turn) is listed too, with its last prompt. Turn the catch-up off with `context.catchup: false` in the memory policy; checkpoints are still written.
+
+```bash
+aw-memory thread new --title "Cut cold-start time"          # prints the thread id (thr_...)
+aw-memory thread note thr_01JF... --text "lazy-load the parser; p50 -38 ms"
+aw-memory thread note thr_01JF... --text "worker 2: index done" --worker w2
+aw-memory thread show thr_01JF... --limit 20                 # newest 200 events by default
+aw-memory thread list                                        # open threads; --all adds closed ones
+```
+
+- **Local and disposable.** Threads live in the memory cache (`cache/threads/`), not in the ledger: losing them costs history, never memory records. Save what should last with `record` or `attempt`.
+- **Safe for swarms.** A note with `--worker` goes to that worker's own file without waiting for a lock, so parallel workers never block each other. A note that cannot get the lock in time is set aside and added later, never dropped. `thread show` includes both before they are folded in.
+- **Never written through links or into git.** Thread files that are symlinks or hard links are never read or written, checkpoints are never added to thread files the repository tracks, and user-level hooks ignore tracked thread files for the catch-up.
+- **Tidied by upkeep.** Scheduled upkeep folds worker notes into each thread and removes threads with no activity for 30 days, open or closed.
+
 ## Evidence Freshness
 
 Accepted memory cites files, line ranges, and commits that keep changing. A freshness check compares each accepted record's evidence with the fingerprints stored when it was reviewed, so a fact whose source changed is never shown as current without a warning:

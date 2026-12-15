@@ -8,6 +8,20 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-16: Save reminders and end-of-turn capture reach Codex, Cursor, Copilot, Antigravity and OpenCode; work threads and cross-app catch-up
+
+The workspace installs the memory hooks for Codex, Cursor, Copilot, Antigravity and OpenCode at user level, and user-level hooks were never allowed to ask an agent to keep going. So the save reminder from the previous update reached only Claude Code. Live checks of the five apps found three more gaps: headless `cursor-agent -p` never fires its stop hook, Copilot CLI edits made with `apply_patch` were not seen, and OpenCode's end-of-turn capture never ran at all.
+
+- **Fixed:** the one-time save reminder now fires from user-level hooks. It is fixed text with no project data, and it names the installed `aw-memory`, never a project's own launcher. Review and docs follow-ups that carry project text still need trusted project hooks.
+- **Fixed:** Copilot CLI shows the reminder at the end of the main agent's turn (checked live on 1.0.125: Copilot continues the turn when asked). Subagent turns never get it. Edits made with `apply_patch` now count as work.
+- **Fixed:** Cursor also captures at `sessionEnd`, which headless `cursor-agent -p` runs (the way swarm workers run) when it never runs `stop`. A second capture of an unchanged transcript changes nothing.
+- **Fixed:** OpenCode 2.5 captures at the end of every turn. It ends a turn with a different event than older versions, and headless `opencode run` stopped the capture process within milliseconds. The plugin now listens for both events and starts the capture in its own process, which ends itself after 30 seconds at most. Checked live on macOS; Windows is not verified.
+- **Fixed:** commits, merges and rebases written as `git --no-pager commit`, `git -P ...` or `git --git-dir=... commit` count as work.
+- **Added:** work threads (`aw-memory thread new|note|show|list|close|fork|sweep`): a running journal of one piece of work that any app or swarm worker can add to, kept in the memory cache. Workers add notes without waiting on each other, and upkeep removes threads idle for 30 days. See [Work Threads](./project-memory/project-memory-maintenance.md#work-threads).
+- **Added:** cross-app catch-up. At the end of each turn with new work, every app adds a checkpoint to the branch's work thread; the next session on that branch, in any app, starts with a short summary of what the last sessions asked, changed and left failing. It rides the first prompt, not the session start, so prompt caching is unaffected. A session that crashed, was closed mid-turn, or is still running in another app is named too, with its last prompt.
+- **Fixed:** an MCP tool call made right after the client named its project could run against the server's own folder and fail with "memory ledger does not exist".
+- **How to use:** nothing to run. After the next update, the installer refreshes the hooks in all five apps; an agent in Codex, Cursor, Copilot or Antigravity that changed files without saving what it learned is asked once to save it. OpenCode and headless `cursor-agent -p` capture the turn but show no reminder, since neither waits for the hook's answer.
+
 ## 2026-12-15: The VM guard now also runs inside the model-split advisor
 
 The Opus advisor that the model-split hook starts ran with every hook switched off, to keep your memory and other hooks out of it. That also switched off the VM guard, so the advisor's file reads were the one place agents ran unguarded.
