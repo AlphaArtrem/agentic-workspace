@@ -10,6 +10,14 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
+  copilotHealthEntry,
+  cursorHealthEntry,
+  mergeCopilotHealthHook,
+  mergeCursorHealthHook,
+  removeCopilotHealthHook,
+  removeCursorHealthHook,
+  cursorHealthHookInstalled,
+  copilotHealthHookInstalled,
   ANTIGRAVITY_HEALTH_BUNDLE,
   HEALTH_EVENT,
   HEALTH_HOOK_PATH,
@@ -1813,4 +1821,76 @@ test('a VM guard wrapper with a missing runtime or script is still reported by i
     { home: '/h', projectDir: '/p' },
   );
   assert.equal(missingScript.scriptPath, '/nonexistent/aw-vm-guard-hook.mjs');
+});
+
+test('Cursor and Copilot health hook merge keeps other entries, is idempotent, and removes only AW', () => {
+  const other = { command: 'echo mine' };
+  const cursorDoc = { version: 1, hooks: { sessionStart: [other], preToolUse: [{ command: 'x' }] } };
+  const merged = mergeCursorHealthHook(cursorDoc, cursorHealthEntry('/opt/aw/scripts/aw-health-hook.mjs', { runtime: '/usr/bin/node' }));
+  assert.equal(merged.hooks.sessionStart.length, 2);
+  assert.deepEqual(merged.hooks.sessionStart[0], other);
+  assert.match(merged.hooks.sessionStart[1].command, /--cursor/);
+  assert.equal(cursorHealthHookInstalled(merged), true);
+  const again = mergeCursorHealthHook(merged, cursorHealthEntry('/opt/aw/scripts/aw-health-hook.mjs', { runtime: '/usr/bin/node' }));
+  assert.deepEqual(again, merged);
+  const removed = removeCursorHealthHook(merged);
+  assert.deepEqual(removed, cursorDoc);
+  assert.equal(cursorHealthHookInstalled(removed), false);
+
+  const copilotDoc = { version: 1, hooks: { sessionStart: [{ type: 'command', bash: 'echo mine' }], preToolUse: [{ type: 'command', bash: 'rtk' }] } };
+  const entry = copilotHealthEntry('/opt/aw/scripts/aw-health-hook.mjs', { runtime: '/usr/bin/node' });
+  const cMerged = mergeCopilotHealthHook(copilotDoc, entry);
+  assert.equal(cMerged.hooks.sessionStart.length, 2);
+  assert.match(cMerged.hooks.sessionStart[1].bash, /--copilot/);
+  assert.match(cMerged.hooks.sessionStart[1].powershell, /--copilot/);
+  assert.deepEqual(mergeCopilotHealthHook(cMerged, entry), cMerged);
+  assert.deepEqual(removeCopilotHealthHook(cMerged), copilotDoc);
+  assert.equal(copilotHealthHookInstalled(cMerged), true);
+  // Removing the only entry drops the empty hooks object but keeps version.
+  assert.deepEqual(removeCopilotHealthHook(mergeCopilotHealthHook({}, entry)), { version: 1 });
+});
+
+test('cursorHealthEntry uses a cmd command on Windows and keeps the AW marker', () => {
+  const win = cursorHealthEntry('C:/aw/scripts/aw-health-hook.mjs', { platform: 'win32', runtime: 'C:/node/node.exe' });
+  assert.match(win.command, /^if exist "C:\/node\/node\.exe" /);
+  assert.match(win.command, /--cursor \|\| echo \{\}/);
+  assert.doesNotMatch(win.command, /\[ -f /, 'no POSIX test syntax on Windows');
+  assert.match(win.command, /& rem AW_HEALTH_HOOK$/);
+  const merged = mergeCursorHealthHook({}, win);
+  assert.equal(removeCursorHealthHook(merged).hooks?.sessionStart?.length ?? 0, 0, 'uninstall still finds the Windows entry');
+  const unix = cursorHealthEntry('/opt/aw/scripts/aw-health-hook.mjs', { platform: 'darwin', runtime: '/usr/bin/node' });
+  assert.match(unix.command, /^\[ -f /);
+});
+
+test('aw-health-hook.mjs emits cursor/copilot context shapes and stays silent when healthy', async (t) => {
+  const { root, home } = await makeSandbox(t);
+  const cachePath = join(root, 'cache', 'health.json');
+  await mkdir(dirname(cachePath), { recursive: true });
+  const now = Date.now();
+  const notice = 'AW hook health: 1 issue(s) (missing_script).';
+  const env = { HOME: home, AW_HEALTH_CACHE_PATH: cachePath };
+  for (const [flag, key] of [['--cursor', 'additional_context'], ['--copilot', 'additionalContext']]) {
+    await writeFile(cachePath, JSON.stringify({ checkedAtMs: now - 1000, healthy: true, notice: '', lastNotifiedAtMs: null }));
+    const quiet = await runHealthHookSessionStart({ argv: [flag], env, stdinText: '{"hookEventName":"SessionStart"}', now });
+    assert.equal(quiet.stdout, '{}\n', 'silent output is an empty JSON object, as mnema prints');
+    await writeFile(cachePath, JSON.stringify({ checkedAtMs: now - 1000, healthy: false, notice, lastNotifiedAtMs: null }));
+    const loud = await runHealthHookSessionStart({ argv: [flag], env, stdinText: '{"hookEventName":"SessionStart"}', now });
+    assert.deepEqual(JSON.parse(loud.stdout), { [key]: notice });
+    const again = await runHealthHookSessionStart({ argv: [flag], env, stdinText: '{}', now: now + 60_000 });
+    assert.equal(again.stdout, '{}\n');
+  }
+  // --codex keeps the systemMessage shape.
+  await writeFile(cachePath, JSON.stringify({ checkedAtMs: now - 1000, healthy: false, notice, lastNotifiedAtMs: null }));
+  const codex = await runHealthHookSessionStart({ argv: ['--codex'], env, stdinText: '{}', now });
+  assert.deepEqual(JSON.parse(codex.stdout), { systemMessage: notice });
+});
+
+test('hook health reports the installed Cursor and Copilot health entries as healthy', async (t) => {
+  const { home, project } = await makeSandbox(t);
+  await mkdir(join(home, '.cursor'), { recursive: true });
+  await mkdir(join(home, '.copilot', 'hooks'), { recursive: true });
+  await writeFile(join(home, '.cursor', 'hooks.json'), JSON.stringify(mergeCursorHealthHook({}, cursorHealthEntry())));
+  await writeFile(join(home, '.copilot', 'hooks', 'aw-hooks.json'), JSON.stringify(mergeCopilotHealthHook({}, copilotHealthEntry())));
+  const report = await runHookHealth({ home, projectDir: project });
+  assert.equal(report.healthy, true, `got issues: ${JSON.stringify(report.issues)}`);
 });

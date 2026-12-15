@@ -719,6 +719,8 @@ node scripts/aw-skills.mjs hooks install --user --target antigravity --settings 
 node scripts/aw-skills.mjs hooks install --user --health --target claude --settings "${AW_HOME}/.claude/settings.json"
 node scripts/aw-skills.mjs hooks install --user --health --target codex --settings "${AW_CODEX_HOME}/hooks.json"
 node scripts/aw-skills.mjs hooks install --user --health --target antigravity --settings "${AW_GEMINI_CONFIG_DIR}/hooks.json"
+node scripts/aw-skills.mjs hooks install --user --health --target cursor --settings "${AW_HOME}/.cursor/hooks.json"
+node scripts/aw-skills.mjs hooks install --user --health --target copilot --settings "${AW_HOME}/.copilot/hooks/aw-hooks.json"
 
 # RTK output filter: optional PreToolUse hook when rtk is on PATH (preserves existing user rtk hooks).
 node scripts/aw-skills.mjs hooks install --user --rtk --target claude --settings "${AW_HOME}/.claude/settings.json"

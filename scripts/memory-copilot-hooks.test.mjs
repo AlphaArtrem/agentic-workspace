@@ -78,7 +78,8 @@ test('Copilot project hooks install/uninstall in .github/hooks/aw-hooks.json use
   assert.equal(parsed.version, 1);
   assert.deepEqual(
     Object.keys(parsed.hooks),
-    ['preToolUse', 'sessionStart', 'userPromptSubmitted', 'postToolUse', 'agentStop', 'sessionEnd'],
+    // Claude-named events Copilot CLI accepts: subagent card, subagent record nudge, pre-compaction capture.
+    ['preToolUse', 'sessionStart', 'userPromptSubmitted', 'postToolUse', 'agentStop', 'sessionEnd', 'SubagentStart', 'SubagentStop', 'PreCompact'],
   );
   assert.equal(parsed.hooks.preToolUse.length, 2);
   assert.equal(parsed.hooks.preToolUse[0].bash, './scripts/other-guard.sh');
