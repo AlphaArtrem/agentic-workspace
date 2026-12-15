@@ -140,6 +140,10 @@ Two features keep test results across a long session. The [attempt ledger](./pro
 | `VS Code Copilot / Copilot CLI` | `~/.copilot/hooks/aw-hooks.json` | `preToolUse` | `~/.copilot/session-state/*/events.jsonl` | `aw-memory doctor --harness copilot` | Zero auto-MCP |
 | `OpenCode` | `~/.config/opencode/plugins/aw-memory/` (v2 plugin) | `rtk.json` (`rtk rewrite`) | `~/.local/share/opencode/opencode.db` | `aw-memory doctor --harness opencode` | Zero auto-MCP |
 
+### Worker Swarms
+
+`aw-memory swarm` is handled by the workspace itself, not by the memory engine: it runs headless coding-app CLIs as a swarm, with each Wave-2 worker in its own worktree and a critic from another model family approving the exact commit that merges. Each worker's state is kept next to the branch's work threads, in `.aw/memory/cache/threads/<thread>/swarm-state.json`, and workers run with the memory hooks, the VM guard and rtk loaded like any other session. See [`aw-swarm.mjs`](../reference/scripts.md#aw-swarmmjs-aw-memory-swarm).
+
 ## Current Limitations
 
 These parts have only been tested with fakes, stubs, or fixtures. The real pilot (Phase 19 in the design plan) has only completed its setup step; its findings are fixed in Phase 20, and the full pilot is still to run.

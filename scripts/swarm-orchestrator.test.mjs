@@ -1,0 +1,630 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { cleanupActiveProcessGroups } from './lib/process-supervisor.mjs';
+import * as realRegistry from './lib/worker-registry.mjs';
+import {
+  MAX_CRITIC_DIFF_CHARS, assertWorkerGuards, boundedPool, capDiff, checkMergeAllowed, computeConcurrency, defaultGit, parseCriticVerdict,
+  parseMemAvailable, parseVmStat, prepareWorktree, pruneSwarm, readHardware, readSwarmState, recordCriticVerdict,
+  runSupervisedWorker, runSwarm, runWave, swarmStatePath, updateWorkerState, validateId, writeSwarmState,
+} from './lib/swarm-orchestrator.mjs';
+
+const GiB = 1024 ** 3;
+const node = process.execPath;
+const dirs = [];
+
+// Every temp dir is removed and every process group this file started is killed, on every exit path.
+test.after(() => {
+  cleanupActiveProcessGroups();
+  for (const d of dirs) rmSync(d, { recursive: true, force: true });
+});
+
+const tmp = (prefix = 'aw-swarm-') => {
+  const d = mkdtempSync(join(realpathSync(tmpdir()), prefix));
+  dirs.push(d);
+  return d;
+};
+// Hooks disabled so a developer's global hooks never run inside test repos.
+const git = (args, opts) => defaultGit(['-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'core.hooksPath=/dev/null', ...args], opts);
+const mustGit = (cwd, ...args) => {
+  const r = git(args, { cwd });
+  assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
+  return r.stdout.trim();
+};
+function makeRepo() {
+  const repo = tmp('aw-swarm-repo-');
+  mustGit(repo, 'init', '-q', '-b', 'main');
+  writeFileSync(join(repo, 'a.txt'), 'one\n');
+  mustGit(repo, 'add', '.');
+  mustGit(repo, 'commit', '-q', '-m', 'init');
+  return { repo, sha: mustGit(repo, 'rev-parse', 'HEAD') };
+}
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code !== 'ESRCH'; } };
+const waitFor = async (fn, ms = 5000) => {
+  const end = Date.now() + ms;
+  while (Date.now() < end) { if (fn()) return true; await new Promise((r) => setTimeout(r, 25)); }
+  return fn();
+};
+const nodeLaunch = (code, extra = {}) => ({ bin: node, args: ['-e', code], cwd: tmpdir(), stdin: null, ...extra });
+const run = (code, opts = {}, launchExtra = {}) =>
+  runSupervisedWorker({ launch: nodeLaunch(code, launchExtra), env: process.env, timeoutMs: 10_000, watchdogPollMs: 100, graceMs: 200, ...opts });
+
+// ---------------------------------------------------------------- concurrency + hardware
+
+test('computeConcurrency table', () => {
+  const c = (perfCores, ramGiB, diskGiB) => computeConcurrency({ perfCores, availableRamBytes: ramGiB * GiB, freeDiskBytes: diskGiB * GiB });
+  assert.deepEqual(
+    { ...c(10, 10, 100), reasons: undefined },
+    { maxWorkers: 4, cpuCap: 4, ramCap: 16, diskOk: true, reasons: undefined },
+  );
+  assert.equal(c(4, 24, 100).maxWorkers, 2);
+  assert.equal(c(2, 24, 100).cpuCap, 1);
+  assert.equal(c(1, 24, 100).cpuCap, 1);
+  assert.equal(c(16, 24, 100).cpuCap, 4, 'cpu cap never above 4');
+  assert.equal(c(10, 3, 100).ramCap, 2);
+  assert.equal(c(10, 3, 100).maxWorkers, 2);
+  // This Mac: 10 performance cores and 24 GiB RAM, but very little available RAM: ramCap 0, wave 1 still gets 1.
+  const mac = c(10, 2.4, 100);
+  assert.equal(mac.ramCap, 0);
+  assert.equal(mac.maxWorkers, 1);
+  assert.ok(mac.reasons.includes('insufficient_ram'));
+  assert.equal(c(10, 1, 100).ramCap, 0, 'below the 2 GiB reserve clamps to 0');
+  assert.equal(c(10, 24, 4.99).diskOk, false);
+  assert.ok(c(10, 24, 4.99).reasons.includes('low_disk'));
+  assert.equal(c(10, 24, 5).diskOk, true);
+});
+
+test('readHardware parses vm_stat and meminfo text through seams', () => {
+  const vm = `Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                               1000.
+Pages active:                             5000.
+Pages inactive:                           2000.
+Pages purgeable:                           500.`;
+  assert.equal(parseVmStat(vm), 3500 * 16384);
+  assert.equal(parseVmStat('garbage'), null);
+  assert.equal(parseMemAvailable('MemTotal: 1 kB\nMemAvailable:   2048 kB\n'), 2048 * 1024);
+  const statfs = () => ({ bavail: 1000, bsize: 4096 });
+  const mac = readHardware({
+    platform: 'darwin', statfs, dir: '/x',
+    run: (cmd) => (cmd === 'sysctl' ? '10\n' : vm),
+  });
+  assert.deepEqual(mac, { perfCores: 10, availableRamBytes: 3500 * 16384, freeDiskBytes: 1000 * 4096 });
+  const linux = readHardware({ platform: 'linux', statfs, readText: () => 'MemAvailable: 4096 kB\n', run: () => null });
+  assert.equal(linux.availableRamBytes, 4096 * 1024);
+  assert.ok(linux.perfCores >= 1);
+  const win = readHardware({ platform: 'win32', statfs, run: () => null });
+  assert.ok(win.availableRamBytes > 0);
+});
+
+// ---------------------------------------------------------------- ids
+
+test('validateId accepts safe ids and rejects traversal and junk', () => {
+  for (const ok of ['a', 'thread-1', 'w.1_x', 'A'.repeat(64)]) assert.equal(validateId(ok), ok);
+  for (const bad of ['', '.hidden', '-x', 'a/b', 'a\\b', 'a..b', '..', 'a b', 'A'.repeat(65), null, undefined, 5, 'a\nb', 'a;b']) {
+    assert.throws(() => validateId(bad), (e) => e.code === 'invalid_id', String(bad));
+  }
+});
+
+// ---------------------------------------------------------------- worktrees
+
+test('prepareWorktree creates the branch and worktree under .aw/worktrees', () => {
+  const { repo, sha } = makeRepo();
+  const wt = prepareWorktree({ repo, threadId: 't1', workerId: 'w1', baseSha: sha, git, freeDisk: () => 10 * GiB });
+  assert.equal(wt.branch, 'aw-swarm/t1/w1');
+  assert.equal(wt.path, join(repo, '.aw', 'worktrees', 't1', 'w1'));
+  assert.ok(existsSync(join(wt.path, 'a.txt')));
+  assert.equal(mustGit(wt.path, 'rev-parse', '--abbrev-ref', 'HEAD'), 'aw-swarm/t1/w1');
+  // A second worker is not blocked by the first worktree making .aw/ untracked.
+  const wt2 = prepareWorktree({ repo, threadId: 't1', workerId: 'w2', baseSha: sha, git, freeDisk: () => 10 * GiB });
+  assert.equal(wt2.branch, 'aw-swarm/t1/w2');
+});
+
+test('prepareWorktree refuses dirty base, low disk, protected paths, and bad ids', () => {
+  const { repo, sha } = makeRepo();
+  const ok = () => 10 * GiB;
+  assert.throws(() => prepareWorktree({ repo, threadId: 't', workerId: '../x', baseSha: sha, git, freeDisk: ok }), (e) => e.code === 'invalid_id');
+  assert.throws(() => prepareWorktree({ repo, threadId: 't', workerId: 'w', baseSha: 'nope', git, freeDisk: ok }), (e) => e.code === 'invalid_base_sha');
+  assert.throws(() => prepareWorktree({ repo, threadId: 't', workerId: 'w', baseSha: sha, git, freeDisk: () => 4 * GiB }), (e) => e.code === 'low_disk');
+  assert.throws(
+    () => prepareWorktree({ repo: '/nonexistent-aw-test/tor_vm/shared/repo', threadId: 't', workerId: 'w', baseSha: sha, git, freeDisk: ok }),
+    (e) => e.code === 'protected_path',
+  );
+  writeFileSync(join(repo, 'a.txt'), 'dirty\n');
+  assert.throws(() => prepareWorktree({ repo, threadId: 't', workerId: 'w', baseSha: sha, git, freeDisk: ok }), (e) => e.code === 'dirty_base');
+  assert.equal(existsSync(join(repo, '.aw', 'worktrees')), false, 'nothing created on refusal');
+});
+
+// ---------------------------------------------------------------- supervised worker
+
+test('runSupervisedWorker: normal exit captures output and exit code', async () => {
+  const r = await run('console.log("hi"); console.error("err"); process.exit(3)');
+  assert.equal(r.exitCode, 3);
+  assert.equal(r.stdout.trim(), 'hi');
+  assert.equal(r.stderr.trim(), 'err');
+  assert.equal(r.timedOut, false);
+  assert.equal(r.idleKilled, false);
+  assert.ok(r.startedAt <= r.endedAt);
+});
+
+test('runSupervisedWorker: stdin is delivered then closed', async () => {
+  const r = await run('let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log("got:"+s))', {}, { stdin: 'prompt text' });
+  assert.equal(r.stdout.trim(), 'got:prompt text');
+  assert.equal(r.exitCode, 0);
+});
+
+test('runSupervisedWorker: deadline kills the whole group', async () => {
+  const events = [];
+  const code = 'const c=require("node:child_process").spawn(process.execPath,["-e","setTimeout(()=>{},60000)"],{stdio:"ignore"});console.log(c.pid);setTimeout(()=>{},60000)';
+  const r = await run(code, { timeoutMs: 400, onEvent: (e) => events.push(e) });
+  assert.equal(r.timedOut, true);
+  assert.equal(r.idleKilled, false);
+  const grandchild = Number(r.stdout.trim());
+  assert.ok(Number.isInteger(grandchild));
+  assert.ok(await waitFor(() => !alive(grandchild)), 'grandchild reaped');
+  assert.ok(events.some((e) => e.type === 'timeout_kill'));
+  const start = events.find((e) => e.type === 'start');
+  assert.ok(start.pid > 1 && start.pgid === start.pid);
+});
+
+test('runSupervisedWorker: idle TTL kills a silent worker but output resets it', async () => {
+  const silent = await run('setTimeout(()=>{},60000)', { idleTtlMs: 300 });
+  assert.equal(silent.idleKilled, true);
+  assert.equal(silent.timedOut, false);
+  // Chatty worker: output every 100 ms for ~700 ms with a 400 ms idle TTL is never idle.
+  const chatty = await run('let n=0;const t=setInterval(()=>{console.log(n++);if(n>6){clearInterval(t)}},100)', { idleTtlMs: 400 });
+  assert.equal(chatty.idleKilled, false);
+  assert.equal(chatty.exitCode, 0);
+});
+
+test('runSupervisedWorker: output is capped and flagged', async () => {
+  const r = await run('process.stdout.write("x".repeat(100000))', { maxOutputBytes: 1000 });
+  assert.equal(r.stdout.length, 1000);
+  assert.equal(r.truncated, true);
+  assert.equal(r.exitCode, 0);
+});
+
+test('runSupervisedWorker: a missing binary reports spawnError instead of throwing', async () => {
+  const r = await runSupervisedWorker({
+    launch: { bin: '/nonexistent/aw-swarm-bin', args: [], cwd: tmpdir(), stdin: null }, env: process.env, timeoutMs: 2000,
+  });
+  assert.equal(r.exitCode, null);
+  assert.match(r.spawnError, /ENOENT/);
+});
+
+// ---------------------------------------------------------------- guards
+
+const guardStatus = (installed = true) => () => ({ claude: { installed, path: '/x' }, antigravity: { installed: true, path: '/y' } });
+
+test('assertWorkerGuards fails closed', () => {
+  const rtkAbsent = { find: () => null, wired: () => { throw new Error('not consulted'); } };
+  assert.doesNotThrow(() => assertWorkerGuards('claude', { status: guardStatus(true), rtk: rtkAbsent }));
+  assert.throws(() => assertWorkerGuards('claude', { status: guardStatus(false), rtk: rtkAbsent }), (e) => e.code === 'vm_guard_missing');
+  assert.throws(() => assertWorkerGuards('codex', { status: guardStatus(true), rtk: rtkAbsent }), (e) => e.code === 'vm_guard_missing', 'app absent from status');
+  assert.throws(() => assertWorkerGuards('nope', { status: guardStatus(true), rtk: rtkAbsent }), (e) => e.code === 'unknown_harness');
+  assert.doesNotThrow(() => assertWorkerGuards('agy', { status: guardStatus(true), rtk: rtkAbsent }), 'agy maps to antigravity');
+  const unwired = { find: () => '/usr/bin/rtk', wired: () => false };
+  assert.throws(() => assertWorkerGuards('claude', { status: guardStatus(true), rtk: unwired }), (e) => e.code === 'rtk_missing');
+  const wired = { find: () => '/usr/bin/rtk', wired: () => true };
+  assert.doesNotThrow(() => assertWorkerGuards('claude', { status: guardStatus(true), rtk: wired }));
+});
+
+test('assertWorkerGuards ignores MNEMA_HOOKS_DISABLED', () => {
+  const before = process.env.MNEMA_HOOKS_DISABLED;
+  process.env.MNEMA_HOOKS_DISABLED = '1';
+  try {
+    assert.throws(() => assertWorkerGuards('claude', { status: guardStatus(false), rtk: { find: () => null } }), (e) => e.code === 'vm_guard_missing');
+  } finally {
+    if (before === undefined) delete process.env.MNEMA_HOOKS_DISABLED; else process.env.MNEMA_HOOKS_DISABLED = before;
+  }
+});
+
+// ---------------------------------------------------------------- fakes for scheduling
+
+const family = { a: 'claude', b: 'openai', c: 'gemini' };
+const mkProfile = (id, fam, fallbacks = []) => ({ id, family: fam, harness: 'claude', model: null, fallbackProfileIds: fallbacks });
+function fakeRegistry({ cooled = new Set(), failProfiles = new Set() } = {}) {
+  const recorded = [];
+  const reg = {
+    recorded,
+    selectProfile({ profiles }, preferred, { health }) {
+      const skipped = [];
+      const order = [preferred, ...(profiles.get(preferred)?.fallbackProfileIds ?? [])];
+      for (const id of order) {
+        if (!profiles.has(id)) { skipped.push({ id, reason: 'missing' }); continue; }
+        if (cooled.has(id) || health.providers[id]) { skipped.push({ id, reason: 'unavailable' }); continue; }
+        return { profile: profiles.get(id), skipped };
+      }
+      return { profile: null, skipped };
+    },
+    buildWorkerLaunch: (profile, { prompt, cwd, readOnly }) => ({ bin: node, args: ['-e', 'process.stdout.write(process.argv[1])', profile.id], stdin: prompt, cwd, readOnly }),
+    resolveLaunchEnv: (_p, env) => ({ ok: true, env: { ...env, AW_SWARM_WORKER: '1' } }),
+    recordProfileFailure(_file, profile) {
+      recorded.push(profile.id);
+      if (!failProfiles.has(profile.id)) return null;
+      cooled.add(profile.id);
+      return { state: 'unavailable', class: 'quota' };
+    },
+    recordProfileSuccess() {},
+    pickCriticProfile({ profiles }, workerFamily) {
+      return [...profiles.values()].find((p) => p.family !== workerFamily && p.family !== 'unknown') ?? null;
+    },
+    modelFamily: () => 'unknown',
+  };
+  return reg;
+}
+
+// ---------------------------------------------------------------- runWave
+
+test('boundedPool never exceeds the limit (measured) and keeps order', async () => {
+  let running = 0;
+  let peak = 0;
+  const out = await boundedPool([1, 2, 3, 4, 5, 6, 7, 8], 3, async (n) => {
+    running += 1;
+    peak = Math.max(peak, running);
+    await new Promise((r) => setTimeout(r, 20));
+    running -= 1;
+    return n * 2;
+  });
+  assert.deepEqual(out, [2, 4, 6, 8, 10, 12, 14, 16]);
+  assert.equal(peak, 3);
+});
+
+test('runWave bounds concurrency to maxWorkers', async () => {
+  const profiles = { profiles: new Map([['p', mkProfile('p', 'claude')]]) };
+  let running = 0;
+  let peak = 0;
+  const execute = async () => {
+    running += 1;
+    peak = Math.max(peak, running);
+    await new Promise((r) => setTimeout(r, 30));
+    running -= 1;
+    return { exitCode: 0, stdout: '', stderr: '' };
+  };
+  const tasks = Array.from({ length: 7 }, (_, i) => ({ id: `t${i}`, profileId: 'p', prompt: 'x' }));
+  const results = await runWave({ tasks, maxWorkers: 2, registry: fakeRegistry(), profiles, execute });
+  assert.equal(results.length, 7);
+  assert.ok(results.every((r) => r.status === 'done'));
+  assert.equal(peak, 2);
+});
+
+test('runWave retries once on the fallback after a cooldown-class failure and records skipped', async () => {
+  const profiles = { profiles: new Map([['p1', mkProfile('p1', 'claude', ['p2'])], ['p2', mkProfile('p2', 'openai')]]) };
+  const healthFile = join(tmp(), 'health.json');
+  const registry = fakeRegistry({ failProfiles: new Set(['p1']) });
+  const used = [];
+  const execute = async (_task, profile) => {
+    used.push(profile.id);
+    return profile.id === 'p1' ? { exitCode: 1, stdout: '', stderr: '429 too many requests' } : { exitCode: 0, stdout: 'ok', stderr: '' };
+  };
+  const [r] = await runWave({ tasks: [{ id: 't', profileId: 'p1', prompt: 'x' }], maxWorkers: 1, registry, profiles, execute, healthFile });
+  assert.deepEqual(used, ['p1', 'p2']);
+  assert.equal(r.status, 'done');
+  assert.equal(r.profileId, 'p2');
+  assert.equal(r.attempts.length, 2);
+  assert.deepEqual(r.skipped, [{ id: 'p1', reason: 'unavailable' }]);
+});
+
+test('runWave does not retry when the failure does not cool the profile, and never retries twice', async () => {
+  const profiles = { profiles: new Map([['p1', mkProfile('p1', 'claude', ['p2'])], ['p2', mkProfile('p2', 'openai')]]) };
+  const healthFile = join(tmp(), 'health.json');
+  const used = [];
+  const execute = async (_t, profile) => { used.push(profile.id); return { exitCode: 1, stdout: '', stderr: 'boom' }; };
+  const [plain] = await runWave({ tasks: [{ id: 't', profileId: 'p1', prompt: 'x' }], maxWorkers: 1, registry: fakeRegistry(), profiles, execute, healthFile });
+  assert.equal(plain.status, 'failed');
+  assert.deepEqual(used, ['p1']);
+  used.length = 0;
+  const both = fakeRegistry({ failProfiles: new Set(['p1', 'p2']) });
+  const [twice] = await runWave({ tasks: [{ id: 't', profileId: 'p1', prompt: 'x' }], maxWorkers: 1, registry: both, profiles, execute, healthFile });
+  assert.equal(twice.status, 'failed');
+  assert.deepEqual(used, ['p1', 'p2']);
+});
+
+test('runWave uses the fallback up front for an already cooled profile and fails when none is left', async () => {
+  const profiles = { profiles: new Map([['p1', mkProfile('p1', 'claude', ['p2'])], ['p2', mkProfile('p2', 'openai')]]) };
+  const healthFile = join(tmp(), 'health.json');
+  const used = [];
+  const execute = async (_t, profile) => { used.push(profile.id); return { exitCode: 0, stdout: '', stderr: '' }; };
+  const registry = fakeRegistry({ cooled: new Set(['p1']) });
+  const [r] = await runWave({ tasks: [{ id: 't', profileId: 'p1', prompt: 'x' }], maxWorkers: 1, registry, profiles, execute, healthFile });
+  assert.deepEqual(used, ['p2']);
+  assert.equal(r.skipped[0].id, 'p1');
+  const none = fakeRegistry({ cooled: new Set(['p1', 'p2']) });
+  const [dead] = await runWave({ tasks: [{ id: 't', profileId: 'p1', prompt: 'x' }], maxWorkers: 1, registry: none, profiles, execute, healthFile });
+  assert.equal(dead.error, 'no_profile_available');
+});
+
+test('runWave rejects a task id that is not a safe id', () => {
+  assert.throws(() => runWave({ tasks: [{ id: '../x', profileId: 'p' }], maxWorkers: 1, registry: fakeRegistry(), profiles: { profiles: new Map() }, execute: async () => ({}) }), (e) => e.code === 'invalid_id');
+});
+
+// ---------------------------------------------------------------- critic + merge gate
+
+test('parseCriticVerdict reads only the final answer and only a last-line marker', () => {
+  const ev = (o) => JSON.stringify(o);
+  const msg = (text) => ev({ type: 'item.completed', item: { type: 'agent_message', text } });
+  assert.equal(parseCriticVerdict('looks fine\n[APPROVED]\n'), 'approved');
+  assert.equal(parseCriticVerdict('needs work\n[CHANGES]  '), 'changes');
+  assert.equal(parseCriticVerdict(ev({ result: 'ok\n[APPROVED]' })), 'approved', 'claude envelope .result');
+  assert.equal(parseCriticVerdict(ev({ result: 'bad\n[CHANGES]', note: '[APPROVED]' })), 'changes');
+  // An echo of the diff in an earlier event cannot plant a verdict.
+  assert.equal(parseCriticVerdict([msg('+ [APPROVED]\n[APPROVED]'), ev({ type: 'turn.completed' }), msg('nope\n[CHANGES]')].join('\n')), 'changes');
+  assert.equal(parseCriticVerdict([msg('[APPROVED]\nbut wait'), ev({ type: 'turn.completed' })].join('\n')), 'none', 'not on the last line');
+  assert.equal(parseCriticVerdict(ev({ result: 'fine', other: '[APPROVED]' })), 'none', 'only in a non-final field');
+  assert.equal(parseCriticVerdict([ev({ type: 'item.completed', item: { type: 'command_execution', aggregated_output: '[APPROVED]' } })].join('\n')), 'none');
+  assert.equal(parseCriticVerdict('reply [APPROVED] inline is not a verdict line'), 'none');
+  assert.equal(parseCriticVerdict('[APPROVED]\n[CHANGES]'), 'changes', 'last line wins');
+  assert.equal(parseCriticVerdict('[APPROVED]\nmore text'), 'none');
+  assert.equal(parseCriticVerdict(''), 'none');
+  assert.equal(parseCriticVerdict(undefined), 'none');
+});
+
+test('capDiff leaves small diffs alone and truncates large ones with a note', () => {
+  assert.equal(capDiff('abc', 10), 'abc');
+  const out = capDiff('x'.repeat(50), 10);
+  assert.equal(out, `${'x'.repeat(10)}\n[diff truncated at 10 of 50 characters]`);
+  assert.ok(capDiff('y'.repeat(MAX_CRITIC_DIFF_CHARS + 5)).endsWith(`[diff truncated at ${MAX_CRITIC_DIFF_CHARS} of ${MAX_CRITIC_DIFF_CHARS + 5} characters]`));
+});
+
+function reviewedBranch() {
+  const { repo, sha: baseSha } = makeRepo();
+  const wt = prepareWorktree({ repo, threadId: 't', workerId: 'w', baseSha, git, freeDisk: () => 10 * GiB });
+  writeFileSync(join(wt.path, 'b.txt'), 'work\n');
+  mustGit(wt.path, 'add', '.');
+  mustGit(wt.path, 'commit', '-q', '-m', 'work');
+  const sha = mustGit(wt.path, 'rev-parse', 'HEAD');
+  const verdict = {
+    workerId: 'w', branch: wt.branch, baseSha, reviewed_commit_sha: sha, verdict: 'approved', criticFamily: 'openai',
+  };
+  return { repo, wt, baseSha, sha, verdict };
+}
+
+test('checkMergeAllowed: success and every rejection reason', () => {
+  const { repo, wt, verdict } = reviewedBranch();
+  const check = (v, workerFamily = 'claude') => checkMergeAllowed({ repo, verdict: v, workerFamily, git });
+  assert.deepEqual(check(verdict), { ok: true });
+  assert.equal(check({ ...verdict, verdict: 'changes' }).reason, 'not_approved');
+  assert.equal(check({ ...verdict, verdict: 'none' }).reason, 'not_approved');
+  assert.equal(check(undefined).reason, 'not_approved');
+  assert.equal(check(verdict, 'unknown').reason, 'unknown_family');
+  assert.equal(check({ ...verdict, criticFamily: 'unknown' }).reason, 'unknown_family');
+  assert.equal(check({ ...verdict, criticFamily: undefined }).reason, 'unknown_family');
+  assert.equal(check({ ...verdict, criticFamily: 'claude' }).reason, 'same_family');
+  assert.equal(check({ ...verdict, reviewed_commit_sha: 'deadbeefdeadbeef' }).reason, 'sha_mismatch');
+  assert.equal(check({ ...verdict, reviewed_commit_sha: 'not-a-sha' }).reason, 'sha_mismatch');
+  // Branch moves after review.
+  writeFileSync(join(wt.path, 'c.txt'), 'more\n');
+  mustGit(wt.path, 'add', '.');
+  mustGit(wt.path, 'commit', '-q', '-m', 'late');
+  assert.equal(check(verdict).reason, 'sha_mismatch');
+});
+
+test('checkMergeAllowed: base_mismatch when the branch is not based on the reviewed base, merge_conflict on overlapping edits', () => {
+  const moved = reviewedBranch();
+  writeFileSync(join(moved.repo, 'other.txt'), 'x\n');
+  mustGit(moved.repo, 'add', '.');
+  mustGit(moved.repo, 'commit', '-q', '-m', 'main moved');
+  const newBase = mustGit(moved.repo, 'rev-parse', 'HEAD');
+  assert.equal(checkMergeAllowed({ repo: moved.repo, verdict: { ...moved.verdict, baseSha: newBase }, workerFamily: 'claude', git }).reason, 'base_mismatch');
+  // Main merely moved ahead: the reviewed base is still the merge base, so the change is still mergeable.
+  assert.equal(checkMergeAllowed({ repo: moved.repo, verdict: moved.verdict, workerFamily: 'claude', git }).ok, true);
+
+  const { repo, wt, baseSha } = reviewedBranch();
+  // Worker edits a.txt; main edits a.txt differently. Same base recorded in the verdict, then conflict.
+  writeFileSync(join(wt.path, 'a.txt'), 'worker\n');
+  mustGit(wt.path, 'commit', '-q', '-am', 'worker edit');
+  const sha = mustGit(wt.path, 'rev-parse', 'HEAD');
+  writeFileSync(join(repo, 'a.txt'), 'main\n');
+  mustGit(repo, 'commit', '-q', '-am', 'main edit');
+  const verdict = { branch: wt.branch, baseSha, reviewed_commit_sha: sha, verdict: 'approved', criticFamily: 'openai' };
+  // merge-base is now the original base (unchanged), so only the conflict check can reject.
+  assert.equal(checkMergeAllowed({ repo, verdict: { ...verdict, baseSha: mustGit(repo, 'merge-base', 'HEAD', sha) }, workerFamily: 'claude', git }).reason, 'merge_conflict');
+});
+
+test('recordCriticVerdict appends without mutating', () => {
+  const state = { verdicts: [] };
+  const next = recordCriticVerdict(state, { workerId: 'w', verdict: 'approved' });
+  assert.equal(state.verdicts.length, 0);
+  assert.equal(next.verdicts.length, 1);
+});
+
+// ---------------------------------------------------------------- state + prune
+
+test('swarm-state.json is written atomically with the v1 schema', () => {
+  const { repo, sha } = makeRepo();
+  const state = readSwarmState(repo, 'thr', sha);
+  writeSwarmState(repo, state);
+  updateWorkerState(repo, 'thr', 'w1', { wave: 1, profileId: 'p', status: 'running', pid: 4242 });
+  const file = swarmStatePath(repo, 'thr');
+  assert.equal(file, join(repo, '.aw', 'memory', 'cache', 'threads', 'thr', 'swarm-state.json'));
+  const written = JSON.parse(readFileSync(file, 'utf8'));
+  assert.equal(written.schema, 'aw.swarm-state.v1');
+  assert.equal(written.threadId, 'thr');
+  assert.equal(written.baseSha, sha);
+  assert.equal(written.workers.w1.pid, 4242);
+  assert.ok(written.workers.w1.lastActivityAt);
+  assert.deepEqual(readdirSync(join(file, '..')), ['swarm-state.json'], 'no temp file left behind');
+  assert.throws(() => swarmStatePath(repo, '../evil'), (e) => e.code === 'invalid_id');
+  writeFileSync(file, JSON.stringify({ schema: 'other' }));
+  assert.throws(() => readSwarmState(repo, 'thr'), (e) => e.code === 'bad_state_schema');
+});
+
+test('pruneSwarm removes dead clean merged worktrees and keeps the rest as orphaned', async () => {
+  const { repo, sha } = makeRepo();
+  const mk = (id) => prepareWorktree({ repo, threadId: 't', workerId: id, baseSha: sha, git, freeDisk: () => 10 * GiB });
+  const merged = mk('merged');
+  const dirty = mk('dirty');
+  const unmerged = mk('unmerged');
+  writeFileSync(join(dirty.path, 'scratch.txt'), 'wip\n');
+  writeFileSync(join(unmerged.path, 'u.txt'), 'u\n');
+  mustGit(unmerged.path, 'add', '.');
+  mustGit(unmerged.path, 'commit', '-q', '-m', 'u');
+  const state = readSwarmState(repo, 't', sha);
+  const old = new Date(Date.now() - 3600_000).toISOString();
+  for (const [id, wt] of [['merged', merged], ['dirty', dirty], ['unmerged', unmerged]]) {
+    state.workers[id] = { wave: 2, status: 'running', pid: 999999, worktreePath: wt.path, branch: wt.branch, lastActivityAt: old };
+  }
+  writeSwarmState(repo, state);
+  const report = await pruneSwarm({ repo, threadId: 't', now: new Date(), idleTtlMs: 1000, isAlive: () => false, git });
+  assert.deepEqual(report.removed, ['merged']);
+  assert.deepEqual(report.orphaned.sort(), ['dirty', 'unmerged']);
+  assert.equal(existsSync(merged.path), false);
+  assert.ok(existsSync(join(dirty.path, 'scratch.txt')), 'dirty work kept');
+  assert.ok(existsSync(join(unmerged.path, 'u.txt')), 'unmerged work kept');
+  assert.equal(mustGit(repo, 'rev-parse', '--verify', unmerged.branch).length, 40, 'unmerged branch kept');
+  const after = readSwarmState(repo, 't');
+  assert.equal(after.workers.merged.status, 'merged');
+  assert.equal(after.workers.dirty.status, 'orphaned');
+  assert.equal(after.workers.unmerged.status, 'orphaned');
+});
+
+test('pruneSwarm kills an idle live group and leaves an active one alone', async () => {
+  const { repo, sha } = makeRepo();
+  const state = readSwarmState(repo, 't', sha);
+  const old = new Date(Date.now() - 3600_000).toISOString();
+  state.workers.idle = { wave: 1, status: 'running', pid: 111, lastActivityAt: old };
+  state.workers.busy = { wave: 1, status: 'running', pid: 222, lastActivityAt: new Date().toISOString() };
+  writeSwarmState(repo, state);
+  const killed = [];
+  const report = await pruneSwarm({ repo, threadId: 't', now: new Date(), idleTtlMs: 60_000, isAlive: () => true, kill: async (pid) => killed.push(pid), git });
+  assert.deepEqual(killed, [111]);
+  assert.deepEqual(report.killed, ['idle']);
+  const after = readSwarmState(repo, 't');
+  assert.equal(after.workers.idle.status, 'killed');
+  assert.equal(after.workers.busy.status, 'running');
+});
+
+// ---------------------------------------------------------------- end to end with fake workers
+
+test('runSwarm: wave 1 read-only, wave 2 in worktrees, critic verdict from another family, state recorded', async () => {
+  const { repo } = makeRepo();
+  const profiles = new Map([['worker', mkProfile('worker', 'claude')], ['critic', mkProfile('critic', 'openai')]]);
+  const calls = [];
+  const registry = {
+    ...fakeRegistry(),
+    buildWorkerLaunch: (profile, { prompt, cwd, readOnly }) => {
+      calls.push({ profile: profile.id, cwd, readOnly });
+      const code = profile.id === 'critic'
+        ? 'process.stdout.write("review done\\n[APPROVED]\\n")'
+        : 'const c=require("node:child_process");const o={cwd:process.cwd(),stdio:"ignore"};'
+          + 'const g=(...a)=>c.spawnSync("git",["-c","user.email=t@t","-c","user.name=t","-c","core.hooksPath=/dev/null",...a],o);'
+          + 'if(process.cwd().includes(".aw")){require("node:fs").writeFileSync("out.txt","x");g("add",".");g("commit","-q","-m","w")}';
+      return { bin: node, args: ['-e', code], stdin: null, cwd };
+    },
+  };
+  const result = await runSwarm({
+    repo, threadId: 't', registry, profiles, git,
+    hardware: { perfCores: 10, availableRamBytes: 24 * GiB, freeDiskBytes: 100 * GiB },
+    wave1: [{ id: 'scout', profileId: 'worker', prompt: 'look' }],
+    wave2: [{ id: 'impl', profileId: 'worker', prompt: 'build' }],
+    guardOptions: { status: () => ({ claude: { installed: true, path: '/x' } }), rtk: { find: () => null } },
+    freeDisk: () => 100 * GiB, timeoutMs: 20_000,
+  });
+  assert.equal(result.wave1[0].status, 'done');
+  assert.equal(result.wave2[0].status, 'done', JSON.stringify(result.wave2[0]));
+  const scout = calls.find((c) => c.cwd === repo);
+  assert.equal(scout.readOnly, true);
+  const impl = calls.find((c) => c.cwd.includes('.aw'));
+  assert.equal(impl.readOnly, false);
+  const [verdict] = result.verdicts;
+  assert.equal(verdict.verdict, 'approved');
+  assert.equal(verdict.criticFamily, 'openai');
+  assert.equal(checkMergeAllowed({ repo, verdict, workerFamily: 'claude', git }).ok, true);
+  const state = readSwarmState(repo, 't');
+  assert.equal(state.workers.impl.status, 'done');
+  assert.equal(state.workers.impl.branch, 'aw-swarm/t/impl');
+  assert.equal(state.workers['impl.critic'].status, 'done');
+  assert.equal(state.verdicts.length, 1);
+});
+
+test('runSwarm refuses wave 2 when ramCap is 0 or disk is low, but still runs wave 1', async () => {
+  const { repo } = makeRepo();
+  const profiles = new Map([['worker', mkProfile('worker', 'claude')]]);
+  const guardOptions = { status: () => ({ claude: { installed: true, path: '/x' } }), rtk: { find: () => null } };
+  const base = {
+    repo, threadId: 't', registry: fakeRegistry(), profiles, git, guardOptions, timeoutMs: 20_000,
+    wave1: [{ id: 'scout', profileId: 'worker', prompt: 'look' }], wave2: [{ id: 'impl', profileId: 'worker', prompt: 'build' }],
+  };
+  const noRam = await runSwarm({ ...base, hardware: { perfCores: 10, availableRamBytes: 2 * GiB, freeDiskBytes: 100 * GiB } });
+  assert.equal(noRam.wave1[0].status, 'done');
+  assert.deepEqual(noRam.wave2Refused, ['insufficient_ram']);
+  assert.equal(noRam.wave2.length, 0);
+  const lowDisk = await runSwarm({ ...base, hardware: { perfCores: 10, availableRamBytes: 24 * GiB, freeDiskBytes: 4 * GiB } });
+  assert.deepEqual(lowDisk.wave2Refused, ['low_disk']);
+  assert.equal(existsSync(join(repo, '.aw', 'worktrees')), false);
+});
+
+test('runSwarm fails a worker closed when its VM guard is missing, without spawning', async () => {
+  const { repo } = makeRepo();
+  const profiles = new Map([['worker', mkProfile('worker', 'claude')]]);
+  let spawned = false;
+  const result = await runSwarm({
+    repo, threadId: 't', registry: fakeRegistry(), profiles, git, timeoutMs: 5000,
+    hardware: { perfCores: 4, availableRamBytes: 24 * GiB, freeDiskBytes: 100 * GiB },
+    wave1: [{ id: 'scout', profileId: 'worker', prompt: 'look' }],
+    guardOptions: { status: () => ({ claude: { installed: false, path: '/x' } }), rtk: { find: () => null } },
+    runner: async () => { spawned = true; return { exitCode: 0 }; },
+  });
+  assert.equal(spawned, false);
+  assert.equal(result.wave1[0].status, 'failed');
+  assert.equal(result.wave1[0].attempts[0].errorCode, 'vm_guard_missing');
+});
+
+// ---------------------------------------------------------------- real registry integration
+
+test('runSwarm with the real registry: read-only wave 1, 429 failover, cross-family critic bound to the branch tip', async () => {
+  const { repo } = makeRepo();
+  const dir = tmp('aw-swarm-reg-');
+  const healthFile = join(dir, 'health.json');
+  const env = { ...process.env, AW_WORKER_HEALTH_FILE: healthFile, AW_WORKER_PROFILES: join(dir, 'missing-profiles.json') };
+  const calls = [];
+  let first = true;
+  const runner = async ({ launch }) => {
+    const text = JSON.stringify(launch);
+    const critic = text.includes('independent reviewer');
+    calls.push({ bin: launch.bin, cwd: launch.cwd, critic });
+    if (!critic && first) {
+      first = false;
+      return { exitCode: 1, stdout: '', stderr: 'Error: 429 Too Many Requests' };
+    }
+    if (critic) return { exitCode: 0, stderr: '', stdout: JSON.stringify({ result: 'reviewed\n[APPROVED]' }) };
+    if (launch.cwd !== repo) {
+      writeFileSync(join(launch.cwd, 'out.txt'), 'x\n');
+      mustGit(launch.cwd, 'add', '.');
+      mustGit(launch.cwd, 'commit', '-q', '-m', 'w');
+    }
+    return { exitCode: 0, stdout: 'ok', stderr: '' };
+  };
+  const result = await runSwarm({
+    repo, threadId: 't', registry: realRegistry, git, env, runner,
+    hardware: { perfCores: 10, availableRamBytes: 24 * GiB, freeDiskBytes: 100 * GiB },
+    wave1: [{ id: 'scout', profileId: 'codex', prompt: 'look' }],
+    wave2: [{ id: 'impl', profileId: 'claude', prompt: 'build' }],
+    guardOptions: {
+      status: () => Object.fromEntries(['claude', 'codex', 'antigravity'].map((a) => [a, { installed: true, path: '/x' }])),
+      rtk: { find: () => null },
+    },
+    freeDisk: () => 100 * GiB, timeoutMs: 20_000,
+  });
+  // Wave 1: codex got the 429, cooled down, and the read-only task finished on a fallback.
+  const scout = result.wave1[0];
+  assert.equal(scout.status, 'done', JSON.stringify(scout));
+  assert.equal(scout.attempts.length, 2);
+  assert.equal(scout.attempts[0].profileId, 'codex');
+  assert.notEqual(scout.profileId, 'codex');
+  assert.ok(calls.filter((c) => c.cwd === repo).length >= 2, 'wave 1 ran in the main checkout (read-only)');
+  const health = JSON.parse(readFileSync(healthFile, 'utf8'));
+  const cooled = Object.values(health.providers);
+  assert.equal(cooled.length, 1);
+  assert.equal(cooled[0].state, 'unavailable');
+  assert.equal(cooled[0].class, 'quota');
+  // Wave 2 + critic.
+  assert.equal(result.wave2[0].status, 'done', JSON.stringify(result.wave2[0]));
+  const [verdict] = result.verdicts;
+  assert.equal(verdict.verdict, 'approved', JSON.stringify(verdict));
+  assert.equal(verdict.workerFamily, 'claude');
+  assert.notEqual(verdict.criticFamily, verdict.workerFamily);
+  assert.equal(verdict.reviewed_commit_sha, mustGit(repo, 'rev-parse', verdict.branch));
+  assert.equal(checkMergeAllowed({ repo, verdict, workerFamily: 'claude', git }).ok, true);
+});

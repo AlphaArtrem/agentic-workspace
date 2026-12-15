@@ -1,0 +1,650 @@
+// Swarm orchestrator: bounded worker pool, per-worker git worktrees, supervised spawns, a cross-family
+// critic gate before merge, and an atomic swarm-state.json that the board reads.
+//
+// The worker registry (profiles, launch commands, health/cooldown store) is an INJECTED adapter:
+//   { selectProfile, buildWorkerLaunch, resolveLaunchEnv, recordProfileFailure, recordProfileSuccess,
+//     pickCriticProfile, modelFamily }
+// and optionally { loadRegistry, readWorkerHealth, defaultHealthFile } which runSwarm uses to obtain the
+// registry data ({ profiles: Map }, as selectProfile/pickCriticProfile expect) and cooldown state.
+// Without a health file nothing is recorded and no failover retry happens.
+// The default adapter is imported lazily from ./worker-registry.mjs.
+//
+// Invariants: every spawn passes assertWorkerGuards first (fail closed, independent of
+// MNEMA_HOOKS_DISABLED) and runs through runSupervisedWorker (own process group, deadline watchdog, idle
+// TTL). Ids are validated before any path is built. Unmerged work is never deleted.
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, renameSync, statfsSync, writeFileSync } from 'node:fs';
+import { availableParallelism, freemem } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import {
+  installSignalCleanup, isGroupAlive, killProcessGroup, signalKillSync, spawnInProcessGroup, startDeadlineWatchdog,
+} from './process-supervisor.mjs';
+import { protectedPathReason } from './vm-guard.mjs';
+import { VM_GUARD_APPS, vmGuardStatus } from './vm-guard-install.mjs';
+import { findRtkOnPath, rtkHookInstalled } from './rtk-wiring.mjs';
+
+export const SWARM_STATE_SCHEMA = 'aw.swarm-state.v1';
+const GiB = 1024 ** 3;
+const MiB = 1024 ** 2;
+export const MIN_FREE_DISK_BYTES = 5 * GiB;
+const RAM_RESERVE_BYTES = 2 * GiB;
+const RAM_PER_WORKER_BYTES = 512 * MiB;
+const MAX_WORKERS_HARD_CAP = 4;
+const DEFAULT_IDLE_TTL_MS = 15 * 60_000;
+const DEFAULT_MAX_OUTPUT_BYTES = 4 * MiB;
+const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const ACTIVITY_WRITE_MS = 5000;
+const SHA_RE = /^[0-9a-f]{7,64}$/;
+
+export class SwarmError extends Error {
+  constructor(code, message = code, details = {}) {
+    super(message);
+    this.name = 'SwarmError';
+    this.code = code;
+    Object.assign(this, details);
+  }
+}
+
+export async function loadDefaultRegistryAdapter() {
+  return import('./worker-registry.mjs');
+}
+
+// ---------------------------------------------------------------- ids
+
+export function validateId(id) {
+  if (typeof id !== 'string' || !ID_RE.test(id) || id.includes('..')) {
+    throw new SwarmError('invalid_id', `invalid id: ${JSON.stringify(String(id).slice(0, 80))}`);
+  }
+  return id;
+}
+
+// ---------------------------------------------------------------- hardware
+
+// Pure sizing. ramCap 0 does not zero maxWorkers: wave 1 is read-only and always gets one worker;
+// wave 2 (worktrees) refuses to start when ramCap is 0 or the disk is low (see runSwarm).
+export function computeConcurrency({ perfCores, availableRamBytes, freeDiskBytes }) {
+  const cores = Number.isFinite(perfCores) ? perfCores : 1;
+  const cpuCap = Math.max(1, Math.min(MAX_WORKERS_HARD_CAP, Math.floor(cores / 2)));
+  const spare = Math.max(0, (Number.isFinite(availableRamBytes) ? availableRamBytes : 0) - RAM_RESERVE_BYTES);
+  const ramCap = Math.floor(spare / RAM_PER_WORKER_BYTES);
+  const diskOk = Number.isFinite(freeDiskBytes) && freeDiskBytes >= MIN_FREE_DISK_BYTES;
+  const reasons = [];
+  if (ramCap === 0) reasons.push('insufficient_ram');
+  if (!diskOk) reasons.push('low_disk');
+  const maxWorkers = Math.max(1, Math.min(cpuCap, ramCap, MAX_WORKERS_HARD_CAP));
+  return { maxWorkers, cpuCap, ramCap, diskOk, reasons };
+}
+
+// vm_stat: "page size of N bytes" header, then "Pages free: N." lines. Available = free+inactive+purgeable.
+export function parseVmStat(text) {
+  const pageSize = Number(/page size of (\d+) bytes/.exec(text)?.[1]);
+  if (!Number.isInteger(pageSize) || pageSize <= 0) return null;
+  const pages = (label) => Number(new RegExp(`^Pages ${label}:\\s+(\\d+)\\.?\\s*$`, 'm').exec(text)?.[1] ?? 0);
+  return (pages('free') + pages('inactive') + pages('purgeable')) * pageSize;
+}
+
+export function parseMemAvailable(text) {
+  const kb = Number(/^MemAvailable:\s+(\d+)\s*kB/m.exec(text)?.[1]);
+  return Number.isFinite(kb) ? kb * 1024 : null;
+}
+
+const defaultRun = (cmd, args) => {
+  const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: 5000 });
+  return r.status === 0 ? r.stdout : null;
+};
+
+function readPerfCores(platform, run) {
+  if (platform === 'darwin') {
+    const n = Number.parseInt(run('sysctl', ['-n', 'hw.perflevel0.physicalcpu']) ?? '', 10);
+    if (Number.isInteger(n) && n > 0) return n;
+  }
+  return availableParallelism();
+}
+
+function readAvailableRam(platform, run, readText) {
+  if (platform === 'darwin') {
+    const bytes = parseVmStat(run('vm_stat', []) ?? '');
+    if (bytes !== null) return bytes;
+  } else if (platform === 'linux') {
+    const bytes = parseMemAvailable(readText('/proc/meminfo') ?? '');
+    if (bytes !== null) return bytes;
+  }
+  return freemem();
+}
+
+function readFreeDisk(statfs, dir) {
+  const s = statfs(dir);
+  return Number(s.bavail) * Number(s.bsize);
+}
+
+// Seams (platform, run, statfs, readText) keep this testable without touching the real machine.
+export function readHardware({
+  platform = process.platform, run = defaultRun, statfs = statfsSync, dir = process.cwd(),
+  readText = (p) => { try { return readFileSync(p, 'utf8'); } catch { return null; } },
+} = {}) {
+  return {
+    perfCores: readPerfCores(platform, run),
+    availableRamBytes: readAvailableRam(platform, run, readText),
+    freeDiskBytes: readFreeDisk(statfs, dir),
+  };
+}
+
+// ---------------------------------------------------------------- git + worktrees
+
+// argv-only git; returns { status, stdout, stderr }. Tests inject a wrapper that disables hooks.
+export function defaultGit(args, { cwd } = {}) {
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 60_000 });
+  return { status: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.error ? String(r.error.message) : (r.stderr ?? '') };
+}
+
+function gitOrThrow(git, args, cwd, code) {
+  const r = git(args, { cwd });
+  if (r.status !== 0) throw new SwarmError(code, `git ${args[0]} failed: ${r.stderr.trim().slice(0, 300)}`);
+  return r.stdout.trim();
+}
+
+export const workerBranchName = (threadId, workerId) => `aw-swarm/${validateId(threadId)}/${validateId(workerId)}`;
+export const workerWorktreePath = (repo, threadId, workerId) =>
+  join(resolve(repo), '.aw', 'worktrees', validateId(threadId), validateId(workerId));
+
+// The swarm's own checkouts live under .aw/, so they must not make the base look dirty.
+const DIRTY_PATHSPEC = ['--', '.', ':(exclude).aw'];
+
+export function prepareWorktree({
+  repo, threadId, workerId, baseSha, git = defaultGit, freeDisk = (dir) => readFreeDisk(statfsSync, dir),
+}) {
+  validateId(threadId);
+  validateId(workerId);
+  if (typeof baseSha !== 'string' || !SHA_RE.test(baseSha)) throw new SwarmError('invalid_base_sha');
+  const root = resolve(repo);
+  const path = workerWorktreePath(root, threadId, workerId);
+  const branch = workerBranchName(threadId, workerId);
+  for (const candidate of [root, path]) {
+    const reason = protectedPathReason(candidate, { cwd: root });
+    if (reason) throw new SwarmError('protected_path', reason);
+  }
+  if (gitOrThrow(git, ['status', '--porcelain', ...DIRTY_PATHSPEC], root, 'git_status_failed')) {
+    throw new SwarmError('dirty_base', 'refusing to branch workers from a dirty working tree');
+  }
+  if (freeDisk(root) < MIN_FREE_DISK_BYTES) throw new SwarmError('low_disk', 'less than 5 GiB free');
+  if (existsSync(path)) throw new SwarmError('worktree_exists', path);
+  mkdirSync(dirname(path), { recursive: true });
+  gitOrThrow(git, ['worktree', 'add', '-b', branch, path, baseSha], root, 'worktree_add_failed');
+  return { path, branch };
+}
+
+// ---------------------------------------------------------------- supervised worker
+
+const appendCapped = (chunks, state, chunk, cap) => {
+  const room = cap - state.bytes;
+  if (room <= 0) { state.truncated = true; return; }
+  const piece = chunk.length > room ? chunk.subarray(0, room) : chunk;
+  if (piece.length < chunk.length) state.truncated = true;
+  chunks.push(piece);
+  state.bytes += piece.length;
+};
+
+// Resolves (never rejects) with the outcome; spawn errors surface as spawnError with exitCode null.
+export function runSupervisedWorker({
+  launch, env, timeoutMs, idleTtlMs = DEFAULT_IDLE_TTL_MS, onEvent, maxOutputBytes = DEFAULT_MAX_OUTPUT_BYTES,
+  graceMs = 2000, watchdogPollMs = 1000,
+}) {
+  installSignalCleanup();
+  const startedAt = new Date().toISOString();
+  const emit = (event) => { try { onEvent?.(event); } catch (error) { process.emitWarning(`onEvent failed: ${error.message}`); } };
+  return new Promise((done) => {
+    const out = { chunks: [], meta: { bytes: 0, truncated: false } };
+    const err = { chunks: [], meta: { bytes: 0, truncated: false } };
+    const flags = { timedOut: false, idleKilled: false };
+    let idleTimer = null;
+    let deadlineTimer = null;
+    let dog = null;
+    let finished = false;
+
+    const child = spawnInProcessGroup(launch.bin, launch.args ?? [], {
+      cwd: launch.cwd, env, stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    const stopTimers = () => { clearTimeout(idleTimer); clearTimeout(deadlineTimer); dog?.stop(); };
+    const finish = (extra) => {
+      if (finished) return;
+      finished = true;
+      stopTimers();
+      // Reap grandchildren that outlived the leader.
+      if (Number.isInteger(child.pid) && isGroupAlive(child.pid)) void killProcessGroup(child, { signal: 'SIGKILL' });
+      const text = (c) => Buffer.concat(c.chunks).toString('utf8');
+      emit({ type: 'exit', exitCode: extra.exitCode });
+      done({
+        exitCode: null, signal: null, spawnError: null, ...extra,
+        stdout: text(out), stderr: text(err), truncated: out.meta.truncated || err.meta.truncated,
+        timedOut: flags.timedOut, idleKilled: flags.idleKilled, startedAt, endedAt: new Date().toISOString(),
+      });
+    };
+    const kill = () => { void killProcessGroup(child, { graceMs }); };
+    const armIdle = () => {
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => { flags.idleKilled = true; emit({ type: 'idle_kill' }); kill(); }, idleTtlMs);
+    };
+    const onData = (sink) => (chunk) => {
+      appendCapped(sink.chunks, sink.meta, chunk, maxOutputBytes);
+      armIdle();
+      emit({ type: 'output', bytes: chunk.length });
+    };
+
+    child.on('error', (error) => finish({ spawnError: error.message }));
+    child.on('close', (exitCode, signal) => finish({ exitCode, signal }));
+    child.stdout.on('data', onData(out));
+    child.stderr.on('data', onData(err));
+    // A child that exits without reading stdin raises EPIPE; that is not a worker failure by itself.
+    child.stdin.on('error', (error) => emit({ type: 'stdin_error', code: error.code }));
+    if (!Number.isInteger(child.pid)) return; // spawn failed; 'error' event finishes us
+    emit({ type: 'start', pid: child.pid, pgid: child.pid });
+    armIdle();
+    deadlineTimer = setTimeout(() => { flags.timedOut = true; emit({ type: 'timeout_kill' }); kill(); }, timeoutMs);
+    // Backstop that survives a SIGKILLed orchestrator.
+    dog = startDeadlineWatchdog(child.pid, timeoutMs, {
+      graceMs: graceMs + 1000, pollMs: watchdogPollMs,
+      onError: (error) => emit({ type: 'watchdog_error', message: error.message }),
+    });
+    child.stdin.end(launch.stdin ?? undefined);
+  });
+}
+
+// ---------------------------------------------------------------- guards
+
+const HARNESS_TO_GUARD_APP = Object.freeze({ agy: 'antigravity' });
+const RTK_TARGET_BY_APP = Object.freeze({ antigravity: 'antigravity' });
+
+// rtk wiring is verified from the app's settings file (the same file the VM guard status names) for
+// claude/codex/cursor/copilot. antigravity (bundle-based) and opencode (plugin rtk.json) are best-effort:
+// they are treated as wired because their wiring is not stored in that settings file.
+function defaultRtkWired(app, statusEntry) {
+  if (app === 'antigravity' || app === 'opencode') return true;
+  let settings;
+  try {
+    settings = JSON.parse(readFileSync(statusEntry.path, 'utf8'));
+  } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw new SwarmError('rtk_check_failed', `cannot read ${statusEntry.path}: ${error.message}`);
+  }
+  return rtkHookInstalled(settings, RTK_TARGET_BY_APP[app] ?? app);
+}
+
+// Fail closed before every spawn. `status` returns vmGuardStatus()-shaped data; `rtk` is
+// { find(), wired(app, statusEntry) } so tests never depend on this machine's hook install.
+export function assertWorkerGuards(harness, { status = () => vmGuardStatus(), rtk } = {}) {
+  const app = HARNESS_TO_GUARD_APP[harness] ?? harness;
+  if (!VM_GUARD_APPS.includes(app)) throw new SwarmError('unknown_harness', `unknown harness: ${String(harness)}`);
+  const entry = status()?.[app];
+  if (!entry?.installed) throw new SwarmError('vm_guard_missing', `VM guard is not installed for ${app}`);
+  const find = rtk?.find ?? (() => findRtkOnPath());
+  const wired = rtk?.wired ?? defaultRtkWired;
+  if (find() && !wired(app, entry)) throw new SwarmError('rtk_missing', `rtk is on PATH but not wired for ${app}`);
+}
+
+// ---------------------------------------------------------------- state
+
+export const swarmStatePath = (repo, threadId) =>
+  join(resolve(repo), '.aw', 'memory', 'cache', 'threads', validateId(threadId), 'swarm-state.json');
+
+export function readSwarmState(repo, threadId, baseSha = null) {
+  const file = swarmStatePath(repo, threadId);
+  try {
+    const state = JSON.parse(readFileSync(file, 'utf8'));
+    if (state?.schema === SWARM_STATE_SCHEMA) return state;
+    throw new SwarmError('bad_state_schema', `unexpected schema in ${file}`);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    return { schema: SWARM_STATE_SCHEMA, threadId, baseSha, updatedAt: new Date().toISOString(), workers: {}, verdicts: [] };
+  }
+}
+
+// Atomic: write a sibling temp file then rename over the target.
+export function writeSwarmState(repo, state) {
+  const file = swarmStatePath(repo, state.threadId);
+  mkdirSync(dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify({ ...state, updatedAt: new Date().toISOString() }, null, 2)}\n`);
+  renameSync(tmp, file);
+}
+
+// Synchronous read-modify-write, so concurrent workers in this process cannot interleave updates.
+export function updateWorkerState(repo, threadId, workerId, patch) {
+  const state = readSwarmState(repo, threadId);
+  state.workers[workerId] = { ...state.workers[workerId], ...patch, lastActivityAt: new Date().toISOString() };
+  writeSwarmState(repo, state);
+}
+
+export function recordCriticVerdict(state, verdict) {
+  return { ...state, verdicts: [...(state.verdicts ?? []), verdict] };
+}
+
+// ---------------------------------------------------------------- critic gate
+
+// undefined when the text is not JSON (raw text is always included by the caller).
+function tryParseJson(text) {
+  if (typeof text !== 'string' || !/^\s*[{["]/.test(text)) return undefined;
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    if (error instanceof SyntaxError) return undefined;
+    throw error;
+  }
+}
+
+const eventText = (e) => [e?.item?.text, e?.text, e?.message, e?.item?.message].find((t) => typeof t === 'string');
+
+// The critic prompt embeds the worker's diff, so an echo of it could plant a verdict line. Only the
+// critic's final answer is read: claude's JSON envelope `.result`, the LAST agent message of codex
+// `--json` JSONL, or else the raw text.
+function finalAnswer(output) {
+  const raw = String(output ?? '');
+  const whole = tryParseJson(raw);
+  if (whole !== undefined) return typeof whole?.result === 'string' ? whole.result : '';
+  const events = raw.split('\n').map(tryParseJson).filter((e) => e && typeof e === 'object');
+  if (!events.length) return raw;
+  const isAgent = (e) => e.item?.type === 'agent_message' || /agent|assistant/i.test(String(e.type ?? e.item?.type ?? ''));
+  const last = events.filter((e) => isAgent(e) && eventText(e) !== undefined).at(-1);
+  return last ? eventText(last) : '';
+}
+
+// Counts only when the last non-empty line of the final answer is exactly a verdict marker; anything
+// else is 'none' (which never allows a merge).
+export function parseCriticVerdict(output) {
+  const lines = finalAnswer(output).split('\n').map((l) => l.trim()).filter(Boolean);
+  const last = lines.at(-1);
+  if (last === '[APPROVED]') return 'approved';
+  if (last === '[CHANGES]') return 'changes';
+  return 'none';
+}
+
+export const MAX_CRITIC_DIFF_CHARS = 60_000;
+
+export function capDiff(diff, max = MAX_CRITIC_DIFF_CHARS) {
+  if (diff.length <= max) return diff;
+  return `${diff.slice(0, max)}\n[diff truncated at ${max} of ${diff.length} characters]`;
+}
+
+// Read-only critics cannot run git, so the orchestrator computes the diff and embeds it.
+export function buildCriticPrompt({ workerId, branch, baseSha, reviewedCommitSha, diff }) {
+  return [
+    `You are an independent reviewer for worker ${workerId}. Do not modify any files.`,
+    `reviewed_commit_sha: ${reviewedCommitSha}`,
+    `Reviewing branch ${branch}: git diff ${baseSha}..${reviewedCommitSha}`,
+    '```diff',
+    capDiff(diff ?? ''),
+    '```',
+    'Check correctness, tests, security and scope. End your reply with exactly one line:',
+    '[APPROVED] if the change can merge as is, or [CHANGES] if it needs work.',
+  ].join('\n');
+}
+
+// Verdict shape: { workerId, branch, baseSha, reviewed_commit_sha, verdict, criticProfileId, criticFamily }.
+export function checkMergeAllowed({ repo, verdict, workerFamily, mainRef = 'HEAD', git = defaultGit }) {
+  const root = resolve(repo);
+  if (verdict?.verdict !== 'approved') return { ok: false, reason: 'not_approved' };
+  const unknown = (f) => !f || f === 'unknown';
+  if (unknown(workerFamily) || unknown(verdict.criticFamily)) return { ok: false, reason: 'unknown_family' };
+  if (workerFamily === verdict.criticFamily) return { ok: false, reason: 'same_family' };
+  const sha = verdict.reviewed_commit_sha;
+  if (typeof sha !== 'string' || !SHA_RE.test(sha)) return { ok: false, reason: 'sha_mismatch' };
+  const tip = git(['rev-parse', '--verify', `${verdict.branch}^{commit}`], { cwd: root });
+  if (tip.status !== 0 || tip.stdout.trim() !== sha) return { ok: false, reason: 'sha_mismatch' };
+  // The critic reviewed the change against verdict.baseSha; if the main ref moved, it must be re-reviewed.
+  const base = git(['merge-base', mainRef, sha], { cwd: root });
+  if (base.status !== 0 || base.stdout.trim() !== verdict.baseSha) return { ok: false, reason: 'base_mismatch' };
+  const merge = git(['merge-tree', '--write-tree', mainRef, sha], { cwd: root });
+  if (merge.status !== 0) return { ok: false, reason: 'merge_conflict' };
+  return { ok: true };
+}
+
+// ---------------------------------------------------------------- scheduling
+
+// Runs fn over items with at most `limit` in flight.
+export async function boundedPool(items, limit, fn) {
+  const results = new Array(items.length);
+  let next = 0;
+  const lane = async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await fn(items[index], index);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, lane));
+  return results;
+}
+
+const failedRun = (result) => Boolean(result.errorCode || result.spawnError || result.timedOut || result.idleKilled
+  || (result.exitCode ?? 1) !== 0);
+const summarize = (profile, result) => ({
+  profileId: profile.id, exitCode: result.exitCode ?? null, timedOut: Boolean(result.timedOut),
+  idleKilled: Boolean(result.idleKilled), errorCode: result.errorCode ?? null,
+});
+
+// One task: select a profile, execute, and on a cooldown-class failure retry ONCE on the fallback.
+async function runTask(task, ctx) {
+  const attempts = [];
+  const skipped = [];
+  let last = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const now = ctx.now();
+    const selection = ctx.registry.selectProfile(ctx.profiles, task.profileId, {
+      health: ctx.health(), now, requireReadOnlyHarness: Boolean(task.readOnly), excludeFamily: task.excludeFamily,
+    });
+    skipped.push(...(selection.skipped ?? []));
+    const profile = selection.profile;
+    if (!profile) return { id: task.id, status: 'failed', error: 'no_profile_available', attempts, skipped, result: last };
+    if (attempts.some((a) => a.profileId === profile.id)) break; // fallback resolved to the same profile
+    const result = await ctx.execute(task, profile, attempt);
+    last = result;
+    attempts.push(summarize(profile, result));
+    if (!failedRun(result)) {
+      if (ctx.healthFile) await ctx.registry.recordProfileSuccess?.(ctx.healthFile, profile);
+      return { id: task.id, status: 'done', profileId: profile.id, attempts, skipped, result };
+    }
+    if (result.errorCode) break; // guard/launch problems are not provider failures: no cooldown, no retry
+    if (!ctx.healthFile) break; // nowhere to record a cooldown, so no failover
+    const failure = { exitCode: result.exitCode, error: result.spawnError ?? (result.timedOut ? 'timeout' : undefined), stderr: result.stderr, stdout: result.stdout };
+    const cooled = await ctx.registry.recordProfileFailure?.(ctx.healthFile, profile, failure, ctx.now());
+    if (!cooled) break;
+  }
+  return { id: task.id, status: 'failed', profileId: attempts.at(-1)?.profileId ?? null, attempts, skipped, result: last };
+}
+
+// tasks: [{ id, prompt, profileId, readOnly, cwd? }]; execute(task, profile, attempt) -> run outcome.
+export function runWave({
+  tasks, maxWorkers, registry, profiles, execute, healthFile = null, health = () => ({ version: 1, providers: {} }),
+  now = () => new Date(),
+}) {
+  tasks.forEach((t) => validateId(t.id));
+  const ctx = { registry, profiles, execute, healthFile, health, now };
+  return boundedPool(tasks, maxWorkers, (task) => runTask(task, ctx));
+}
+
+// ---------------------------------------------------------------- swarm
+
+function makeExecutor({ repo, threadId, wave, registry, guardOptions, timeoutMs, idleTtlMs, env, runner }) {
+  return async (task, profile) => {
+    const cwd = task.cwd ?? resolve(repo);
+    updateWorkerState(repo, threadId, task.id, {
+      wave, profileId: profile.id, family: profile.family, status: 'running', ...(task.worktree ?? {}),
+    });
+    let result;
+    let lastTouch = Date.now();
+    try {
+      assertWorkerGuards(profile.harness, guardOptions);
+      const launchEnv = registry.resolveLaunchEnv(profile, env);
+      if (!launchEnv.ok) throw new SwarmError('launch_env_failed', launchEnv.error ?? 'launch env failed');
+      const launch = registry.buildWorkerLaunch(profile, { prompt: task.prompt, cwd, readOnly: Boolean(task.readOnly), outputFile: null });
+      result = await runner({
+        launch, env: launchEnv.env, timeoutMs, idleTtlMs,
+        onEvent: (e) => {
+          if (e.type === 'start') updateWorkerState(repo, threadId, task.id, { pid: e.pid, pgid: e.pgid });
+          else if (e.type === 'output' && Date.now() - lastTouch > ACTIVITY_WRITE_MS) {
+            lastTouch = Date.now();
+            updateWorkerState(repo, threadId, task.id, {}); // refreshes lastActivityAt for the board and prune
+          }
+        },
+      });
+    } catch (error) {
+      result = { errorCode: error.code ?? 'worker_error', stderr: String(error.message), stdout: '', exitCode: null };
+    }
+    updateWorkerState(repo, threadId, task.id, {
+      status: failedRun(result) ? (result.timedOut || result.idleKilled ? 'killed' : 'failed') : 'done',
+      exitCode: result.exitCode ?? null,
+    });
+    return result;
+  };
+}
+
+// Wave 2 workers each get a worktree. Failures to prepare become per-worker failed results, not a crash.
+function prepareWave2(wave2, { repo, threadId, baseSha, git, freeDisk }) {
+  const prepared = [];
+  const failures = [];
+  for (const task of wave2) {
+    try {
+      const wt = prepareWorktree({ repo, threadId, workerId: task.id, baseSha, git, freeDisk });
+      const suffix = '\n\nCommit all of your changes in this worktree before you finish; uncommitted work is discarded.';
+      prepared.push({ ...task, cwd: wt.path, readOnly: false, prompt: task.prompt + suffix, worktree: { worktreePath: wt.path, branch: wt.branch } });
+    } catch (error) {
+      updateWorkerState(repo, threadId, task.id, { wave: 2, status: 'failed' });
+      failures.push({ id: task.id, status: 'failed', error: error.code ?? error.message, attempts: [], skipped: [] });
+    }
+  }
+  return { prepared, failures };
+}
+
+// A finished wave-2 worker must have committed: returns the commit sha or a failure code.
+function workerCommit(git, wt, baseSha) {
+  const dirty = git(['status', '--porcelain'], { cwd: wt });
+  if (dirty.status !== 0 || dirty.stdout.trim()) return { error: 'uncommitted_changes' };
+  const head = git(['rev-parse', 'HEAD'], { cwd: wt });
+  const sha = head.stdout.trim();
+  if (head.status !== 0 || sha === baseSha) return { error: 'no_commit' };
+  return { sha };
+}
+
+async function reviewWorker({ item, profiles, registry, health, now, git, baseSha, runCriticWave, maxWorkers }) {
+  const { task, outcome } = item;
+  const commit = workerCommit(git, task.cwd, baseSha);
+  if (commit.error) return { workerId: task.id, verdict: 'none', error: commit.error };
+  const workerProfile = profiles.profiles.get(outcome.profileId) ?? {};
+  const workerFamily = workerProfile.family ?? registry.modelFamily(workerProfile.model, workerProfile.harness);
+  if (!workerFamily || workerFamily === 'unknown') {
+    return { workerId: task.id, verdict: 'none', error: 'unknown_worker_family', reviewed_commit_sha: commit.sha };
+  }
+  const critic = registry.pickCriticProfile(profiles, workerFamily, { health: health(), now: now() });
+  const diffResult = git(['diff', `${baseSha}..${commit.sha}`], { cwd: task.cwd });
+  if (diffResult.status !== 0) return { workerId: task.id, verdict: 'none', error: 'diff_failed', reviewed_commit_sha: commit.sha };
+  const diffText = diffResult.stdout;
+  const base = {
+    workerId: task.id, branch: task.worktree.branch, baseSha, reviewed_commit_sha: commit.sha, workerFamily,
+  };
+  if (!critic) return { ...base, verdict: 'none', error: 'no_critic_available' };
+  const criticTask = {
+    id: `${task.id}.critic`, profileId: critic.id, readOnly: true, cwd: task.cwd, excludeFamily: workerFamily,
+    prompt: buildCriticPrompt({ workerId: task.id, branch: base.branch, baseSha, reviewedCommitSha: commit.sha, diff: diffText }),
+  };
+  const [run] = await runCriticWave([criticTask], maxWorkers);
+  const finalProfile = profiles.profiles.get(run.profileId) ?? critic;
+  return {
+    ...base, criticProfileId: run.profileId ?? critic.id, criticFamily: finalProfile.family ?? null,
+    verdict: run.status === 'done' ? parseCriticVerdict(run.result?.stdout) : 'none',
+    ...(run.status === 'done' ? {} : { error: run.error ?? 'critic_failed' }),
+  };
+}
+
+export async function runSwarm({
+  repo, threadId, wave1 = [], wave2 = [], registry, profiles, hardware, critic = true, git = defaultGit,
+  guardOptions = {}, timeoutMs = 10 * 60_000, idleTtlMs = DEFAULT_IDLE_TTL_MS, env = process.env,
+  healthFile: healthFileOption, now = () => new Date(), runner = runSupervisedWorker,
+  freeDisk = (dir) => readFreeDisk(statfsSync, dir),
+}) {
+  validateId(threadId);
+  const adapter = registry ?? await loadDefaultRegistryAdapter();
+  const registryProfiles = profiles instanceof Map ? { profiles } : (profiles ?? adapter.loadRegistry?.({ env }));
+  if (!registryProfiles) throw new SwarmError('no_profiles', 'pass profiles or a registry adapter with loadRegistry');
+  const healthFile = healthFileOption ?? adapter.defaultHealthFile?.(env) ?? null;
+  const root = resolve(repo);
+  const baseSha = gitOrThrow(git, ['rev-parse', 'HEAD'], root, 'rev_parse_failed');
+  const hw = hardware ?? readHardware({ dir: root });
+  const conc = computeConcurrency(hw);
+  const health = () => (healthFile && adapter.readWorkerHealth?.(healthFile)) || { version: 1, providers: {} };
+  writeSwarmState(root, { ...readSwarmState(root, threadId, baseSha), baseSha });
+
+  const waveOptions = { registry: adapter, profiles: registryProfiles, healthFile, health, now };
+  const exec = (wave) => makeExecutor({ repo: root, threadId, wave, registry: adapter, guardOptions, timeoutMs, idleTtlMs, env, runner });
+  const mark = (tasks, wave) => tasks.forEach((t) => updateWorkerState(root, threadId, validateId(t.id), { wave, status: 'queued' }));
+
+  mark(wave1, 1);
+  const results1 = await runWave({ ...waveOptions, tasks: wave1.map((t) => ({ ...t, readOnly: true })), maxWorkers: conc.maxWorkers, execute: exec(1) });
+  if (!wave2.length) return { baseSha, concurrency: conc, wave1: results1, wave2: [], verdicts: [] };
+  if (conc.ramCap === 0 || !conc.diskOk) {
+    return { baseSha, concurrency: conc, wave1: results1, wave2: [], verdicts: [], wave2Refused: conc.reasons };
+  }
+
+  const { prepared, failures } = prepareWave2(wave2, { repo: root, threadId, baseSha, git, freeDisk });
+  mark(prepared, 2);
+  const results2 = await runWave({ ...waveOptions, tasks: prepared, maxWorkers: conc.maxWorkers, execute: exec(2) });
+  const verdicts = [];
+  if (critic) {
+    const reviewable = results2.map((outcome, i) => ({ outcome, task: prepared[i] })).filter((x) => x.outcome.status === 'done');
+    const runCriticWave = (tasks, maxWorkers) => runWave({ ...waveOptions, tasks, maxWorkers, execute: exec(2) });
+    const reviewed = await boundedPool(reviewable, conc.maxWorkers, (item) =>
+      reviewWorker({ item, profiles: registryProfiles, registry: adapter, health, now, git, baseSha, runCriticWave, maxWorkers: 1 }));
+    let state = readSwarmState(root, threadId);
+    for (const verdict of reviewed) state = recordCriticVerdict(state, verdict);
+    writeSwarmState(root, state);
+    verdicts.push(...reviewed);
+  }
+  return { baseSha, concurrency: conc, wave1: results1, wave2: [...failures, ...results2], verdicts };
+}
+
+// ---------------------------------------------------------------- pruning
+
+// Workers are spawned as their own group leaders (pgid == pid), so a stale pid is killed as a group.
+async function killStaleGroup(pid) {
+  signalKillSync(pid, 'SIGTERM');
+  const end = Date.now() + 300;
+  while (isGroupAlive(pid) && Date.now() < end) await new Promise((r) => setTimeout(r, 20));
+  if (isGroupAlive(pid)) signalKillSync(pid, 'SIGKILL');
+}
+
+const isTerminal = (s) => ['done', 'failed', 'killed', 'merged', 'orphaned'].includes(s);
+
+// Stop dead/idle running workers, then remove worktrees that are clean AND merged into HEAD (status
+// merged). Everything else with a worktree is marked orphaned and kept: unmerged work is never deleted.
+// Note: a finished-but-unmerged worker is reported as orphaned, so call this after the merge step.
+export async function pruneSwarm({
+  repo, threadId, now = new Date(), idleTtlMs = DEFAULT_IDLE_TTL_MS, isAlive = (pid) => isGroupAlive(pid),
+  kill = killStaleGroup, git = defaultGit,
+}) {
+  const root = resolve(repo);
+  const state = readSwarmState(root, threadId);
+  const report = { killed: [], removed: [], orphaned: [], errors: [] };
+  for (const [id, worker] of Object.entries(state.workers)) {
+    if (!isTerminal(worker.status)) {
+      const alive = Number.isInteger(worker.pid) && isAlive(worker.pid);
+      const idle = now.getTime() - Date.parse(worker.lastActivityAt ?? 0) > idleTtlMs;
+      if (alive && !idle) continue; // healthy and active
+      if (alive) { await kill(worker.pid); report.killed.push(id); }
+      worker.status = alive ? 'killed' : 'failed';
+    }
+    if (!worker.worktreePath || worker.status === 'merged') continue;
+    const outcome = pruneWorktree(root, worker, git);
+    if (outcome.error) report.errors.push({ id, error: outcome.error });
+    worker.status = outcome.merged ? 'merged' : 'orphaned';
+    (outcome.merged ? report.removed : report.orphaned).push(id);
+  }
+  writeSwarmState(root, state);
+  return { ...report, state };
+}
+
+function pruneWorktree(root, worker, git) {
+  const clean = git(['status', '--porcelain'], { cwd: worker.worktreePath });
+  const merged = git(['merge-base', '--is-ancestor', worker.branch, 'HEAD'], { cwd: root });
+  if (clean.status !== 0 || clean.stdout.trim() || merged.status !== 0) return { merged: false };
+  const removed = git(['worktree', 'remove', worker.worktreePath], { cwd: root });
+  if (removed.status !== 0) return { merged: false, error: removed.stderr.trim().slice(0, 300) };
+  git(['branch', '-d', worker.branch], { cwd: root }); // -d refuses unmerged branches; leftover branch is harmless
+  return { merged: true };
+}
