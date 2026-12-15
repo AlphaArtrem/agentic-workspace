@@ -8,6 +8,15 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-16: A Cursor critic can review swarm work
+
+A swarm critic that ran on a Cursor profile never returned a verdict: headless `cursor-agent` in a new folder stops at its Workspace Trust prompt and exits 1. The critic always runs in a new, empty scratch folder, so the change it was meant to approve stayed unapproved.
+
+### Fixed
+- The critic's launch now adds `--trust` for `cursor-agent`. Its folder is the empty scratch folder the orchestrator makes and then removes, so there is nothing in it to trust. No other read-only launch passes `--trust`, and writers keep `--force` as before. Found in the live check that confirmed Cursor, Copilot, Antigravity and OpenCode all receive the branch catch-up on their first prompt.
+
+### How to use
+Nothing to do. A swarm whose critic resolves to a Cursor profile now gets its verdict.
 ## 2026-12-16: Every worktree shares one thread journal, and MCP-only apps can read it
 
 Swarm workers and parallel sessions run in linked git worktrees. A new test proves that their thread notes reach the main checkout's journal, so the next session on the branch, in any app, is caught up from them.

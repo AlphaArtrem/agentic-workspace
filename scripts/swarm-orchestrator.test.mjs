@@ -690,7 +690,7 @@ test('validateTaskId caps length at 56 and rejects the .critic suffix; runSwarm 
 });
 
 // Real registry, fake runner. The worker only edits files; the orchestrator must commit and review them.
-async function realRegistrySwarm({ runner, wave2Profile = 'claude', extraEnv = {}, profiles }) {
+async function realRegistrySwarm({ runner, wave2Profile = 'claude', extraEnv = {}, profiles, registry = realRegistry, wave2 = null }) {
   const { repo } = makeRepo();
   const dir = tmp('aw-swarm-fix-');
   const home = join(dir, 'home');
@@ -698,8 +698,8 @@ async function realRegistrySwarm({ runner, wave2Profile = 'claude', extraEnv = {
     ...process.env, AW_SWARM_HOME: home, AW_WORKER_HEALTH_FILE: join(dir, 'health.json'), AW_WORKER_PROFILES: join(dir, 'none.json'), ...extraEnv,
   };
   const result = await runSwarm({
-    repo, threadId: 't', registry: realRegistry, git, env, runner, hardware: bigHardware, profiles,
-    wave2: [{ id: 'impl', profileId: wave2Profile, prompt: 'build' }],
+    repo, threadId: 't', registry, git, env, runner, hardware: bigHardware, profiles,
+    wave2: wave2 ?? [{ id: 'impl', profileId: wave2Profile, prompt: 'build' }],
     guardOptions: { status: () => Object.fromEntries(['claude', 'codex', 'antigravity'].map((a) => [a, { installed: true, path: '/x' }])), rtk: { find: () => null } },
     freeDisk: () => 100 * GiB, timeoutMs: 20_000,
   });
@@ -1006,4 +1006,19 @@ test('workers get an allowlisted environment: basics and their own harness only'
   assert.equal('GOOGLE_APPLICATION_CREDENTIALS' in agy, false, 'cloud service-account credentials reach agy');
   assert.equal(agy.GOOGLE_API_KEY, 'g');
   assert.equal(agy.GEMINI_API_KEY, 'g2');
+});
+
+test('only the critic launch is isolated, so only it may trust its folder', async () => {
+  const launches = [];
+  const registry = { ...realRegistry, buildWorkerLaunch: (profile, options) => {
+    launches.push({ critic: options.prompt.includes('independent reviewer'), isolated: options.isolated, readOnly: options.readOnly });
+    return realRegistry.buildWorkerLaunch(profile, options);
+  } };
+  const runner = async ({ launch }) => (JSON.stringify(launch).includes('independent reviewer')
+    ? { exitCode: 0, stderr: '', stdout: JSON.stringify({ result: '[APPROVED]' }) }
+    : (writeFileSync(join(launch.cwd, 'f.txt'), 'x\n'), { exitCode: 0, stdout: 'ok', stderr: '' }));
+  // A caller that marks its own task isolated still gets no isolation (and so no --trust).
+  await realRegistrySwarm({ runner, registry, wave2: [{ id: 'impl', profileId: 'claude', prompt: 'build', isolated: true }] });
+  assert.deepEqual(launches.filter((l) => l.critic).map((l) => [l.isolated, l.readOnly]), [[true, true]]);
+  assert.ok(launches.filter((l) => !l.critic).every((l) => l.isolated === false));
 });
