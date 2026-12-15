@@ -1850,6 +1850,18 @@ test('Cursor and Copilot health hook merge keeps other entries, is idempotent, a
   assert.deepEqual(removeCopilotHealthHook(mergeCopilotHealthHook({}, entry)), { version: 1 });
 });
 
+test('cursorHealthEntry uses a cmd command on Windows and keeps the AW marker', () => {
+  const win = cursorHealthEntry('C:/aw/scripts/aw-health-hook.mjs', { platform: 'win32', runtime: 'C:/node/node.exe' });
+  assert.match(win.command, /^if exist "C:\/node\/node\.exe" /);
+  assert.match(win.command, /--cursor \|\| echo \{\}/);
+  assert.doesNotMatch(win.command, /\[ -f /, 'no POSIX test syntax on Windows');
+  assert.match(win.command, /& rem AW_HEALTH_HOOK$/);
+  const merged = mergeCursorHealthHook({}, win);
+  assert.equal(removeCursorHealthHook(merged).hooks?.sessionStart?.length ?? 0, 0, 'uninstall still finds the Windows entry');
+  const unix = cursorHealthEntry('/opt/aw/scripts/aw-health-hook.mjs', { platform: 'darwin', runtime: '/usr/bin/node' });
+  assert.match(unix.command, /^\[ -f /);
+});
+
 test('aw-health-hook.mjs emits cursor/copilot context shapes and stays silent when healthy', async (t) => {
   const { root, home } = await makeSandbox(t);
   const cachePath = join(root, 'cache', 'health.json');

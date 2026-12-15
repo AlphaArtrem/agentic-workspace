@@ -1,7 +1,7 @@
 // Detection and subagent context-usage helpers for the skill-nudge hook.
 // Invariant: tasks are plain JSON (sets are arrays) and updateTask never mutates its input.
 import { createHash } from 'node:crypto';
-import { closeSync, fstatSync, openSync, readSync, statSync } from 'node:fs';
+import { statSync } from 'node:fs';
 import { open, stat } from 'node:fs/promises';
 import { basename, dirname, extname, join } from 'node:path';
 
@@ -158,44 +158,6 @@ export function agentIdOf(input) {
   if (typeof input.agent_id !== 'string') return null;
   const trimmed = input.agent_id.trim();
   return trimmed || null;
-}
-
-// Antigravity hook stdin has no agent_id. A subagent's transcript instead starts
-// with a SYSTEM_MESSAGE line that carries <subagent_reminder>. Reads at most
-// HEAD_BYTES; a first line longer than that is treated as not a subagent.
-// Fails closed: any read or parse problem means "not a subagent".
-const HEAD_BYTES = 64 * 1024;
-const headCache = new Map();
-
-export function transcriptHeadIsSubagent(transcriptPath) {
-  if (typeof transcriptPath !== 'string' || !transcriptPath.trim()) return false;
-  const path = transcriptPath.trim();
-  if (headCache.has(path)) return headCache.get(path);
-  let result = false;
-  let fd = null;
-  try {
-    fd = openSync(path, 'r');
-    if (fstatSync(fd).isFile()) {
-      const buffer = Buffer.allocUnsafe(HEAD_BYTES);
-      const bytesRead = readSync(fd, buffer, 0, HEAD_BYTES, 0);
-      const text = buffer.subarray(0, bytesRead).toString('utf8');
-      const newline = text.indexOf('\n');
-      // No newline within the bound and more data to come: the line is too long to trust.
-      if (newline >= 0 || bytesRead < HEAD_BYTES) {
-        const first = JSON.parse(newline >= 0 ? text.slice(0, newline) : text);
-        result = first?.type === 'SYSTEM_MESSAGE' && JSON.stringify(first.content ?? '').includes('<subagent_reminder>');
-      }
-    }
-  } catch {
-    result = false; // unreadable or not JSON: not a subagent
-  } finally {
-    if (fd !== null) {
-      try { closeSync(fd); } catch { /* nothing left to release */ }
-    }
-  }
-  // Only cache positives: a transcript may not exist or hold its first line yet.
-  if (result) headCache.set(path, true);
-  return result;
 }
 
 export function subagentKey(input) {

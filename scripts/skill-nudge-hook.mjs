@@ -15,7 +15,6 @@ import {
   subagentKey,
   subagentWrapupNudgeFor,
   taskKey,
-  transcriptHeadIsSubagent,
   updateTask,
 } from './lib/skill-nudge.mjs';
 
@@ -163,11 +162,6 @@ async function main() {
         return;
       }
       if (typeof input.conversationId !== 'string' || input.conversationId.length === 0) {
-        writeOut('{}');
-        return;
-      }
-      // No agent_id on Antigravity stdin: a subagent shows in its transcript head.
-      if (transcriptHeadIsSubagent(input.transcriptPath ?? input.transcript_path)) {
         writeOut('{}');
         return;
       }

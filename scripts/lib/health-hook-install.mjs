@@ -35,13 +35,16 @@ export function codexHealthEntry(path = HEALTH_HOOK_PATH, { runtime = stableNode
   };
 }
 
+// Windows cmd form (Antigravity and Cursor run hooks through cmd): prints `{}` when node or the script is missing.
+function cmdHealthCommand(resolvedPath, runtime, flag) {
+  const winRuntime = String(runtime).replace(/["%]/g, '');
+  const winPath = String(resolvedPath).replace(/["%]/g, '');
+  return `if exist "${winRuntime}" (if exist "${winPath}" ("${winRuntime}" "${winPath}" ${flag} || echo {}) else echo {}) else (echo {}) & rem ${HEALTH_MARKER}`;
+}
+
 export function antigravityHealthCommand(path = HEALTH_HOOK_PATH, { platform = process.platform, runtime = stableNodePath({ platform }) } = {}) {
   const resolvedPath = resolveHookPath(path);
-  if (platform === 'win32') {
-    const winRuntime = String(runtime).replace(/["%]/g, '');
-    const winPath = resolvedPath.replace(/["%]/g, '');
-    return `if exist "${winRuntime}" (if exist "${winPath}" ("${winRuntime}" "${winPath}" --antigravity || echo {}) else echo {}) else (echo {}) & rem ${HEALTH_MARKER}`;
-  }
+  if (platform === 'win32') return cmdHealthCommand(resolvedPath, runtime, '--antigravity');
   const unixPath = shQuote(resolvedPath);
   const unixRuntime = shQuote(runtime);
   return `[ -f ${unixPath} ] && [ -x ${unixRuntime} ] || { printf '{}\\n'; exit 0; }; ${unixRuntime} ${unixPath} --antigravity || { printf '{}\\n'; exit 0; } # ${HEALTH_MARKER}`;
@@ -184,7 +187,9 @@ export function removeAntigravityHealthHook(settings) {
 
 export const FLAT_HEALTH_EVENT = 'sessionStart';
 
-export function cursorHealthEntry(path = HEALTH_HOOK_PATH, { runtime = stableNodePath() } = {}) {
+// Cursor has one `command` per entry (no Windows variant), so pick the shell form by platform, as mnema does.
+export function cursorHealthEntry(path = HEALTH_HOOK_PATH, { platform = process.platform, runtime = stableNodePath({ platform }) } = {}) {
+  if (platform === 'win32') return { command: cmdHealthCommand(resolveHookPath(path), runtime, '--cursor'), timeout: HEALTH_TIMEOUT_SECONDS };
   const { command, timeout } = codexHealthEntry(path, { runtime, flag: '--cursor' });
   return { command, timeout };
 }

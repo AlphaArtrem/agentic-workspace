@@ -20,7 +20,6 @@ import {
   resolveSubagentTranscriptPath,
   subagentKey,
   subagentWrapupNudgeFor,
-  transcriptHeadIsSubagent,
   taskKey,
   updateTask,
 } from './lib/skill-nudge.mjs';
@@ -651,52 +650,4 @@ test('empty or whitespace-only stdin exits 0 without writing hook.log, emitting 
     assert.equal(agRes.stdout, '{}');
     assert.deepEqual(await readdir(dir), []);
   }
-});
-
-// ---- Antigravity subagent detection from the transcript head ----
-
-const SUB_HEAD = JSON.stringify({ type: 'SYSTEM_MESSAGE', content: 'You are a helper.\n<subagent_reminder>report back</subagent_reminder>' });
-const MAIN_HEAD = JSON.stringify({ type: 'USER_INPUT', content: 'Implement feature X' });
-
-test('transcriptHeadIsSubagent reads only the first line and fails closed', async (t) => {
-  const dir = await sandbox(t);
-  const sub = join(dir, 'sub.jsonl');
-  const main = join(dir, 'main.jsonl');
-  const garbage = join(dir, 'garbage.jsonl');
-  const lateMarker = join(dir, 'late.jsonl');
-  await writeFile(sub, `${SUB_HEAD}\n${MAIN_HEAD}\n`);
-  await writeFile(main, `${MAIN_HEAD}\n${SUB_HEAD}\n`);
-  await writeFile(garbage, '\u0000\u0001 not json {{{\n');
-  await writeFile(lateMarker, `${JSON.stringify({ type: 'SYSTEM_MESSAGE', content: 'x'.repeat(70 * 1024) + '<subagent_reminder>' })}\n`);
-  assert.equal(transcriptHeadIsSubagent(sub), true);
-  assert.equal(transcriptHeadIsSubagent(main), false);
-  assert.equal(transcriptHeadIsSubagent(garbage), false);
-  assert.equal(transcriptHeadIsSubagent(lateMarker), false);
-  assert.equal(transcriptHeadIsSubagent(join(dir, 'missing.jsonl')), false);
-  assert.equal(transcriptHeadIsSubagent(dir), false);
-  assert.equal(transcriptHeadIsSubagent(undefined), false);
-  assert.equal(transcriptHeadIsSubagent(''), false);
-});
-
-test('Antigravity call without agent_id is treated as a subagent when its transcript head says so', async (t) => {
-  const dir = await sandbox(t);
-  const sub = join(dir, 'sub.jsonl');
-  const main = join(dir, 'main.jsonl');
-  await writeFile(sub, `${SUB_HEAD}\n`);
-  await writeFile(main, `${MAIN_HEAD}\n`);
-  const call = { name: 'edit_file', args: { Path: '/a.js', Replacement: lines(300) } };
-  // Subagent transcript: tool calls are not recorded, so no state file appears.
-  const subState = join(dir, 'state-sub');
-  const subRes = runAntigravityHook({ conversationId: 'c-sub', hookEventName: 'PostToolUse', transcriptPath: sub, toolCall: call }, subState);
-  assert.equal(subRes.stdout, '{}');
-  await assert.rejects(readdir(subState));
-  // Main transcript: recorded as before.
-  const mainState = join(dir, 'state-main');
-  const mainRes = runAntigravityHook({ conversationId: 'c-main', hookEventName: 'PostToolUse', transcriptPath: main, toolCall: call }, mainState);
-  assert.equal(mainRes.stdout, '{}');
-  assert.equal((await readdir(mainState)).includes('c-main.json'), true);
-  const inject = runAntigravityHook({ conversationId: 'c-main', hookEventName: 'PostInvocation', transcriptPath: main }, mainState);
-  assert.match(inject.stdout, /injectSteps/);
-  const subInject = runAntigravityHook({ conversationId: 'c-sub', hookEventName: 'PostInvocation', transcriptPath: sub }, subState);
-  assert.equal(subInject.stdout, '{}');
 });
