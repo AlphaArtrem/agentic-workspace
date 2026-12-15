@@ -690,7 +690,7 @@ test('validateTaskId caps length at 56 and rejects the .critic suffix; runSwarm 
 });
 
 // Real registry, fake runner. The worker only edits files; the orchestrator must commit and review them.
-async function realRegistrySwarm({ runner, wave2Profile = 'claude', extraEnv = {}, profiles, registry = realRegistry }) {
+async function realRegistrySwarm({ runner, wave2Profile = 'claude', extraEnv = {}, profiles, registry = realRegistry, wave2 = null }) {
   const { repo } = makeRepo();
   const dir = tmp('aw-swarm-fix-');
   const home = join(dir, 'home');
@@ -699,7 +699,7 @@ async function realRegistrySwarm({ runner, wave2Profile = 'claude', extraEnv = {
   };
   const result = await runSwarm({
     repo, threadId: 't', registry, git, env, runner, hardware: bigHardware, profiles,
-    wave2: [{ id: 'impl', profileId: wave2Profile, prompt: 'build' }],
+    wave2: wave2 ?? [{ id: 'impl', profileId: wave2Profile, prompt: 'build' }],
     guardOptions: { status: () => Object.fromEntries(['claude', 'codex', 'antigravity'].map((a) => [a, { installed: true, path: '/x' }])), rtk: { find: () => null } },
     freeDisk: () => 100 * GiB, timeoutMs: 20_000,
   });
@@ -1017,7 +1017,8 @@ test('only the critic launch is isolated, so only it may trust its folder', asyn
   const runner = async ({ launch }) => (JSON.stringify(launch).includes('independent reviewer')
     ? { exitCode: 0, stderr: '', stdout: JSON.stringify({ result: '[APPROVED]' }) }
     : (writeFileSync(join(launch.cwd, 'f.txt'), 'x\n'), { exitCode: 0, stdout: 'ok', stderr: '' }));
-  await realRegistrySwarm({ runner, registry });
+  // A caller that marks its own task isolated still gets no isolation (and so no --trust).
+  await realRegistrySwarm({ runner, registry, wave2: [{ id: 'impl', profileId: 'claude', prompt: 'build', isolated: true }] });
   assert.deepEqual(launches.filter((l) => l.critic).map((l) => [l.isolated, l.readOnly]), [[true, true]]);
   assert.ok(launches.filter((l) => !l.critic).every((l) => l.isolated === false));
 });

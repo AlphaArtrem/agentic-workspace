@@ -716,7 +716,7 @@ function prepareWave2(wave2, { repo, threadId, baseSha, git, freeDisk, env }) {
     try {
       const wt = prepareWorktree({ repo, threadId, workerId: task.id, baseSha, git, freeDisk, env });
       const suffix = '\n\nDo not run git or commit; leave your changes in the working tree and the orchestrator will commit them.';
-      prepared.push({ ...task, cwd: wt.path, readOnly: false, prompt: task.prompt + suffix, worktree: { worktreePath: wt.path, branch: wt.branch, adminDir: wt.adminDir } });
+      prepared.push({ ...task, cwd: wt.path, readOnly: false, isolated: false, prompt: task.prompt + suffix, worktree: { worktreePath: wt.path, branch: wt.branch, adminDir: wt.adminDir } });
     } catch (error) {
       updateWorkerState(repo, threadId, task.id, { wave: 2, status: 'failed' });
       failures.push({ id: task.id, status: 'failed', error: error.code ?? error.message, attempts: [], skipped: [] });
@@ -809,7 +809,8 @@ export async function runSwarm({
   const mark = (tasks, wave) => tasks.forEach((t) => updateWorkerState(root, threadId, validateId(t.id), { wave, status: 'queued' }));
 
   mark(wave1, 1);
-  const results1 = await runWave({ ...waveOptions, tasks: wave1.map((t) => ({ ...t, readOnly: true })), maxWorkers: conc.maxWorkers, execute: exec(1) });
+  // Only the critic is isolated (it alone runs in an empty scratch dir): a caller's task can never claim it.
+  const results1 = await runWave({ ...waveOptions, tasks: wave1.map((t) => ({ ...t, readOnly: true, isolated: false })), maxWorkers: conc.maxWorkers, execute: exec(1) });
   if (!wave2.length) return { baseSha, concurrency: conc, wave1: results1, wave2: [], verdicts: [] };
   if (conc.ramCap === 0 || !conc.diskOk) {
     return { baseSha, concurrency: conc, wave1: results1, wave2: [], verdicts: [], wave2Refused: conc.reasons };
