@@ -210,6 +210,10 @@ test('buildWorkerLaunch: agy, cursor, copilot, opencode put the prompt in argv',
   const cursorRo = buildWorkerLaunch(NATIVE_PROFILES.cursor, { prompt: 'q', cwd: '/w', readOnly: true });
   assert.equal(cursorRo.bin, 'cursor-agent');
   assert.deepEqual(cursorRo.args, ['-p', 'q', '--output-format', 'json', '--workspace', '/w', '--mode', 'plan']);
+  // Only an isolated read-only run (the critic's empty scratch dir) trusts its folder; a reader elsewhere never does.
+  const cursorCritic = buildWorkerLaunch(NATIVE_PROFILES.cursor, { prompt: 'q', cwd: '/scratch', readOnly: true, isolated: true });
+  assert.deepEqual(cursorCritic.args, ['-p', 'q', '--output-format', 'json', '--workspace', '/scratch', '--mode', 'plan', '--trust']);
+  assert.ok(!buildWorkerLaunch(NATIVE_PROFILES.cursor, { prompt: 'q', cwd: '/w', readOnly: false, isolated: true }).args.includes('--trust'));
   assert.ok(buildWorkerLaunch(NATIVE_PROFILES.cursor, { prompt: 'q', cwd: '/w', readOnly: false }).args.includes('--force'));
 
   const copRo = buildWorkerLaunch(NATIVE_PROFILES.copilot, { prompt: 'q', cwd: '/w', readOnly: true });

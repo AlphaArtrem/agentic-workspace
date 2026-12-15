@@ -608,7 +608,7 @@ function makeExecutor({ repo, threadId, wave, registry, profiles, guardOptions, 
       assertWorkerGuards(profile.harness, guardOptions);
       const launchEnv = registry.resolveLaunchEnv(profile, env);
       if (!launchEnv.ok) throw new SwarmError('launch_env_failed', launchEnv.error ?? 'launch env failed');
-      const launch = registry.buildWorkerLaunch(profile, { prompt: task.prompt, cwd, readOnly: Boolean(task.readOnly), outputFile: null });
+      const launch = registry.buildWorkerLaunch(profile, { prompt: task.prompt, cwd, readOnly: Boolean(task.readOnly), isolated: task.isolated === true, outputFile: null });
       result = await runner({
         launch, env: scopedKeyEnv(launchEnv.env, profile, profiles), timeoutMs, idleTtlMs,
         onEvent: (e) => {

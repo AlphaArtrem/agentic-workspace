@@ -287,7 +287,10 @@ function codexLaunch(profile, { cwd, readOnly, outputFile }) {
 
 const ARGV_BUILDERS = Object.freeze({
   agy: (profile, { readOnly }, prompt) => ['-p', prompt, '--output-format', 'json', ...modelArgs('--model', profile), '--mode', readOnly ? 'plan' : 'accept-edits'],
-  cursor: (profile, { cwd, readOnly }, prompt) => ['-p', prompt, '--output-format', 'json', '--workspace', cwd, ...modelArgs('--model', profile), ...(readOnly ? ['--mode', 'plan'] : ['--force'])],
+  // A read-only cursor-agent in a new folder stops at its Workspace Trust prompt (exit 1). Only an isolated
+  // run (the critic's empty scratch dir, nothing to trust) passes --trust; writers already pass --force.
+  cursor: (profile, { cwd, readOnly, isolated }, prompt) => ['-p', prompt, '--output-format', 'json', '--workspace', cwd, ...modelArgs('--model', profile),
+    ...(readOnly ? ['--mode', 'plan', ...(isolated ? ['--trust'] : [])] : ['--force'])],
   copilot: (profile, { cwd, readOnly }, prompt) => ['-p', prompt, '--output-format', 'json', '-C', cwd, ...modelArgs('--model', profile), '--no-ask-user',
     ...(readOnly ? ['--deny-tool', 'write', '--deny-tool', 'shell'] : ['--allow-all-tools'])],
   // UNVERIFIED: opencode `--agent plan` for read-only. `--` keeps a prompt starting with a dash positional.
@@ -296,10 +299,10 @@ const ARGV_BUILDERS = Object.freeze({
 
 // { bin, args, stdin, cwd }. Never passes flags that skip user settings or hooks
 // (claude --bare/--setting-sources/--restricted, codex --ignore-user-config/--ignore-rules).
-export function buildWorkerLaunch(profile, { prompt, cwd, readOnly = true, outputFile } = {}) {
+export function buildWorkerLaunch(profile, { prompt, cwd, readOnly = true, isolated = false, outputFile } = {}) {
   if (typeof prompt !== 'string' || prompt === '') throw new Error('prompt_required');
   if (typeof cwd !== 'string' || cwd === '') throw new Error('cwd_required');
-  const options = { cwd, readOnly: readOnly !== false, outputFile };
+  const options = { cwd, readOnly: readOnly !== false, isolated: isolated === true, outputFile };
   const bin = BINARIES[profile.harness];
   if (!bin) throw new Error(`unknown_harness: ${profile.harness}`);
   if (profile.harness === 'claude') return { bin, ...withStdin(claudeLaunch(profile, options), prompt), cwd };
