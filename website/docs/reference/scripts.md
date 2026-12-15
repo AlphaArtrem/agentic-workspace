@@ -225,7 +225,7 @@ Run in CI (`validate.yml`). Cover the worker profiles (every CLI's headless comm
 
 `node --test scripts/mnema-shim.test.mjs`
 
-- **Checks**: that `scripts/aw-memory.mjs` and `scripts/aw-memory-mcp.mjs` delegate cleanly to `packages/mnema/`, preserve `.aw/memory/` as the workspace default store layout, and that generated instruction files keep the global Project Context rule.
+- **Checks**: that `scripts/aw-memory.mjs` and `scripts/aw-memory-mcp.mjs` delegate cleanly to `packages/mnema/`, preserve `.aw/memory/` as the workspace default store layout, and that generated instruction files keep the global Project Context rule. It also checks that `aw-memory thread` reaches Mnema through the shim. A note from a linked git worktree, where swarm workers and parallel sessions run, lands in the main checkout's thread store, and the worktree gets no store of its own. A worker's `--worker` note is listed before a sweep and folded once by `thread sweep`. A bad thread id fails without writing.
 - **When**: after changing the `scripts/aw-memory*.mjs` shims, updating the `packages/mnema` submodule, or editing `global.md`.
 
 ### `mnema-bridge.test.mjs`
