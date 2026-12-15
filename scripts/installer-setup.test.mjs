@@ -451,6 +451,8 @@ test('unix installer and uninstaller call aw-skills against Claude, Codex, Antig
     + `hooks install --user --health --target claude --settings ${settings}\n`
     + `hooks install --user --health --target codex --settings ${codexHooks}\n`
     + `hooks install --user --health --target antigravity --settings ${geminiHooks}\n`
+    + `hooks install --user --health --target cursor --settings ${cursorHooks}\n`
+    + `hooks install --user --health --target copilot --settings ${copilotHooks}\n`
     + `hooks install --user --rtk --target claude --settings ${settings}\n`
     + `hooks install --user --rtk --target codex --settings ${codexHooks}\n`
     + `hooks install --user --rtk --target antigravity --settings ${geminiHooks}\n`
@@ -464,6 +466,8 @@ test('unix installer and uninstaller call aw-skills against Claude, Codex, Antig
     + `hooks uninstall --user --health --target claude --settings ${settings}\n`
     + `hooks uninstall --user --health --target codex --settings ${codexHooks}\n`
     + `hooks uninstall --user --health --target antigravity --settings ${geminiHooks}\n`
+    + `hooks uninstall --user --health --target cursor --settings ${cursorHooks}\n`
+    + `hooks uninstall --user --health --target copilot --settings ${copilotHooks}\n`
     + `hooks uninstall --user --rtk --target claude --settings ${settings}\n`
     + `hooks uninstall --user --rtk --target codex --settings ${codexHooks}\n`
     + `hooks uninstall --user --rtk --target antigravity --settings ${geminiHooks}\n`
@@ -707,7 +711,7 @@ test('windows installer and uninstaller call aw-skills apply and hooks', async (
   assert.match(uninstall, /aw-skills\.mjs'\)\s+'apply'\s+'--user'\s+'--remove'\s+'--target'\s+'antigravity'/);
   assert.match(install, /aw-skills\.mjs'\s+'hooks'\s+'install'\s+'--user'\s+'--target'\s+'antigravity'/);
   assert.match(uninstall, /aw-skills\.mjs'\)\s+'hooks'\s+'uninstall'\s+'--user'\s+'--target'\s+'antigravity'/);
-  for (const target of ['claude', 'codex', 'antigravity']) {
+  for (const target of ['claude', 'codex', 'antigravity', 'cursor', 'copilot']) {
     assert.match(install, new RegExp(`aw-skills\\.mjs'\\s+'hooks'\\s+'install'\\s+'--user'\\s+'--health'\\s+'--target'\\s+'${target}'`));
     assert.match(uninstall, new RegExp(`aw-skills\\.mjs'\\)\\s+'hooks'\\s+'uninstall'\\s+'--user'\\s+'--health'\\s+'--target'\\s+'${target}'`));
   }

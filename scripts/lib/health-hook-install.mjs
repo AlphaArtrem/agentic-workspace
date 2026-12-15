@@ -21,7 +21,7 @@ export function healthCommand(path = HEALTH_HOOK_PATH) {
   return `f="\${${HEALTH_MARKER}:-${escaped}}"; [ -f "$f" ] || exit 0; exec node "$f"`;
 }
 
-export function codexHealthEntry(path = HEALTH_HOOK_PATH, { runtime = stableNodePath() } = {}) {
+export function codexHealthEntry(path = HEALTH_HOOK_PATH, { runtime = stableNodePath(), flag = '--codex' } = {}) {
   const resolvedPath = resolveHookPath(path);
   const unixPath = shQuote(resolvedPath);
   const unixRuntime = shQuote(runtime);
@@ -29,8 +29,8 @@ export function codexHealthEntry(path = HEALTH_HOOK_PATH, { runtime = stableNode
   const winRuntime = psQuote(runtime);
   return {
     type: 'command',
-    command: `[ -f ${unixPath} ] && [ -x ${unixRuntime} ] || exit 0; ${unixRuntime} ${unixPath} --codex || exit 0 # ${HEALTH_MARKER}`,
-    commandWindows: `if ((Test-Path -LiteralPath '${winPath}' -PathType Leaf) -and (Test-Path -LiteralPath '${winRuntime}' -PathType Leaf)) { & '${winRuntime}' '${winPath}' --codex }; exit 0 # ${HEALTH_MARKER}`,
+    command: `[ -f ${unixPath} ] && [ -x ${unixRuntime} ] || exit 0; ${unixRuntime} ${unixPath} ${flag} || exit 0 # ${HEALTH_MARKER}`,
+    commandWindows: `if ((Test-Path -LiteralPath '${winPath}' -PathType Leaf) -and (Test-Path -LiteralPath '${winRuntime}' -PathType Leaf)) { & '${winRuntime}' '${winPath}' ${flag} }; exit 0 # ${HEALTH_MARKER}`,
     timeout: HEALTH_TIMEOUT_SECONDS,
   };
 }
@@ -52,6 +52,8 @@ export function isHealthHookCommand(command) {
 }
 
 const isOurs = (hook) => isHealthHookCommand(hook?.command);
+// Copilot entries carry the command in `bash`/`powershell` instead of `command`.
+const isOursFlat = (hook) => isHealthHookCommand(hook?.command) || isHealthHookCommand(hook?.bash) || isHealthHookCommand(hook?.powershell);
 
 function eventGroups(settings) {
   if (settings.hooks === undefined) return [];
@@ -177,6 +179,74 @@ export function removeAntigravityHealthHook(settings) {
   delete next[ANTIGRAVITY_HEALTH_BUNDLE];
   return next;
 }
+
+// ---- Cursor / Copilot (flat `hooks.sessionStart` list; other entries are left alone) ----
+
+export const FLAT_HEALTH_EVENT = 'sessionStart';
+
+export function cursorHealthEntry(path = HEALTH_HOOK_PATH, { runtime = stableNodePath() } = {}) {
+  const { command, timeout } = codexHealthEntry(path, { runtime, flag: '--cursor' });
+  return { command, timeout };
+}
+
+export function copilotHealthEntry(path = HEALTH_HOOK_PATH, { runtime = stableNodePath() } = {}) {
+  const entry = codexHealthEntry(path, { runtime, flag: '--copilot' });
+  return { type: 'command', bash: entry.command, powershell: entry.commandWindows, timeoutSec: entry.timeout };
+}
+
+function flatList(settings) {
+  if (settings.hooks === undefined) return [];
+  if (!isPlainObject(settings.hooks)) throw new TypeError('"hooks" is not an object');
+  const list = settings.hooks[FLAT_HEALTH_EVENT];
+  if (list === undefined) return [];
+  if (!Array.isArray(list)) throw new TypeError(`"hooks.${FLAT_HEALTH_EVENT}" is not an array`);
+  return list;
+}
+
+function mergeFlatHealth(settings, wanted) {
+  if (!isPlainObject(settings)) throw new TypeError('settings is not an object');
+  const next = structuredClone(settings);
+  const list = flatList(next);
+  const at = list.findIndex(isOursFlat);
+  if (at >= 0) list[at] = { ...list[at], ...wanted };
+  else list.push(wanted);
+  next.version ??= 1;
+  next.hooks ??= {};
+  next.hooks[FLAT_HEALTH_EVENT] = list;
+  return next;
+}
+
+function removeFlatHealth(settings) {
+  if (!isPlainObject(settings)) return settings;
+  const next = structuredClone(settings);
+  let list;
+  try {
+    list = flatList(next);
+  } catch {
+    return next;
+  }
+  const kept = list.filter((hook) => !isOursFlat(hook));
+  if (kept.length === list.length) return next;
+  if (kept.length > 0) next.hooks[FLAT_HEALTH_EVENT] = kept;
+  else delete next.hooks[FLAT_HEALTH_EVENT];
+  if (Object.keys(next.hooks).length === 0) delete next.hooks;
+  return next;
+}
+
+export function flatHealthHookInstalled(settings) {
+  try {
+    return isPlainObject(settings) && flatList(settings).some(isOursFlat);
+  } catch {
+    return false;
+  }
+}
+
+export const mergeCursorHealthHook = (settings, entry = cursorHealthEntry()) => mergeFlatHealth(settings, entry);
+export const mergeCopilotHealthHook = (settings, entry = copilotHealthEntry()) => mergeFlatHealth(settings, entry);
+export const removeCursorHealthHook = removeFlatHealth;
+export const removeCopilotHealthHook = removeFlatHealth;
+export const cursorHealthHookInstalled = flatHealthHookInstalled;
+export const copilotHealthHookInstalled = flatHealthHookInstalled;
 
 // ---- aw-added-settings.json helpers (preserves skillOverrides & other keys) ----
 

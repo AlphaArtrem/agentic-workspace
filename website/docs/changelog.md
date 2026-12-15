@@ -8,6 +8,29 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-15: Health notice in Cursor and Copilot, subagent record nudge, Antigravity subagent detection (AW4b)
+
+Three gaps closed between the apps: Cursor and Copilot never heard when AW's own hooks broke, a subagent could finish after changing files without recording anything, and Antigravity subagents were counted as the main session by the routing nudge.
+
+### Added
+
+- The AW health notice (broken hooks, once a day at most) now runs in Cursor and Copilot at session start. Neither app has a user-only message at that point, so the short notice goes to the agent, which tells you.
+- When a subagent changed files but recorded nothing to project memory, it is asked once, as it finishes, to record what it verified (mnema `subagent-stop`, via `SubagentStop` in Claude Code and Copilot CLI). It is asked at most once and never loops. Copilot also gets the memory card for new subagents (`SubagentStart`) and the pre-compaction capture (`PreCompact`).
+
+### Fixed
+
+- Antigravity subagents, whose hook input has no `agent_id`, are recognised from the first line of their transcript, so their reads and edits no longer count toward the main session's "use subagents" nudge.
+
+### Not changed
+
+- Skill tiering stays in Claude Code and Antigravity: Codex, Cursor and OpenCode have no per-skill listing setting, and Copilot's lives in the skill files every app shares.
+- The routing nudge is not yet in Codex, Cursor or Copilot. Their memory hooks add no context after a tool call today, so whether these apps show such context to the model is checked live first.
+- The health notice is not in OpenCode, which has no hook file for it.
+
+### How to use
+
+Nothing to run. After the next update, a broken AW hook shows up once in a new Cursor or Copilot session, and a Claude Code or Copilot subagent that edits files without recording is reminded once before it returns.
+
 ## 2026-12-15: Domain rules arrive with the file, and a smaller AGENTS.md (AW4a)
 
 Codex, Cursor, Copilot and OpenCode read `AGENTS.md`, which used to carry every domain's rules (backend, frontend, data and the rest) in every session, about 6.9 KB. Those apps have no path-scoped rule files, so the rules were sent whether or not the session touched such a file.

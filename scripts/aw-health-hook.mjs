@@ -40,8 +40,13 @@ function readCacheBestEffort(cachePath) {
   return null;
 }
 
-function formatNoticeForHarness(notice, isAntigravity) {
+function formatNoticeForHarness(notice, harness) {
   const safeNotice = String(notice ?? '').slice(0, 300);
+  // Cursor and Copilot sessionStart have no user-only channel; the notice goes to the
+  // model as context (same shapes mnema uses), so it can tell the user.
+  if (harness === 'cursor') return `${JSON.stringify({ additional_context: safeNotice })}\n`;
+  if (harness === 'copilot') return `${JSON.stringify({ additionalContext: safeNotice })}\n`;
+  const isAntigravity = harness === 'antigravity';
   if (isAntigravity) {
     return `${JSON.stringify({
       injectSteps: [{
@@ -73,9 +78,15 @@ export async function runHealthHookSessionStart({
     }
   }
 
-  const isAntigravity = argv.includes('--antigravity')
-    || /"(?:conversationId|hookEventName|toolCall)"/.test(raw);
-  const emptyOut = isAntigravity ? '{}\n' : '';
+  const isAntigravity = !argv.includes('--cursor') && !argv.includes('--copilot') && (argv.includes('--antigravity')
+    || /"(?:conversationId|hookEventName|toolCall)"/.test(raw));
+  // Explicit flags win; --codex keeps the default systemMessage shape.
+  const harness = argv.includes('--cursor') ? 'cursor'
+    : argv.includes('--copilot') ? 'copilot'
+      : isAntigravity ? 'antigravity'
+        : argv.includes('--codex') ? 'codex' : 'claude';
+  // Antigravity, Cursor and Copilot expect a JSON object even when silent (as mnema prints).
+  const emptyOut = ['antigravity', 'cursor', 'copilot'].includes(harness) ? '{}\n' : '';
 
   if (env.AW_HOOK_HEALTH === 'off') {
     return { stdout: emptyOut, exitCode: 0 };
@@ -99,7 +110,7 @@ export async function runHealthHookSessionStart({
       const notice = typeof cached.notice === 'string' ? cached.notice : '';
       if (due && notice.length > 0) {
         writeCacheBestEffort(cachePath, { ...cached, lastNotifiedAtMs: now });
-        return { stdout: formatNoticeForHarness(notice, isAntigravity), exitCode: 0 };
+        return { stdout: formatNoticeForHarness(notice, harness), exitCode: 0 };
       }
       return { stdout: emptyOut, exitCode: 0 };
     }
@@ -124,7 +135,7 @@ export async function runHealthHookSessionStart({
     });
 
     if (shouldNotify) {
-      return { stdout: formatNoticeForHarness(notice, isAntigravity), exitCode: 0 };
+      return { stdout: formatNoticeForHarness(notice, harness), exitCode: 0 };
     }
     return { stdout: emptyOut, exitCode: 0 };
   } catch (error) {

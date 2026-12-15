@@ -21,7 +21,16 @@ import {
   HEALTH_MARKER,
   antigravityHealthCommand,
   antigravityHealthHookInstalled,
+  FLAT_HEALTH_EVENT,
   codexHealthEntry,
+  copilotHealthEntry,
+  copilotHealthHookInstalled,
+  cursorHealthEntry,
+  cursorHealthHookInstalled,
+  mergeCopilotHealthHook,
+  mergeCursorHealthHook,
+  removeCopilotHealthHook,
+  removeCursorHealthHook,
   codexHealthHookInstalled,
   healthCommand,
   healthHookInstalled,
@@ -554,19 +563,27 @@ async function hooksCommand(argv) {
   }
 
   if (flags['--health']) {
-    const target = resolveTarget(flags['--target'], { allowCodex: true });
+    const target = resolveTarget(flags['--target'], { allowCodex: true, allowCursor: true, allowCopilot: true });
     const defaultPath = target === 'antigravity'
       ? join(antigravityConfigDir(), 'hooks.json')
       : target === 'codex'
         ? join(codexConfigDir(), 'hooks.json')
-        : join(userHome(), '.claude', 'settings.json');
+        : target === 'cursor'
+          ? join(userHome(), '.cursor', 'hooks.json')
+          : target === 'copilot'
+            ? join(userHome(), '.copilot', 'hooks', 'aw-hooks.json')
+            : join(userHome(), '.claude', 'settings.json');
     const path = resolve(flags['--settings'] ?? defaultPath);
     const settings = await readSettings(path);
     const installed = target === 'antigravity'
       ? antigravityHealthHookInstalled(settings)
       : target === 'codex'
         ? codexHealthHookInstalled(settings)
-        : healthHookInstalled(settings);
+        : target === 'cursor'
+          ? cursorHealthHookInstalled(settings)
+          : target === 'copilot'
+            ? copilotHealthHookInstalled(settings)
+            : healthHookInstalled(settings);
 
     if (action === 'status') {
       if (flags['--json']) console.log(JSON.stringify({ path, target, health: true, installed }, null, 2));
@@ -584,6 +601,14 @@ async function hooksCommand(argv) {
       const entry = codexHealthEntry();
       entryCommand = entry.command;
       next = install ? mergeCodexHealthHook(settings, entry) : removeCodexHealthHook(settings);
+    } else if (target === 'cursor') {
+      const entry = cursorHealthEntry();
+      entryCommand = entry.command;
+      next = install ? mergeCursorHealthHook(settings, entry) : removeCursorHealthHook(settings);
+    } else if (target === 'copilot') {
+      const entry = copilotHealthEntry();
+      entryCommand = entry.bash;
+      next = install ? mergeCopilotHealthHook(settings, entry) : removeCopilotHealthHook(settings);
     } else {
       entryCommand = healthCommand();
       next = install ? mergeHealthHook(settings, entryCommand) : removeHealthHook(settings);
@@ -592,7 +617,7 @@ async function hooksCommand(argv) {
     const trackPath = addedSettingsPath(path);
     const { doc, exists } = await readAddedDoc(trackPath);
     const nextDoc = install
-      ? recordAddedHook(doc, 'aw-health', { event: HEALTH_EVENT, marker: HEALTH_MARKER, command: entryCommand })
+      ? recordAddedHook(doc, 'aw-health', { event: (target === 'cursor' || target === 'copilot') ? FLAT_HEALTH_EVENT : HEALTH_EVENT, marker: HEALTH_MARKER, command: entryCommand })
       : removeAddedHook(doc, 'aw-health');
 
     const settingsChanged = JSON.stringify(next) !== JSON.stringify(settings);

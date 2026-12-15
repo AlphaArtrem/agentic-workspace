@@ -214,6 +214,8 @@ process.stdout.write(Object.keys(doc.clients).filter((name) => doc.clients[name]
   node "${REPO_ROOT}/scripts/aw-skills.mjs" hooks uninstall --user --health --target claude --settings "${AW_HOME}/.claude/settings.json"
   node "${REPO_ROOT}/scripts/aw-skills.mjs" hooks uninstall --user --health --target codex --settings "${AW_CODEX_HOME}/hooks.json"
   node "${REPO_ROOT}/scripts/aw-skills.mjs" hooks uninstall --user --health --target antigravity --settings "${AW_GEMINI_CONFIG_DIR}/hooks.json"
+  node "${REPO_ROOT}/scripts/aw-skills.mjs" hooks uninstall --user --health --target cursor --settings "${AW_HOME}/.cursor/hooks.json"
+  node "${REPO_ROOT}/scripts/aw-skills.mjs" hooks uninstall --user --health --target copilot --settings "${AW_HOME}/.copilot/hooks/aw-hooks.json"
   node "${REPO_ROOT}/scripts/aw-skills.mjs" hooks uninstall --user --rtk --target claude --settings "${AW_HOME}/.claude/settings.json"
   node "${REPO_ROOT}/scripts/aw-skills.mjs" hooks uninstall --user --rtk --target codex --settings "${AW_CODEX_HOME}/hooks.json"
   node "${REPO_ROOT}/scripts/aw-skills.mjs" hooks uninstall --user --rtk --target antigravity --settings "${AW_GEMINI_CONFIG_DIR}/hooks.json"
