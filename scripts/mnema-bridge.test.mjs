@@ -4,6 +4,7 @@
 import { execFile as execFileCallback, spawnSync } from 'node:child_process';
 import { chmod, cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { pathToFileURL } from 'node:url';
 import { join, relative } from 'node:path';
 import { promisify } from 'node:util';
 import test from 'node:test';
@@ -12,7 +13,7 @@ import { fromRepoRoot } from './lib/paths.mjs';
 import {
   hookSafeStdout, mapEnvironment, prepareMnema, resolveStoreDir, submoduleFixCommand, withPreload,
 } from './lib/mnema-bridge.mjs';
-import { AW_DEFAULT_BIN, AW_DEFAULT_MCP_BIN, applyAwBrandDefaults } from './lib/aw-brand-env.mjs';
+import { AW_DEFAULT_BIN, AW_DEFAULT_MCP_BIN, AW_PATH_RULES, applyAwBrandDefaults } from './lib/aw-brand-env.mjs';
 
 const execFile = promisify(execFileCallback);
 const CLI = fromRepoRoot('scripts', 'aw-memory.mjs');
@@ -77,6 +78,29 @@ test('the bridge maps AW variables onto Mnema ones without overriding explicit M
   }, { awRoot: '/aw' });
   assert.equal(customEnv.MNEMA_DEFAULT_BIN, '/custom/bin.mjs');
   assert.equal(customEnv.MNEMA_DEFAULT_MCP_BIN, '/custom/mcp.mjs');
+
+  // The CLI bridge (not only the child preload) sets per-file domain rules for
+  // hooks of apps without path-scoped rule files, and never for Claude Code.
+  assert.equal(env.MNEMA_PATH_RULES, undefined);
+  const codex = mapEnvironment({}, { awRoot: '/aw', argv: ['hook', 'pre-tool-use', '--codex-user'] });
+  assert.equal(codex.MNEMA_PATH_RULES, join('/aw', '.agents', 'rules-compact.json'));
+  assert.equal(mapEnvironment({}, { awRoot: '/aw', argv: ['hook', 'pre-tool-use'] }).MNEMA_PATH_RULES, undefined);
+  assert.equal(mapEnvironment({ AW_MEMORY_PATH_RULES: '/r.json' }, { awRoot: '/aw', argv: ['hook', 'pre-tool-use', '--cursor-user'] }).MNEMA_PATH_RULES, '/r.json');
+});
+
+test('a real hook run honours AW_MEMORY_ overrides of the brand defaults', async () => {
+  // Spawned, so the bridge's real import order runs: AW_MEMORY_PATH_RULES and
+  // AW_MEMORY_CLI_NAME must win over the defaults the bridge would set.
+  const probe = [
+    "process.argv.push('hook', 'pre-tool-use', '--codex-user');",
+    `const { mapEnvironment } = await import(${JSON.stringify(pathToFileURL(fromRepoRoot('scripts', 'lib', 'mnema-bridge.mjs')).href)});`,
+    'mapEnvironment(process.env, { argv: process.argv.slice(1) });',
+    'console.log(JSON.stringify({ rules: process.env.MNEMA_PATH_RULES, cli: process.env.MNEMA_CLI_NAME }));',
+  ].join('\n');
+  const { stdout } = await execFile(process.execPath, ['--input-type=module', '-e', probe], {
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, AW_MEMORY_PATH_RULES: '/custom/rules.json', AW_MEMORY_CLI_NAME: 'custom-cli' },
+  });
+  assert.deepEqual(JSON.parse(stdout), { rules: '/custom/rules.json', cli: 'custom-cli' });
 });
 
 const SHIMMED_MODULES = Object.freeze([
@@ -177,12 +201,24 @@ test('aw-brand-env sets AW brand defaults without overriding explicit MNEMA_ val
   assert.equal(defaulted.MNEMA_CLI_NAME, 'aw-memory');
   assert.equal(defaulted.MNEMA_DEFAULT_BIN, AW_DEFAULT_BIN);
   assert.equal(defaulted.MNEMA_DEFAULT_MCP_BIN, AW_DEFAULT_MCP_BIN);
+  assert.equal(AW_PATH_RULES, fromRepoRoot('.agents', 'rules-compact.json'));
+  // Path rules only for hooks of apps without path-scoped rule files.
+  assert.equal(defaulted.MNEMA_PATH_RULES, undefined);
+  for (const flag of ['--codex-user', '--cursor-user', '--copilot-user', '--opencode-user', '--cursor', '--copilot', '--opencode']) {
+    assert.equal(applyAwBrandDefaults({}, ['node', 'aw-memory.mjs', 'hook', 'pre-tool-use', flag]).MNEMA_PATH_RULES, AW_PATH_RULES, flag);
+  }
+  for (const flag of ['--antigravity', '--antigravity-user']) {
+    assert.equal(applyAwBrandDefaults({}, ['node', 'aw-memory.mjs', 'hook', 'pre-tool-use', flag]).MNEMA_PATH_RULES, undefined, flag);
+  }
+  assert.equal(applyAwBrandDefaults({}, ['node', 'aw-memory.mjs', 'hook', 'pre-tool-use']).MNEMA_PATH_RULES, undefined, 'Claude Code');
 
   const preserved = applyAwBrandDefaults({
     MNEMA_CLI_NAME: 'mnema',
     MNEMA_DEFAULT_BIN: '/x/mnema.mjs',
     MNEMA_DEFAULT_MCP_BIN: '/x/mnema-mcp.mjs',
-  });
+    MNEMA_PATH_RULES: '/x/rules.json',
+  }, ['node', 'x', '--codex-user']);
+  assert.equal(preserved.MNEMA_PATH_RULES, '/x/rules.json');
   assert.equal(preserved.MNEMA_CLI_NAME, 'mnema');
   assert.equal(preserved.MNEMA_DEFAULT_BIN, '/x/mnema.mjs');
   assert.equal(preserved.MNEMA_DEFAULT_MCP_BIN, '/x/mnema-mcp.mjs');
@@ -314,7 +350,7 @@ test('a missing submodule prints the fix, keeps hooks safe, and fails direct cal
   // A checkout after a plain `git pull`: the scripts, an empty packages/mnema.
   await mkdir(join(base, 'scripts', 'lib'), { recursive: true });
   await mkdir(join(base, 'packages', 'mnema'), { recursive: true });
-  for (const file of ['aw-memory.mjs', 'aw-memory-mcp.mjs', 'lib/aw-brand-env.mjs', 'lib/mnema-bridge.mjs', 'lib/mnema-preload.mjs']) {
+  for (const file of ['aw-memory.mjs', 'aw-memory-mcp.mjs', 'lib/aw-brand-env.mjs', 'lib/aw-path-rules.mjs', 'lib/mnema-bridge.mjs', 'lib/mnema-preload.mjs']) {
     await cp(fromRepoRoot('scripts', file), join(base, 'scripts', file));
   }
   const fix = submoduleFixCommand(base);
@@ -425,7 +461,7 @@ test('broken checkout without packages/mnema/lib/memory fails safely in prepareM
   t.after(() => rm(base, { recursive: true, force: true }));
   await mkdir(join(base, 'scripts', 'lib'), { recursive: true });
   await mkdir(join(base, 'packages', 'mnema', 'bin'), { recursive: true });
-  for (const file of ['aw-memory.mjs', 'aw-memory-mcp.mjs', 'lib/aw-brand-env.mjs', 'lib/mnema-bridge.mjs', 'lib/mnema-preload.mjs']) {
+  for (const file of ['aw-memory.mjs', 'aw-memory-mcp.mjs', 'lib/aw-brand-env.mjs', 'lib/aw-path-rules.mjs', 'lib/mnema-bridge.mjs', 'lib/mnema-preload.mjs']) {
     await cp(fromRepoRoot('scripts', file), join(base, 'scripts', file));
   }
   await writeFile(join(base, 'packages', 'mnema', 'bin', 'mnema.mjs'), 'throw new Error("should not run");\n');

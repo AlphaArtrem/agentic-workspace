@@ -114,14 +114,25 @@ test('canonical agents are mirrored verbatim into .agents/claude-agents, with re
   await sync('--check');
 });
 
-test('global AGENTS.md carries every rule domain without detail pointers', async () => {
-  const agents = (await buildGlobalInstructions())['.agents/global/AGENTS.md'];
+test('global AGENTS.md keeps only global rules and points to per-file domain rules', async () => {
+  const outputs = await buildGlobalInstructions();
+  const agents = outputs['.agents/global/AGENTS.md'];
 
-  assert.ok(Buffer.byteLength(agents) <= 7000);
-  for (const title of ['Always', 'Never', 'Security', 'Backend', 'API Design', 'Frontend', 'Mobile', 'Data', 'Infrastructure', 'QA']) {
+  // Same cap as CLAUDE.md: domain rules come from the memory PreToolUse hook.
+  assert.ok(Buffer.byteLength(agents) <= 4300, `${Buffer.byteLength(agents)} bytes`);
+  for (const title of ['Always', 'Never', 'Security']) {
     assert.ok(agents.includes(`### ${title}`), `${title} section`);
   }
+  for (const title of ['Backend', 'API Design', 'Frontend', 'Mobile', 'Data', 'Infrastructure', 'QA']) {
+    assert.ok(!agents.includes(`### ${title}`), `${title} section moved out`);
+  }
+  assert.match(agents, /~\/\.claude\/rules\/aw-<domain>\.md/);
   assert.doesNotMatch(agents, /details:/);
+  // The fallback the pointer names exists for every domain the hook can add.
+  const compact = JSON.parse(outputs['.agents/rules-compact.json']);
+  for (const domain of Object.keys(compact.domains)) {
+    assert.ok(outputs[`.agents/rules/aw-${domain}.md`], `aw-${domain}.md fallback`);
+  }
 });
 
 test('each rules file has paths frontmatter and only its own domain rules', async () => {

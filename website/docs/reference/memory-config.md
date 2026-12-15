@@ -517,8 +517,9 @@ Memory runs on the Mnema engine (`packages/mnema`). `scripts/aw-memory.mjs` copi
 | `AW_MEMORY_BIN` | Path of `aw-memory.mjs` that installed hooks and the schedule run instead of the path baked in at install time. |
 | `AW_MEMORY_HOOKS_DISABLED` | `1`, `true`, or `yes` makes every hook a no-op. Set for headless AI reviewer runs so they cannot recurse. |
 | `AW_MEMORY_ROOT` | Project root for `aw-memory-mcp.mjs` when `--root` is not given. |
+| `AW_MEMORY_PATH_RULES` / `MNEMA_PATH_RULES` | Compact domain rules the `PreToolUse` hook adds once per session when the agent first reads or edits a matching file (default `.agents/rules-compact.json` in the workspace clone, set only for the Codex, Cursor, Copilot and OpenCode hooks; Claude Code and Antigravity load these rules by path). A missing or invalid file turns the feature off; it never blocks a tool call. |
 | `AW_MEMORY_STORE_DIR` / `MNEMA_STORE_DIR` | Overrides the relative store directory (default `.aw/memory`, or `.mnema` when dynamically detected in a `.mnema`-only repository). |
-| `MNEMA_CLI_NAME` | CLI command name shown in cards, guards, and hook messages (`scripts/lib/aw-brand-env.mjs` and `scripts/lib/mnema-bridge.mjs` default this to `aw-memory`, and also default `MNEMA_DEFAULT_BIN` / `MNEMA_DEFAULT_MCP_BIN`). |
+| `MNEMA_CLI_NAME` | CLI command name shown in cards, guards, and hook messages (`scripts/lib/aw-brand-env.mjs` and `scripts/lib/mnema-bridge.mjs` default this to `aw-memory`, and also default `MNEMA_DEFAULT_BIN` / `MNEMA_DEFAULT_MCP_BIN` and `MNEMA_PATH_RULES`). |
 | `AW_MEMORY_TEST_CRASH` | Test hook only: `<op>:<point>` kills the process at a named journal step. |
 
 Every key variable can also be stored in the macOS login Keychain with `aw-memory ai set-key <ENV_NAME>` (service `aw-memory`, account = the variable name). The scheduled CI workflow written by `schedule install --ci github` reads the repository variables `AW_WORKSPACE_REPOSITORY` (required) and `AW_WORKSPACE_REF` (default `main`).
