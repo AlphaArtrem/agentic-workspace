@@ -9,7 +9,21 @@ sidebar_position: 5
 
 `scripts/aw-memory-mcp.mjs` is a local stdio MCP server that exposes a consuming project's memory (`.aw/memory/`) to Claude Code, Codex, Antigravity, Grok Build / Cursor, Copilot, OpenCode, and other MCP-capable agents. It runs the same functions as the `aw-memory` CLI. The CLI does everything without it, and the [hooks](./hooks-and-guard.md) already call boot, the guard, and capture automatically, so registering the server is optional. It is useful when you want the agent to search memory, look up tools, or record and review candidates on its own.
 
-The installers do not register the server. Registration writes per-harness configuration and depends on which project the server should serve, so it is an opt-in step. The installers print the server's absolute path so you can paste it into the snippets below.
+By default the installers write no MCP entry. Registration is opt-in and covers exactly the clients you name.
+
+## Register With The Installer
+
+Pass the clients to the installer (`claude-code`, `claude-desktop`, `codex`, `antigravity`, `vscode`, `cursor`, `opencode`, `copilot-cli`):
+
+```bash
+bash scripts/install-aw-unix.sh --mcp-clients claude-desktop,cursor
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\install-aw-windows.ps1 -McpClients claude-desktop,cursor
+```
+
+The installer runs `aw-memory setup --mcp-clients <csv>`, which you can also run on its own. It records what it wrote in `~/.aw-memory/mcp-clients.json`, and the uninstallers remove exactly those clients. A failed registration warns and the installer finishes, then exits non-zero; a failed removal warns, the uninstall continues, and it exits non-zero. The doctor gives an advisory notice for memory MCP entries it did not record. The manual snippets below remain valid for any client.
 
 Examples use `<aw>` for the absolute path of your clone of this workspace and `<project>` for the consuming project's root. The CLI is `node <aw>/scripts/aw-memory.mjs`; a shell alias such as `alias aw-memory="node <aw>/scripts/aw-memory.mjs"` gives the short form used in the skills.
 
@@ -29,8 +43,10 @@ Other tools still expect an initialized store and report `ledger.missing` until 
 The server serves exactly one project root, fixed when it starts:
 
 1. `--root <dir>` in the server arguments, else
-2. the `AW_MEMORY_ROOT` environment variable, else
+2. the `AW_MEMORY_ROOT` or `MNEMA_ROOT` environment variable, else
 3. the directory the harness starts the server in.
+
+Only a root given with `--root`, `AW_MEMORY_ROOT` or `MNEMA_ROOT` (an operator choice) lets `mnema_boot` run its self-heal. A folder the client picked never does.
 
 No tool argument can change the root. Only the read-only `mnema_docs_drift` takes file paths, and it refuses any path whose real location is outside the root. If a boot call reports `ledger.missing` for a project that has memory (or is in an excluded/non-git folder), check `--root` or `AW_MEMORY_ROOT`, or inspect `mnema_status`.
 
@@ -102,7 +118,7 @@ Any client that launches stdio MCP servers can use the same command. For example
 
 ## Tools
 
-The server exposes 14 tools (using the canonical `mnema_*` tool names defined in [Memory MCP tools](../reference/generated/memory-mcp-tools.md)). Each runs the same code as a CLI command:
+The server exposes 14 memory tools and 5 AW tools (listed after this table) (using the canonical `mnema_*` tool names defined in [Memory MCP tools](../reference/generated/memory-mcp-tools.md)). Each runs the same code as a CLI command:
 
 | MCP tool | CLI equivalent | Writes |
 | --- | --- | --- |
@@ -120,6 +136,18 @@ The server exposes 14 tools (using the canonical `mnema_*` tool names defined in
 | `mnema_session_close` | `aw-memory close-session ...` | Verifies machine evidence and accepts directly into `events.jsonl` (`accepted_by: "agent-direct"`), failing closed on unverified evidence unless `candidate: true` queues items in `inbox.jsonl` (nothing with `dry_run`) |
 | `mnema_status` | `aw-memory status [--json]` | Auto-initializes eligible uninitialized git repos and runs idempotent `ensureSsotMigration`; reports store, git, excluded, and declined state |
 | `mnema_bootstrap_repo` | `aw-memory bootstrap-repo (--name <name> \| --decline)` | Initializes `git init -b main` + `.aw/memory/` + team files, or records decline in `~/.aw-memory/non-git-choices.json` |
+
+### AW Tools
+
+Five read-only tools from `scripts/lib/aw-mcp-overlay.mjs`. None writes, and none calls a model.
+
+| Tool | Returns |
+| --- | --- |
+| `aw_skill_find` | Matching skills for a query |
+| `aw_skill_read` | One installed skill's `SKILL.md`, capped at 64 KiB |
+| `aw_rule_for_path` | The always and never rules plus the domain rules whose globs match a repo-relative path |
+| `aw_advisor_consult` | The advisor role text and a decision-packet template, so the client's own model answers |
+| `aw_health_status` | A hook health summary: the ok flag, issue codes per app and counts. It applies no fixes and returns no paths or hook commands; run `aw-skills doctor hooks` in a terminal for details. It checks configured hook interpreters with `--version`, as the session-start health hook does, and skips the process list. |
 
 A server running inside a headless AI reviewer (`AW_MEMORY_HEADLESS_REVIEWER=1`, set by auto-review) fails write tools (`mnema_record`, `mnema_review` decisions, `mnema_session_close`, `mnema_bootstrap_repo`) with `review.headless_refused`, whereas `mnema_boot` and `mnema_status` simply skip auto-init cleanly; reads and the queue listing still work.
 

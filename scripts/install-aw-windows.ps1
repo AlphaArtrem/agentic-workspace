@@ -1,5 +1,14 @@
-param([ValidateSet('', 'off', 'keep')][string]$ClaudeAutoMemory = '')
+param(
+  [ValidateSet('', 'off', 'keep')][string]$ClaudeAutoMemory = '',
+  [string[]]$McpClients = @()
+)
 $ErrorActionPreference = 'Stop'
+$mcpClientsCsv = ($McpClients | ForEach-Object { $_ -split ',' } | Where-Object { $_ }) -join ','
+if ($mcpClientsCsv -and $mcpClientsCsv -cnotmatch '^[a-z][a-z-]*(,[a-z][a-z-]*)*$') {
+  Write-Error "Invalid value for -McpClients: $mcpClientsCsv (expected names such as claude-desktop,cursor)"
+  exit 1
+}
+$script:mcpSetupFailed = $false
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repoRoot = (Resolve-Path (Join-Path $scriptDir '..')).Path
@@ -716,6 +725,14 @@ console.log(`modelSettings autoCompactWindow updated for ${updated.join(', ')}`)
   # tor-vm guard: one fail-closed PreToolUse guard for all six apps; replaces legacy guard entries (backed up).
   & node 'scripts/lib/vm-guard-install.mjs' 'install' '--home' $awHome
   if ($LASTEXITCODE -ne 0) { throw 'aw-vm-guard install failed' }
+  # Opt-in MCP registration (-McpClients): failure warns and makes the final exit non-zero.
+  if ($mcpClientsCsv) {
+    & node 'scripts/aw-memory.mjs' 'setup' '--mcp-clients' $mcpClientsCsv
+    if ($LASTEXITCODE -ne 0) {
+      Write-Warning "MCP client registration failed for: $mcpClientsCsv"
+      $script:mcpSetupFailed = $true
+    }
+  }
   # Claude Code auto-memory: when ~/.claude existed before install, ask interactively
   # whether to disable it and import its notes into AW memory (or honor -ClaudeAutoMemory).
   if ($claudeDirExisted) {
@@ -937,8 +954,9 @@ if ($script:backupCount -gt 0) {
   Write-Host '  then move the backup back: Move-Item <path>.aw-backup-<timestamp> <path>'
 }
 
-# Printed only: MCP registration writes per-harness config, so it stays opt-in.
-$memoryMcpServer = Join-Path $repoRoot 'scripts/aw-memory-mcp.mjs'
-Write-Host 'Optional project memory MCP server (not registered automatically):'
-Write-Host "  node $memoryMcpServer"
-Write-Host '  See website/docs/project-memory/project-memory-mcp.md for Claude Code and Codex setup.'
+# MCP registration writes per-harness config, so it stays opt-in.
+Write-Host 'Optional project memory MCP server (not registered by default):'
+Write-Host "  powershell -File $(Join-Path $repoRoot 'scripts/install-aw-windows.ps1') -McpClients claude-desktop"
+Write-Host '  Clients: claude-code, claude-desktop, codex, antigravity, vscode, cursor, opencode, copilot-cli.'
+Write-Host '  See website/docs/project-memory/project-memory-mcp.md for details.'
+if ($script:mcpSetupFailed) { exit 1 }

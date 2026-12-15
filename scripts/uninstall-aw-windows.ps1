@@ -1,4 +1,5 @@
 $ErrorActionPreference = 'Stop'
+$mcpRemoveFailed = $false
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repoRoot = (Resolve-Path (Join-Path $scriptDir '..')).Path
@@ -214,6 +215,28 @@ if (Get-Command node -ErrorAction SilentlyContinue) {
   } finally {
     if ($null -eq $prevAwHome) { Remove-Item Env:AW_HOME -ErrorAction SilentlyContinue } else { $env:AW_HOME = $prevAwHome }
     if ($null -eq $prevMnemaHome) { Remove-Item Env:MNEMA_HOME -ErrorAction SilentlyContinue } else { $env:MNEMA_HOME = $prevMnemaHome }
+  }
+  # Remove exactly the MCP clients the installer recorded; no record means nothing to do.
+  $mcpRecord = Join-Path $awHome '.aw-memory/mcp-clients.json'
+  if (Test-Path -LiteralPath $mcpRecord) {
+    $mcpClientsCsv = $null
+    try {
+      $mcpDoc = Get-Content -LiteralPath $mcpRecord -Raw | ConvertFrom-Json
+      if ($null -eq $mcpDoc.clients) { throw 'no clients object' }
+      # Only user-level entries: `--remove-mcp-clients` works on user scope, and a
+      # project-level entry belongs to that project.
+      $mcpClientsCsv = (@($mcpDoc.clients.PSObject.Properties | Where-Object { $null -ne $_.Value.user } | ForEach-Object { $_.Name })) -join ','
+    } catch {
+      Write-Warning "Could not read $mcpRecord; skipping MCP client removal: $_"
+    }
+    if ($mcpClientsCsv) {
+      & node (Join-Path $repoRoot 'scripts/aw-memory.mjs') 'setup' '--remove-mcp-clients' $mcpClientsCsv
+      # A failed removal must not stop the rest of the uninstall; it makes the final exit non-zero.
+      if ($LASTEXITCODE -ne 0) {
+        Write-Warning "MCP client removal failed for: $mcpClientsCsv"
+        $mcpRemoveFailed = $true
+      }
+    }
   }
   # Removes the AW tor-vm guard and restores any legacy guard entries it replaced.
   & node (Join-Path $repoRoot 'scripts/lib/vm-guard-install.mjs') 'uninstall' '--home' $awHome
@@ -485,3 +508,5 @@ foreach ($targetPath in $userTargets) {
     Write-Host "  Move-Item -LiteralPath '$($backup.FullName)' -Destination '$targetPath'"
   }
 }
+
+if ($mcpRemoveFailed) { exit 1 }

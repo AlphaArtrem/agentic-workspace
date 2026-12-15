@@ -81,7 +81,7 @@ When `~/.claude` already exists and `autoMemoryEnabled` in `~/.claude/settings.j
 
 A teammate joining a project that already has memory only needs this install; see [Set up a teammate](./team-setup.md).
 
-The installer does not register the optional project memory MCP server. It only prints the server path and points to [its setup page](../project-memory/project-memory-mcp.md).
+By default the installer writes no MCP entry. To register the optional project memory MCP server, pass `--mcp-clients <csv>` (Unix, also `--mcp-clients=<csv>`) or `-McpClients a,b` (Windows) with clients from `claude-code`, `claude-desktop`, `codex`, `antigravity`, `vscode`, `cursor`, `opencode`, `copilot-cli`; only those clients are changed. A failed registration prints a warning and the installer exits non-zero after finishing the rest. See [the MCP setup page](../project-memory/project-memory-mcp.md).
 
 :::note The installer backs up custom files it needs to replace
 
@@ -162,6 +162,8 @@ Windows needs Developer Mode, or a PowerShell session allowed to create symbolic
 </TabItem>
 </Tabs>
 
+To register the MCP server too, add the opt-in flag, for example `bash scripts/install-aw-unix.sh --mcp-clients claude-desktop,cursor`.
+
 The output lists the sync steps, installed paths, backups, and the optional MCP server hint. For example:
 
 ```text
@@ -176,9 +178,10 @@ Installed Agentic Workspace links:
 Moved 1 existing path(s) aside instead of deleting them (see "Backed up" lines above).
   To restore one, remove the link, then move the backup back:
     rm <path> && mv <path>.aw-backup-<timestamp> <path>
-Optional project memory MCP server (not registered automatically):
-  node /path/to/agentic-workspace/scripts/aw-memory-mcp.mjs
-  See website/docs/project-memory/project-memory-mcp.md for Claude Code and Codex setup.
+Optional project memory MCP server (not registered by default):
+  bash /path/to/agentic-workspace/scripts/install-aw-unix.sh --mcp-clients claude-desktop
+  Clients: claude-code, claude-desktop, codex, antigravity, vscode, cursor, opencode, copilot-cli.
+  See website/docs/project-memory/project-memory-mcp.md for details.
 ```
 
 :::tip Install somewhere other than your home directory

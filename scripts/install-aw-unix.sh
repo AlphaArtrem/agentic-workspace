@@ -2,15 +2,29 @@
 set -euo pipefail
 
 CLAUDE_AUTO_MEMORY_FLAG=""
+MCP_CLIENTS=""
+MCP_CLIENTS_PATTERN='^[a-z][a-z-]*(,[a-z][a-z-]*)*$'
 usage() {
   cat <<EOF
-Usage: $(basename "$0") [--claude-auto-memory off|keep] [-h|--help]
+Usage: $(basename "$0") [--claude-auto-memory off|keep] [--mcp-clients <csv>] [-h|--help]
 
 Options:
   --claude-auto-memory off|keep  Disable Claude Code auto-memory and import notes (off),
                                  or keep it enabled without prompting (keep).
+  --mcp-clients <csv>            Register the project memory MCP server in these clients
+                                 (opt-in; default: none). Example: claude-desktop,cursor
+                                 Clients: claude-code, claude-desktop, codex, antigravity,
+                                 vscode, cursor, opencode, copilot-cli.
   -h, --help                     Show this help message.
 EOF
+}
+
+validate_mcp_clients() {
+  if ! printf '%s' "$1" | grep -Eq "${MCP_CLIENTS_PATTERN}"; then
+    echo "Invalid value for --mcp-clients: $1 (expected a comma list such as claude-desktop,cursor)" >&2
+    usage >&2
+    exit 1
+  fi
 }
 
 while [ "$#" -gt 0 ]; do
@@ -38,6 +52,21 @@ while [ "$#" -gt 0 ]; do
           exit 1
           ;;
       esac
+      shift
+      ;;
+    --mcp-clients)
+      if [ "$#" -lt 2 ]; then
+        echo "Missing value for --mcp-clients (expected a comma list such as claude-desktop,cursor)" >&2
+        usage >&2
+        exit 1
+      fi
+      validate_mcp_clients "$2"
+      MCP_CLIENTS="$2"
+      shift 2
+      ;;
+    --mcp-clients=*)
+      validate_mcp_clients "${1#--mcp-clients=}"
+      MCP_CLIENTS="${1#--mcp-clients=}"
       shift
       ;;
     -h|--help)
@@ -680,6 +709,16 @@ node scripts/aw-model-split.mjs install --user --settings "${AW_HOME}/.claude/se
 # Runs after the other hook installers so it merges into their files last.
 node scripts/lib/vm-guard-install.mjs install --home "${AW_HOME}"
 
+# Opt-in MCP registration (--mcp-clients). A failure warns and makes the final exit non-zero
+# without skipping the rest of the install.
+MCP_SETUP_FAILED=0
+if [ -n "${MCP_CLIENTS}" ]; then
+  if ! node "${REPO_ROOT}/scripts/aw-memory.mjs" setup --mcp-clients "${MCP_CLIENTS}"; then
+    echo "Warning: MCP client registration failed for: ${MCP_CLIENTS}" >&2
+    MCP_SETUP_FAILED=1
+  fi
+fi
+
 # Claude Code auto-memory: when ~/.claude existed before install, ask interactively
 # whether to disable it and import its notes into AW memory (or honor --claude-auto-memory).
 if [ "${CLAUDE_DIR_EXISTED}" -eq 1 ]; then
@@ -903,9 +942,12 @@ Moved ${BACKUP_COUNT} existing path(s) aside instead of deleting them (see "Back
 EOF
 fi
 
-# Printed only: MCP registration writes per-harness config, so it stays opt-in.
+# MCP registration writes per-harness config, so it stays opt-in.
 cat <<EOF
-Optional project memory MCP server (not registered automatically):
-  node ${REPO_ROOT}/scripts/aw-memory-mcp.mjs
-  See website/docs/project-memory/project-memory-mcp.md for Claude Code and Codex setup.
+Optional project memory MCP server (not registered by default):
+  bash ${REPO_ROOT}/scripts/install-aw-unix.sh --mcp-clients claude-desktop
+  Clients: claude-code, claude-desktop, codex, antigravity, vscode, cursor, opencode, copilot-cli.
+  See website/docs/project-memory/project-memory-mcp.md for details.
 EOF
+
+exit "${MCP_SETUP_FAILED}"
