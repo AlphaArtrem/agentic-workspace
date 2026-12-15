@@ -42,7 +42,7 @@ Copy and fill `references/brief-template.md` for every slice so each brief inclu
 
 ### 4. Launch, Gate, and Loop
 
-1. **Launch with limits:** run at most three implementers concurrently; check `df -h /` and memory (`vm_stat` or `free`) before launching; launch asynchronously and wait instead of polling while doing independent orchestrator work.
+1. **Launch with limits:** run at most N implementers at once, N = min(4, performance cores ÷ 2, (available RAM − 2 GiB) ÷ 512 MiB), at least 1. Cores: `sysctl -n hw.perflevel0.physicalcpu` (else `nproc`); available RAM: free + inactive + purgeable pages from `vm_stat` on macOS (never `os.freemem()`), `MemAvailable` on Linux. Add a worktree only with ≥ 5 GiB free on `df -h /`; stop any headless CLI worker you started once its process group has gained no CPU time (sum `ps -A -o pgid=,time=` over its group) for 15 minutes. Launch asynchronously and wait instead of polling while doing independent orchestrator work.
 2. **Gate each slice:** read its diff and rerun its tests before trusting its report. Send follow-up fixes to the same agent to preserve its context instead of spawning a fresh one.
 3. **Verify and loop:** run the full suite and send one independent reviewer the code and risk areas without your conclusions. Reproduce every finding in a scratch copy before acting, turn confirmed findings into the next round of slices in the same plan file, and repeat until green with no high-severity findings.
 

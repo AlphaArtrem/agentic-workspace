@@ -54,7 +54,7 @@ AW-managed setting changes are tracked in `~/.claude/aw-added-settings.json` (an
 | Area | Contract | Verification command |
 | --- | --- | --- |
 | Global upkeep scheduler | Single machine-wide schedule (`com.aw-memory.upkeep` launchd at `03:15` local time on macOS; systemd/cron on Linux; Task Scheduler on Windows) running `aw-memory upkeep --all --background` over `~/.aw-memory/projects.json` with a `36`-hour catch-up threshold. | `aw-memory doctor --harness claude --json` |
-| Idle Claude worker monitoring | `aw-skills doctor hooks` reports read-only idle Claude worker processes exceeding `elapsedSeconds > 7200` (`>2h`) and `rssKb > 153600` (`>150 MB`). | `aw-skills doctor hooks --json` |
+| Idle agent worker monitoring | `aw-skills doctor hooks` reports, read-only, idle `claude`, `codex`, `cursor-agent`, `copilot`, `opencode` and `agy` worker processes (notice `idle_worker_processes`, matched on the program name in `ps args`; the desktop apps' own `codex app-server` and `opencode-cli serve` services are skipped) exceeding `elapsedSeconds > 7200` (`>2h`) and `rssKb > 153600` (`>150 MB`). | `aw-skills doctor hooks --json` |
 | Token usage & session telemetry | Summarizes local session token usage, cache-read metrics, and compaction simulation across Claude Code, Codex, Antigravity, Cursor (`not_measurable`), OpenCode (`~/.local/share/opencode/opencode.db`), and Copilot (`~/.copilot/session-state/*/events.jsonl`) (`scripts/token-bench.mjs`). | `node scripts/token-bench.mjs report --days 7 --json` |
 
 ## Per-app parity checklist

@@ -8,6 +8,14 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-15: Idle worker notice covers every agent CLI, and subagent limits follow the machine (AW4c)
+
+The idle worker notice only looked for `claude`, so a forgotten `codex` or `cursor-agent` holding memory for hours went unreported. The subagent orchestration skill capped parallel implementers at a fixed three, whatever the machine could hold.
+
+- **Improved:** `aw-skills doctor hooks` reports idle `claude`, `codex`, `cursor-agent`, `copilot`, `opencode` and `agy` processes (running over 2 hours and using over 150 MB). The notice is now `idle_worker_processes`, each process carries its `app`, and the JSON report field is `idleWorkerProcesses` (was `idleClaudeProcesses`). It reads the program name from the full command line, so CLIs that run under another name or behind a wrapper (`opencode-cli`, `antigravity`, `cursor-agent` on node, the terminal `codex` inside ChatGPT.app) are found. The desktop apps' own services (`codex app-server`, `opencode-cli serve`) are not counted. The check still only reports; it never stops a process.
+- **Improved:** `aw-workspace-subagent-orchestration` sets the number of parallel implementers from the machine: at most 4, at most half the performance cores, and one per 512 MiB of available memory above 2 GiB (at least one). It also asks for 5 GiB of free disk before adding a worktree, and says to stop a headless worker that has been idle for 15 minutes.
+- **How to use:** nothing to run. The health check names idle workers from any of the six apps, and orchestrating agents pick their own limit.
+
 ## 2026-12-15: Save reminders now work in Claude Code, Codex, Cursor and Antigravity
 
 The reminder to save unrecorded work to project memory, at the end of a turn and when a subagent finishes, only ever fired in Copilot CLI. It depended on a hook that runs after every tool call, which only Copilot installs. It now reads the session transcript the stop hooks already receive, so it adds no cost to any tool call.
