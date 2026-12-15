@@ -153,8 +153,8 @@ export function readHardware({
 // ---------------------------------------------------------------- git + worktrees
 
 // argv-only git; returns { status, stdout, stderr }. Tests inject a wrapper that disables hooks.
-export function defaultGit(args, { cwd } = {}) {
-  const r = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 60_000 });
+export function defaultGit(args, { cwd, env } = {}) {
+  const r = spawnSync('git', args, { cwd, env, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
   return { status: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.error ? String(r.error.message) : (r.stderr ?? '') };
 }
 
@@ -162,6 +162,38 @@ function gitOrThrow(git, args, cwd, code) {
   const r = git(args, { cwd });
   if (r.status !== 0) throw new SwarmError(code, `git ${args[0]} failed: ${r.stderr.trim().slice(0, 300)}`);
   return r.stdout.trim();
+}
+
+// Trust model for worker worktrees: a writer controls the `.git` file in its worktree, so the orchestrator
+// never lets git discover the repository from there. It records the admin dir right after `worktree add`
+// and every later git call pins --git-dir/--work-tree to it, with config-driven command hooks neutralised.
+const GIT_NEUTRAL_CONFIG = ['-c', 'core.fsmonitor=', '-c', 'core.hooksPath=/dev/null', '-c', 'core.sshCommand=', '-c', 'diff.external='];
+
+function cleanGitEnv(base = process.env) {
+  const env = {};
+  for (const [name, value] of Object.entries(base)) if (!name.startsWith('GIT_')) env[name] = value;
+  env.GIT_CONFIG_NOSYSTEM = '1';
+  return env;
+}
+
+export function worktreeGit(adminDir, worktreePath, args, git = defaultGit) {
+  const [command, ...rest] = args;
+  const guarded = command === 'diff' ? [command, '--no-ext-diff', '--no-textconv', ...rest] : args;
+  return git(
+    [`--git-dir=${adminDir}`, `--work-tree=${worktreePath}`, ...GIT_NEUTRAL_CONFIG, ...guarded],
+    { cwd: worktreePath, env: cleanGitEnv() },
+  );
+}
+
+// The admin dir must be a real directory directly under <repo>/.git/worktrees (realpath-compared).
+export function trustedAdminDir(repo, adminDir) {
+  try {
+    const parent = realpathSync(join(resolve(repo), '.git', 'worktrees'));
+    const real = realpathSync(adminDir);
+    return dirname(real) === parent ? real : null;
+  } catch {
+    return null;
+  }
 }
 
 export const workerBranchName = (threadId, workerId) => `aw-swarm/${validateId(threadId)}/${validateId(workerId)}`;
@@ -172,7 +204,7 @@ export const workerWorktreePath = (repo, threadId, workerId) =>
 const DIRTY_PATHSPEC = ['--', '.', ':(exclude).aw'];
 
 export function prepareWorktree({
-  repo, threadId, workerId, baseSha, git = defaultGit, freeDisk = (dir) => readFreeDisk(statfsSync, dir),
+  repo, threadId, workerId, baseSha, git = defaultGit, freeDisk = (dir) => readFreeDisk(statfsSync, dir), env = process.env,
 }) {
   validateId(threadId);
   validateId(workerId);
@@ -189,9 +221,16 @@ export function prepareWorktree({
   }
   if (freeDisk(root) < MIN_FREE_DISK_BYTES) throw new SwarmError('low_disk', 'less than 5 GiB free');
   if (existsSync(path)) throw new SwarmError('worktree_exists', path);
+  // A stale or forged verdict for this worker id must never be the latest after a failed prepare.
+  const stale = readVerdicts(root, threadId, env);
+  if (stale.some((v) => v.workerId === workerId)) writeVerdicts(root, threadId, stale.filter((v) => v.workerId !== workerId), env);
+  if (git(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], { cwd: root }).status === 0) throw new SwarmError('branch_exists', branch);
   mkdirSync(dirname(path), { recursive: true });
   gitOrThrow(git, ['worktree', 'add', '-b', branch, path, baseSha], root, 'worktree_add_failed');
-  return { path, branch };
+  // Before any worker runs: this is the only moment the worktree's .git file is still ours.
+  const adminDir = trustedAdminDir(root, gitOrThrow(git, ['rev-parse', '--absolute-git-dir'], path, 'admin_dir_failed'));
+  if (!adminDir) throw new SwarmError('untrusted_admin_dir', 'worktree admin dir is not under <repo>/.git/worktrees');
+  return { path, branch, adminDir };
 }
 
 // ---------------------------------------------------------------- supervised worker
@@ -436,7 +475,10 @@ export function checkMergeAllowed({ repo, verdict, workerFamily, mainRef = 'HEAD
   if (typeof sha !== 'string' || !SHA_RE.test(sha)) return { ok: false, reason: 'sha_mismatch' };
   const tip = git(['rev-parse', '--verify', `${verdict.branch}^{commit}`], { cwd: root });
   if (tip.status !== 0 || tip.stdout.trim() !== sha) return { ok: false, reason: 'sha_mismatch' };
-  // The critic reviewed the change against verdict.baseSha; if the main ref moved, it must be re-reviewed.
+  // The critic reviewed the change against verdict.baseSha: if the main ref is no longer that commit, the
+  // change must be re-reviewed (a still-matching merge-base is not enough, main may carry new commits).
+  const main = git(['rev-parse', '--verify', `${mainRef}^{commit}`], { cwd: root });
+  if (main.status !== 0 || main.stdout.trim() !== verdict.baseSha) return { ok: false, reason: 'base_moved' };
   const base = git(['merge-base', mainRef, sha], { cwd: root });
   if (base.status !== 0 || base.stdout.trim() !== verdict.baseSha) return { ok: false, reason: 'base_mismatch' };
   const merge = git(['merge-tree', '--write-tree', mainRef, sha], { cwd: root });
@@ -485,7 +527,8 @@ async function runTask(task, ctx) {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const now = ctx.now();
     const selection = ctx.registry.selectProfile(ctx.profiles, task.profileId, {
-      health: ctx.health(), now, requireReadOnlyHarness: Boolean(task.readOnly), requireSandboxedWriter: !task.readOnly, excludeFamily: task.excludeFamily,
+      health: ctx.health(), now, requireReadOnlyHarness: Boolean(task.readOnly), requireSandboxedWriter: !task.readOnly,
+      requireSandboxedReader: Boolean(task.readOnly) && !task.isolated, excludeFamily: task.excludeFamily,
     });
     skipped.push(...(selection.skipped ?? []));
     const profile = selection.profile;
@@ -529,12 +572,12 @@ export function runWave({
 function makeExecutor({ repo, threadId, wave, registry, profiles, guardOptions, timeoutMs, idleTtlMs, env, runner, git, baseSha }) {
   return async (task, profile) => {
     const cwd = task.cwd ?? resolve(repo);
-    updateWorkerState(repo, threadId, task.id, {
-      wave, profileId: profile.id, family: profile.family, status: 'running', ...(task.worktree ?? {}),
-    });
     let result;
     let lastTouch = Date.now();
     try {
+      updateWorkerState(repo, threadId, task.id, {
+        wave, profileId: profile.id, family: profile.family, status: 'running', ...(task.worktree ?? {}),
+      });
       assertWorkerGuards(profile.harness, guardOptions);
       const launchEnv = registry.resolveLaunchEnv(profile, env);
       if (!launchEnv.ok) throw new SwarmError('launch_env_failed', launchEnv.error ?? 'launch env failed');
@@ -553,7 +596,7 @@ function makeExecutor({ repo, threadId, wave, registry, profiles, guardOptions, 
       result = { errorCode: error.code ?? 'worker_error', stderr: String(error.message), stdout: '', exitCode: null };
     }
     // Wave-2 writers have no shell: the orchestrator commits their work so the reviewed sha is its own.
-    const commit = task.worktree && !failedRun(result) ? commitWorkerChanges(git, task.cwd, threadId, task.id, baseSha) : null;
+    const commit = task.worktree && !failedRun(result) ? commitWorkerChanges(git, task.worktree, threadId, task.id, baseSha) : null;
     if (commit?.error === 'commit_failed') result = { ...result, errorCode: 'commit_failed', stderr: `${result.stderr ?? ''}\n${commit.detail}` };
     updateWorkerState(repo, threadId, task.id, {
       ...(commit?.sha ? { commitSha: commit.sha } : {}), ...(commit?.error === 'no_changes' ? { commit: 'no_changes' } : {}),
@@ -564,43 +607,56 @@ function makeExecutor({ repo, threadId, wave, registry, profiles, guardOptions, 
   };
 }
 
+// Well-known provider credential variables each harness legitimately uses; opencode is multi-provider.
+const HARNESS_CREDENTIAL_VARS = {
+  claude: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'],
+  codex: ['OPENAI_API_KEY', 'CODEX_API_KEY'],
+  agy: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'],
+  cursor: ['CURSOR_API_KEY'],
+  copilot: ['GH_TOKEN', 'GITHUB_TOKEN', 'COPILOT_GITHUB_TOKEN'],
+};
+const ALL_CREDENTIAL_VARS = Object.values(HARNESS_CREDENTIAL_VARS).flat();
+
 // Every provider key except the worker's own stays out of its environment.
 function scopedKeyEnv(launchEnv, profile, registryProfiles) {
   const env = { ...launchEnv };
+  const own = profile.harness === 'opencode' ? ALL_CREDENTIAL_VARS : (HARNESS_CREDENTIAL_VARS[profile.harness] ?? []);
+  for (const name of ALL_CREDENTIAL_VARS) if (!own.includes(name)) delete env[name];
   for (const other of registryProfiles.profiles.values()) {
     if (other.apiKeyEnv && other.apiKeyEnv !== profile.apiKeyEnv) delete env[other.apiKeyEnv];
   }
   return env;
 }
 
-const COMMIT_IDENTITY = ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=aw-swarm', '-c', 'user.email=aw-swarm@localhost'];
+const COMMIT_IDENTITY = ['-c', 'user.name=aw-swarm', '-c', 'user.email=aw-swarm@localhost'];
 
 // Stage and commit whatever the worker left in its worktree. { sha } | { error: 'no_changes' | 'commit_failed' }.
-function commitWorkerChanges(git, wt, threadId, workerId, baseSha) {
-  const status = git(['status', '--porcelain'], { cwd: wt });
+function commitWorkerChanges(git, { worktreePath: wt, adminDir }, threadId, workerId, baseSha) {
+  const wg = (args) => worktreeGit(adminDir, wt, args, git);
+  const status = wg(['status', '--porcelain']);
   if (status.status !== 0) return { error: 'commit_failed', detail: status.stderr.trim().slice(0, 300) };
   if (status.stdout.trim()) {
-    const add = git(['add', '-A'], { cwd: wt });
+    const add = wg(['add', '-A']);
     const commit = add.status === 0
-      ? git([...COMMIT_IDENTITY, 'commit', '-m', `aw-swarm ${threadId}/${workerId}`], { cwd: wt })
+      ? wg([...COMMIT_IDENTITY, 'commit', '-m', `aw-swarm ${threadId}/${workerId}`])
       : add;
     if (commit.status !== 0) return { error: 'commit_failed', detail: commit.stderr.trim().slice(0, 300) };
   }
-  const head = git(['rev-parse', 'HEAD'], { cwd: wt });
+  const head = wg(['rev-parse', 'HEAD']);
   const sha = head.stdout.trim();
   if (head.status !== 0 || sha === baseSha) return { error: 'no_changes' };
   return { sha };
 }
 
 // Wave 2 workers each get a worktree. Failures to prepare become per-worker failed results, not a crash.
-function prepareWave2(wave2, { repo, threadId, baseSha, git, freeDisk }) {
+function prepareWave2(wave2, { repo, threadId, baseSha, git, freeDisk, env }) {
   const prepared = [];
   const failures = [];
   for (const task of wave2) {
     try {
-      const wt = prepareWorktree({ repo, threadId, workerId: task.id, baseSha, git, freeDisk });
+      const wt = prepareWorktree({ repo, threadId, workerId: task.id, baseSha, git, freeDisk, env });
       const suffix = '\n\nDo not run git or commit; leave your changes in the working tree and the orchestrator will commit them.';
-      prepared.push({ ...task, cwd: wt.path, readOnly: false, prompt: task.prompt + suffix, worktree: { worktreePath: wt.path, branch: wt.branch } });
+      prepared.push({ ...task, cwd: wt.path, readOnly: false, prompt: task.prompt + suffix, worktree: { worktreePath: wt.path, branch: wt.branch, adminDir: wt.adminDir } });
     } catch (error) {
       updateWorkerState(repo, threadId, task.id, { wave: 2, status: 'failed' });
       failures.push({ id: task.id, status: 'failed', error: error.code ?? error.message, attempts: [], skipped: [] });
@@ -610,10 +666,10 @@ function prepareWave2(wave2, { repo, threadId, baseSha, git, freeDisk }) {
 }
 
 // A finished wave-2 worker must have committed: returns the commit sha or a failure code.
-function workerCommit(git, wt, baseSha) {
-  const dirty = git(['status', '--porcelain'], { cwd: wt });
+function workerCommit(git, { worktreePath: wt, adminDir }, baseSha) {
+  const dirty = worktreeGit(adminDir, wt, ['status', '--porcelain'], git);
   if (dirty.status !== 0 || dirty.stdout.trim()) return { error: 'uncommitted_changes' };
-  const head = git(['rev-parse', 'HEAD'], { cwd: wt });
+  const head = worktreeGit(adminDir, wt, ['rev-parse', 'HEAD'], git);
   const sha = head.stdout.trim();
   if (head.status !== 0 || sha === baseSha) return { error: 'no_changes' };
   return { sha };
@@ -621,7 +677,7 @@ function workerCommit(git, wt, baseSha) {
 
 async function reviewWorker({ item, profiles, registry, health, now, git, baseSha, runCriticWave, maxWorkers }) {
   const { task, outcome } = item;
-  const commit = workerCommit(git, task.cwd, baseSha);
+  const commit = workerCommit(git, task.worktree, baseSha);
   if (commit.error) return { workerId: task.id, verdict: 'none', error: commit.error };
   const workerProfile = profiles.profiles.get(outcome.profileId) ?? {};
   const workerFamily = workerProfile.family ?? registry.modelFamily(workerProfile.model, workerProfile.harness);
@@ -629,7 +685,7 @@ async function reviewWorker({ item, profiles, registry, health, now, git, baseSh
     return { workerId: task.id, verdict: 'none', error: 'unknown_worker_family', reviewed_commit_sha: commit.sha };
   }
   const critic = registry.pickCriticProfile(profiles, workerFamily, { health: health(), now: now() });
-  const diffResult = git(['diff', `${baseSha}..${commit.sha}`], { cwd: task.cwd });
+  const diffResult = worktreeGit(task.worktree.adminDir, task.worktree.worktreePath, ['diff', `${baseSha}..${commit.sha}`], git);
   if (diffResult.status !== 0) return { workerId: task.id, verdict: 'none', error: 'diff_failed', reviewed_commit_sha: commit.sha };
   const diffText = diffResult.stdout;
   const base = {
@@ -640,7 +696,7 @@ async function reviewWorker({ item, profiles, registry, health, now, git, baseSh
   // empty scratch dir and sees the diff only through the prompt.
   const scratch = mkdtempSync(join(tmpdir(), 'aw-critic-'));
   const criticTask = {
-    id: `${task.id}.critic`, profileId: critic.id, readOnly: true, cwd: scratch, excludeFamily: workerFamily,
+    id: `${task.id}.critic`, profileId: critic.id, readOnly: true, isolated: true, cwd: scratch, excludeFamily: workerFamily,
     prompt: buildCriticPrompt({ workerId: task.id, branch: base.branch, baseSha, reviewedCommitSha: commit.sha, diff: diffText }),
   };
   let run;
@@ -681,8 +737,10 @@ export async function runSwarm({
     repo: root, threadId, wave, registry: adapter, profiles: registryProfiles, guardOptions, timeoutMs, idleTtlMs, env, runner, git, baseSha,
   });
   const resetWorktree = (task) => {
-    gitOrThrow(git, ['reset', '--hard', baseSha], task.cwd, 'retry_reset_failed');
-    gitOrThrow(git, ['clean', '-fdx'], task.cwd, 'retry_reset_failed');
+    for (const args of [['reset', '--hard', baseSha], ['clean', '-fdx']]) {
+      const r = worktreeGit(task.worktree.adminDir, task.worktree.worktreePath, args, git);
+      if (r.status !== 0) throw new SwarmError('retry_reset_failed', `git ${args[0]} failed: ${r.stderr.trim().slice(0, 300)}`);
+    }
   };
   const mark = (tasks, wave) => tasks.forEach((t) => updateWorkerState(root, threadId, validateId(t.id), { wave, status: 'queued' }));
 
@@ -693,7 +751,7 @@ export async function runSwarm({
     return { baseSha, concurrency: conc, wave1: results1, wave2: [], verdicts: [], wave2Refused: conc.reasons };
   }
 
-  const { prepared, failures } = prepareWave2(wave2, { repo: root, threadId, baseSha, git, freeDisk });
+  const { prepared, failures } = prepareWave2(wave2, { repo: root, threadId, baseSha, git, freeDisk, env });
   mark(prepared, 2);
   const results2 = await runWave({ ...waveOptions, tasks: prepared, maxWorkers: conc.maxWorkers, execute: exec(2), beforeRetry: resetWorktree });
   const verdicts = [];
@@ -760,7 +818,11 @@ export async function pruneSwarm({
 
 function pruneWorktree(root, worker, baseSha, git) {
   const keep = (error) => ({ status: 'orphaned', ...(error ? { error } : {}) });
-  const clean = git(['status', '--porcelain'], { cwd: worker.worktreePath });
+  // Never trust the worktree's own .git file: the admin dir comes from state and must live under <repo>/.git/worktrees.
+  const adminDir = typeof worker.adminDir === 'string' ? trustedAdminDir(root, worker.adminDir) : null;
+  if (!adminDir) return keep('untrusted_admin_dir');
+  const wg = (args) => worktreeGit(adminDir, worker.worktreePath, args, git);
+  const clean = wg(['status', '--porcelain']);
   if (clean.status !== 0 || clean.stdout.trim() || !baseSha) return keep();
   const tip = git(['rev-parse', '--verify', `${worker.branch}^{commit}`], { cwd: root });
   if (tip.status !== 0) return keep();
@@ -770,7 +832,7 @@ function pruneWorktree(root, worker, baseSha, git) {
     if (merged.status !== 0) return keep();
     status = 'merged';
   }
-  const removed = git(['worktree', 'remove', worker.worktreePath], { cwd: root });
+  const removed = worktreeGit(adminDir, worker.worktreePath, ['worktree', 'remove', worker.worktreePath], git);
   if (removed.status !== 0) return keep(removed.stderr.trim().slice(0, 300));
   git(['branch', '-d', worker.branch], { cwd: root }); // -d refuses unmerged branches; leftover branch is harmless
   return { status };

@@ -186,7 +186,7 @@ test('buildWorkerLaunch: claude read-only and write use stdin', () => {
   const rw = buildWorkerLaunch({ ...NATIVE_PROFILES.claude, model: 'opus' }, { prompt: 'hi', cwd: '/w', readOnly: false });
   assert.ok(rw.args.join(' ').includes('--model opus'));
   assert.ok(rw.args.join(' ').includes('--permission-mode acceptEdits'));
-  assert.ok(!rw.args.includes('--tools'));
+  assert.ok(rw.args.includes('--tools') && !rw.args.join(' ').includes('Bash'));
 });
 
 test('buildWorkerLaunch: codex exec with sandbox, output file and local provider', () => {
@@ -490,4 +490,30 @@ test('argv prompts that start with a dash are prefixed so they cannot parse as f
   }
   const plain = buildWorkerLaunch(NATIVE_PROFILES.agy, { prompt: 'fine', cwd: '/w' });
   assert.equal(plain.args[1], 'fine');
+});
+
+test('claude launches never allow Bash; writers get edit tools only', () => {
+  for (const readOnly of [true, false]) {
+    const args = buildWorkerLaunch(NATIVE_PROFILES.claude, { prompt: 'p', cwd: '/tmp/x', readOnly }).args;
+    const tools = args[args.indexOf('--tools') + 1];
+    assert.ok(tools, `--tools present (readOnly=${readOnly})`);
+    assert.ok(!tools.split(',').includes('Bash'));
+    if (readOnly) assert.equal(tools, 'Read,Grep,Glob');
+    else assert.equal(tools, 'Read,Grep,Glob,Edit,Write,MultiEdit,NotebookEdit');
+  }
+});
+
+test('selectProfile requireSandboxedReader keeps only claude and codex style harnesses', () => {
+  const registry = { profiles: new Map(Object.entries(NATIVE_PROFILES)) };
+  for (const id of ['cursor', 'agy', 'copilot']) {
+    const sel = selectProfile(registry, id, { requireSandboxedReader: true });
+    assert.equal(sel.profile.harness, 'claude', id);
+    assert.ok(sel.skipped.some((s) => s.id === id && s.reason === 'unsandboxed_reader'));
+  }
+  assert.equal(NATIVE_PROFILES.claude.sandboxedReader, true);
+  assert.equal(NATIVE_PROFILES.codex.sandboxedReader, true);
+  assert.notEqual(NATIVE_PROFILES.cursor.sandboxedReader, true);
+  assert.equal(validateProfile(relayRaw()).profile.sandboxedReader, true);
+  const local = validateProfile({ id: 'loc', kind: 'openai-local', harness: 'codex', model: 'm', baseUrl: 'http://127.0.0.1:1234/v1' });
+  assert.equal(local.profile.sandboxedReader, true);
 });

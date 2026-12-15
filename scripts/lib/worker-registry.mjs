@@ -67,6 +67,9 @@ const DEFAULT_FALLBACKS = Object.freeze({
 // Harnesses that confine a writer to its cwd: claude (acceptEdits, no Bash) and codex (-s workspace-write).
 // Wave-2 writers are limited to these because verdicts live outside the repo only against confined writers.
 const SANDBOXED_WRITER_HARNESSES = new Set(['claude', 'codex']);
+// Harnesses with a real read-only sandbox (claude --tools Read,Grep,Glob; codex -s read-only). The others
+// only take a read-only flag, so they must not run in the main repo.
+const SANDBOXED_READER_HARNESSES = new Set(['claude', 'codex']);
 
 export const NATIVE_PROFILES = Object.freeze(Object.fromEntries(HARNESSES.map((harness) => [harness, Object.freeze({
   id: harness,
@@ -76,6 +79,7 @@ export const NATIVE_PROFILES = Object.freeze(Object.fromEntries(HARNESSES.map((h
   family: modelFamily(null, harness),
   healthKey: harness,
   ...(SANDBOXED_WRITER_HARNESSES.has(harness) ? { sandboxedWriter: true } : {}),
+  ...(SANDBOXED_READER_HARNESSES.has(harness) ? { sandboxedReader: true } : {}),
   fallbackProfileIds: Object.freeze([...DEFAULT_FALLBACKS[harness]]),
 })])));
 
@@ -168,6 +172,7 @@ export function validateProfile(raw) {
     family: raw.family ?? modelFamily(model, raw.harness),
     ...extra,
     ...(SANDBOXED_WRITER_HARNESSES.has(raw.harness) ? { sandboxedWriter: true } : {}),
+    ...(SANDBOXED_READER_HARNESSES.has(raw.harness) ? { sandboxedReader: true } : {}),
     healthKey: kind === 'native' ? id : `${kind === 'anthropic-relay' ? 'relay' : 'local'}:${baseUrlId(extra.baseUrl)}`,
     fallbackProfileIds: [...(fallbacks ?? (kind === 'native' ? DEFAULT_FALLBACKS[raw.harness]?.filter((item) => item !== id) ?? [] : []))],
   };
@@ -259,7 +264,10 @@ function modelArgs(flag, profile) {
 
 function claudeLaunch(profile, { readOnly }) {
   const args = ['-p', '--output-format', 'json', ...modelArgs('--model', profile)];
-  args.push(...(readOnly ? ['--tools', 'Read,Grep,Glob', '--permission-mode', 'plan'] : ['--permission-mode', 'acceptEdits']));
+  // No Bash in any mode: a user or repo allow rule must not give a worker a shell.
+  args.push(...(readOnly
+    ? ['--tools', 'Read,Grep,Glob', '--permission-mode', 'plan']
+    : ['--tools', 'Read,Grep,Glob,Edit,Write,MultiEdit,NotebookEdit', '--permission-mode', 'acceptEdits']));
   return { args, stdin: true };
 }
 
@@ -399,13 +407,14 @@ export function recordProfileSuccess(file, profile, now = new Date()) {
 // ---------------------------------------------------------------------------
 // Selection
 
-function evaluateProfile(profile, { health, now, excludeFamily, requireReadOnlyHarness, requireSandboxedWriter }) {
+function evaluateProfile(profile, { health, now, excludeFamily, requireReadOnlyHarness, requireSandboxedWriter, requireSandboxedReader }) {
   if (excludeFamily !== undefined) {
     if (profile.family === 'unknown') return { reason: 'unknown_family' };
     if (profile.family === excludeFamily) return { reason: 'same_family' };
   }
   if (requireReadOnlyHarness && !READ_ONLY_HARNESSES.has(profile.harness)) return { reason: 'no_read_only' };
   if (requireSandboxedWriter && profile.sandboxedWriter !== true) return { reason: 'unsandboxed_writer' };
+  if (requireSandboxedReader && profile.sandboxedReader !== true) return { reason: 'unsandboxed_reader' };
   const availability = providerAvailability(health, profile.healthKey, now);
   if (!availability.available) return { reason: 'unavailable', until: availability.until };
   return null;
@@ -416,11 +425,11 @@ const READ_ONLY_HARNESSES = new Set(HARNESSES.filter((harness) => harness !== 'o
 
 // The preferred profile, else its fallbacks depth-first in listed order, each
 // id visited once. { profile|null, skipped: [{ id, reason, until? }] }.
-export function selectProfile(registry, preferredId, { health = emptyHealth(), now = new Date(), excludeFamily, requireReadOnlyHarness = false, requireSandboxedWriter = false } = {}) {
+export function selectProfile(registry, preferredId, { health = emptyHealth(), now = new Date(), excludeFamily, requireReadOnlyHarness = false, requireSandboxedWriter = false, requireSandboxedReader = false } = {}) {
   if (excludeFamily !== undefined && !MODEL_FAMILIES.includes(excludeFamily)) throw new Error(`unknown_family_name: ${String(excludeFamily)}`);
   const skipped = [];
   const seen = new Set();
-  const rules = { health, now, excludeFamily, requireReadOnlyHarness, requireSandboxedWriter };
+  const rules = { health, now, excludeFamily, requireReadOnlyHarness, requireSandboxedWriter, requireSandboxedReader };
   const visit = (id) => {
     if (seen.has(id)) return null;
     seen.add(id);

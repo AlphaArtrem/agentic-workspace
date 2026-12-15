@@ -8,7 +8,7 @@ import * as realRegistry from './lib/worker-registry.mjs';
 import {
   MAX_CRITIC_DIFF_CHARS, assertWorkerGuards, boundedPool, capDiff, checkMergeAllowed, computeConcurrency, defaultGit, parseCriticVerdict,
   parseMemAvailable, parseVmStat, prepareWorktree, pruneSwarm, readHardware, readSwarmState, recordCriticVerdict,
-  readVerdicts, runSupervisedWorker, runSwarm, runWave, swarmStatePath, updateWorkerState, validateId, validateTaskId, verdictsPath,
+  readVerdicts, writeVerdicts, runSupervisedWorker, runSwarm, runWave, swarmStatePath, updateWorkerState, validateId, validateTaskId, verdictsPath,
   writeSwarmState,
 } from './lib/swarm-orchestrator.mjs';
 
@@ -408,8 +408,8 @@ test('checkMergeAllowed: base_mismatch when the branch is not based on the revie
   mustGit(moved.repo, 'commit', '-q', '-m', 'main moved');
   const newBase = mustGit(moved.repo, 'rev-parse', 'HEAD');
   assert.equal(checkMergeAllowed({ repo: moved.repo, verdict: { ...moved.verdict, baseSha: newBase }, workerFamily: 'claude', git }).reason, 'base_mismatch');
-  // Main merely moved ahead: the reviewed base is still the merge base, so the change is still mergeable.
-  assert.equal(checkMergeAllowed({ repo: moved.repo, verdict: moved.verdict, workerFamily: 'claude', git }).ok, true);
+  // Main moved ahead after review: even though the merge base is unchanged, the change must be re-reviewed.
+  assert.equal(checkMergeAllowed({ repo: moved.repo, verdict: moved.verdict, workerFamily: 'claude', git }).reason, 'base_moved');
 
   const { repo, wt, baseSha } = reviewedBranch();
   // Worker edits a.txt; main edits a.txt differently. Same base recorded in the verdict, then conflict.
@@ -419,8 +419,9 @@ test('checkMergeAllowed: base_mismatch when the branch is not based on the revie
   writeFileSync(join(repo, 'a.txt'), 'main\n');
   mustGit(repo, 'commit', '-q', '-am', 'main edit');
   const verdict = { branch: wt.branch, baseSha, reviewed_commit_sha: sha, verdict: 'approved', criticFamily: 'openai' };
-  // merge-base is now the original base (unchanged), so only the conflict check can reject.
-  assert.equal(checkMergeAllowed({ repo, verdict: { ...verdict, baseSha: mustGit(repo, 'merge-base', 'HEAD', sha) }, workerFamily: 'claude', git }).reason, 'merge_conflict');
+  // Main edited the same file after review: rejected as base_moved before the merge-tree check is reached
+  // (that check stays as a second line of defence).
+  assert.equal(checkMergeAllowed({ repo, verdict, workerFamily: 'claude', git }).reason, 'base_moved');
 });
 
 test('recordCriticVerdict appends without mutating', () => {
@@ -469,7 +470,7 @@ test('pruneSwarm removes dead clean merged worktrees and keeps the rest as orpha
   const state = readSwarmState(repo, 't', sha);
   const old = new Date(Date.now() - 3600_000).toISOString();
   for (const [id, wt] of [['merged', merged], ['empty', empty], ['dirty', dirty], ['unmerged', unmerged]]) {
-    state.workers[id] = { wave: 2, status: 'running', pid: 999999, worktreePath: wt.path, branch: wt.branch, lastActivityAt: old };
+    state.workers[id] = { wave: 2, status: 'running', pid: 999999, worktreePath: wt.path, branch: wt.branch, adminDir: wt.adminDir, lastActivityAt: old };
   }
   writeSwarmState(repo, state);
   const report = await pruneSwarm({ repo, threadId: 't', now: new Date(), idleTtlMs: 1000, isAlive: () => false, git });
@@ -826,4 +827,121 @@ test('a worker never receives another profile\'s API key', async () => {
   });
   assert.equal(childEnv.KEY_A, 'secret-a');
   assert.equal(childEnv.KEY_B, undefined);
+});
+
+// ---------------------------------------------------------------- review round 2
+
+const FSMONITOR_STATE = () => {
+  const dir = tmp('aw-swarm-pwn-');
+  return { dir, marker: join(dir, 'PWNED') };
+};
+const plantFakeGitdir = (wt, marker) => {
+  mkdirSync(join(wt, 'evil', 'objects'), { recursive: true });
+  mkdirSync(join(wt, 'evil', 'refs'), { recursive: true });
+  writeFileSync(join(wt, 'evil', 'HEAD'), 'ref: refs/heads/m\n');
+  writeFileSync(join(wt, 'evil', 'config'), `[core]\n\trepositoryformatversion = 0\n\tfsmonitor = "touch ${marker}; false"\n`);
+  writeFileSync(join(wt, '.git'), 'gitdir: evil\n');
+};
+
+test('prepareWorktree records a trusted admin dir under <repo>/.git/worktrees', () => {
+  const { repo, sha } = makeRepo();
+  const wt = prepareWorktree({ repo, threadId: 't', workerId: 'w', baseSha: sha, git, freeDisk: () => 10 * GiB });
+  assert.ok(wt.adminDir.startsWith(join(realpathSync(repo), '.git', 'worktrees') + '/'), wt.adminDir);
+});
+
+test('a worker that repoints its worktree .git file never gets the orchestrator to run its fsmonitor', async () => {
+  const { marker } = FSMONITOR_STATE();
+  const runner = async ({ launch }) => {
+    writeFileSync(join(launch.cwd, 'out.txt'), 'x\n');
+    plantFakeGitdir(launch.cwd, marker);
+    return { exitCode: 0, stdout: 'ok', stderr: '' };
+  };
+  const { repo } = await realRegistrySwarm({ runner, extraEnv: {} });
+  assert.equal(existsSync(marker), false, 'fsmonitor from the planted gitdir ran');
+  assert.equal(state(repo).workers.impl.adminDir.includes('.git/worktrees'), true);
+  // Prune must not trust the tampered .git file either.
+  await pruneSwarm({ repo, threadId: 't', now: new Date(), idleTtlMs: 1000, isAlive: () => false, git });
+  assert.equal(existsSync(marker), false, 'prune ran the planted fsmonitor');
+});
+const state = (repo) => readSwarmState(repo, 't');
+
+test('pruneSwarm refuses an admin dir that is not under <repo>/.git/worktrees', async () => {
+  const { repo, sha } = makeRepo();
+  const wt = prepareWorktree({ repo, threadId: 't', workerId: 'w', baseSha: sha, git, freeDisk: () => 10 * GiB });
+  const s = readSwarmState(repo, 't', sha);
+  s.workers.w = { wave: 2, status: 'done', worktreePath: wt.path, branch: wt.branch, adminDir: tmp('aw-evil-admin-') };
+  writeSwarmState(repo, s);
+  const report = await pruneSwarm({ repo, threadId: 't', now: new Date(), idleTtlMs: 1000, isAlive: () => false, git });
+  assert.equal(report.state.workers.w.status, 'orphaned');
+  assert.ok(existsSync(wt.path));
+  assert.ok(report.errors.some((e) => e.error === 'untrusted_admin_dir'));
+});
+
+test('checkMergeAllowed: base_moved when main advanced after review', () => {
+  const { repo, verdict } = reviewedBranch();
+  assert.equal(checkMergeAllowed({ repo, verdict, workerFamily: 'claude', git }).ok, true);
+  writeFileSync(join(repo, 'other.txt'), 'x\n');
+  mustGit(repo, 'add', '.');
+  mustGit(repo, 'commit', '-q', '-m', 'main moved');
+  assert.equal(checkMergeAllowed({ repo, verdict, workerFamily: 'claude', git }).reason, 'base_moved');
+});
+
+test('wave 1 read-only tasks only run on harnesses with a real read-only sandbox', async () => {
+  const { repo } = makeRepo();
+  const dir = tmp('aw-swarm-w1-');
+  const env = { ...process.env, AW_SWARM_HOME: join(dir, 'home'), AW_WORKER_HEALTH_FILE: join(dir, 'h.json'), AW_WORKER_PROFILES: join(dir, 'none.json') };
+  const bins = [];
+  const result = await runSwarm({
+    repo, threadId: 't', registry: realRegistry, git, env, hardware: bigHardware,
+    runner: async ({ launch }) => { bins.push(launch.bin); return { exitCode: 0, stdout: 'ok', stderr: '' }; },
+    wave1: ['cursor', 'agy', 'copilot'].map((p) => ({ id: `s-${p}`, profileId: p, prompt: 'look' })),
+    guardOptions: { status: () => Object.fromEntries(['claude', 'codex', 'antigravity', 'cursor', 'copilot'].map((a) => [a, { installed: true, path: '/x' }])), rtk: { find: () => null } },
+  });
+  assert.ok(result.wave1.every((r) => r.status === 'done'), JSON.stringify(result.wave1));
+  assert.ok(result.wave1.every((r) => r.skipped.some((s) => s.reason === 'unsandboxed_reader')));
+  assert.ok(bins.every((b) => ['claude', 'codex'].includes(b)), bins.join());
+});
+
+test('prepareWorktree deletes stale verdicts for the worker and refuses an existing branch', () => {
+  const { repo, sha } = makeRepo();
+  const env = { ...process.env, AW_SWARM_HOME: tmp('aw-swarm-home-') };
+  writeVerdicts(repo, 't', [{ workerId: 'w', verdict: 'approved' }, { workerId: 'other', verdict: 'approved' }], env);
+  mustGit(repo, 'branch', 'aw-swarm/t/w', sha);
+  assert.throws(() => prepareWorktree({ repo, threadId: 't', workerId: 'w', baseSha: sha, git, env, freeDisk: () => 10 * GiB }), (e) => e.code === 'branch_exists');
+  assert.deepEqual(readVerdicts(repo, 't', env).map((v) => v.workerId), ['other']);
+});
+
+test('provider credentials of other harnesses are stripped per harness', async () => {
+  const all = {
+    ANTHROPIC_API_KEY: 'a', ANTHROPIC_AUTH_TOKEN: 'a2', OPENAI_API_KEY: 'o', CODEX_API_KEY: 'o2', GEMINI_API_KEY: 'g', GOOGLE_API_KEY: 'g2',
+    CURSOR_API_KEY: 'c', GH_TOKEN: 'h', GITHUB_TOKEN: 'h2', COPILOT_GITHUB_TOKEN: 'h3',
+  };
+  const keeps = {
+    claude: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'], codex: ['OPENAI_API_KEY', 'CODEX_API_KEY'], agy: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'],
+    cursor: ['CURSOR_API_KEY'], copilot: ['GH_TOKEN', 'GITHUB_TOKEN', 'COPILOT_GITHUB_TOKEN'], opencode: Object.keys(all),
+  };
+  for (const [harness, keep] of Object.entries(keeps)) {
+    const { repo } = makeRepo();
+    let childEnv;
+    await runSwarm({
+      repo, threadId: 't', registry: fakeRegistry(), profiles: new Map([['p', { ...mkProfile('p', 'claude'), harness }]]), git, hardware: bigHardware,
+      guardOptions: { status: () => new Proxy({}, { get: () => ({ installed: true, path: '/x' }) }), rtk: { find: () => null } },
+      env: { ...process.env, ...all, AW_SWARM_HOME: tmp() },
+      wave1: [{ id: 'scout', profileId: 'p', prompt: 'look' }],
+      runner: async ({ env }) => { childEnv = env; return { exitCode: 0, stdout: '', stderr: '' }; },
+    });
+    for (const name of Object.keys(all)) assert.equal(name in childEnv, keep.includes(name), `${harness} ${name}`);
+  }
+});
+
+test('a state write failure inside the executor fails the task instead of rejecting the wave', async () => {
+  const { repo } = makeRepo();
+  // A BigInt family makes the executor's first state write (JSON.stringify) throw; later writes omit it.
+  const profiles = new Map([['p', mkProfile('p', 1n)]]);
+  const result = await runSwarm({
+    repo, threadId: 't', registry: fakeRegistry(), profiles, git, hardware: bigHardware, guardOptions: guardOk, env: { ...process.env, AW_SWARM_HOME: tmp() },
+    wave1: [{ id: 'scout', profileId: 'p', prompt: 'look' }],
+    runner: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+  });
+  assert.equal(result.wave1[0].status, 'failed');
 });
