@@ -136,6 +136,12 @@ The server exposes 14 memory tools and 5 AW tools (listed after this table) (usi
 | `mnema_session_close` | `aw-memory close-session ...` | Verifies machine evidence and accepts directly into `events.jsonl` (`accepted_by: "agent-direct"`), failing closed on unverified evidence unless `candidate: true` queues items in `inbox.jsonl` (nothing with `dry_run`) |
 | `mnema_status` | `aw-memory status [--json]` | Auto-initializes eligible uninitialized git repos and runs idempotent `ensureSsotMigration`; reports store, git, excluded, and declined state |
 | `mnema_bootstrap_repo` | `aw-memory bootstrap-repo (--name <name> \| --decline)` | Initializes `git init -b main` + `.aw/memory/` + team files, or records decline in `~/.aw-memory/non-git-choices.json` |
+| `mnema_thread_list` | `aw-memory thread list [--all]` | Nothing; returns open threads (all with `all: true`), text marked as data |
+| `mnema_thread_show` | `aw-memory thread show <id>` | Nothing; returns the thread and its latest events, text marked as data |
+| `mnema_thread_new` | `aw-memory thread new --title ... [--branch ...]` | Appends a new thread to the cache thread store (`app: mcp`); refused in a headless reviewer |
+| `mnema_thread_note` | `aw-memory thread note <id> --text ...` | Appends one note event; never rewrites earlier events; refused in a headless reviewer |
+
+Every thread tool first checks that the thread store holds no symlink or hard link (`thread.unsafe_store`). Bad ids and unknown threads return `thread.invalid`, and error messages never carry file paths.
 
 ### AW Tools
 

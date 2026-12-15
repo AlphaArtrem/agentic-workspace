@@ -8,12 +8,14 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
-## 2026-12-16: A test that every worktree shares one thread journal
+## 2026-12-16: Every worktree shares one thread journal, and MCP-only apps can read it
 
 Swarm workers and parallel sessions run in linked git worktrees. A new test proves that their thread notes reach the main checkout's journal, so the next session on the branch, in any app, is caught up from them.
 
 ### Added
 - `mnema-shim.test.mjs` runs `aw-memory thread new`, `note`, `note --worker`, `show`, `list` and `sweep` through the shim from a main checkout and a linked worktree. It checks that both write to one store in the main checkout, that the worktree never grows a `.aw` store, that a worker shard is listed before a sweep and folded once after it, and that a bad thread id writes nothing.
+
+- Work threads for MCP-only clients (mnema bump): `mnema_thread_list` and `mnema_thread_show` (read-only), and `mnema_thread_new` and `mnema_thread_note` (append-only), in the opt-in `aw-memory-mcp` server, so an app with no hooks, such as Claude Desktop, can read and add to the same threads. The thread store is checked for links before every call, errors never carry paths, and a headless reviewer cannot write.
 
 ### How to use
 Nothing changes for you. CI runs the test with the other project memory tests.
