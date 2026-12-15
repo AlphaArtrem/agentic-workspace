@@ -636,7 +636,7 @@ const BASE_ENV_PREFIXES = ['LC_', 'XDG_', 'AW_'];
 const HARNESS_ENV_PREFIXES = {
   claude: ['CLAUDE_', 'ANTHROPIC_'],
   codex: ['CODEX_', 'OPENAI_'],
-  agy: ['GEMINI_', 'GOOGLE_', 'ANTIGRAVITY_'],
+  agy: ['GEMINI_', 'GOOGLE_GENAI_', 'ANTIGRAVITY_'],
   cursor: ['CURSOR_'],
   copilot: ['COPILOT_'],
   opencode: ['OPENCODE_'],

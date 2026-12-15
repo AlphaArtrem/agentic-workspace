@@ -1001,5 +1001,9 @@ test('workers get an allowlisted environment: basics and their own harness only'
   const local = scopedKeyEnv(launchEnv, { id: 'l', harness: 'codex', kind: 'openai-local', apiKeyEnv: 'LOCAL_KEY' }, profiles);
   assert.equal(local.AW_LOCAL_API_KEY, 'l');
   assert.equal(local.CODEX_HOME, '/codex');
-  assert.equal('ANTHROPIC_API_KEY' in local, false);
+  assert.equal('ANTHROPIC_API_KEY' in local, false);  const agy = scopedKeyEnv({ ...launchEnv, GOOGLE_APPLICATION_CREDENTIALS: '/sa.json', GOOGLE_API_KEY: 'g', GEMINI_API_KEY: 'g2' },
+    { id: 'a', harness: 'agy', kind: 'native' }, profiles);
+  assert.equal('GOOGLE_APPLICATION_CREDENTIALS' in agy, false, 'cloud service-account credentials reach agy');
+  assert.equal(agy.GOOGLE_API_KEY, 'g');
+  assert.equal(agy.GEMINI_API_KEY, 'g2');
 });
