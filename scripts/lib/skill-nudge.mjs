@@ -17,7 +17,8 @@ const SEARCH_TOOLS = new Set(['Grep', 'Glob']);
 const READ_ONLY_SHELL = /^\s*(cat|head|tail|less|grep|rg|find|ls|wc|tree|sed -n|git (log|show|grep|diff|blame))\b/;
 
 // RTK wraps shell commands (`rtk grep ...`); the wrapped command is what decides whether it is a search.
-const stripRtk = (command) => String(command ?? '').replace(/^\s*rtk\s+/, '');
+// rtk wraps shell commands (Codex rewrites `cat a` to `rtk read a`): drop the prefix and map `rtk read` to `cat`.
+const stripRtk = (command) => String(command ?? '').replace(/^\s*rtk\s+(?:read\b)?/, (prefix) => (/read$/.test(prefix) ? 'cat' : ''));
 
 export function emptyTask() {
   return { reads: [], edits: [], firstEditSeen: false, readsBeforeFirstEdit: 0, searchesBeforeFirstEdit: 0, lines: 0, skillLoaded: false, nudged: false };

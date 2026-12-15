@@ -172,8 +172,9 @@ function unixHarnessCommand(path, runtime, harness) {
   return `[ -f ${shQuote(path)} ] && [ -x ${shQuote(runtime)} ] || exit 0; ${shQuote(runtime)} ${shQuote(path)} --harness ${harness} || exit 0 # ${NUDGE_MARKER}`;
 }
 
+// `$input |` forwards the hook's stdin to node (a bare `& node` gets none), as vm-guard-install does.
 function powershellHarnessCommand(path, runtime, harness) {
-  return `if ((Test-Path -LiteralPath '${psQuote(path)}' -PathType Leaf) -and (Test-Path -LiteralPath '${psQuote(runtime)}' -PathType Leaf)) { & '${psQuote(runtime)}' '${psQuote(path)}' --harness ${harness} }; exit 0 # ${NUDGE_MARKER}`;
+  return `if ((Test-Path -LiteralPath '${psQuote(path)}' -PathType Leaf) -and (Test-Path -LiteralPath '${psQuote(runtime)}' -PathType Leaf)) { $input | & '${psQuote(runtime)}' '${psQuote(path)}' --harness ${harness} }; exit 0 # ${NUDGE_MARKER}`;
 }
 
 export function codexNudgeEntry(path = NUDGE_HOOK_PATH, { runtime = stableNodePath() } = {}) {

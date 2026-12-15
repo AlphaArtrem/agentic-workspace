@@ -702,7 +702,7 @@ test('parsePatchEdits handles add, update, delete and move with line counts', ()
 
 test('codex fixtures normalise: rtk is stripped, apply_patch becomes one Edit per file', async () => {
   const [rtkRead, printf, rtkLs, patch] = await fixture('codex');
-  assert.deepEqual(normalizeHarnessToolCall('codex', rtkRead), [{ tool_name: 'Bash', tool_input: { command: 'read a.txt' } }]);
+  assert.deepEqual(normalizeHarnessToolCall('codex', rtkRead), [{ tool_name: 'Bash', tool_input: { command: 'cat a.txt' } }]);
   assert.equal(normalizeHarnessToolCall('codex', printf)[0].tool_name, 'Bash');
   assert.deepEqual(normalizeHarnessToolCall('codex', rtkLs), [{ tool_name: 'Bash', tool_input: { command: 'ls' } }]);
   assert.deepEqual(normalizeHarnessToolCall('codex', patch), [{ tool_name: 'Edit', tool_input: { file_path: 'a.txt', new_string: 'L2-patched' } }]);
@@ -827,4 +827,11 @@ test('hook with an unknown or missing --harness value exits 0 and prints nothing
     assert.equal(result.stdout, '');
   }
   assert.deepEqual((await readdir(dir)).filter((name) => name.endsWith('.json')), []);
+});
+
+test('rtk-wrapped shell reads count as lookups (Codex rewrites cat to rtk read)', () => {
+  const calls = ['rtk read a.txt', 'rtk grep -n x .', 'rtk ls', 'cat b.txt'].flatMap((command) =>
+    normalizeHarnessToolCall('codex', { session_id: 's', turn_id: 't', tool_name: 'Bash', tool_input: { command } }));
+  const task = updateTask(emptyTask(), calls);
+  assert.equal(task.searchesBeforeFirstEdit, 4);
 });

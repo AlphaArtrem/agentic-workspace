@@ -404,3 +404,9 @@ test('CLI nudge install does not touch the health hook or other targets', async 
   assert.deepEqual(doc.hooks.sessionStart, harnessKit.cursor.other.hooks.sessionStart);
   assert.equal(doc.hooks.postToolUse.length, 2);
 });
+
+test('PowerShell nudge commands forward stdin to node', () => {
+  const runtime = '/opt/node/bin/node';
+  assert.match(codexNudgeEntry(NUDGE_HOOK_PATH, { runtime }).hook.commandWindows, /\$input \| & '/);
+  assert.match(copilotNudgeEntry(NUDGE_HOOK_PATH, { runtime }).powershell, /\$input \| & '/);
+});
