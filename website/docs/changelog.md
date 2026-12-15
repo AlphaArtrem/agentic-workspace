@@ -8,6 +8,13 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-15: Hook health no longer calls the VM guard broken
+
+Since the fail-closed VM guard shipped, the hook health check (`aw-skills doctor hooks` and the session-start notice) reported `missing_interpreter "blk()"` for the guard in Claude Code, Codex, Cursor, Antigravity and Copilot. The guard worked; the checker misread its wrapper.
+
+- **Fixed:** `parseHookCommand` in `scripts/lib/hook-health.mjs` skips shell functions the hook command defines (such as the guard's `blk()` helper) and calls to them, and keeps a variable's first value when a `||` fallback reassigns it. The guard is now checked as its Node runtime and `aw-vm-guard-hook.mjs`, so a missing runtime or script is still reported.
+- **How to use:** nothing to do. After the update, the session-start health notice and `aw-skills doctor hooks` stop flagging the guard.
+
 ## 2026-12-15: Opt-in memory MCP clients and read-only AW tools over MCP (AW2)
 
 Previously the installers never registered the memory MCP server, and it served only memory tools. This release bumps `packages/mnema` (`996fc7d`) and lets you register the server in chosen clients at install time, with five read-only AW tools beside the memory tools.

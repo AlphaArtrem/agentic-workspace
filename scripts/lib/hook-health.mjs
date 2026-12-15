@@ -507,12 +507,27 @@ export function parseHookCommand(command, { home = homedir(), projectDir = proce
   let setInterpreter = null;
   let setScriptPath = null;
   let chosen = null;
+  // Shell functions defined in the command (such as the VM guard's `blk()` fail-closed
+  // helper) are neither interpreters nor scripts: skip their bodies and calls to them.
+  const shellFunctions = new Set();
+  let inFunctionBody = false;
 
   for (const { op, text: seg } of segments) {
     // Do not let a `||` fallback error handler overwrite an already-chosen primary command.
     if (op === '||' && chosen !== null) continue;
 
     let tokens = tokenizeSegment(seg);
+    if (inFunctionBody) {
+      if (tokens.includes('}')) inFunctionBody = false;
+      continue;
+    }
+    const fnDef = tokens[0]?.match(/^([A-Za-z_][\w-]*)\(\)$/) ?? (tokens[1] === '()' ? [null, tokens[0]] : null);
+    if (fnDef) {
+      shellFunctions.add(fnDef[1]);
+      inFunctionBody = !tokens.includes('}');
+      continue;
+    }
+    if (shellFunctions.has(tokens[0])) continue;
     while (tokens.length > 0 && SHELL_LEADING_KEYWORDS.has(tokens[0])) {
       tokens = tokens.slice(1);
     }
@@ -520,7 +535,9 @@ export function parseHookCommand(command, { home = homedir(), projectDir = proce
       const eq = tokens[0].indexOf('=');
       const name = tokens[0].slice(0, eq);
       const val = tokens[0].slice(eq + 1);
-      context.vars[name] = expandTokenVars(val, context);
+      // A `||` fallback assignment (`[ -x "$n" ] || n=$(command -v node)`) runs only when
+      // the first value is unusable; keep the first value, which is the configured one.
+      if (!(op === '||' && name in context.vars)) context.vars[name] = expandTokenVars(val, context);
       tokens = tokens.slice(1);
     }
     if (tokens.length === 0) continue;
