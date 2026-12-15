@@ -384,9 +384,29 @@ export function updateWorkerState(repo, threadId, workerId, patch) {
 // Verdicts that gate merges live outside the repo (see the trust model in the header).
 export const swarmHome = (env = process.env) => env.AW_SWARM_HOME || join(homedir(), '.aw-memory', 'swarm');
 
+// Stable id for a repo under the swarm home: first 16 hex chars of sha256(realpath).
+export const repoIdFor = (repo) => createHash('sha256').update(realpathSync(resolve(repo))).digest('hex').slice(0, 16);
+
 export function verdictsPath(repo, threadId, env = process.env) {
-  const repoHash = createHash('sha256').update(realpathSync(resolve(repo))).digest('hex').slice(0, 16);
-  return join(swarmHome(env), repoHash, validateId(threadId), 'verdicts.json');
+  return join(swarmHome(env), repoIdFor(repo), validateId(threadId), 'verdicts.json');
+}
+
+export const REPO_REGISTRY_SCHEMA = 'aw.swarm-repo.v1';
+
+// Lets the board find this repo. Never throws (the board is optional): returns { ok } or { ok:false, error }.
+export function registerRepoForBoard(repo, env = process.env) {
+  try {
+    const root = realpathSync(resolve(repo));
+    const dir = join(swarmHome(env), repoIdFor(root));
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const file = join(dir, 'repo.json');
+    const tmp = `${file}.${process.pid}.tmp`;
+    writeFileSync(tmp, `${JSON.stringify({ schema: REPO_REGISTRY_SCHEMA, root })}\n`, { mode: 0o600 });
+    renameSync(tmp, file);
+    return { ok: true, file };
+  } catch (error) {
+    return { ok: false, error: error.message };
+  }
 }
 
 export function readVerdicts(repo, threadId, env = process.env) {
@@ -583,7 +603,7 @@ function makeExecutor({ repo, threadId, wave, registry, profiles, guardOptions, 
     let lastTouch = Date.now();
     try {
       updateWorkerState(repo, threadId, task.id, {
-        wave, profileId: profile.id, family: profile.family, status: 'running', ...(task.worktree ?? {}),
+        wave, profileId: profile.id, harness: profile.harness, family: profile.family, status: 'running', ...(task.worktree ?? {}),
       });
       assertWorkerGuards(profile.harness, guardOptions);
       const launchEnv = registry.resolveLaunchEnv(profile, env);
@@ -774,6 +794,7 @@ export async function runSwarm({
   const conc = computeConcurrency(hw);
   const health = () => (healthFile && adapter.readWorkerHealth?.(healthFile)) || { version: 1, providers: {} };
   writeSwarmState(root, { ...readSwarmState(root, threadId, baseSha), baseSha });
+  registerRepoForBoard(root, env);
 
   const waveOptions = { registry: adapter, profiles: registryProfiles, healthFile, health, now };
   const exec = (wave) => makeExecutor({

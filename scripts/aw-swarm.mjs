@@ -15,6 +15,7 @@ import { providerAvailability } from '../packages/mnema/lib/memory/ai-health.mjs
 import {
   checkMergeAllowed, computeConcurrency, pruneSwarm, readHardware, readSwarmState, readVerdicts, runSwarm, validateId, validateTaskId,
 } from './lib/swarm-orchestrator.mjs';
+import { ensureBoard } from './lib/swarm-board-server.mjs';
 import * as registry from './lib/worker-registry.mjs';
 
 const USAGE = [
@@ -22,7 +23,7 @@ const USAGE = [
   '  aw-memory swarm hardware|profiles|run|status|check-merge|prune',
   '  hardware [--json]',
   '  profiles [--json]',
-  '  run --plan <file> [--thread <id>] [--repo <dir>] [--no-critic] [--json]',
+  '  run --plan <file> [--thread <id>] [--repo <dir>] [--no-critic] [--no-board] [--json]',
   '  status --thread <id> [--repo <dir>] [--json]',
   '  check-merge --thread <id> --worker <id> [--repo <dir>] [--json]',
   '  prune --thread <id> [--repo <dir>] [--json]',
@@ -34,7 +35,7 @@ export const MAX_PROMPT_CHARS = 100_000;
 export class UsageError extends Error {}
 
 const VALUE_FLAGS = new Set(['--plan', '--thread', '--worker', '--repo']);
-const BOOLEAN_FLAGS = new Set(['--json', '--no-critic']);
+const BOOLEAN_FLAGS = new Set(['--json', '--no-critic', '--no-board']);
 
 export function parseArgs(argv) {
   const [command, ...rest] = argv;
@@ -139,7 +140,14 @@ function latestVerdict(verdicts, workerId) {
   return [...verdicts].reverse().find((v) => v.workerId === workerId) ?? null;
 }
 
-async function dispatch({ command, flags }, { env, cwd }) {
+// Starts (or reuses) the live board and prints its URL to stderr. Never blocks or fails the run.
+async function announceBoard({ flags, env, stderr }) {
+  if (flags['--no-board'] || env.AW_SWARM_BOARD === 'off') return;
+  const board = await ensureBoard({ env });
+  stderr.write(board.error ? `aw-memory swarm: board unavailable: ${board.error}\n` : `aw-memory swarm: board ${board.url}\n`);
+}
+
+async function dispatch({ command, flags }, { env, cwd, stderr }) {
   const repo = resolve(cwd, flags['--repo'] ?? '.');
   if (command === 'hardware') {
     const hardware = readHardware({ dir: repo });
@@ -148,6 +156,7 @@ async function dispatch({ command, flags }, { env, cwd }) {
   if (command === 'profiles') return describeProfiles({ env });
   if (command === 'run') {
     const plan = validatePlan(readPlanFile(resolve(cwd, requireFlag(flags, '--plan'))), { threadId: flags['--thread'] });
+    await announceBoard({ flags, env, stderr });
     return runSwarm({ repo, ...plan, env, critic: !flags['--no-critic'] });
   }
   const threadId = requireFlag(flags, '--thread');
@@ -181,7 +190,7 @@ export async function main(argv, { env = process.env, cwd = process.cwd(), stdou
       stdout.write(`${USAGE}\n`);
       return parsed.command ? 0 : 2;
     }
-    const result = await dispatch(parsed, { env, cwd });
+    const result = await dispatch(parsed, { env, cwd, stderr });
     stdout.write(`${parsed.flags['--json'] ? JSON.stringify(result, null, 2) : summaryLine(parsed.command, result)}\n`);
     if (parsed.command === 'check-merge' && !result.ok) return 1;
     return 0;
