@@ -1,0 +1,4 @@
+{"session_id": "01a27bf5-affd-7f23-b61e-ff98fe9441a0", "turn_id": "01a27bf5-b563-7a81-b7ce-68f67e86cfca", "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": "rtk read a.txt"}}
+{"session_id": "01a27bf5-affd-7f23-b61e-ff98fe9441a0", "turn_id": "01a27bf5-b563-7a81-b7ce-68f67e86cfca", "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": "printf '%s\\n' 'x' >> b.txt"}}
+{"session_id": "01a27bf5-affd-7f23-b61e-ff98fe9441a0", "turn_id": "01a27bf5-b563-7a81-b7ce-68f67e86cfca", "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": "rtk ls"}}
+{"session_id": "01a27bfa-589f-7ee3-a406-3466557b2ad5", "turn_id": "01a27bfa-6535-7813-a414-bc84d6d65b70", "hook_event_name": "PostToolUse", "tool_name": "apply_patch", "tool_input": {"command": "*** Begin Patch\n*** Update File: a.txt\n@@\n-l2\n+L2-patched\n*** End Patch"}}

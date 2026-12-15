@@ -448,6 +448,9 @@ test('unix installer and uninstaller call aw-skills against Claude, Codex, Antig
     + `apply --user --target antigravity --settings ${geminiSkills}\n`
     + `hooks install --user --settings ${settings}\n`
     + `hooks install --user --target antigravity --settings ${geminiHooks}\n`
+    + `hooks install --user --target codex --settings ${codexHooks}\n`
+    + `hooks install --user --target cursor --settings ${cursorHooks}\n`
+    + `hooks install --user --target copilot --settings ${copilotHooks}\n`
     + `hooks install --user --health --target claude --settings ${settings}\n`
     + `hooks install --user --health --target codex --settings ${codexHooks}\n`
     + `hooks install --user --health --target antigravity --settings ${geminiHooks}\n`
@@ -463,6 +466,9 @@ test('unix installer and uninstaller call aw-skills against Claude, Codex, Antig
     + `apply --user --remove --target antigravity --settings ${geminiSkills}\n`
     + `hooks uninstall --user --settings ${settings}\n`
     + `hooks uninstall --user --target antigravity --settings ${geminiHooks}\n`
+    + `hooks uninstall --user --target codex --settings ${codexHooks}\n`
+    + `hooks uninstall --user --target cursor --settings ${cursorHooks}\n`
+    + `hooks uninstall --user --target copilot --settings ${copilotHooks}\n`
     + `hooks uninstall --user --health --target claude --settings ${settings}\n`
     + `hooks uninstall --user --health --target codex --settings ${codexHooks}\n`
     + `hooks uninstall --user --health --target antigravity --settings ${geminiHooks}\n`
@@ -3314,6 +3320,11 @@ test('install-aw-unix.sh and uninstall-aw-unix.sh full 6-app E2E under AW_HOME !
   assert.ok(cursorDoc.hooks.preToolUse.some((h) => h.matcher === 'Read' && h.command === 'echo keep-user-cursor'));
   assert.ok(cursorDoc.hooks.sessionStart.some((h) => h.command.includes('hook session-start --cursor-user')));
   assert.ok(cursorDoc.hooks.preToolUse.some((h) => h.matcher === 'Shell' && h.command.includes('rtk hook cursor')));
+  // Routing nudge (AW9): one entry of ours per harness, next to the user's own hooks.
+  assert.ok(cursorDoc.hooks.postToolUse.some((h) => h.command.includes('AW_SKILLS_NUDGE_HOOK') && h.command.includes('--harness cursor')));
+  assert.ok(codexDoc.hooks.PostToolUse.some((g) => g.hooks?.some((h) => h.command.includes('AW_SKILLS_NUDGE_HOOK') && h.command.includes('--harness codex'))));
+  const copilotNudgeDoc = JSON.parse(await readFile(join(copilotDir, 'hooks', 'aw-hooks.json'), 'utf8'));
+  assert.ok(copilotNudgeDoc.hooks.postToolUse.some((h) => h.bash.includes('AW_SKILLS_NUDGE_HOOK') && h.bash.includes('--harness copilot')));
 
   // Copilot + VS Code JSONC.
   assert.equal(await readlink(join(copilotDir, 'copilot-instructions.md')), join(repoCopy, '.agents', 'global', 'AGENTS.md'));

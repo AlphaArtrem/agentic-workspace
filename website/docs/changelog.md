@@ -8,6 +8,21 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-16: The routing nudge works in Codex, Cursor and Copilot
+
+The one-line nudge that points a big task at `aw-workspace-subagent-orchestration` only ran in Claude Code and Antigravity. In Codex, Cursor and Copilot CLI an agent could read 30 files or rewrite 10 without ever being reminded. A live check confirmed that all three apps put text a post-tool hook prints into the model's context, so the same nudge now runs there.
+
+### Added
+- `skill-nudge-hook.mjs --harness codex|cursor|copilot` reads each app's own post-tool payload. It counts the reads, searches, edited files and changed lines, using the same thresholds as Claude Code, and replies in that app's own format.
+- Patch edits (`apply_patch` in Codex and Copilot) count each file in the patch and its added lines. A leading `rtk ` on a shell command is ignored, so `rtk grep` still counts as a search.
+- `aw-skills hooks install|uninstall|status --user --target codex|cursor|copilot`. Both installers add the hook and both uninstallers remove it, keeping every other hook.
+
+### Improved
+- A task is one Codex turn, one Cursor generation, or a whole Copilot session, because Copilot sends no turn id. Each fires at most once.
+
+### How to use
+Nothing to do. The next install adds the hook. When a task in Codex, Cursor or Copilot crosses 12 reads and searches before its first edit, 6 edited files, or about 200 changed lines, the agent sees one line telling it to load the orchestration skill. Each tool call costs about 55 ms more. `AW_SKILLS_NUDGE=off` turns it off. Codex asks you to review new user-level hooks in `/hooks` once.
+
 ## 2026-12-16: A Cursor critic can review swarm work
 
 A swarm critic that ran on a Cursor profile never returned a verdict: headless `cursor-agent` in a new folder stops at its Workspace Trust prompt and exits 1. The critic always runs in a new, empty scratch folder, so the change it was meant to approve stayed unapproved.

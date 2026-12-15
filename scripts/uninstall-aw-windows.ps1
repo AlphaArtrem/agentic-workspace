@@ -260,6 +260,12 @@ if (Get-Command node -ErrorAction SilentlyContinue) {
   if ($LASTEXITCODE -ne 0) { throw 'aw-skills hooks uninstall failed' }
   & node (Join-Path $repoRoot 'scripts/aw-skills.mjs') 'hooks' 'uninstall' '--user' '--target' 'antigravity' '--settings' (Join-Path $awGeminiConfigDir 'hooks.json')
   if ($LASTEXITCODE -ne 0) { throw 'aw-skills Antigravity hooks uninstall failed' }
+  & node (Join-Path $repoRoot 'scripts/aw-skills.mjs') 'hooks' 'uninstall' '--user' '--target' 'codex' '--settings' (Join-Path $awCodexHome 'hooks.json')
+  if ($LASTEXITCODE -ne 0) { throw 'aw-skills Codex nudge hook uninstall failed' }
+  & node (Join-Path $repoRoot 'scripts/aw-skills.mjs') 'hooks' 'uninstall' '--user' '--target' 'cursor' '--settings' (Join-Path $awHome '.cursor/hooks.json')
+  if ($LASTEXITCODE -ne 0) { throw 'aw-skills Cursor nudge hook uninstall failed' }
+  & node (Join-Path $repoRoot 'scripts/aw-skills.mjs') 'hooks' 'uninstall' '--user' '--target' 'copilot' '--settings' (Join-Path $awHome '.copilot/hooks/aw-hooks.json')
+  if ($LASTEXITCODE -ne 0) { throw 'aw-skills Copilot nudge hook uninstall failed' }
   & node (Join-Path $repoRoot 'scripts/aw-skills.mjs') 'hooks' 'uninstall' '--user' '--health' '--target' 'claude' '--settings' (Join-Path $awHome '.claude/settings.json')
   if ($LASTEXITCODE -ne 0) { throw 'aw-skills Claude health hook uninstall failed' }
   & node (Join-Path $repoRoot 'scripts/aw-skills.mjs') 'hooks' 'uninstall' '--user' '--health' '--target' 'codex' '--settings' (Join-Path $awCodexHome 'hooks.json')

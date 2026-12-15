@@ -16,6 +16,9 @@ const SEARCH_TOOLS = new Set(['Grep', 'Glob']);
 // Shell commands that only look at code. Agents often research with these instead of Read, so they count too.
 const READ_ONLY_SHELL = /^\s*(cat|head|tail|less|grep|rg|find|ls|wc|tree|sed -n|git (log|show|grep|diff|blame))\b/;
 
+// RTK wraps shell commands (`rtk grep ...`); the wrapped command is what decides whether it is a search.
+const stripRtk = (command) => String(command ?? '').replace(/^\s*rtk\s+/, '');
+
 export function emptyTask() {
   return { reads: [], edits: [], firstEditSeen: false, readsBeforeFirstEdit: 0, searchesBeforeFirstEdit: 0, lines: 0, skillLoaded: false, nudged: false };
 }
@@ -86,6 +89,112 @@ export function normalizeAntigravityToolCall(toolCall) {
   return null;
 }
 
+// ---- Codex, Cursor and Copilot CLI (hook flag `--harness`) ----
+
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const firstString = (...values) => values.find((value) => typeof value === 'string');
+
+// Shared apply_patch parser: one Edit per touched file; changed lines are the `+` lines (not `+++`).
+// `*** Move to:` renames the file being updated, so the destination is the path that counts.
+export function parsePatchEdits(patchText) {
+  if (typeof patchText !== 'string') return [];
+  const files = [];
+  let current = null;
+  for (const line of patchText.split(/\r?\n/)) {
+    const header = line.match(/^\*\*\* (Add|Update|Delete) File:\s*(.+?)\s*$/);
+    const move = line.match(/^\*\*\* Move to:\s*(.+?)\s*$/);
+    if (header) {
+      current = { file_path: header[2], added: [] };
+      files.push(current);
+    } else if (move && current) {
+      current.file_path = move[1];
+    } else if (current && line.startsWith('+') && !line.startsWith('+++')) {
+      current.added.push(line.slice(1));
+    }
+  }
+  return files.map(({ file_path: filePath, added }) => ({ tool_name: 'Edit', tool_input: { file_path: filePath, new_string: added.join('\n') } }));
+}
+
+// Shell tool names whose payload carries a command, per harness.
+const SHELL_TOOLS = new Set(['Bash', 'exec_command', 'shell', 'Shell', 'bash']);
+
+function shellCall(input) {
+  const command = firstString(input.command, input.cmd);
+  return command === undefined ? [] : [{ tool_name: 'Bash', tool_input: { command: stripRtk(command) } }];
+}
+
+function patchCall(input, fallbackText) {
+  const text = firstString(fallbackText, input.command, input.patch, input.input, ...Object.values(input).filter((v) => typeof v === 'string'));
+  return parsePatchEdits(text);
+}
+
+function normalizeCodex(payload) {
+  const name = payload.tool_name;
+  const input = isObject(payload.tool_input) ? payload.tool_input : {};
+  if (SHELL_TOOLS.has(name)) return shellCall(input);
+  if (name === 'apply_patch') return patchCall(input);
+  if (['Read', 'Grep', 'Glob', 'Edit', 'Write', 'MultiEdit'].includes(name)) return [{ tool_name: name, tool_input: input }];
+  return [];
+}
+
+function normalizeCursor(payload) {
+  const name = payload.tool_name;
+  const input = isObject(payload.tool_input) ? payload.tool_input : {};
+  const filePath = input.file_path ?? input.path;
+  if (name === 'Read') return [{ tool_name: 'Read', tool_input: { file_path: filePath } }];
+  if (name === 'Write') return [{ tool_name: 'Write', tool_input: { file_path: filePath, content: input.content } }];
+  if (name === 'StrReplace') return [{ tool_name: 'Edit', tool_input: { file_path: filePath, new_string: firstString(input.new_string, input.new_str) } }];
+  if (name === 'MultiEdit') return [{ tool_name: 'MultiEdit', tool_input: { file_path: filePath, edits: Array.isArray(input.edits) ? input.edits : [] } }];
+  if (name === 'Delete') return [{ tool_name: 'Edit', tool_input: { file_path: filePath, new_string: '' } }];
+  if (name === 'Shell') return shellCall(input);
+  if (name === 'Grep' || name === 'Glob') return [{ tool_name: name, tool_input: input }];
+  if (name === 'ApplyPatch' || name === 'apply_patch') return patchCall(input);
+  return [];
+}
+
+function normalizeCopilot(payload) {
+  const name = payload.toolName;
+  // apply_patch arrives as a bare string in toolArgs; the other tools use an object.
+  const args = isObject(payload.toolArgs) ? payload.toolArgs : {};
+  if (name === 'apply_patch') return patchCall(args, typeof payload.toolArgs === 'string' ? payload.toolArgs : undefined);
+  if (name === 'view') return [{ tool_name: 'Read', tool_input: { file_path: args.path } }];
+  if (name === 'bash') return shellCall(args);
+  if (name === 'grep') return [{ tool_name: 'Grep', tool_input: args }];
+  if (name === 'glob') return [{ tool_name: 'Glob', tool_input: args }];
+  if (name === 'edit') return [{ tool_name: 'Edit', tool_input: { file_path: args.path, new_string: args.new_str } }];
+  if (name === 'create') return [{ tool_name: 'Write', tool_input: { file_path: args.path, content: args.file_text } }];
+  return [];
+}
+
+export const HARNESSES = ['codex', 'cursor', 'copilot'];
+
+// Maps one PostToolUse payload to updateTask's canonical calls; unknown tools and shapes give [].
+export function normalizeHarnessToolCall(harness, input) {
+  if (!isObject(input)) return [];
+  if (harness === 'codex') return normalizeCodex(input);
+  if (harness === 'cursor') return normalizeCursor(input);
+  if (harness === 'copilot') return normalizeCopilot(input);
+  return [];
+}
+
+export function harnessSessionId(harness, input) {
+  if (!isObject(input)) return null;
+  const id = harness === 'cursor' ? firstString(input.conversation_id, input.session_id)
+    : harness === 'copilot' ? input.sessionId
+      : harness === 'codex' ? input.session_id : undefined;
+  return typeof id === 'string' && id.trim() ? id : null;
+}
+
+// Codex and Cursor give a turn / generation id, so a new one starts a fresh task. Copilot gives none:
+// one task per session.
+export function harnessTaskKey(harness, input) {
+  const session = harnessSessionId(harness, input);
+  if (session === null) return null;
+  if (harness === 'codex') return `${session}::${input.turn_id || 'no-turn'}`;
+  if (harness === 'cursor') return `${session}::${input.generation_id || 'no-gen'}`;
+  return `${session}::session`;
+}
+
 // Newline count + 1 for non-empty text; anything else counts as zero.
 function lineCount(text) {
   if (typeof text !== 'string' || text === '') return 0;
@@ -115,7 +224,7 @@ export function updateTask(task, toolCalls) {
         next.reads.push(input.file_path);
         next.readsBeforeFirstEdit = next.reads.length;
       }
-    } else if (SEARCH_TOOLS.has(name) || (name === 'Bash' && READ_ONLY_SHELL.test(String(input.command ?? '')))) {
+    } else if (SEARCH_TOOLS.has(name) || (name === 'Bash' && READ_ONLY_SHELL.test(stripRtk(input.command)))) {
       // Searches only matter until the first edit, like reads. Store a count, never the pattern or command.
       if (!next.firstEditSeen) next.searchesBeforeFirstEdit = (next.searchesBeforeFirstEdit ?? 0) + 1;
     } else if (EDIT_TOOLS.has(name)) {

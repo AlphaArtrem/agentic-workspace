@@ -14,8 +14,12 @@ import {
   agentIdOf,
   antigravityTaskKey,
   emptyTask,
+  harnessSessionId,
+  harnessTaskKey,
   normalizeAntigravityToolCall,
+  normalizeHarnessToolCall,
   nudgeFor,
+  parsePatchEdits,
   readSubagentContextUsage,
   resolveSubagentTranscriptPath,
   subagentKey,
@@ -650,4 +654,177 @@ test('empty or whitespace-only stdin exits 0 without writing hook.log, emitting 
     assert.equal(agRes.stdout, '{}');
     assert.deepEqual(await readdir(dir), []);
   }
+});
+
+// ---- Codex, Cursor and Copilot CLI (--harness) ----
+
+const fixture = async (name) => (await readFile(new URL(`./fixtures/nudge-harness/${name}.jsonl`, import.meta.url), 'utf8'))
+  .trim().split('\n').map((line) => JSON.parse(line));
+
+function runHarnessHook(harness, input, dir, env = {}) {
+  const stdin = typeof input === 'string' ? input : JSON.stringify(input);
+  return spawnSync('node', [hook, '--harness', harness], { input: stdin, encoding: 'utf8', env: { ...process.env, AW_SKILLS_STATE_DIR: dir, ...env } });
+}
+
+// One synthetic edit payload per file, in each harness's real shape.
+const harnessEdit = {
+  codex: (n, extra = {}) => ({ session_id: 's1', turn_id: 't1', hook_event_name: 'PostToolUse', tool_name: 'apply_patch', tool_input: { command: `*** Begin Patch\n*** Add File: f${n}.txt\n+a\n*** End Patch` }, ...extra }),
+  cursor: (n, extra = {}) => ({ conversation_id: 'c1', generation_id: 'g1', hook_event_name: 'postToolUse', tool_name: 'Write', tool_input: { file_path: `/w/f${n}.txt`, content: 'a' }, ...extra }),
+  copilot: (n, extra = {}) => ({ sessionId: 'p1', toolName: 'create', toolArgs: { path: `/w/f${n}.txt`, file_text: 'a' }, ...extra }),
+};
+const harnessReply = {
+  codex: (text) => ({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: text } }),
+  cursor: (text) => ({ additional_context: text }),
+  copilot: (text) => ({ additionalContext: text }),
+};
+
+test('parsePatchEdits handles add, update, delete and move with line counts', () => {
+  const patch = [
+    '*** Begin Patch',
+    '*** Add File: new.txt', '+one', '+two',
+    '*** Update File: old.txt', '@@', ' keep', '-gone', '+kept1', '+kept2', '+++ odd',
+    '*** Delete File: dead.txt',
+    '*** Update File: from.txt', '*** Move to: to.txt', '@@', '-x', '+y',
+    '*** End Patch',
+  ].join('\n');
+  assert.deepEqual(parsePatchEdits(patch), [
+    { tool_name: 'Edit', tool_input: { file_path: 'new.txt', new_string: 'one\ntwo' } },
+    { tool_name: 'Edit', tool_input: { file_path: 'old.txt', new_string: 'kept1\nkept2' } },
+    { tool_name: 'Edit', tool_input: { file_path: 'dead.txt', new_string: '' } },
+    { tool_name: 'Edit', tool_input: { file_path: 'to.txt', new_string: 'y' } },
+  ]);
+  const task = updateTask(emptyTask(), parsePatchEdits(patch));
+  assert.deepEqual(task.edits, ['new.txt', 'old.txt', 'dead.txt', 'to.txt']);
+  assert.equal(task.lines, 5);
+  assert.deepEqual(parsePatchEdits(undefined), []);
+  assert.deepEqual(parsePatchEdits('no headers'), []);
+});
+
+test('codex fixtures normalise: rtk is stripped, apply_patch becomes one Edit per file', async () => {
+  const [rtkRead, printf, rtkLs, patch] = await fixture('codex');
+  assert.deepEqual(normalizeHarnessToolCall('codex', rtkRead), [{ tool_name: 'Bash', tool_input: { command: 'read a.txt' } }]);
+  assert.equal(normalizeHarnessToolCall('codex', printf)[0].tool_name, 'Bash');
+  assert.deepEqual(normalizeHarnessToolCall('codex', rtkLs), [{ tool_name: 'Bash', tool_input: { command: 'ls' } }]);
+  assert.deepEqual(normalizeHarnessToolCall('codex', patch), [{ tool_name: 'Edit', tool_input: { file_path: 'a.txt', new_string: 'L2-patched' } }]);
+  assert.deepEqual(normalizeHarnessToolCall('codex', { tool_name: 'Read', tool_input: { file_path: '/x' } }), [{ tool_name: 'Read', tool_input: { file_path: '/x' } }]);
+  assert.deepEqual(normalizeHarnessToolCall('codex', { tool_name: 'mcp__x__y', tool_input: {} }), []);
+});
+
+test('rtk-wrapped search counts as a search before the first edit', () => {
+  const task = updateTask(emptyTask(), [{ tool_name: 'Bash', tool_input: { command: 'rtk grep foo src' } }]);
+  assert.equal(task.searchesBeforeFirstEdit, 1);
+});
+
+test('cursor fixtures normalise to canonical tools', async () => {
+  const rows = await fixture('cursor');
+  const names = rows.map((row) => normalizeHarnessToolCall('cursor', row).map((c) => c.tool_name).join());
+  assert.deepEqual(names, ['Read', 'Bash', 'Read', 'Grep', 'Read', 'Write', 'Write']);
+  assert.equal(normalizeHarnessToolCall('cursor', rows[5])[0].tool_input.content, 'l1\nL2-edited\nl3\n');
+  const call = (tool_name, tool_input) => normalizeHarnessToolCall('cursor', { tool_name, tool_input });
+  assert.deepEqual(call('StrReplace', { file_path: '/a', new_str: 'q\nr' }), [{ tool_name: 'Edit', tool_input: { file_path: '/a', new_string: 'q\nr' } }]);
+  assert.deepEqual(call('StrReplace', { file_path: '/a', new_string: 'z' })[0].tool_input.new_string, 'z');
+  assert.deepEqual(call('Delete', { file_path: '/a' }), [{ tool_name: 'Edit', tool_input: { file_path: '/a', new_string: '' } }]);
+  assert.equal(call('MultiEdit', { file_path: '/a', edits: [{ new_string: 'x' }] })[0].tool_name, 'MultiEdit');
+  assert.equal(call('Glob', { glob_pattern: '*' })[0].tool_name, 'Glob');
+  const patch = '*** Begin Patch\n*** Add File: n.txt\n+a\n+b\n*** End Patch';
+  for (const tool of ['ApplyPatch', 'apply_patch']) {
+    assert.deepEqual(call(tool, { diff: patch }), [{ tool_name: 'Edit', tool_input: { file_path: 'n.txt', new_string: 'a\nb' } }]);
+  }
+});
+
+test('copilot fixtures normalise to canonical tools', async () => {
+  const rows = await fixture('copilot');
+  const names = rows.map((row) => normalizeHarnessToolCall('copilot', row).map((c) => `${c.tool_name}:${c.tool_input.file_path ?? ''}`).join());
+  assert.deepEqual(names, ['Read:/work/a.txt', 'Bash:', 'Read:/work/a.txt', 'Glob:', 'Read:/work/c.txt', 'Edit:/work/a.txt,Edit:/work/c.txt']);
+  const call = (toolName, toolArgs) => normalizeHarnessToolCall('copilot', { toolName, toolArgs });
+  assert.deepEqual(call('edit', { path: '/a', new_str: 'q' }), [{ tool_name: 'Edit', tool_input: { file_path: '/a', new_string: 'q' } }]);
+  assert.deepEqual(call('create', { path: '/a', file_text: 'q' }), [{ tool_name: 'Write', tool_input: { file_path: '/a', content: 'q' } }]);
+  assert.equal(call('grep', { pattern: 'x' })[0].tool_name, 'Grep');
+  assert.deepEqual(call('unknown', {}), []);
+});
+
+test('harness session ids and task keys: codex per turn, cursor per generation, copilot per session', async () => {
+  const [codexA] = await fixture('codex');
+  assert.equal(harnessSessionId('codex', codexA), codexA.session_id);
+  assert.equal(harnessTaskKey('codex', codexA), `${codexA.session_id}::${codexA.turn_id}`);
+  assert.notEqual(harnessTaskKey('codex', codexA), harnessTaskKey('codex', { ...codexA, turn_id: 'other' }));
+  assert.equal(harnessTaskKey('codex', { session_id: 's' }), 's::no-turn');
+  const [cursorA] = await fixture('cursor');
+  assert.equal(harnessSessionId('cursor', cursorA), cursorA.conversation_id);
+  assert.equal(harnessSessionId('cursor', { session_id: 'only' }), 'only');
+  assert.equal(harnessTaskKey('cursor', { conversation_id: 'c' }), 'c::no-gen');
+  const [copilotA] = await fixture('copilot');
+  assert.equal(harnessSessionId('copilot', copilotA), copilotA.sessionId);
+  assert.equal(harnessTaskKey('copilot', copilotA), `${copilotA.sessionId}::session`);
+  assert.equal(harnessSessionId('copilot', {}), null);
+  assert.equal(harnessTaskKey('codex', null), null);
+});
+
+for (const harness of ['codex', 'cursor', 'copilot']) {
+  test(`${harness} hook: six edited files give exactly one nudge in the harness reply shape`, async (t) => {
+    const dir = await sandbox(t);
+    const outputs = [];
+    for (let n = 1; n <= 7; n += 1) {
+      const result = runHarnessHook(harness, harnessEdit[harness](n), dir);
+      assert.equal(result.status, 0, result.stderr);
+      outputs.push(result.stdout);
+    }
+    assert.deepEqual(outputs.slice(0, 5), ['', '', '', '', '']);
+    const nudge = nudgeFor({ ...emptyTask(), edits: Array.from({ length: 6 }, (_, i) => `f${i}`) });
+    assert.deepEqual(JSON.parse(outputs[5]), harnessReply[harness](nudge.text));
+    assert.equal(outputs[6], '', 'silent on repeat');
+  });
+
+  test(`${harness} hook: a small task and AW_SKILLS_NUDGE=off print nothing`, async (t) => {
+    const dir = await sandbox(t);
+    const small = runHarnessHook(harness, harnessEdit[harness](1), dir);
+    assert.equal(small.status, 0);
+    assert.equal(small.stdout, '');
+    for (let n = 2; n <= 6; n += 1) {
+      const off = runHarnessHook(harness, harnessEdit[harness](n), dir, { AW_SKILLS_NUDGE: 'off' });
+      assert.equal(off.status, 0);
+      assert.equal(off.stdout, '');
+    }
+  });
+
+  test(`${harness} hook: malformed stdin exits 0 with no stdout`, async (t) => {
+    const dir = await sandbox(t);
+    for (const bad of ['{not json', '', '   ', 'null', '[]', '{}', '"x"']) {
+      const result = runHarnessHook(harness, bad, dir);
+      assert.equal(result.status, 0);
+      assert.equal(result.stdout, '');
+    }
+  });
+}
+
+test('codex hook: a new turn_id starts a fresh task', async (t) => {
+  const dir = await sandbox(t);
+  for (let n = 1; n <= 5; n += 1) runHarnessHook('codex', harnessEdit.codex(n), dir);
+  // The sixth file lands in a new turn, so the first turn's five files do not count.
+  assert.equal(runHarnessHook('codex', harnessEdit.codex(6, { turn_id: 't2' }), dir).stdout, '');
+  for (let n = 7; n <= 10; n += 1) assert.equal(runHarnessHook('codex', harnessEdit.codex(n, { turn_id: 't2' }), dir).stdout, '');
+  assert.notEqual(runHarnessHook('codex', harnessEdit.codex(11, { turn_id: 't2' }), dir).stdout, '');
+});
+
+test('cursor hook: a new generation_id starts a fresh task', async (t) => {
+  const dir = await sandbox(t);
+  for (let n = 1; n <= 5; n += 1) runHarnessHook('cursor', harnessEdit.cursor(n), dir);
+  assert.equal(runHarnessHook('cursor', harnessEdit.cursor(6, { generation_id: 'g2' }), dir).stdout, '');
+});
+
+test('copilot hook: one task per session, separate sessions do not mix', async (t) => {
+  const dir = await sandbox(t);
+  for (let n = 1; n <= 5; n += 1) runHarnessHook('copilot', harnessEdit.copilot(n), dir);
+  assert.equal(runHarnessHook('copilot', harnessEdit.copilot(6, { sessionId: 'p2' }), dir).stdout, '');
+  assert.notEqual(runHarnessHook('copilot', harnessEdit.copilot(6), dir).stdout, '');
+});
+
+test('hook with an unknown or missing --harness value exits 0 and prints nothing', async (t) => {
+  const dir = await sandbox(t);
+  for (const args of [['--harness', 'vim'], ['--harness']]) {
+    const result = spawnSync('node', [hook, ...args], { input: JSON.stringify(harnessEdit.codex(1)), encoding: 'utf8', env: { ...process.env, AW_SKILLS_STATE_DIR: dir } });
+    assert.equal(result.status, 0);
+    assert.equal(result.stdout, '');
+  }
+  assert.deepEqual((await readdir(dir)).filter((name) => name.endsWith('.json')), []);
 });
