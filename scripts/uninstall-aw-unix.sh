@@ -125,6 +125,19 @@ for rule_source in "${REPO_ROOT}/.agents/antigravity-rules"/*.md; do
   remove_workspace_link "${rule_source}" "${rule_target}"
   USER_TARGETS+=("${rule_target}")
 done
+for source_dir_kind in copilot-agents:agent.md:.copilot/agents cursor-agents:md:.cursor/agents opencode-agents:md:OPENCODE copilot-instructions:instructions.md:.copilot/instructions; do
+  source_dir="${REPO_ROOT}/.agents/${source_dir_kind%%:*}"
+  rest="${source_dir_kind#*:}"
+  suffix="${rest%%:*}"
+  target_rel="${rest#*:}"
+  if [ "${target_rel}" = "OPENCODE" ]; then target_dir="${AW_OPENCODE_CONFIG_DIR}/agents"; else target_dir="${AW_HOME}/${target_rel}"; fi
+  for new_source in "${source_dir}"/*."${suffix}"; do
+    [ -e "${new_source}" ] || continue
+    new_target="${target_dir}/$(basename "${new_source}")"
+    remove_workspace_link "${new_source}" "${new_target}"
+    USER_TARGETS+=("${new_target}")
+  done
+done
 for agent_source in "${REPO_ROOT}/.agents/claude-agents"/*.md; do
   [ -e "${agent_source}" ] || continue
   agent_name="$(basename "${agent_source}")"
@@ -409,6 +422,10 @@ remove_path_if_present "${REPO_ROOT}/.agents/global"
 remove_path_if_present "${REPO_ROOT}/.agents/rules"
 remove_path_if_present "${REPO_ROOT}/.agents/antigravity-rules"
 remove_path_if_present "${REPO_ROOT}/.agents/claude-agents"
+remove_path_if_present "${REPO_ROOT}/.agents/copilot-agents"
+remove_path_if_present "${REPO_ROOT}/.agents/cursor-agents"
+remove_path_if_present "${REPO_ROOT}/.agents/opencode-agents"
+remove_path_if_present "${REPO_ROOT}/.agents/copilot-instructions"
 remove_path_if_present "${REPO_ROOT}/.agents/agents"
 remove_path_if_present "${REPO_ROOT}/.agents/codex-agents"
 

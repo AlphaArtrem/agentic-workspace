@@ -9,8 +9,14 @@ import { fromRepoRoot } from './lib/paths.mjs';
 import {
   ANTIGRAVITY_MODEL_BY_CLAUDE_MODEL,
   CLAUDE_TO_ANTIGRAVITY_TOOLS,
+  CLAUDE_TO_COPILOT_TOOLS,
   CODEX_MODEL_BY_CLAUDE_MODEL,
+  MAX_COMPACT_RULE_CHARS,
   MAX_GLOBAL_GEMINI_BYTES,
+  agentSandbox,
+  buildCopilotAgents,
+  buildCursorAgents,
+  buildOpenCodeAgents,
   buildAgentMirrors,
   buildAntigravityAgents,
   buildClaudeAgents,
@@ -180,11 +186,12 @@ test('repo instruction files keep the workspace sections and the full digest', a
   }
 });
 
-test('Codex instructions keep project facts out of Codex memory', async () => {
+test('AGENTS.md, read by Codex, Copilot and OpenCode, names no single app\'s memory', async () => {
   const project = await buildGeneratedInstructions();
   const global = await buildGlobalInstructions();
   for (const contents of [project['AGENTS.md'], global['.agents/global/AGENTS.md']]) {
-    assert.match(contents, /Save project facts there, not in Codex memory/);
+    assert.match(contents, /Save project facts there, not in harness memory/);
+    assert.doesNotMatch(contents, /Codex memory/);
     assert.doesNotMatch(contents, /Claude's auto memory/);
   }
 });
@@ -226,7 +233,10 @@ test('each canonical agent becomes a Codex role with the mapped model, its effor
     const body = claude.split(/^---$/m)[2].trim();
     assert.ok(toml.includes(`developer_instructions = '''\n${body}\n'''`), `${path} carries the agent's instructions verbatim`);
   }
-  assert.equal(CODEX_MODEL_BY_CLAUDE_MODEL.haiku, 'gpt-6-luna');
+  // Verified against `codex debug models --bundled`; every tier has its own model.
+  assert.deepEqual({ ...CODEX_MODEL_BY_CLAUDE_MODEL }, { fable: 'gpt-6.3-astra', opus: 'gpt-6.2-sol', sonnet: 'gpt-6.1-sol', haiku: 'gpt-6-luna' });
+  assert.equal(new Set(Object.values(CODEX_MODEL_BY_CLAUDE_MODEL)).size, 4);
+  for (const toml of Object.values(roles)) assert.doesNotMatch(toml, /max_turns|maxTurns/, 'Codex role TOMLs have no turn limit key');
 });
 
 test('agent frontmatter parses with CRLF endings and quotes, and refuses what would make broken TOML', () => {
@@ -292,10 +302,10 @@ test('each canonical agent becomes an Antigravity custom subagent with mapped mo
   ]);
 
   const expectedByRole = {
-    advisor: { model: 'pro', tools: ['read_file', 'run_command', 'manage_task', 'send_message'] },
+    advisor: { model: 'pro', tools: ['read_file', 'send_message'] },
     implementer: { model: 'inherit', tools: ['read_file', 'edit_file', 'write_file', 'run_command', 'manage_task', 'send_message'] },
     runner: { model: 'flash', tools: ['run_command', 'manage_task', 'read_file', 'send_message'] },
-    scout: { model: 'flash', tools: ['read_file', 'run_command', 'manage_task', 'send_message'] },
+    scout: { model: 'flash', tools: ['read_file', 'send_message'] },
   };
 
   for (const [role, expected] of Object.entries(expectedByRole)) {
@@ -397,4 +407,81 @@ test('windows installer and uninstaller handle the global files and rules link',
     assert.match(contents, /\.agents\/global\/AGENTS\.md/, script);
     assert.match(contents, /\.claude\/rules/, script);
   }
+});
+
+test('a read-only agent gets no shell or write tool in any app', async () => {
+  const antigravity = await buildAntigravityAgents();
+  const copilot = await buildCopilotAgents();
+  const cursor = await buildCursorAgents();
+  const opencode = await buildOpenCodeAgents();
+  for (const role of ['scout', 'advisor']) {
+    assert.doesNotMatch(antigravity[`.agents/agents/${role}.md`], /run_command|manage_task|edit_file|write_file/, role);
+    const copilotTools = JSON.parse(/^tools: (.*)$/m.exec(copilot[`.agents/copilot-agents/${role}.agent.md`])[1]);
+    assert.ok(!copilotTools.includes('execute') && !copilotTools.includes('edit'), `${role}: ${copilotTools}`);
+    assert.match(cursor[`.agents/cursor-agents/${role}.md`], /^readonly: true$/m, role);
+    assert.match(opencode[`.agents/opencode-agents/${role}.md`], /^permission:\n {2}edit: deny\n {2}bash: deny$/m, role);
+  }
+  for (const role of ['implementer', 'runner']) {
+    assert.match(cursor[`.agents/cursor-agents/${role}.md`], /^readonly: false$/m, role);
+    assert.doesNotMatch(opencode[`.agents/opencode-agents/${role}.md`], /permission:/, role);
+    assert.ok(JSON.parse(/^tools: (.*)$/m.exec(copilot[`.agents/copilot-agents/${role}.agent.md`])[1]).includes('execute'), role);
+  }
+  assert.equal(agentSandbox('x.md', { tools: 'Read, Grep' }), 'read-only');
+  assert.equal(agentSandbox('x.md', { tools: 'Read, MultiEdit' }), 'workspace-write');
+  assert.throws(() => agentSandbox('x.md', { codexSandbox: 'danger-full-access' }), /read-only or workspace-write/);
+});
+
+test('Copilot, Cursor and OpenCode get one native agent file per canonical agent, with its instructions', async () => {
+  const mirrors = await buildClaudeAgents();
+  const builds = {
+    copilot: [await buildCopilotAgents(), (role) => `.agents/copilot-agents/${role}.agent.md`],
+    cursor: [await buildCursorAgents(), (role) => `.agents/cursor-agents/${role}.md`],
+    opencode: [await buildOpenCodeAgents(), (role) => `.agents/opencode-agents/${role}.md`],
+  };
+  for (const [app, [outputs, pathFor]] of Object.entries(builds)) {
+    assert.equal(Object.keys(outputs).length, 4, app);
+    for (const role of ['advisor', 'implementer', 'runner', 'scout']) {
+      const contents = outputs[pathFor(role)];
+      const { fields, body } = parseAgentDefinition(`${role}.md`, mirrors[`.agents/claude-agents/${role}.md`]);
+      assert.ok(contents.startsWith('---\n'), `${app}/${role} has frontmatter`);
+      assert.ok(contents.includes(`description: ${JSON.stringify(fields.description)}`), `${app}/${role}`);
+      assert.ok(contents.includes(body), `${app}/${role} carries the instructions verbatim`);
+      // Copilot and OpenCode model ids are not verified, so their agents inherit the session model.
+      if (app !== 'cursor') assert.doesNotMatch(contents.split('---')[1], /^model:/m, `${app}/${role}`);
+    }
+  }
+  assert.match(builds.cursor[0]['.agents/cursor-agents/scout.md'], /^model: fast$/m);
+  assert.match(builds.cursor[0]['.agents/cursor-agents/advisor.md'], /^model: inherit$/m);
+  assert.match(builds.opencode[0]['.agents/opencode-agents/runner.md'], /^mode: subagent$/m);
+  assert.deepEqual(new Set(Object.values(CLAUDE_TO_COPILOT_TOOLS)), new Set(['read', 'search', 'edit', 'execute', 'web']));
+});
+
+test('each path-scoped domain becomes a Copilot instructions file with brace-free applyTo globs', async () => {
+  const global = await buildGlobalInstructions();
+  const files = Object.keys(global).filter((path) => path.startsWith('.agents/copilot-instructions/')).sort();
+  const rulesFiles = Object.keys(global).filter((path) => path.startsWith('.agents/rules/aw-'));
+  assert.equal(files.length, rulesFiles.length);
+  for (const path of files) {
+    assert.match(path, /\/aw-[a-z-]+\.instructions\.md$/);
+    const applyTo = JSON.parse(/^applyTo: (.*)$/m.exec(global[path])[1]);
+    assert.ok(applyTo.length > 0 && !/[{}]/.test(applyTo), `${path}: ${applyTo}`);
+  }
+  const frontend = global['.agents/copilot-instructions/aw-frontend.instructions.md'];
+  assert.ok(JSON.parse(/^applyTo: (.*)$/m.exec(frontend)[1]).split(',').includes('**/*.tsx'));
+  assert.match(frontend, /design tokens/);
+});
+
+test('rules-compact.json holds every path-scoped domain within the size cap, with expanded globs', async () => {
+  const global = await buildGlobalInstructions();
+  const compact = JSON.parse(global['.agents/rules-compact.json']);
+  assert.equal(compact.version, 1);
+  const domains = Object.keys(global).filter((p) => p.startsWith('.agents/rules/aw-')).map((p) => p.slice('.agents/rules/aw-'.length, -3)).sort();
+  assert.deepEqual(Object.keys(compact.domains).sort(), domains);
+  for (const [domain, { title, globs, text }] of Object.entries(compact.domains)) {
+    assert.ok(title && text.length > 0 && text.length <= MAX_COMPACT_RULE_CHARS, `${domain}: ${text.length}`);
+    assert.doesNotMatch(text, /\(details:/, domain);
+    assert.ok(globs.length > 0 && globs.every((glob) => !/[{}]/.test(glob)), domain);
+  }
+  assert.ok(compact.domains.frontend.globs.includes('**/*.tsx'));
+  assert.match(compact.domains.qa.text, /MUST: Stop every process/);
 });

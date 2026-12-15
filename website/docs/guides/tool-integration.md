@@ -37,7 +37,7 @@ Windows PowerShell:
 powershell -ExecutionPolicy Bypass -File .\scripts\uninstall-aw-windows.ps1
 ```
 
-These installers regenerate `.agents/skills/`, `.agents/references/`, `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/agentic-workspace.mdc`, `.agents/global/`, `.agents/rules/`, `.agents/antigravity-rules/`, `.agents/agents/`, `.agents/claude-agents/`, and `.agents/codex-agents/`, then wire the user-level links and settings under `~/.agents/`, `~/.claude/`, `~/.codex/`, `~/.cursor/`, and `~/.gemini/config/`. Links that already point into the clone are left unchanged; anything else at those paths is moved to `<path>.aw-backup-<UTC timestamp>`, not deleted.
+These installers regenerate `.agents/skills/`, `.agents/references/`, `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/agentic-workspace.mdc`, `.agents/global/`, `.agents/rules/`, `.agents/antigravity-rules/`, `.agents/agents/`, `.agents/claude-agents/`, `.agents/codex-agents/`, `.agents/copilot-agents/`, `.agents/cursor-agents/`, `.agents/opencode-agents/`, `.agents/copilot-instructions/`, and `.agents/rules-compact.json`, then wire the user-level links and settings under `~/.agents/`, `~/.claude/`, `~/.codex/`, `~/.cursor/`, and `~/.gemini/config/`. Links that already point into the clone are left unchanged; anything else at those paths is moved to `<path>.aw-backup-<UTC timestamp>`, not deleted.
 
 The uninstallers remove those same user-level links and delete the generated repo-local outputs in the cloned workspace.
 

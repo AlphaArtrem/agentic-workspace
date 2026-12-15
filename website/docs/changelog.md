@@ -8,6 +8,23 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-15: Native subagents in all six apps, Copilot path rules and compact rules (AW3)
+
+Every app now gets `scout`, `runner`, `implementer` and `advisor` in its own format. A read-only role stays read-only in every app, and Codex roles no longer share a model across tiers.
+
+- **Added:**
+  - Cursor app subagents in `~/.cursor/agents/<name>.md` (`model: fast` for the cheapest tier, `readonly` for read-only roles).
+  - Copilot `.agent.md` subagents in `~/.copilot/agents/` with Copilot tool aliases.
+  - Copilot path rules in `~/.copilot/instructions/aw-<domain>.instructions.md` (`applyTo`), so VS Code Copilot and Copilot CLI apply domain rules only to matching files.
+  - `.agents/rules-compact.json`: each path-scoped domain's rules in at most 700 characters, with brace-expanded globs. It is for on-demand rule hooks in a later release; nothing reads it yet.
+- **Improved:**
+  - Codex role tiers are distinct (`fable` `gpt-6.3-astra`, `opus` `gpt-6.2-sol`, `sonnet` `gpt-6.1-sol`, `haiku` `gpt-6-luna`, checked against `codex debug models --bundled`), so `implementer` no longer runs on the advisor's model.
+  - OpenCode subagents use OpenCode's own format (`mode: subagent`, `edit`/`bash` denied for read-only roles) instead of Antigravity tool names.
+  - `AGENTS.md` (read by Codex, Copilot and OpenCode) says "harness memory" instead of "Codex memory".
+- **Fixed:** the read-only `scout` and `advisor` no longer get `run_command` and `manage_task` in Antigravity.
+- **Changed:** outside Claude Code, `scout` and `advisor` cannot run shell commands in any app (no `execute` in Copilot, `readonly` in Cursor, `bash: deny` in OpenCode). Put a diff to review in the advisor's brief there.
+- **How to use:** nothing to do. After the next update the new agents show up in each app's agent list. The installer replaces the old `~/.copilot/agents/<name>.md` and OpenCode links into the clone, and leaves your own agent files alone.
+
 ## 2026-12-15: Hook health no longer calls the VM guard broken
 
 Since the fail-closed VM guard shipped, the hook health check (`aw-skills doctor hooks` and the session-start notice) reported `missing_interpreter "blk()"` for the guard in Claude Code, Codex, Cursor, Antigravity and Copilot. The guard worked; the checker misread its wrapper.

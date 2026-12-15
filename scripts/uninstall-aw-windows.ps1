@@ -137,6 +137,21 @@ if (Test-Path -LiteralPath $antigravityRulesSource) {
     $userTargets += $ruleTarget
   }
 }
+foreach ($kind in @(
+    @{ Dir = '.agents/copilot-agents'; Filter = '*.agent.md'; Target = (Join-Path $awHome '.copilot/agents') },
+    @{ Dir = '.agents/cursor-agents'; Filter = '*.md'; Target = (Join-Path $awHome '.cursor/agents') },
+    @{ Dir = '.agents/opencode-agents'; Filter = '*.md'; Target = (Join-Path $awOpencodeConfigDir 'agents') },
+    @{ Dir = '.agents/copilot-instructions'; Filter = '*.instructions.md'; Target = (Join-Path $awHome '.copilot/instructions') }
+  )) {
+  $kindSource = Join-Path $repoRoot $kind.Dir
+  if (Test-Path -LiteralPath $kindSource) {
+    foreach ($kindFile in Get-ChildItem -LiteralPath $kindSource -Filter $kind.Filter -File) {
+      $kindTarget = Join-Path $kind.Target $kindFile.Name
+      Remove-WorkspaceLink -SourcePath $kindFile.FullName -TargetPath $kindTarget
+      $userTargets += $kindTarget
+    }
+  }
+}
 $claudeAgentDefsSource = Join-Path $repoRoot '.agents/claude-agents'
 $agentDefsSource = Join-Path $repoRoot '.agents/agents'
 if (Test-Path -LiteralPath $claudeAgentDefsSource) {
@@ -487,6 +502,10 @@ Remove-PathIfPresent (Join-Path $repoRoot '.agents/global')
 Remove-PathIfPresent (Join-Path $repoRoot '.agents/rules')
 Remove-PathIfPresent (Join-Path $repoRoot '.agents/antigravity-rules')
 Remove-PathIfPresent (Join-Path $repoRoot '.agents/claude-agents')
+Remove-PathIfPresent (Join-Path $repoRoot '.agents/copilot-agents')
+Remove-PathIfPresent (Join-Path $repoRoot '.agents/cursor-agents')
+Remove-PathIfPresent (Join-Path $repoRoot '.agents/opencode-agents')
+Remove-PathIfPresent (Join-Path $repoRoot '.agents/copilot-instructions')
 Remove-PathIfPresent (Join-Path $repoRoot '.agents/agents')
 Remove-PathIfPresent (Join-Path $repoRoot '.agents/codex-agents')
 

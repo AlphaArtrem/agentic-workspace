@@ -248,6 +248,8 @@ function Invoke-ManagedBackupPrune {
     (Join-Path $awHome '.cursor'),
     (Join-Path $awHome '.copilot'),
     $copilotAgentsTarget,
+    $copilotInstructionRulesTarget,
+    $cursorAgentsTarget,
     (Join-Path $awHome '.claude'),
     $claudeAgentsTarget,
     $awCodexHome,
@@ -467,19 +469,51 @@ $claudeAgentDefsSource = Join-Path $repoRoot '.agents/claude-agents'
 $agentDefsSource = Join-Path $repoRoot '.agents/agents'
 $claudeAgentsTarget = Join-Path $awHome '.claude/agents'
 $copilotAgentsTarget = Join-Path $awHome '.copilot/agents'
+$copilotAgentDefsSource = Join-Path $repoRoot '.agents/copilot-agents'
+$cursorAgentDefsSource = Join-Path $repoRoot '.agents/cursor-agents'
+$cursorAgentsTarget = Join-Path $awHome '.cursor/agents'
+$opencodeAgentDefsSource = Join-Path $repoRoot '.agents/opencode-agents'
+$copilotInstructionRulesSource = Join-Path $repoRoot '.agents/copilot-instructions'
+$copilotInstructionRulesTarget = Join-Path $awHome '.copilot/instructions'
 $geminiAgentsTarget = Join-Path $awGeminiConfigDir 'agents'
 $opencodeAgentsTarget = Join-Path $awOpencodeConfigDir 'agents'
 $opencodePluginsTarget = Join-Path $awOpencodeConfigDir 'plugins'
 if (Test-Path -LiteralPath $claudeAgentDefsSource) {
   foreach ($agentFile in Get-ChildItem -LiteralPath $claudeAgentDefsSource -Filter '*.md' -File) {
     New-WorkspaceLink -SourcePath $agentFile.FullName -TargetPath (Join-Path $claudeAgentsTarget $agentFile.Name) -LegacySourcePath (Join-Path $agentDefsSource $agentFile.Name)
-    New-WorkspaceLink -SourcePath $agentFile.FullName -TargetPath (Join-Path $copilotAgentsTarget $agentFile.Name) -LegacySourcePath (Join-Path $agentDefsSource $agentFile.Name)
+    # Copilot now reads its own .agent.md files; drop only the old link into this clone.
+    $oldCopilotLink = Get-LinkAwareItem -Path (Join-Path $copilotAgentsTarget $agentFile.Name)
+    if ($oldCopilotLink -and $oldCopilotLink.LinkType) {
+      $oldCopilotDest = [System.IO.Path]::GetFullPath(@($oldCopilotLink.Target)[0])
+      if ($oldCopilotDest -eq [System.IO.Path]::GetFullPath($agentFile.FullName) -or $oldCopilotDest -eq [System.IO.Path]::GetFullPath((Join-Path $agentDefsSource $agentFile.Name))) {
+        [System.IO.File]::Delete((Join-Path $copilotAgentsTarget $agentFile.Name))
+      }
+    }
+  }
+}
+if (Test-Path -LiteralPath $copilotAgentDefsSource) {
+  foreach ($agentFile in Get-ChildItem -LiteralPath $copilotAgentDefsSource -Filter '*.agent.md' -File) {
+    New-WorkspaceLink -SourcePath $agentFile.FullName -TargetPath (Join-Path $copilotAgentsTarget $agentFile.Name)
+  }
+}
+if (Test-Path -LiteralPath $cursorAgentDefsSource) {
+  foreach ($agentFile in Get-ChildItem -LiteralPath $cursorAgentDefsSource -Filter '*.md' -File) {
+    New-WorkspaceLink -SourcePath $agentFile.FullName -TargetPath (Join-Path $cursorAgentsTarget $agentFile.Name)
+  }
+}
+if (Test-Path -LiteralPath $opencodeAgentDefsSource) {
+  foreach ($agentFile in Get-ChildItem -LiteralPath $opencodeAgentDefsSource -Filter '*.md' -File) {
+    New-WorkspaceLink -SourcePath $agentFile.FullName -TargetPath (Join-Path $opencodeAgentsTarget $agentFile.Name) -LegacySourcePath (Join-Path $agentDefsSource $agentFile.Name)
+  }
+}
+if (Test-Path -LiteralPath $copilotInstructionRulesSource) {
+  foreach ($ruleFile in Get-ChildItem -LiteralPath $copilotInstructionRulesSource -Filter '*.instructions.md' -File) {
+    New-WorkspaceLink -SourcePath $ruleFile.FullName -TargetPath (Join-Path $copilotInstructionRulesTarget $ruleFile.Name)
   }
 }
 if (Test-Path -LiteralPath $agentDefsSource) {
   foreach ($agentFile in Get-ChildItem -LiteralPath $agentDefsSource -Filter '*.md' -File) {
     New-WorkspaceLink -SourcePath $agentFile.FullName -TargetPath (Join-Path $geminiAgentsTarget $agentFile.Name)
-    New-WorkspaceLink -SourcePath $agentFile.FullName -TargetPath (Join-Path $opencodeAgentsTarget $agentFile.Name)
   }
 }
 
@@ -931,7 +965,9 @@ Write-Host "  $cursorSkillsTarget -> $agentsSkillsSource"
 Write-Host "  $cursorReferencesTarget -> $agentsReferencesSource"
 Write-Host "  $copilotInstructionsTarget -> $codexInstructionsSource"
 Write-Host "  $copilotSkillsTarget -> $agentsSkillsSource"
-Write-Host "  $copilotAgentsTarget\<name>.md -> $claudeAgentDefsSource\<name>.md (scout, runner, implementer, advisor)"
+Write-Host "  $copilotAgentsTarget\<name>.agent.md -> $copilotAgentDefsSource\<name>.agent.md (scout, runner, implementer, advisor)"
+Write-Host "  $copilotInstructionRulesTarget\aw-<domain>.instructions.md -> $copilotInstructionRulesSource\aw-<domain>.instructions.md"
+Write-Host "  $cursorAgentsTarget\<name>.md -> $cursorAgentDefsSource\<name>.md (scout, runner, implementer, advisor)"
 Write-Host "  $claudeSkillsTarget -> $agentsSkillsSource"
 Write-Host "  $claudeReferencesTarget -> $agentsReferencesSource"
 Write-Host "  $codexInstructionsTarget -> $codexInstructionsSource"
