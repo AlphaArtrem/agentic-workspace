@@ -8,6 +8,19 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-16: One session title across apps, and a check that switching apps keeps the prompt cache
+
+When you pick up a branch's work in another app, that session now carries the same name as the work it continues. A new check also proves that switching apps never costs a prompt-cache miss.
+
+- **Added:** session title sync. A session whose first prompt gets the "Recent work on this branch" catch-up takes the branch thread's title. This works in Claude Code, through the prompt hook's session title, and in OpenCode, through the plugin. Codex, Cursor, Copilot and Antigravity hooks cannot rename a session, so those keep their own titles. `context.title_sync: false` in the memory policy turns it off.
+- **Added:** the S10 cross-app resume check in `token-ab.mjs`. It covers four things:
+  - Another app's work on the branch leaves every SessionStart card byte-identical, for both Claude Code and Codex, so the cached prompt prefix still hits.
+  - The catch-up arrives only in the next session's first prompt.
+  - It arrives once, within 2,500 characters.
+  - The Claude Code session is named after the thread.
+- **Fixed:** each Stop now saves the session's branch, not only its first prompt. A session that switched branches mid-session is now listed as unfinished on the branch it is on.
+- **How to use:** nothing to run. After the next install, a session that continues work from another app shows the thread's title in Claude Code and OpenCode.
+
 ## 2026-12-16: Multi-app worker swarms with 429 failover and a cross-family critic (`aw-memory swarm`)
 
 Swarm workers could only be in-app subagents. Running Claude Code, Codex, Antigravity, Cursor, Copilot or OpenCode as headless workers had no shared way to pick a CLI, move off one that hit its rate limit, keep parallel writers apart, or make sure a reviewer from a different model family approved the exact commit that merges.

@@ -609,6 +609,14 @@ test('compare runs deterministic slice checks and fails on synthetic counter-int
   assert.equal(slices.s8_subagent_wrapup_threshold.belowThresholdChars, 0);
   assert.ok(slices.s8_subagent_wrapup_threshold.aboveThresholdChars > 0);
   assert.ok(slices.s8_subagent_wrapup_threshold.aboveThresholdChars <= 200);
+  const s10 = slices.s10_cross_app_resume_cache;
+  assert.equal(s10.passed, true, JSON.stringify(s10));
+  assert.equal(s10.claudeCardUnchanged, true);
+  assert.equal(s10.codexCardUnchanged, true);
+  assert.equal(s10.cardHasCatchup, false);
+  assert.ok(s10.catchupChars > 0 && s10.catchupChars <= 2500);
+  assert.equal(s10.catchupOnce, true);
+  assert.equal(s10.claudeTitle, 'refactor the cache layer');
 
   await writeFile(abGoodPath, JSON.stringify({
     schemaVersion: 1,
@@ -667,6 +675,8 @@ test('compare runs deterministic slice checks and fails on synthetic counter-int
   badSlices.s1_guard_notice_dedup.passed = false;
   badSlices.s8_subagent_wrapup_threshold.belowThresholdChars = 140;
   badSlices.s8_subagent_wrapup_threshold.passed = false;
+  badSlices.s10_cross_app_resume_cache.codexCardUnchanged = false;
+  badSlices.s10_cross_app_resume_cache.passed = false;
   const cmpBadSlice = compareReports({
     baseline: JSON.parse(await readFile(baselinePath, 'utf8')),
     abReport: null,
@@ -676,6 +686,7 @@ test('compare runs deterministic slice checks and fails on synthetic counter-int
   assert.ok(cmpBadSlice.counterIntuitiveFindings.some((f) => f.area === 's1_session_start_resume'));
   assert.ok(cmpBadSlice.counterIntuitiveFindings.some((f) => f.area === 's1_guard_notice_dedup'));
   assert.ok(cmpBadSlice.counterIntuitiveFindings.some((f) => f.area === 's8_subagent_wrapup_threshold'));
+  assert.ok(cmpBadSlice.counterIntuitiveFindings.some((f) => f.area === 's10_cross_app_resume_cache'));
 });
 
 test('compare deterministic slice checks isolate HOME/USERPROFILE and never mutate outer user configs', async (t) => {
