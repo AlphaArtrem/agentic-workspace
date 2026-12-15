@@ -334,3 +334,49 @@ test('aw-memory shim supports direct record acceptance, --candidate, detectBuilt
   );
   assert.equal(migrationStamp.schema, 'mnema.ssot-migration.v1');
 });
+
+// AW5: `aw-memory thread` goes through the shim to Mnema, and a linked worktree (where swarm workers and
+// parallel sessions run) writes to the main checkout's thread store, never a store of its own.
+test('aw-memory thread routes through the shim, and linked worktrees and worker shards share the main checkout thread store', async (t) => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'aw-thread-routing-')));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const main = join(dir, 'main');
+  const worktree = join(dir, 'wt');
+  const git = (args, cwd) => execFile('git', ['-c', 'user.name=probe', '-c', 'user.email=probe@localhost', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd });
+  await mkdir(main);
+  await git(['init', '-q', '-b', 'main'], main);
+  await git(['commit', '-q', '--allow-empty', '-m', 'init'], main);
+
+  const cli = fromRepoRoot('scripts', 'aw-memory.mjs');
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('MNEMA_') && !key.startsWith('AW_')));
+  Object.assign(env, { HOME: dir, AW_HOME: dir, USERPROFILE: dir, AW_MEMORY_DISCOVERY: 'off', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(dir, 'no-gitconfig') });
+  const run = (args, cwd) => execFile(process.execPath, [cli, ...args], { cwd, env });
+  await run(['init', '--root', main], main);
+  await git(['worktree', 'add', '-q', '-b', 'feat/x', worktree], main);
+
+  const started = JSON.parse((await run(['thread', 'new', '--title', 'routing probe', '--branch', 'feat/x', '--json'], main)).stdout);
+  const id = started.thread.id;
+  assert.match(id, /^thr_[0-9A-HJKMNP-TV-Z]{18}$/);
+
+  // From the linked worktree, with no --root: the note lands in the main checkout's store.
+  const noted = await run(['thread', 'note', id, '--text', 'from the worktree'], worktree);
+  assert.match(noted.stdout, /Noted evt_\w+ \(main\)/);
+  const worker = await run(['thread', 'note', id, '--text', 'from a swarm worker', '--worker', 'w1'], worktree);
+  assert.match(worker.stdout, /\(worker\)/);
+  await assert.rejects(stat(join(worktree, '.aw')), { code: 'ENOENT' }, 'the worktree must not grow its own memory store');
+
+  const shown = JSON.parse((await run(['thread', 'show', id, '--json'], main)).stdout);
+  assert.deepEqual(shown.events.map((event) => [event.text, event.worker ?? null]), [['from the worktree', null], ['from a swarm worker', 'w1']]);
+  const listed = JSON.parse((await run(['thread', 'list', '--json'], worktree)).stdout);
+  assert.deepEqual(listed.threads.map((thread) => thread.id), [id]);
+
+  // Sweep folds the worker shard into the journal once.
+  await run(['thread', 'sweep'], main);
+  const swept = JSON.parse((await run(['thread', 'show', id, '--json'], main)).stdout);
+  assert.equal(swept.thread.events, 2);
+  assert.equal(swept.events.length, 2);
+
+  // AW's own commands never shadow it, and a bad id fails without touching the store.
+  await assert.rejects(run(['thread', 'note', '../../escape', '--text', 'x'], main), (error) => error.code !== 0);
+  await assert.rejects(stat(join(dir, 'escape')), { code: 'ENOENT' });
+});
