@@ -172,6 +172,8 @@ if command -v node >/dev/null 2>&1; then
   node "${REPO_ROOT}/scripts/aw-memory.mjs" hooks uninstall --user --targets copilot --settings "${AW_HOME}/.copilot/hooks/aw-hooks.json"
   AW_OPENCODE_CONFIG_DIR="${AW_OPENCODE_CONFIG_DIR}" node "${REPO_ROOT}/scripts/aw-memory.mjs" hooks uninstall --user --targets opencode
   AW_HOME="${AW_HOME}" MNEMA_HOME="${AW_HOME}" node "${REPO_ROOT}/scripts/aw-memory.mjs" schedule uninstall --global >/dev/null || true
+  # Removes the AW tor-vm guard and restores any legacy guard entries it replaced.
+  node "${REPO_ROOT}/scripts/lib/vm-guard-install.mjs" uninstall --home "${AW_HOME}"
   node "${REPO_ROOT}/scripts/aw-skills.mjs" hooks uninstall --user --settings "${AW_HOME}/.claude/settings.json"
   node "${REPO_ROOT}/scripts/aw-skills.mjs" hooks uninstall --user --target antigravity --settings "${AW_GEMINI_CONFIG_DIR}/hooks.json"
   node "${REPO_ROOT}/scripts/aw-skills.mjs" hooks uninstall --user --health --target claude --settings "${AW_HOME}/.claude/settings.json"

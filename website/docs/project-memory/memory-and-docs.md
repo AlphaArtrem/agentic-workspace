@@ -18,7 +18,7 @@ In a project with AW project memory, `.aw/memory/` is the sole operational sourc
 | Claude Code's auto memory (`~/.claude/projects/<folder>/memory/`) | Disabled on install (`autoMemoryEnabled: false`) and imported into `.aw/memory/` via `aw-memory import claude-auto` so the two stores never diverge |
 | Codex or Antigravity harness memory, when enabled | User preferences and working habits. AW remains the source for facts and decisions about projects with AW memory. |
 
-Do not dual-write between memory and internal human docs: durable choices, traps, and findings go into memory (`aw-memory record` / `aw-memory close-session`), while built product/API documentation (`product_docs`) is updated normally alongside code changes.
+Do not dual-write between memory and internal human docs: durable choices, traps, and findings go into memory (`aw-memory record` / `aw-memory close-session`; the global instructions ask agents to save verified learnings this way after material work, and Release Step 7 asks for them with every release), while built product/API documentation (`product_docs`) is updated normally alongside code changes.
 
 The rule is in the workspace's global instructions, so every agent that loads them follows it. Two mechanisms enforce it in each project: automatic instruction upgrades (`ensureSsotMigration`) and the symmetric read+write `docs_access` hook guard (`product_docs` exempted).
 

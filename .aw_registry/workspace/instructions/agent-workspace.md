@@ -42,7 +42,7 @@ Every tested change to this workspace ships the same way, without the user havin
 4. Have an independent reviewer read the diff; fix and re-run until no high-severity finding remains.
 5. Before merging, merge or rebase the branch onto the latest `origin/main`, push, and wait for CI on the new head; merge only when the required checks pass on that result.
 6. Deploy on this machine: in the main checkout run `git pull --ff-only` and `bash scripts/install-aw-unix.sh`, then check `node scripts/sync-skills.mjs --check` and that `aw-memory boot --lite` prints the session card in a memory project.
-7. Record the new stage with `aw-memory stage`.
+7. Record the new stage with `aw-memory stage`, and the slice's verified results, decisions and traps with `aw-memory record` (tests with `aw-memory attempt`), or `aw-memory close-session`.
 
 A project pinned to its own checkout of the workspace moves to the new release only on the user's explicit yes.
 

@@ -194,7 +194,8 @@ test('aw-memory Cursor runtime enforces schema contracts, tool normalization, do
     blocked_commands: ['rm -rf *'],
     human_only_commands: ['git push --force'],
     domains: [{ name: 'config', outcome: 'needs_human', reason: 'config paths need review', paths: ['config/**'] }],
-    context: { docs_access: 'warn', human_docs: ['docs/**'] },
+    // Block is set here: Cursor's user-level SessionStart never rewrites policy.yaml (SSOT self-heal is trusted-only).
+    context: { docs_access: 'block', human_docs: ['docs/**'] },
     upkeep: { enabled: false, catch_up_hours: 0 },
   }, null, 2), 'utf8');
 
@@ -303,7 +304,7 @@ test('aw-memory Cursor runtime enforces schema contracts, tool normalization, do
   assert.equal(writeOut.permission, 'ask');
   assert.match(writeOut.agent_message, /config\//);
 
-  // Read with { path } -> blocked on human doc after sessionStart ensureSsotMigration upgrades warn -> block
+  // Read with { path } -> blocked on human doc (policy docs_access: block)
   const readDoc = runAw(['hook', 'pre-tool-use', '--cursor'], {
     cwd: root,
     env,

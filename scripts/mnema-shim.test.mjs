@@ -60,7 +60,7 @@ test('the global Project Context rule reaches every generated instruction file',
     assert.match(contents, /code beats memory and docs/, path);
     assert.match(contents, /\*\*Instruction files for how to work\.\*\* The project's `AGENTS\.md`\/`CLAUDE\.md` govern working style, output, validation, and safety/, path);
     assert.match(contents, /Read project docs \([^)]*\) only when the user explicitly asks for it in this session for a task they define, or to edit them\./, path);
-    assert.match(contents, /\*\*Memory is SSOT\.\*\* Save learnings with `aw-memory close-session`; update built product\/API docs, not internal docs unless asked\./, path);
+    assert.match(contents, /\*\*Memory is SSOT\.\*\* Save verified learnings with `aw-memory close-session`; update built product\/API docs, not internal docs unless asked\./, path);
     assert.match(contents, /record `aw-memory stage` when the stage changes and `aw-memory handoff` before ending unfinished work; the first write starts project memory/, path);
   }
 });
