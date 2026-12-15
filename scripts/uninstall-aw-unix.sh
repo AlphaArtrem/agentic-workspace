@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+MCP_REMOVE_FAILED=0
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -172,6 +173,27 @@ if command -v node >/dev/null 2>&1; then
   node "${REPO_ROOT}/scripts/aw-memory.mjs" hooks uninstall --user --targets copilot --settings "${AW_HOME}/.copilot/hooks/aw-hooks.json"
   AW_OPENCODE_CONFIG_DIR="${AW_OPENCODE_CONFIG_DIR}" node "${REPO_ROOT}/scripts/aw-memory.mjs" hooks uninstall --user --targets opencode
   AW_HOME="${AW_HOME}" MNEMA_HOME="${AW_HOME}" node "${REPO_ROOT}/scripts/aw-memory.mjs" schedule uninstall --global >/dev/null || true
+  # Remove exactly the MCP clients the installer recorded; no record means nothing to do.
+  MCP_RECORD="${AW_HOME}/.aw-memory/mcp-clients.json"
+  if [ -f "${MCP_RECORD}" ]; then
+    if MCP_CLIENTS="$(node -e '
+const { readFileSync } = require("node:fs");
+const doc = JSON.parse(readFileSync(process.argv[1], "utf8"));
+if (!doc || typeof doc.clients !== "object" || doc.clients === null) throw new Error("no clients object");
+// Only user-level entries: --remove-mcp-clients works on user scope; a project-level entry belongs to that project.
+process.stdout.write(Object.keys(doc.clients).filter((name) => doc.clients[name] && doc.clients[name].user).join(","));
+' "${MCP_RECORD}")"; then
+      if [ -n "${MCP_CLIENTS}" ]; then
+        # A failed removal must not stop the rest of the uninstall; it makes the final exit non-zero.
+        if ! node "${REPO_ROOT}/scripts/aw-memory.mjs" setup --remove-mcp-clients "${MCP_CLIENTS}"; then
+          echo "Warning: MCP client removal failed for: ${MCP_CLIENTS}" >&2
+          MCP_REMOVE_FAILED=1
+        fi
+      fi
+    else
+      echo "Warning: could not read ${MCP_RECORD}; skipping MCP client removal" >&2
+    fi
+  fi
   # Removes the AW tor-vm guard and restores any legacy guard entries it replaced.
   node "${REPO_ROOT}/scripts/lib/vm-guard-install.mjs" uninstall --home "${AW_HOME}"
   node "${REPO_ROOT}/scripts/aw-skills.mjs" hooks uninstall --user --settings "${AW_HOME}/.claude/settings.json"
@@ -404,3 +426,5 @@ for target_path in "${USER_TARGETS[@]}"; do
     fi
   done
 done
+
+exit "${MCP_REMOVE_FAILED}"

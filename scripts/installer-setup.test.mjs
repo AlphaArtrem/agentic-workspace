@@ -104,14 +104,14 @@ test('installer scripts exist for Unix and Windows users', async () => {
   }
 });
 
-test('installers point to the optional memory MCP server without registering it', async () => {
+test('installers point to the opt-in --mcp-clients option without registering by default', async () => {
   const docsPath = join(repoRoot, 'website', 'docs', 'project-memory', 'project-memory-mcp.md');
   assert.equal(await fileExists(join(repoRoot, 'scripts', 'aw-memory-mcp.mjs')), true);
   assert.equal(await fileExists(docsPath), true);
 
   for (const installer of ['install-aw-unix.sh', 'install-aw-windows.ps1']) {
     const contents = await readFile(join(repoRoot, 'scripts', installer), 'utf8');
-    assert.match(contents, /scripts\/aw-memory-mcp\.mjs/, `${installer} prints the server path`);
+    assert.match(contents, /--mcp-clients claude-desktop|-McpClients claude-desktop/, `${installer} prints the opt-in flag`);
     assert.match(contents, /project-memory-mcp\.md/, `${installer} points to the setup docs`);
     assert.doesNotMatch(contents, /config\.toml|\.mcp\.json|mcp_config\.json|config\.json|claude mcp add/, `${installer} must not write MCP config or Antigravity config.json`);
   }
@@ -580,6 +580,97 @@ test('unix installer and uninstaller install and remove the VM guard for every a
   // The guard merges into hook files the other installers write, so it must run last.
   const installer = await readFile(join(repoRoot, 'scripts', 'install-aw-unix.sh'), 'utf8');
   assert.ok(installer.indexOf('vm-guard-install.mjs install') > installer.lastIndexOf('hooks install'));
+});
+
+const mcpSetupCalls = async (repo, flag) => (await readFile(join(repo, 'aw-memory-calls.log'), 'utf8').catch(() => ''))
+  .split('\n')
+  .filter((line) => line.startsWith(`setup ${flag}`));
+
+test('unix installer writes no MCP entries by default', unixOnly, async (t) => {
+  const { repo, run } = await createInstallSandbox(t);
+
+  const output = run('install-aw-unix.sh');
+
+  assert.deepEqual(await mcpSetupCalls(repo, '--mcp-clients'), []);
+  assert.match(output, /--mcp-clients claude-desktop/);
+});
+
+test('unix installer passes --mcp-clients through to aw-memory setup exactly once', unixOnly, async (t) => {
+  for (const args of [['--mcp-clients', 'cursor,claude-desktop'], ['--mcp-clients=cursor,claude-desktop']]) {
+    const { repo, run } = await createInstallSandbox(t);
+    run('install-aw-unix.sh', '', '', args);
+    assert.deepEqual(await mcpSetupCalls(repo, '--mcp-clients'), ['setup --mcp-clients cursor,claude-desktop']);
+  }
+});
+
+test('unix installer rejects a malformed --mcp-clients value before doing anything', unixOnly, async (t) => {
+  const { repo, run } = await createInstallSandbox(t);
+
+  assert.throws(() => run('install-aw-unix.sh', '', '', ['--mcp-clients', 'cursor;rm']), (error) => {
+    assert.notEqual(error.status, 0);
+    assert.match(String(error.stderr), /Invalid value for --mcp-clients/);
+    return true;
+  });
+  const calls = await readFile(join(repo, 'aw-memory-calls.log'), 'utf8').catch(() => '');
+  assert.equal(calls, '');
+});
+
+test('unix uninstaller removes exactly the recorded user-level MCP clients and nothing without a record', unixOnly, async (t) => {
+  const withRecord = await createInstallSandbox(t);
+  await mkdir(join(withRecord.home, '.aw-memory'), { recursive: true });
+  await writeFile(
+    join(withRecord.home, '.aw-memory', 'mcp-clients.json'),
+    JSON.stringify({ version: 1, clients: { cursor: { user: { path: 'c' } }, opencode: { user: { path: 'o' } }, codex: { project: { path: 'p' } } } }),
+  );
+  withRecord.run('uninstall-aw-unix.sh');
+  assert.deepEqual(await mcpSetupCalls(withRecord.repo, '--remove-mcp-clients'), ['setup --remove-mcp-clients cursor,opencode']);
+
+  const noRecord = await createInstallSandbox(t);
+  noRecord.run('uninstall-aw-unix.sh');
+  assert.deepEqual(await mcpSetupCalls(noRecord.repo, '--remove-mcp-clients'), []);
+
+  const emptyRecord = await createInstallSandbox(t);
+  await mkdir(join(emptyRecord.home, '.aw-memory'), { recursive: true });
+  await writeFile(join(emptyRecord.home, '.aw-memory', 'mcp-clients.json'), JSON.stringify({ version: 1, clients: {} }));
+  emptyRecord.run('uninstall-aw-unix.sh');
+  assert.deepEqual(await mcpSetupCalls(emptyRecord.repo, '--remove-mcp-clients'), []);
+});
+
+test('a failed MCP client removal warns, finishes the uninstall and exits non-zero', unixOnly, async (t) => {
+  const { repo, home, run } = await createInstallSandbox(t);
+  await mkdir(join(home, '.aw-memory'), { recursive: true });
+  await writeFile(join(home, '.aw-memory', 'mcp-clients.json'), JSON.stringify({ version: 1, clients: { cursor: { user: { path: 'c' } } } }));
+  // The stub fails only the removal call; every other aw-memory call still succeeds.
+  await writeFile(
+    join(repo, 'scripts', 'aw-memory.mjs'),
+    [
+      "import { appendFileSync } from 'node:fs';",
+      "appendFileSync(new URL('../aw-memory-calls.log', import.meta.url), process.argv.slice(2).join(' ') + '\\n');",
+      "if (process.argv.includes('--remove-mcp-clients')) process.exit(3);",
+    ].join('\n') + '\n',
+  );
+
+  assert.throws(() => run('uninstall-aw-unix.sh'), (error) => {
+    assert.equal(error.status, 1);
+    assert.match(String(error.stderr), /MCP client removal failed for: cursor/);
+    return true;
+  });
+  // The VM guard uninstall runs after the MCP step, so reaching it proves the uninstall went on.
+  assert.match(await readFile(join(repo, 'vm-guard-calls.log'), 'utf8'), /^uninstall --home /m);
+});
+
+test('windows installer and uninstaller wire opt-in MCP clients', async () => {
+  const install = await readFile(join(repoRoot, 'scripts', 'install-aw-windows.ps1'), 'utf8');
+  const uninstall = await readFile(join(repoRoot, 'scripts', 'uninstall-aw-windows.ps1'), 'utf8');
+  assert.match(install, /\[string\[\]\]\$McpClients/);
+  assert.match(install, /\^\[a-z\]\[a-z-\]\*\(,\[a-z\]\[a-z-\]\*\)\*\$/);
+  assert.match(install, /'setup'\s+'--mcp-clients'\s+\$mcpClientsCsv[\s\S]{0,120}LASTEXITCODE/);
+  assert.match(install, /-McpClients claude-desktop/);
+  assert.match(uninstall, /'setup'\s+'--remove-mcp-clients'\s+\$mcpClientsCsv[\s\S]{0,120}LASTEXITCODE/);
+  // Only user-level entries are removed, and the client list is matched case-sensitively.
+  assert.match(uninstall, /Where-Object \{ \$null -ne \$_\.Value\.user \}/);
+  assert.match(install, /-cnotmatch '\^\[a-z\]/);
+  assert.match(uninstall, /mcp-clients\.json/);
 });
 
 test('windows installer and uninstaller call the VM guard installer and fail on error', async () => {
@@ -1438,7 +1529,7 @@ test('Windows installer and uninstaller embed the exact same claudeAutoMemory JS
   assert.equal(winUninstallJs, unixUninstallJs);
   assert.match(winUninstall, /\$uninstallClaudeAutoMemoryJs \| & node - /);
 
-  assert.match(winInstall, /^\s*param\(\s*\[ValidateSet\('',\s*'off',\s*'keep'\)\]\[string\]\$ClaudeAutoMemory = ''\s*\)\s*\r?\n\$ErrorActionPreference = 'Stop'/m);
+  assert.match(winInstall, /^\s*param\(\s*\[ValidateSet\('',\s*'off',\s*'keep'\)\]\[string\]\$ClaudeAutoMemory = '',\s*\[string\[\]\]\$McpClients = @\(\)\s*\)\s*\r?\n\$ErrorActionPreference = 'Stop'/m);
   assert.match(winInstall, /\[Environment\]::UserInteractive -and -not \[Console\]::IsInputRedirected/);
   assert.match(winInstall, /Claude auto-memory: kept enabled \(non-interactive run; pass -ClaudeAutoMemory off to disable and import\)\./);
   assert.match(winInstall, /& node 'scripts\/aw-memory\.mjs' 'import' 'claude-auto' '--claude-dir' \(Join-Path \$awHome '\.claude'\)/);
@@ -3285,7 +3376,7 @@ test('windows installer and uninstaller parity across all 6 apps, vscode-jsonc, 
   assert.match(uninstall, /aw-memory\.mjs'\)\s+'hooks'\s+'uninstall'\s+'--user'\s+'--settings'/);
   assert.match(install, /'scripts\/lib\/vscode-jsonc\.mjs'\s+'install'/);
   assert.match(uninstall, /'scripts\/lib\/vscode-jsonc\.mjs'\)\s+'uninstall'/);
-  assert.match(install, /Optional project memory MCP server \(not registered automatically\):/);
+  assert.match(install, /Optional project memory MCP server \(not registered by default\):/);
   assert.doesNotMatch(install, /mcp\.json|mcp-config\.json|\.mcp\.json/);
   // Uninstaller cleans up empty .agents/bin after removing .cmd shims.
   assert.match(uninstall, /\.agents\/bin[\s\S]*Remove-Item/i);

@@ -9,12 +9,12 @@
 import { realpathSync } from 'node:fs';
 import { copyFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { opencodeUserConfigDir, opencodeUserPluginDir } from './lib/memory/hook-install.mjs';
-import { buildReferenceMirrorMap } from './lib/mirror.mjs';
 import { repoRoot } from './lib/paths.mjs';
-import { KNOWN_STACKS, loadRegisteredReferences, loadRegisteredSkills } from './lib/registry.mjs';
+import { KNOWN_STACKS, loadRegisteredSkills } from './lib/registry.mjs';
+import { loadSearchDocs } from './lib/skill-docs.mjs';
 import { buildSkillIndex, searchSkills } from './lib/skill-find.mjs';
 import {
   HEALTH_EVENT,
@@ -769,35 +769,6 @@ async function reportCommand(argv) {
   for (const [value, count] of Object.entries(effective.counts)) console.log(`  ${value.padEnd(20)} ${count}`);
   console.log(`Baseline (all on): ${baseline.chars} chars, ~${baseline.tokens} tokens`);
   console.log(`Effective:         ${effective.chars} chars, ~${effective.tokens} tokens`);
-}
-
-function stripFrontmatter(text) {
-  return text.replace(/^---\n[\s\S]*?\n---\n?/, '');
-}
-
-async function loadSearchDocs() {
-  const skills = await loadRegisteredSkills();
-  const references = buildReferenceMirrorMap(await loadRegisteredReferences());
-  const docs = [];
-  for (const skill of skills) {
-    docs.push({
-      name: skill.slug,
-      type: 'skill',
-      description: skill.description,
-      path: relative(repoRoot, skill.generatedPath),
-      body: stripFrontmatter(await readFile(skill.canonicalPath, 'utf8')),
-    });
-  }
-  for (const ref of references.values()) {
-    docs.push({
-      name: ref.generatedName,
-      type: 'reference',
-      description: ref.description,
-      path: relative(repoRoot, ref.generatedPath),
-      body: stripFrontmatter(await readFile(ref.canonicalPath, 'utf8')),
-    });
-  }
-  return docs;
 }
 
 async function findCommand(argv) {

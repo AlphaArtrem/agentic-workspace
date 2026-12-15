@@ -80,6 +80,9 @@ jobs:
       - name: Run VM guard and process supervisor tests
         run: node --test scripts/vm-guard.test.mjs scripts/vm-guard-install.test.mjs scripts/process-supervisor.test.mjs
 
+      - name: Run AW MCP overlay tests
+        run: node --test scripts/aw-mcp-overlay.test.mjs
+
       - name: Run hook health tests
         run: node --test scripts/hook-health.test.mjs
 

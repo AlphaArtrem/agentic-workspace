@@ -8,6 +8,22 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-15: Opt-in memory MCP clients and read-only AW tools over MCP (AW2)
+
+Previously the installers never registered the memory MCP server, and it served only memory tools. This release bumps `packages/mnema` (`996fc7d`) and lets you register the server in chosen clients at install time, with five read-only AW tools beside the memory tools.
+
+- **Added:**
+  - `install-aw-unix.sh --mcp-clients <csv>` and `install-aw-windows.ps1 -McpClients a,b`: register the server in exactly the named clients (`claude-code`, `claude-desktop`, `codex`, `antigravity`, `vscode`, `cursor`, `opencode`, `copilot-cli`). Off by default.
+  - `aw_skill_find`, `aw_skill_read`, `aw_rule_for_path`, `aw_advisor_consult` and `aw_health_status` in `scripts/aw-memory-mcp.mjs`, via `scripts/lib/aw-mcp-overlay.mjs`. All are read-only; the advisor tool returns role text and a decision-packet template and calls no model.
+  - Uninstallers remove the user-level entries of the clients recorded in `~/.aw-memory/mcp-clients.json` (project-level entries stay with their project); the doctor gives an advisory notice for memory MCP entries it did not record.
+  - `scripts/aw-mcp-overlay.test.mjs`.
+- **Improved:**
+  - Only a root given with `--root`, `AW_MEMORY_ROOT` or `MNEMA_ROOT` lets `mnema_boot` self-heal; a folder the client picked never does.
+  - `aw_health_status` returns only the ok flag, issue codes and counts, never paths or hook commands, since an MCP client is not trusted with them.
+  - A failed registration or removal warns, the run finishes, and the script exits non-zero.
+  - `loadSearchDocs` moved to `scripts/lib/skill-docs.mjs` with no behaviour change.
+- **How to use:** nothing changes unless you opt in. Without the flag no MCP entry is written. With it, the named clients list the memory server and the five AW tools after the install, and uninstall removes them again.
+
 ## 2026-12-15: One VM guard for all six apps, shared process supervisor, trusted-only background memory work (v3 M1 + AW1)
 
 Previously each app had its own VM guard script (Claude Code and Codex only, with different matching rules), `model-split-hook.mjs` and `token-ab.mjs` each carried their own process-group and watchdog code, and the user-level memory hooks of Codex, Cursor, Copilot, OpenCode and Antigravity ran with a blanket off switch. This release bumps `packages/mnema` to `3adba2d` (mnema PR #25) and adds a single fail-closed guard and a shared supervisor.
