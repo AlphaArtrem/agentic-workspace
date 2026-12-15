@@ -167,7 +167,10 @@ function gitOrThrow(git, args, cwd, code) {
 // Trust model for worker worktrees: a writer controls the `.git` file in its worktree, so the orchestrator
 // never lets git discover the repository from there. It records the admin dir right after `worktree add`
 // and every later git call pins --git-dir/--work-tree to it, with config-driven command hooks neutralised.
-const GIT_NEUTRAL_CONFIG = ['-c', 'core.fsmonitor=', '-c', 'core.hooksPath=/dev/null', '-c', 'core.sshCommand=', '-c', 'diff.external='];
+const GIT_NEUTRAL_CONFIG = [
+  '-c', 'core.fsmonitor=', '-c', 'core.hooksPath=/dev/null', '-c', 'core.sshCommand=', '-c', 'diff.external=',
+  '-c', 'submodule.recurse=false',
+];
 
 function cleanGitEnv(base = process.env) {
   const env = {};
@@ -178,7 +181,11 @@ function cleanGitEnv(base = process.env) {
 
 export function worktreeGit(adminDir, worktreePath, args, git = defaultGit) {
   const [command, ...rest] = args;
-  const guarded = command === 'diff' ? [command, '--no-ext-diff', '--no-textconv', ...rest] : args;
+  // A worker can plant a nested repository whose own config (filters, fsmonitor) git would honour when it
+  // recurses into it; status never recurses, and diff never runs external tools.
+  const guarded = command === 'diff' ? [command, '--no-ext-diff', '--no-textconv', ...rest]
+    : command === 'status' ? [command, '--ignore-submodules=all', ...rest]
+      : args;
   return git(
     [`--git-dir=${adminDir}`, `--work-tree=${worktreePath}`, ...GIT_NEUTRAL_CONFIG, ...guarded],
     { cwd: worktreePath, env: cleanGitEnv() },
@@ -617,15 +624,46 @@ const HARNESS_CREDENTIAL_VARS = {
 };
 const ALL_CREDENTIAL_VARS = Object.values(HARNESS_CREDENTIAL_VARS).flat();
 
-// Every provider key except the worker's own stays out of its environment.
-function scopedKeyEnv(launchEnv, profile, registryProfiles) {
-  const env = { ...launchEnv };
-  const own = profile.harness === 'opencode' ? ALL_CREDENTIAL_VARS : (HARNESS_CREDENTIAL_VARS[profile.harness] ?? []);
-  for (const name of ALL_CREDENTIAL_VARS) if (!own.includes(name)) delete env[name];
+// Workers get an allowlisted environment: the basics a CLI needs to run, its own harness's variables,
+// and its own key. Everything else (cloud keys, SSH agent, other providers' keys) stays out.
+const BASE_ENV_VARS = new Set([
+  'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'TERM', 'COLORTERM', 'NO_COLOR', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'TZ',
+  'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'all_proxy',
+  'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS',
+  'SystemRoot', 'SYSTEMROOT', 'ComSpec', 'PATHEXT', 'APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH',
+]);
+const BASE_ENV_PREFIXES = ['LC_', 'XDG_', 'AW_'];
+const HARNESS_ENV_PREFIXES = {
+  claude: ['CLAUDE_', 'ANTHROPIC_'],
+  codex: ['CODEX_', 'OPENAI_'],
+  agy: ['GEMINI_', 'GOOGLE_', 'ANTIGRAVITY_'],
+  cursor: ['CURSOR_'],
+  copilot: ['COPILOT_'],
+  opencode: ['OPENCODE_'],
+};
+
+export function scopedKeyEnv(launchEnv, profile, registryProfiles) {
+  const prefixes = [...BASE_ENV_PREFIXES, ...(HARNESS_ENV_PREFIXES[profile.harness] ?? [])];
+  const ownVars = profile.harness === 'opencode' ? ALL_CREDENTIAL_VARS : (HARNESS_CREDENTIAL_VARS[profile.harness] ?? []);
+  const env = {};
+  for (const [name, value] of Object.entries(launchEnv)) {
+    const allowed = BASE_ENV_VARS.has(name) || ownVars.includes(name) || name === profile.apiKeyEnv
+      || prefixes.some((prefix) => name.startsWith(prefix));
+    if (allowed) env[name] = value;
+  }
+  // Other providers' keys never pass, even if a prefix or a user-chosen apiKeyEnv name would match them.
+  for (const name of ALL_CREDENTIAL_VARS) if (!ownVars.includes(name)) delete env[name];
+  if (profile.kind !== 'openai-local') delete env.AW_LOCAL_API_KEY;
   for (const other of registryProfiles.profiles.values()) {
     if (other.apiKeyEnv && other.apiKeyEnv !== profile.apiKeyEnv) delete env[other.apiKeyEnv];
   }
   return env;
+}
+
+// `git diff --raw` lines read ":<old mode> <new mode> ...": a new mode of 160000 is a gitlink, whose
+// contents the critic never sees, so workers may not add or move one.
+export function addsGitlink(rawDiff) {
+  return rawDiff.split('\n').some((line) => /^:\d{6} 160000 /.test(line));
 }
 
 const COMMIT_IDENTITY = ['-c', 'user.name=aw-swarm', '-c', 'user.email=aw-swarm@localhost'];
@@ -637,9 +675,11 @@ function commitWorkerChanges(git, { worktreePath: wt, adminDir }, threadId, work
   if (status.status !== 0) return { error: 'commit_failed', detail: status.stderr.trim().slice(0, 300) };
   if (status.stdout.trim()) {
     const add = wg(['add', '-A']);
-    const commit = add.status === 0
-      ? wg([...COMMIT_IDENTITY, 'commit', '-m', `aw-swarm ${threadId}/${workerId}`])
-      : add;
+    if (add.status !== 0) return { error: 'commit_failed', detail: add.stderr.trim().slice(0, 300) };
+    const staged = wg(['diff', '--cached', '--raw', '--no-abbrev']);
+    if (staged.status !== 0) return { error: 'commit_failed', detail: staged.stderr.trim().slice(0, 300) };
+    if (addsGitlink(staged.stdout)) return { error: 'commit_failed', detail: 'nested_repository: workers may not add or change submodules' };
+    const commit = wg([...COMMIT_IDENTITY, 'commit', '-m', `aw-swarm ${threadId}/${workerId}`]);
     if (commit.status !== 0) return { error: 'commit_failed', detail: commit.stderr.trim().slice(0, 300) };
   }
   const head = wg(['rev-parse', 'HEAD']);
@@ -672,6 +712,9 @@ function workerCommit(git, { worktreePath: wt, adminDir }, baseSha) {
   const head = worktreeGit(adminDir, wt, ['rev-parse', 'HEAD'], git);
   const sha = head.stdout.trim();
   if (head.status !== 0 || sha === baseSha) return { error: 'no_changes' };
+  const raw = worktreeGit(adminDir, wt, ['diff', '--raw', '--no-abbrev', `${baseSha}..${sha}`], git);
+  if (raw.status !== 0) return { error: 'diff_failed' };
+  if (addsGitlink(raw.stdout)) return { error: 'nested_repository' };
   return { sha };
 }
 
@@ -737,7 +780,7 @@ export async function runSwarm({
     repo: root, threadId, wave, registry: adapter, profiles: registryProfiles, guardOptions, timeoutMs, idleTtlMs, env, runner, git, baseSha,
   });
   const resetWorktree = (task) => {
-    for (const args of [['reset', '--hard', baseSha], ['clean', '-fdx']]) {
+    for (const args of [['reset', '--hard', baseSha], ['clean', '-ffdx']]) {
       const r = worktreeGit(task.worktree.adminDir, task.worktree.worktreePath, args, git);
       if (r.status !== 0) throw new SwarmError('retry_reset_failed', `git ${args[0]} failed: ${r.stderr.trim().slice(0, 300)}`);
     }

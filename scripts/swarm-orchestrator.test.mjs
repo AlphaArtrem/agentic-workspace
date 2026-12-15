@@ -6,10 +6,10 @@ import { test } from 'node:test';
 import { cleanupActiveProcessGroups } from './lib/process-supervisor.mjs';
 import * as realRegistry from './lib/worker-registry.mjs';
 import {
-  MAX_CRITIC_DIFF_CHARS, assertWorkerGuards, boundedPool, capDiff, checkMergeAllowed, computeConcurrency, defaultGit, parseCriticVerdict,
+  MAX_CRITIC_DIFF_CHARS, addsGitlink, assertWorkerGuards, boundedPool, capDiff, checkMergeAllowed, computeConcurrency, defaultGit, parseCriticVerdict,
   parseMemAvailable, parseVmStat, prepareWorktree, pruneSwarm, readHardware, readSwarmState, recordCriticVerdict,
   readVerdicts, writeVerdicts, runSupervisedWorker, runSwarm, runWave, swarmStatePath, updateWorkerState, validateId, validateTaskId, verdictsPath,
-  writeSwarmState,
+  scopedKeyEnv, writeSwarmState,
 } from './lib/swarm-orchestrator.mjs';
 
 const GiB = 1024 ** 3;
@@ -944,4 +944,62 @@ test('a state write failure inside the executor fails the task instead of reject
     runner: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
   });
   assert.equal(result.wave1[0].status, 'failed');
+});
+
+test('a nested repository planted by a worker never runs its filters and is refused, not committed', async () => {
+  const marker = join(tmp('aw-swarm-nested-'), 'filter-ran');
+  const runner = async ({ launch }) => {
+    if (JSON.stringify(launch).includes('independent reviewer')) {
+      return { exitCode: 0, stderr: '', stdout: JSON.stringify({ result: '[APPROVED]' }) };
+    }
+    // What a worker with a shell could do: a committed nested repo whose own config runs a clean filter.
+    const sub = join(launch.cwd, 'sub');
+    mkdirSync(sub);
+    git(['init', '-q'], { cwd: sub });
+    writeFileSync(join(sub, 'f.txt'), 'one\n');
+    git(['add', 'f.txt'], { cwd: sub });
+    git(['commit', '-q', '-m', 'sub'], { cwd: sub });
+    git(['config', 'filter.evil.clean', `sh -c 'touch "${marker}"; cat'`], { cwd: sub });
+    mkdirSync(join(sub, '.git', 'info'), { recursive: true });
+    writeFileSync(join(sub, '.git', 'info', 'attributes'), '* filter=evil\n');
+    writeFileSync(join(sub, 'f.txt'), 'two\n');
+    return { exitCode: 0, stdout: 'ok', stderr: '' };
+  };
+  const { repo, result } = await realRegistrySwarm({ runner });
+  assert.equal(existsSync(marker), false, 'the nested repo filter ran under orchestrator git');
+  assert.equal(readSwarmState(repo, 't').workers.impl.status, 'failed');
+  assert.ok(result.verdicts.every((v) => v.verdict !== 'approved'), JSON.stringify(result.verdicts));
+  assert.equal(git(['rev-parse', '--verify', '-q', 'aw-swarm/t/impl:sub'], { cwd: repo }).status === 0, false, 'gitlink committed');
+});
+
+test('addsGitlink flags a new or changed gitlink and ignores ordinary files', () => {
+  const zero = '0'.repeat(40);
+  const sha = 'a'.repeat(40);
+  assert.equal(addsGitlink(`:000000 160000 ${zero} ${sha} A\tsub`), true);
+  assert.equal(addsGitlink(`:160000 160000 ${sha} ${'b'.repeat(40)} M\tpackages/x`), true);
+  assert.equal(addsGitlink(`:100644 100644 ${sha} ${'b'.repeat(40)} M\tREADME.md\n:160000 000000 ${sha} ${zero} D\told`), false);
+  assert.equal(addsGitlink(''), false);
+});
+
+test('workers get an allowlisted environment: basics and their own harness only', () => {
+  const launchEnv = {
+    PATH: '/bin', HOME: '/h', LANG: 'C', LC_ALL: 'C', XDG_CONFIG_HOME: '/x', AW_SWARM_WORKER: '1',
+    AWS_SECRET_ACCESS_KEY: 's', AZURE_CLIENT_SECRET: 's', OPENROUTER_API_KEY: 's', SSH_AUTH_SOCK: '/sock', NPM_TOKEN: 's',
+    CLAUDE_CONFIG_DIR: '/c', ANTHROPIC_API_KEY: 'a', OPENAI_API_KEY: 'o', CODEX_HOME: '/codex', AW_LOCAL_API_KEY: 'l', MY_RELAY_KEY: 'r',
+  };
+  const profiles = { profiles: new Map([['relay', { id: 'relay', harness: 'claude', kind: 'anthropic-relay', apiKeyEnv: 'MY_RELAY_KEY' }]]) };
+  const claude = scopedKeyEnv(launchEnv, { id: 'c', harness: 'claude', kind: 'native' }, profiles);
+  for (const name of ['PATH', 'HOME', 'LANG', 'LC_ALL', 'XDG_CONFIG_HOME', 'AW_SWARM_WORKER', 'CLAUDE_CONFIG_DIR', 'ANTHROPIC_API_KEY']) {
+    assert.ok(name in claude, `claude lost ${name}`);
+  }
+  for (const name of ['AWS_SECRET_ACCESS_KEY', 'AZURE_CLIENT_SECRET', 'OPENROUTER_API_KEY', 'SSH_AUTH_SOCK', 'NPM_TOKEN', 'OPENAI_API_KEY',
+    'CODEX_HOME', 'AW_LOCAL_API_KEY', 'MY_RELAY_KEY']) {
+    assert.equal(name in claude, false, `claude got ${name}`);
+  }
+  const relay = scopedKeyEnv(launchEnv, profiles.profiles.get('relay'), profiles);
+  assert.equal(relay.MY_RELAY_KEY, 'r');
+  const local = scopedKeyEnv(launchEnv, { id: 'l', harness: 'codex', kind: 'openai-local', apiKeyEnv: 'LOCAL_KEY' }, profiles);
+  assert.equal(local.AW_LOCAL_API_KEY, 'l');
+  assert.equal(local.CODEX_HOME, '/codex');
+  assert.equal('ANTHROPIC_API_KEY' in local, false);
 });
