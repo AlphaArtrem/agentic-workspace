@@ -1782,3 +1782,35 @@ test('runHookHealth passes across all 6 apps installed under AW_HOME !== HOME', 
   }
   assert.equal(await readFile(join(realHome, '.claude', 'settings.json'), 'utf8'), '{corrupt json');
 });
+
+test('parseHookCommand reads the fail-closed VM guard wrapper as its runtime and script, not its blk() helper', async () => {
+  const { vmGuardCommand } = await import('./lib/vm-guard-install.mjs');
+  const hookPath = '/opt/aw/scripts/aw-vm-guard-hook.mjs';
+  for (const harness of ['claude', 'codex', 'cursor', 'antigravity', 'copilot']) {
+    const command = vmGuardCommand(harness, hookPath, { platform: 'darwin', runtime: '/usr/local/bin/node' });
+    const parsed = parseHookCommand(command, { home: '/home/u', projectDir: '/p' });
+    assert.equal(parsed.interpreter, '/usr/local/bin/node', `${harness}: ${JSON.stringify(parsed)}`);
+    assert.equal(parsed.scriptPath, hookPath, harness);
+  }
+});
+
+test('parseHookCommand skips shell function definitions and calls to them', () => {
+  const parsed = parseHookCommand("die() { echo \"bad $1\" >&2; exit 2; }; [ -f /x/h.mjs ] || die missing; node /x/h.mjs", { home: '/h', projectDir: '/p' });
+  assert.equal(parsed.interpreter, 'node');
+  assert.equal(parsed.scriptPath, '/x/h.mjs');
+});
+
+test('a VM guard wrapper with a missing runtime or script is still reported by its real paths', async () => {
+  const { vmGuardCommand } = await import('./lib/vm-guard-install.mjs');
+  const missingRuntime = parseHookCommand(
+    vmGuardCommand('claude', '/opt/aw/scripts/aw-vm-guard-hook.mjs', { platform: 'darwin', runtime: '/nonexistent/node' }),
+    { home: '/h', projectDir: '/p' },
+  );
+  // The `|| n=$(command -v node)` fallback must not hide the configured runtime.
+  assert.equal(missingRuntime.interpreter, '/nonexistent/node');
+  const missingScript = parseHookCommand(
+    vmGuardCommand('codex', '/nonexistent/aw-vm-guard-hook.mjs', { platform: 'darwin', runtime: '/usr/bin/node' }),
+    { home: '/h', projectDir: '/p' },
+  );
+  assert.equal(missingScript.scriptPath, '/nonexistent/aw-vm-guard-hook.mjs');
+});
