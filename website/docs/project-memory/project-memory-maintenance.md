@@ -217,7 +217,7 @@ aw-memory attempt --thread speed     # one thread, every attempt; --all for ever
 
 ## Work Threads
 
-A work thread is a running journal of one piece of work that any of the six apps, and any swarm worker, can add to. It is the base for picking up a session in another app; for now it is written by hand, and automatic checkpoints from the hooks come in a later update.
+A work thread is a running journal of one piece of work that any of the six apps, and any swarm worker, can add to. The hooks write to it on their own: at the end of each turn that changed files, ran commands or left a command failing, every app adds a checkpoint (the last prompt with secrets removed, up to 20 changed files, the last 5 commands, up to 3 still failing) to the thread for the current git branch. The next session on that branch, in any app, gets a short "Recent work on this branch" catch-up (at most 2,500 characters, from up to 3 other sessions in the last 7 days) with its first prompt. Turn the catch-up off with `context.catchup: false` in the memory policy; checkpoints are still written.
 
 ```bash
 aw-memory thread new --title "Cut cold-start time"          # prints the thread id (thr_...)
@@ -229,6 +229,7 @@ aw-memory thread list                                        # open threads; --a
 
 - **Local and disposable.** Threads live in the memory cache (`cache/threads/`), not in the ledger: losing them costs history, never memory records. Save what should last with `record` or `attempt`.
 - **Safe for swarms.** A note with `--worker` goes to that worker's own file without waiting for a lock, so parallel workers never block each other. A note that cannot get the lock in time is set aside and added later, never dropped. `thread show` includes both before they are folded in.
+- **Never written through links or into git.** Thread files that are symlinks or hard links are never read or written, checkpoints are never added to thread files the repository tracks, and user-level hooks ignore tracked thread files for the catch-up.
 - **Tidied by upkeep.** Scheduled upkeep folds worker notes into each thread and removes threads with no activity for 30 days, open or closed.
 
 ## Evidence Freshness
