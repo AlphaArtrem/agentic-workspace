@@ -254,3 +254,40 @@ export function modelSplitStatus(settings) {
   }
   return { hooks, model: settings.model ?? null };
 }
+
+// Settings for the headless advisor. It loads no user/project/local settings, so the
+// user's own hooks (memory capture, this hook) never run inside it, but it keeps the
+// VM guard: every advisor tool call goes through the guard command, and a guard that
+// fails or hangs blocks the call (onFailure: 'block', as in the installed guard).
+// From the user's settings it carries only apiKeyHelper (sign-in) and the
+// permissions.deny/ask rules (a second layer on top of the guard). `env` is never
+// put here: this JSON is a command-line argument that `ps` shows, so the caller
+// passes settings env through the process environment instead (advisorEnv).
+export function advisorSettings({ guardCommand, matcher, timeoutSeconds, userSettings } = {}) {
+  if (typeof guardCommand !== 'string' || !guardCommand) throw new Error('advisorSettings: guardCommand is required');
+  const settings = {};
+  const user = isPlainObject(userSettings) ? userSettings : {};
+  if (typeof user.apiKeyHelper === 'string') settings.apiKeyHelper = user.apiKeyHelper;
+  if (isPlainObject(user.permissions)) {
+    const permissions = {};
+    for (const key of ['deny', 'ask']) {
+      const rules = Array.isArray(user.permissions[key]) ? user.permissions[key].filter((rule) => typeof rule === 'string') : [];
+      if (rules.length > 0) permissions[key] = rules;
+    }
+    if (Object.keys(permissions).length > 0) settings.permissions = permissions;
+  }
+  settings.hooks = {
+    PreToolUse: [{ matcher, hooks: [{ type: 'command', command: guardCommand, timeout: timeoutSeconds, onFailure: 'block' }] }],
+  };
+  return JSON.stringify(settings);
+}
+
+// String values of the user's settings `env`, for the advisor's process environment.
+export function advisorEnv(userSettings) {
+  const env = isPlainObject(userSettings) && isPlainObject(userSettings.env) ? userSettings.env : {};
+  return Object.fromEntries(Object.entries(env).filter(([, value]) => typeof value === 'string'));
+}
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}

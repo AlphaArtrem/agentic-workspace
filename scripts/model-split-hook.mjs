@@ -6,6 +6,7 @@
 //
 // Test seams: AW_MODEL_SPLIT_CLAUDE_BIN (claude binary), AW_MODEL_SPLIT_STATE_DIR (log/run dir),
 // AW_MODEL_SPLIT_PARENT_ARGS (when set, replaces the `ps` lookup of the parent claude process args),
+// AW_MODEL_SPLIT_VM_GUARD_PATH (the VM guard script the advisor's hook runs),
 // AW_MODEL_SPLIT_TIMEOUT_MS and AW_MODEL_SPLIT_WATCHDOG_GRACE_MS (shorten the advisor and watchdog deadlines).
 //
 // Orphan protection: the advisor runs in its own process group. Catchable kills (SIGTERM, SIGINT, SIGHUP)
@@ -18,12 +19,15 @@ import {
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
-  ADVISOR_SYSTEM, SONNET_GUIDE, buildBrief, canInvokeAdvisor, isDecisionPrompt, isInteractive, isSonnet,
+  ADVISOR_SYSTEM, SONNET_GUIDE, advisorEnv, advisorSettings, buildBrief, canInvokeAdvisor, isDecisionPrompt, isInteractive, isSonnet,
   packetContext, recentMessagesFromTranscript, recordAdvisorCall, recordPrompt, resolveModel, sanitizeSessionId,
 } from './lib/model-split.mjs';
+import { VM_GUARD_TIMEOUT_SECONDS, vmGuardCommand } from './lib/vm-guard-install.mjs';
 import { installSignalCleanup, killProcessGroup, spawnInProcessGroup, startDeadlineWatchdog } from './lib/process-supervisor.mjs';
 
 const MAX_FILE_BYTES = 256 * 1024;
+// The advisor's only tools; the VM guard hook matches exactly these.
+const ADVISOR_TOOLS = ['Read', 'Grep', 'Glob'];
 const ADVISOR_TIMEOUT_MS = 75_000; // below the hook's own 85 s timeout in settings
 const MAX_OUTPUT_BYTES = 32 * 1024 * 1024;
 const WATCHDOG_GRACE_MS = 5000; // watchdog deadline = advisor timeout + grace (80 s with the defaults)
@@ -81,6 +85,18 @@ function settingsModel(path) {
   try {
     const model = JSON.parse(text)?.model;
     return typeof model === 'string' ? model : null;
+  } catch (error) {
+    logError(`${path}: ${error.message}`);
+    return null;
+  }
+}
+
+function userSettingsOrNull() {
+  const path = join(homedir(), '.claude', 'settings.json');
+  const text = readTextOrNull(path);
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
   } catch (error) {
     logError(`${path}: ${error.message}`);
     return null;
@@ -168,20 +184,27 @@ function advisorBin() {
 // Runs the advisor in its own process group so a timeout kills its children too. Resolves null on any failure.
 function runAdvisor(brief, cwd) {
   const bin = advisorBin();
+  const userSettings = userSettingsOrNull();
   const args = [
     // No prompt argument: `claude -p` reads the brief from stdin, so a huge prompt never hits argv limits.
     '-p', '--model', 'opus', '--output-format', 'json', '--strict-mcp-config',
     '--no-session-persistence', '--disable-slash-commands',
-    '--setting-sources', 'user', '--settings', '{"disableAllHooks":true}',
+    // No setting sources: the user's own hooks stay out; the VM guard comes in through --settings.
+    '--setting-sources', '', '--settings', advisorSettings({
+      guardCommand: vmGuardCommand('claude', process.env.AW_MODEL_SPLIT_VM_GUARD_PATH || undefined),
+      matcher: ADVISOR_TOOLS.join('|'),
+      timeoutSeconds: VM_GUARD_TIMEOUT_SECONDS,
+      userSettings,
+    }),
     '--max-budget-usd', '2', '--append-system-prompt', ADVISOR_SYSTEM,
     // Read-only by construction: default permission mode and file-reading tools only (no Bash).
-    '--permission-mode', 'default', '--tools', 'Read', 'Grep', 'Glob',
+    '--permission-mode', 'default', '--tools', ...ADVISOR_TOOLS,
   ];
   return new Promise((resolve) => {
     let child;
     try {
       child = spawnInProcessGroup(bin, args, {
-        cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, AW_MODEL_SPLIT_INNER: '1' },
+        cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ...advisorEnv(userSettings), AW_MODEL_SPLIT_INNER: '1' },
       });
     } catch (error) {
       logError(`spawn failed: ${error.message}`);

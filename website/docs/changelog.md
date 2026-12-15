@@ -8,6 +8,13 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-15: The VM guard now also runs inside the model-split advisor
+
+The Opus advisor that the model-split hook starts ran with every hook switched off, to keep your memory and other hooks out of it. That also switched off the VM guard, so the advisor's file reads were the one place agents ran unguarded.
+
+- **Fixed:** the advisor now loads none of your settings files and gets a single hook, the VM guard, on each of its Read, Grep and Glob calls. When the guard script is missing, fails or hangs, the call is blocked instead of let through. Your `permissions.deny` and `ask` rules and your `apiKeyHelper` are carried over. Your settings `env` reaches the advisor through its environment, so no value from it appears on a command line. Checked live: a normal read went through, a read covered by a deny rule was blocked, and with the guard script missing the read was blocked.
+- **How to use:** nothing to run. The next advisor run after updating uses the guard; you will notice nothing unless a read is refused.
+
 ## 2026-12-15: Idle worker notice covers every agent CLI, and subagent limits follow the machine (AW4c)
 
 The idle worker notice only looked for `claude`, so a forgotten `codex` or `cursor-agent` holding memory for hours went unreported. The subagent orchestration skill capped parallel implementers at a fixed three, whatever the machine could hold.
