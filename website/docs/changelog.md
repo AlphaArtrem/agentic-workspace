@@ -8,6 +8,18 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-16: Multi-app worker swarms with 429 failover and a cross-family critic (`aw-memory swarm`)
+
+Swarm workers could only be in-app subagents. Running Claude Code, Codex, Antigravity, Cursor, Copilot or OpenCode as headless workers had no shared way to pick a CLI, move off one that hit its rate limit, keep parallel writers apart, or make sure a reviewer from a different model family approved the exact commit that merges.
+
+- **Added:** `aw-memory swarm` with `hardware`, `profiles`, `run --plan <file>`, `status`, `check-merge` and `prune`. Wave 1 runs read-only in the repository; Wave 2 runs each writer in its own worktree and branch (`aw-swarm/<thread>/<worker>`); a critic from a different model family then reviews each commit, and `check-merge` refuses a branch whose tip is not the approved commit, whose base moved, or that would not merge cleanly. See [`aw-swarm.mjs`](./reference/scripts.md#aw-swarmmjs-aw-memory-swarm).
+- **Added:** worker profiles for the six coding-app CLIs, Anthropic-compatible relays and local OpenAI-compatible servers (LM Studio, vllm-mlx, omlx). A profile names the environment variable that holds its key; keys are never stored, and only a relay's host and port are shown.
+- **Added:** 429 failover. A worker that hits a rate limit, quota or login failure cools its profile down (1, 2, 4 … minutes, up to an hour, or until the reset time the provider names) and is retried once on its fallback profile. Cooldowns are kept per machine in `~/.aw-memory/worker-health.json`.
+- **Added:** the worker cap follows the machine (at most 4, half the performance cores, one per 512 MiB of available memory above 2 GiB), Wave 2 needs 5 GiB of free disk, and a worker idle for 15 minutes is stopped with its whole process group.
+- **Improved:** the `swarm-orchestration` skill describes running the swarm as a CLI fleet.
+- **Safety:** every worker runs with your settings and hooks loaded; `aw-memory swarm` refuses to start a worker whose app is missing the VM guard (or rtk, when rtk is installed). Writers are limited to Claude Code and Codex, whose edits stay inside their worktree; the critic starts in an empty folder and sees the change only as a diff; approvals are kept outside the repository; each worker gets an allowlisted environment with only its own provider's keys (no cloud keys or SSH agent); and Git commands the orchestrator runs in a worktree ignore anything the worker could plant there, never enter nested repositories, and refuse a change that adds a submodule.
+- **How to use:** nothing to set up. An agent running a swarm can call `aw-memory swarm hardware` and `aw-memory swarm run --plan plan.json`; add a relay or local server to `~/.aw-memory/worker-profiles.json` only if you use one.
+
 ## 2026-12-16: Save reminders and end-of-turn capture reach Codex, Cursor, Copilot, Antigravity and OpenCode; work threads and cross-app catch-up
 
 The workspace installs the memory hooks for Codex, Cursor, Copilot, Antigravity and OpenCode at user level, and user-level hooks were never allowed to ask an agent to keep going. So the save reminder from the previous update reached only Claude Code. Live checks of the five apps found three more gaps: headless `cursor-agent -p` never fires its stop hook, Copilot CLI edits made with `apply_patch` were not seen, and OpenCode's end-of-turn capture never ran at all.

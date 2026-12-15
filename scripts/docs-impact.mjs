@@ -276,8 +276,21 @@ function makeScriptSource(root) {
 function memoryCli(root, config, scriptSource) {
   const cli = config.memoryCli;
   if (!cli || !existsSync(join(root, cli))) return null;
-  const usage = execFileSync(process.execPath, [join(root, cli), '--help', '--all'], { cwd: root, encoding: 'utf8' });
+  const engineUsage = execFileSync(process.execPath, [join(root, cli), '--help', '--all'], { cwd: root, encoding: 'utf8' });
+  // AW's own commands (`aw-memory swarm`) are routed before the engine, so its help does not list them.
+  const usage = `${engineUsage}\n${awOnlyUsage(root, cli)}`;
   return { commands: parseMemoryUsage(usage), text: `${usage}\n${scriptSource(cli)}` };
+}
+
+// Usage lines of commands scripts/aw-memory.mjs handles itself. A checkout without them (or one whose
+// command fails) contributes nothing, so older layouts keep working.
+function awOnlyUsage(root, cli) {
+  try {
+    return execFileSync(process.execPath, [join(root, cli), 'swarm', '--help'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch (error) {
+    if (error.status === undefined && error.code !== 'ENOENT') throw error;
+    return '';
+  }
 }
 
 // Every problem with the map itself: globs that match nothing.

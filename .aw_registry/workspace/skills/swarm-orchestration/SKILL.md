@@ -25,6 +25,15 @@ Coordinate a peer-to-peer multi-agent swarm on a shared message board so empiric
    - for staged or incremental deployments, verify the full transitive import closure and run tests on an overlay of the live target environment rather than assuming local build artifacts match production.
 7. **Clean teardown:** Once changes are landed and verified, terminate every swarm worker on all exit paths so no idle or background worker lingers.
 
+## Multi-App Worker Fleet (`aw-memory swarm`)
+
+When the swarm runs as headless coding-app CLIs (Claude Code, Codex, Antigravity, Cursor, Copilot, OpenCode, an Anthropic-compatible relay, or a local OpenAI-compatible server) instead of in-app subagents:
+
+- `aw-memory swarm hardware` prints the worker cap: `min(4, perf cores ÷ 2, (available RAM − 2 GiB) ÷ 512 MiB)`, and whether the 5 GiB disk floor for Wave-2 worktrees holds. Wave 2 does not start when the RAM cap is 0.
+- `aw-memory swarm profiles` lists the worker profiles and which are cooling down after a 429, quota or login failure. Add relays in `~/.aw-memory/worker-profiles.json` by naming the environment variable that holds the key (`apiKeyEnv`), never the key itself.
+- `aw-memory swarm run --plan <file>` runs Wave 1 read-only in the repository and Wave 2 in `aw-swarm/<thread>/<worker>` worktrees with sandboxed writers only (Claude Code, Codex), commits their work itself, retries a rate-limited worker once on its fallback profile, and asks a critic from a different model family to review each Wave-2 commit. Every worker runs in its own process group with the VM guard and rtk hooks required.
+- `aw-memory swarm check-merge --thread <id> --worker <id>` refuses a branch unless the critic approved its exact commit, the critic's family differs from the worker's, and `git merge-tree` merges cleanly. `aw-memory swarm prune --thread <id>` stops idle workers and keeps unmerged work as `orphaned`.
+
 ## Output
 
 - **Wave-1 ground-truth summary:** primary measurements (`n`, window, percentiles, commands) posted before design lock-in.
