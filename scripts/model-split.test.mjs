@@ -10,6 +10,8 @@ import {
   canInvokeAdvisor, isDecisionPrompt, isHeadless, isInteractive, isSonnet, mergeModelSplit, modelFromArgs,
   modelFromTranscript, modelSplitCommand, modelSplitStatus, packetContext, recordAdvisorCall, recordPrompt,
   removeModelSplit, resolveModel, sanitizeSessionId,
+  advisorEnv,
+  advisorSettings,
 } from './lib/model-split.mjs';
 
 const CLI = new URL('./aw-model-split.mjs', import.meta.url).pathname;
@@ -196,7 +198,7 @@ import { spawn } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import { readFileSync } from 'node:fs';
 const stdin = readFileSync(0, 'utf8');
-appendFileSync(process.env.STUB_LOG, JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), inner: process.env.AW_MODEL_SPLIT_INNER, stdin: stdin.slice(0, 300), stdinLength: stdin.length }) + '\\n');
+appendFileSync(process.env.STUB_LOG, JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), inner: process.env.AW_MODEL_SPLIT_INNER, probeEnv: process.env.AW_PROBE_SECRET, stdin: stdin.slice(0, 300), stdinLength: stdin.length }) + '\\n');
 if (process.env.STUB_MODE === 'fail') { process.stderr.write('boom'); process.exit(3); }
 if (process.env.STUB_MODE === 'hang') {
   const child = spawn('sleep', ['300'], { stdio: 'ignore' });
@@ -226,8 +228,12 @@ if (process.env.STUB_MODE === 'hang') {
     }
   });
 
-  function runHook(input, { env = {}, parentArgs = 'claude --model=claude-sonnet-5-5', rawInput, stateDir } = {}) {
+  function runHook(input, { env = {}, parentArgs = 'claude --model=claude-sonnet-5-5', rawInput, stateDir, homeSettings } = {}) {
     const state = temp();
+    if (homeSettings) {
+      mkdirSync(join(state, '.claude'), { recursive: true });
+      writeFileSync(join(state, '.claude', 'settings.json'), JSON.stringify(homeSettings));
+    }
     const effectiveStateDir = stateDir ?? join(state, 'st');
     const log = join(state, 'stub.log');
     const cwd = temp();
@@ -379,14 +385,35 @@ if (process.env.STUB_MODE === 'hang') {
     assert.ok(call.args[0] === '-p' && call.args.every((arg) => !arg.includes('please review')), 'brief is on stdin, not argv');
     assert.ok(call.args.includes('--no-session-persistence'));
     assert.ok(call.args.includes('--disable-slash-commands'));
-    assert.equal(call.args[call.args.indexOf('--setting-sources') + 1], 'user');
-    assert.equal(call.args[call.args.indexOf('--settings') + 1], '{"disableAllHooks":true}');
+    // The user's settings (and hooks) stay out; the VM guard comes in through --settings.
+    assert.equal(call.args[call.args.indexOf('--setting-sources') + 1], '');
+    const advisorSettingsDoc = JSON.parse(call.args[call.args.indexOf('--settings') + 1]);
+    assert.equal(advisorSettingsDoc.disableAllHooks, undefined);
+    const [guardEntry] = advisorSettingsDoc.hooks.PreToolUse;
+    assert.match(guardEntry.matcher, /(^|\|)Read(\||$)/);
+    assert.match(guardEntry.matcher, /(^|\|)Grep(\||$)/);
+    assert.match(guardEntry.matcher, /(^|\|)Glob(\||$)/);
+    assert.match(guardEntry.hooks[0].command, /AW_VM_GUARD/);
+    assert.deepEqual(Object.keys(advisorSettingsDoc.hooks), ['PreToolUse']);
     assert.ok(call.stdin.includes('please review this patch') && call.stdin.includes('earlier answer'));
     const text = additional(result);
     assert.match(text, /Advisor decision packet/);
     assert.match(text, /Verdict: ship it/);
     const runs = readFileSync(join(result.state, 'runs.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     assert.deepEqual([runs.length, runs[0].ok, runs[0].cost, runs[0].session], [1, true, 0.25, 's1']);
+  });
+
+  test('advisor gets settings env through its environment, never its arguments, and keeps deny rules', () => {
+    const result = runHook(submit('please review this patch'), {
+      homeSettings: { env: { AW_PROBE_SECRET: 'sk-probe-secret' }, permissions: { deny: ['Read(~/private/**)'] } },
+    });
+    assert.equal(result.calls.length, 1);
+    const [call] = result.calls;
+    assert.equal(call.probeEnv, 'sk-probe-secret');
+    assert.ok(call.args.every((arg) => !arg.includes('sk-probe-secret')), 'secret not in argv');
+    const doc = JSON.parse(call.args[call.args.indexOf('--settings') + 1]);
+    assert.deepEqual(doc.permissions, { deny: ['Read(~/private/**)'] });
+    assert.equal(doc.hooks.PreToolUse[0].hooks[0].onFailure, 'block');
   });
 
   test('non-decision prompts and Opus sessions do not run the advisor', () => {
@@ -482,5 +509,36 @@ if (process.env.STUB_MODE === 'hang') {
     });
     assert.ok(!existsSync(staleFile));
     assert.ok(existsSync(freshFile));
+  });
+});
+
+describe('advisorSettings', () => {
+  const userSettings = {
+    apiKeyHelper: '/bin/key-helper',
+    env: { ANTHROPIC_API_KEY: 'sk-secret-value', NUM: 3 },
+    hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'memory boot' }] }] },
+    permissions: { allow: ['Bash(*)'], deny: ['Read(~/private/**)', 7], ask: ['Read(./.env)'] },
+    disableAllHooks: true,
+  };
+
+  test('carries the fail-closed VM guard hook, apiKeyHelper and deny/ask rules, never env', () => {
+    const json = advisorSettings({ guardCommand: 'guard # AW_VM_GUARD', matcher: 'Read|Grep|Glob', timeoutSeconds: 5, userSettings });
+    assert.ok(!json.includes('sk-secret-value'), 'settings env never reaches argv');
+    assert.deepEqual(JSON.parse(json), {
+      apiKeyHelper: '/bin/key-helper',
+      permissions: { deny: ['Read(~/private/**)'], ask: ['Read(./.env)'] },
+      hooks: { PreToolUse: [{ matcher: 'Read|Grep|Glob', hooks: [{ type: 'command', command: 'guard # AW_VM_GUARD', timeout: 5, onFailure: 'block' }] }] },
+    });
+  });
+
+  test('advisorEnv keeps string env values for the process environment', () => {
+    assert.deepEqual(advisorEnv(userSettings), { ANTHROPIC_API_KEY: 'sk-secret-value' });
+    assert.deepEqual(advisorEnv(null), {});
+  });
+
+  test('works without user settings and refuses to run without a guard command', () => {
+    const doc = JSON.parse(advisorSettings({ guardCommand: 'g', matcher: 'Read', timeoutSeconds: 5, userSettings: null }));
+    assert.deepEqual(Object.keys(doc), ['hooks']);
+    assert.throws(() => advisorSettings({ guardCommand: '', matcher: 'Read', timeoutSeconds: 5 }), /guardCommand is required/);
   });
 });
