@@ -8,7 +8,7 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
-## 2026-12-16: Save reminders and end-of-turn capture reach Codex, Cursor, Copilot, Antigravity and OpenCode
+## 2026-12-16: Save reminders and end-of-turn capture reach Codex, Cursor, Copilot, Antigravity and OpenCode; work threads
 
 The workspace installs the memory hooks for Codex, Cursor, Copilot, Antigravity and OpenCode at user level, and user-level hooks were never allowed to ask an agent to keep going. So the save reminder from the previous update reached only Claude Code. Live checks of the five apps found three more gaps: headless `cursor-agent -p` never fires its stop hook, Copilot CLI edits made with `apply_patch` were not seen, and OpenCode's end-of-turn capture never ran at all.
 
@@ -17,6 +17,7 @@ The workspace installs the memory hooks for Codex, Cursor, Copilot, Antigravity 
 - **Fixed:** Cursor also captures at `sessionEnd`, which headless `cursor-agent -p` runs (the way swarm workers run) when it never runs `stop`. A second capture of an unchanged transcript changes nothing.
 - **Fixed:** OpenCode 2.5 captures at the end of every turn. It ends a turn with a different event than older versions, and headless `opencode run` stopped the capture process within milliseconds. The plugin now listens for both events and starts the capture in its own process, which ends itself after 30 seconds at most. Checked live on macOS; Windows is not verified.
 - **Fixed:** commits, merges and rebases written as `git --no-pager commit`, `git -P ...` or `git --git-dir=... commit` count as work.
+- **Added:** work threads (`aw-memory thread new|note|show|list|close|fork|sweep`): a running journal of one piece of work that any app or swarm worker can add to, kept in the memory cache. Workers add notes without waiting on each other, and upkeep removes threads idle for 30 days. See [Work Threads](./project-memory/project-memory-maintenance.md#work-threads).
 - **How to use:** nothing to run. After the next update, the installer refreshes the hooks in all five apps; an agent in Codex, Cursor, Copilot or Antigravity that changed files without saving what it learned is asked once to save it. OpenCode and headless `cursor-agent -p` capture the turn but show no reminder, since neither waits for the hook's answer.
 
 ## 2026-12-15: The VM guard now also runs inside the model-split advisor
