@@ -11,6 +11,11 @@ node_modules/
 .agents/claude-agents/
 .agents/agents/
 .agents/codex-agents/
+.agents/copilot-agents/
+.agents/cursor-agents/
+.agents/opencode-agents/
+.agents/copilot-instructions/
+.agents/rules-compact.json
 .agents/skill-overrides.json
 .cursor/rules/agentic-workspace.mdc
 AGENT.md

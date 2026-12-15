@@ -30,7 +30,8 @@ The instruction sources are `.aw_registry/workspace/instructions/agent-workspace
 | `.cursor/rules/agentic-workspace.mdc` | Same | No |
 | `.agents/global/CLAUDE.md`, `.agents/global/GEMINI.md`, `.agents/global/AGENTS.md` | `global.md` and the rule manifest | No |
 | `.agents/rules/aw-<domain>.md`, `.agents/antigravity-rules/aw-<domain>.md` | `domainPaths` and domain rules in `.aw_rules/rule-manifest.json` | No |
-| `.agents/claude-agents/<name>.md`, `.agents/agents/<name>.md`, `.agents/codex-agents/<name>.toml` | `.aw_registry/workspace/agents/*.md` | No |
+| `.agents/claude-agents/<name>.md`, `.agents/agents/<name>.md`, `.agents/codex-agents/<name>.toml`, `.agents/copilot-agents/<name>.agent.md`, `.agents/cursor-agents/<name>.md`, `.agents/opencode-agents/<name>.md` | `.aw_registry/workspace/agents/*.md` | No |
+| `.agents/copilot-instructions/aw-<domain>.instructions.md`, `.agents/rules-compact.json` | `domainPaths` and domain rules in `.aw_rules/rule-manifest.json` | No |
 
 Check: `node scripts/sync-instructions.mjs --check`; the workspace tests also verify that the rules digest reaches every repo instruction file.
 

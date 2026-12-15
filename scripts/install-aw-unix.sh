@@ -300,6 +300,8 @@ prune_managed_backups() {
     "${AW_HOME}/.cursor" \
     "${AW_HOME}/.copilot" \
     "${COPILOT_AGENTS_TARGET}" \
+    "${COPILOT_INSTRUCTION_RULES_TARGET}" \
+    "${CURSOR_AGENTS_TARGET}" \
     "${AW_HOME}/.claude" \
     "${CLAUDE_AGENTS_TARGET}" \
     "${AW_CODEX_HOME}" \
@@ -465,6 +467,12 @@ CLAUDE_AGENT_DEFS_SOURCE="${REPO_ROOT}/.agents/claude-agents"
 AGENT_DEFS_SOURCE="${REPO_ROOT}/.agents/agents"
 CLAUDE_AGENTS_TARGET="${AW_HOME}/.claude/agents"
 COPILOT_AGENTS_TARGET="${AW_HOME}/.copilot/agents"
+COPILOT_AGENT_DEFS_SOURCE="${REPO_ROOT}/.agents/copilot-agents"
+CURSOR_AGENT_DEFS_SOURCE="${REPO_ROOT}/.agents/cursor-agents"
+CURSOR_AGENTS_TARGET="${AW_HOME}/.cursor/agents"
+OPENCODE_AGENT_DEFS_SOURCE="${REPO_ROOT}/.agents/opencode-agents"
+COPILOT_INSTRUCTION_RULES_SOURCE="${REPO_ROOT}/.agents/copilot-instructions"
+COPILOT_INSTRUCTION_RULES_TARGET="${AW_HOME}/.copilot/instructions"
 GEMINI_AGENTS_TARGET="${AW_GEMINI_CONFIG_DIR}/agents"
 OPENCODE_AGENTS_TARGET="${AW_OPENCODE_CONFIG_DIR}/agents"
 OPENCODE_PLUGINS_TARGET="${AW_OPENCODE_CONFIG_DIR}/plugins"
@@ -499,13 +507,36 @@ for agent_source in "${CLAUDE_AGENT_DEFS_SOURCE}"/*.md; do
   [ -e "${agent_source}" ] || continue
   agent_name="$(basename "${agent_source}")"
   link_path "${agent_source}" "${CLAUDE_AGENTS_TARGET}/${agent_name}" "${AGENT_DEFS_SOURCE}/${agent_name}"
-  link_path "${agent_source}" "${COPILOT_AGENTS_TARGET}/${agent_name}" "${AGENT_DEFS_SOURCE}/${agent_name}"
+  # Copilot now reads its own .agent.md files; drop only the old link into this clone.
+  old_copilot_link="${COPILOT_AGENTS_TARGET}/${agent_name}"
+  if [ -L "${old_copilot_link}" ]; then
+    old_copilot_dest="$(readlink "${old_copilot_link}")"
+    if [ "${old_copilot_dest}" = "${agent_source}" ] || [ "${old_copilot_dest}" = "${AGENT_DEFS_SOURCE}/${agent_name}" ]; then
+      rm -f "${old_copilot_link}"
+    fi
+  fi
+done
+for agent_source in "${COPILOT_AGENT_DEFS_SOURCE}"/*.agent.md; do
+  [ -e "${agent_source}" ] || continue
+  link_path "${agent_source}" "${COPILOT_AGENTS_TARGET}/$(basename "${agent_source}")"
+done
+for agent_source in "${CURSOR_AGENT_DEFS_SOURCE}"/*.md; do
+  [ -e "${agent_source}" ] || continue
+  link_path "${agent_source}" "${CURSOR_AGENTS_TARGET}/$(basename "${agent_source}")"
+done
+for agent_source in "${OPENCODE_AGENT_DEFS_SOURCE}"/*.md; do
+  [ -e "${agent_source}" ] || continue
+  agent_name="$(basename "${agent_source}")"
+  link_path "${agent_source}" "${OPENCODE_AGENTS_TARGET}/${agent_name}" "${AGENT_DEFS_SOURCE}/${agent_name}"
+done
+for rule_source in "${COPILOT_INSTRUCTION_RULES_SOURCE}"/*.instructions.md; do
+  [ -e "${rule_source}" ] || continue
+  link_path "${rule_source}" "${COPILOT_INSTRUCTION_RULES_TARGET}/$(basename "${rule_source}")"
 done
 for agent_source in "${AGENT_DEFS_SOURCE}"/*.md; do
   [ -e "${agent_source}" ] || continue
   agent_name="$(basename "${agent_source}")"
   link_path "${agent_source}" "${GEMINI_AGENTS_TARGET}/${agent_name}"
-  link_path "${agent_source}" "${OPENCODE_AGENTS_TARGET}/${agent_name}"
 done
 
 # Install each Codex role without replacing the user's agents directory.
@@ -916,7 +947,9 @@ Installed Agentic Workspace links:
   ${CURSOR_REFERENCES_TARGET} -> ${AGENTS_REFERENCES_SOURCE}
   ${COPILOT_INSTRUCTIONS_TARGET} -> ${CODEX_INSTRUCTIONS_SOURCE}
   ${COPILOT_SKILLS_TARGET} -> ${AGENTS_SKILLS_SOURCE}
-  ${COPILOT_AGENTS_TARGET}/<name>.md -> ${CLAUDE_AGENT_DEFS_SOURCE}/<name>.md (scout, runner, implementer, advisor)
+  ${COPILOT_AGENTS_TARGET}/<name>.agent.md -> ${COPILOT_AGENT_DEFS_SOURCE}/<name>.agent.md (scout, runner, implementer, advisor)
+  ${COPILOT_INSTRUCTION_RULES_TARGET}/aw-<domain>.instructions.md -> ${COPILOT_INSTRUCTION_RULES_SOURCE}/aw-<domain>.instructions.md
+  ${CURSOR_AGENTS_TARGET}/<name>.md -> ${CURSOR_AGENT_DEFS_SOURCE}/<name>.md (scout, runner, implementer, advisor)
   ${CLAUDE_SKILLS_TARGET} -> ${AGENTS_SKILLS_SOURCE}
   ${CLAUDE_REFERENCES_TARGET} -> ${AGENTS_REFERENCES_SOURCE}
   ${CODEX_INSTRUCTIONS_TARGET} -> ${CODEX_INSTRUCTIONS_SOURCE}
@@ -930,7 +963,7 @@ Installed Agentic Workspace links:
   ${OPENCODE_INSTRUCTIONS_TARGET} -> ${CODEX_INSTRUCTIONS_SOURCE}
   ${OPENCODE_REFERENCES_TARGET} -> ${AGENTS_REFERENCES_SOURCE}
   ${OPENCODE_SKILLS_TARGET} -> ${AGENTS_SKILLS_SOURCE}
-  ${OPENCODE_AGENTS_TARGET}/<name>.md -> ${AGENT_DEFS_SOURCE}/<name>.md (scout, runner, implementer, advisor)
+  ${OPENCODE_AGENTS_TARGET}/<name>.md -> ${OPENCODE_AGENT_DEFS_SOURCE}/<name>.md (scout, runner, implementer, advisor)
 Installed Codex role copies in ${CODEX_AGENTS_TARGET}/
 EOF
 

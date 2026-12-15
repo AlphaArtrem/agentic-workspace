@@ -10,7 +10,7 @@ sidebar_position: 5
 
 ## Why a pull alone is not enough
 
-The files your agents actually read (`AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/agentic-workspace.mdc`, `.agents/skills/`, `.agents/references/`, `.agents/global/`, `.agents/rules/`, `.agents/antigravity-rules/`, `.agents/agents/`, `.agents/claude-agents/`, and `.agents/codex-agents/`) are generated and gitignored. `git pull` updates their canonical sources under `.aw_registry/` and `.aw_rules/`, but leaves the generated copies as they were until a sync script runs.
+The files your agents actually read (`AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/agentic-workspace.mdc`, `.agents/skills/`, `.agents/references/`, `.agents/global/`, `.agents/rules/`, `.agents/antigravity-rules/`, `.agents/agents/`, `.agents/claude-agents/`, `.agents/codex-agents/`, `.agents/copilot-agents/`, `.agents/cursor-agents/`, `.agents/opencode-agents/`, `.agents/copilot-instructions/`, and `.agents/rules-compact.json`) are generated and gitignored. `git pull` updates their canonical sources under `.aw_registry/` and `.aw_rules/`, but leaves the generated copies as they were until a sync script runs.
 
 The links in your home directory point at those generated paths inside the clone, so they do not need to change. The sync scripts rewrite the files in place: `sync-skills.mjs` deletes and recreates `.agents/skills/` and `.agents/references/` at the same paths, and the existing links keep working.
 

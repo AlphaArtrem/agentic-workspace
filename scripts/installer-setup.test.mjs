@@ -227,6 +227,15 @@ async function createInstallSandbox(t) {
     await writeFile(join(repo, '.agents', 'claude-agents', `${name}.md`), `# claude ${name}\n`);
     await writeFile(join(repo, '.agents', 'agents', `${name}.md`), `# antigravity ${name}\n`);
   }
+  for (const dir of ['copilot-agents', 'cursor-agents', 'opencode-agents', 'copilot-instructions']) {
+    await mkdir(join(repo, '.agents', dir), { recursive: true });
+  }
+  for (const name of ['scout', 'runner', 'implementer', 'advisor']) {
+    await writeFile(join(repo, '.agents', 'copilot-agents', `${name}.agent.md`), `# copilot ${name}\n`);
+    await writeFile(join(repo, '.agents', 'cursor-agents', `${name}.md`), `# cursor ${name}\n`);
+    await writeFile(join(repo, '.agents', 'opencode-agents', `${name}.md`), `# opencode ${name}\n`);
+  }
+  await writeFile(join(repo, '.agents', 'copilot-instructions', 'aw-qa.instructions.md'), '---\napplyTo: "**/*.test.*"\n---\n# qa\n');
   await mkdir(join(repo, '.agents', 'codex-agents'), { recursive: true });
   for (const name of ['scout', 'runner', 'implementer']) {
     await writeFile(join(repo, '.agents', 'codex-agents', `${name}.toml`), generatedCodexRole(name));
@@ -808,6 +817,75 @@ test('windows installers wire the user-level hooks and .cmd shims', async () => 
   assert.match(uninstall, /\.cmd/);
   assert.match(uninstall, /'token-bench'/);
   assert.match(uninstall, /'mnema'/);
+});
+
+test('unix installer links Copilot, Cursor, OpenCode agents and Copilot instructions, migrating old links', unixOnly, async (t) => {
+  const { repo, home, run } = await createInstallSandbox(t);
+  await mkdir(join(home, '.copilot', 'agents'), { recursive: true });
+  await symlink(join(repo, '.agents', 'claude-agents', 'scout.md'), join(home, '.copilot', 'agents', 'scout.md'));
+  await symlink(join(repo, '.agents', 'agents', 'runner.md'), join(home, '.copilot', 'agents', 'runner.md'));
+  await writeFile(join(home, '.copilot', 'agents', 'mine.md'), 'my agent\n');
+  await writeFile(join(home, '.copilot', 'agents', 'advisor.md'), 'my own advisor\n');
+  await mkdir(join(home, '.config', 'opencode', 'agents'), { recursive: true });
+  await symlink(join(repo, '.agents', 'agents', 'scout.md'), join(home, '.config', 'opencode', 'agents', 'scout.md'));
+
+  run('install-aw-unix.sh');
+
+  for (const name of ['scout', 'runner', 'implementer', 'advisor']) {
+    assert.equal(await readlink(join(home, '.copilot', 'agents', `${name}.agent.md`)), join(repo, '.agents', 'copilot-agents', `${name}.agent.md`));
+    assert.equal(await readlink(join(home, '.cursor', 'agents', `${name}.md`)), join(repo, '.agents', 'cursor-agents', `${name}.md`));
+    assert.equal(await readlink(join(home, '.config', 'opencode', 'agents', `${name}.md`)), join(repo, '.agents', 'opencode-agents', `${name}.md`));
+  }
+  assert.equal(await readlink(join(home, '.copilot', 'instructions', 'aw-qa.instructions.md')), join(repo, '.agents', 'copilot-instructions', 'aw-qa.instructions.md'));
+  await assert.rejects(lstat(join(home, '.copilot', 'agents', 'scout.md')), { code: 'ENOENT' });
+  await assert.rejects(lstat(join(home, '.copilot', 'agents', 'runner.md')), { code: 'ENOENT' });
+  assert.equal(await readFile(join(home, '.copilot', 'agents', 'mine.md'), 'utf8'), 'my agent\n');
+  assert.equal(await readFile(join(home, '.copilot', 'agents', 'advisor.md'), 'utf8'), 'my own advisor\n');
+  const opencodeBackups = (await readdir(join(home, '.config', 'opencode', 'agents'))).filter((n) => n.includes('.aw-backup-'));
+  assert.deepEqual(opencodeBackups, [], 'legacy OpenCode link migrates without a backup');
+
+  const inode = (await lstat(join(home, '.cursor', 'agents', 'scout.md'))).ino;
+  run('install-aw-unix.sh');
+  assert.equal((await lstat(join(home, '.cursor', 'agents', 'scout.md'))).ino, inode, 'second install changes nothing');
+
+  await writeFile(join(home, '.cursor', 'agents', 'user.md'), 'user cursor agent\n');
+  run('uninstall-aw-unix.sh');
+  for (const link of [
+    ['.copilot', 'agents', 'scout.agent.md'], ['.cursor', 'agents', 'scout.md'],
+    ['.config', 'opencode', 'agents', 'scout.md'], ['.copilot', 'instructions', 'aw-qa.instructions.md'],
+  ]) {
+    await assert.rejects(lstat(join(home, ...link)), { code: 'ENOENT' }, link.join('/'));
+  }
+  assert.equal(await readFile(join(home, '.copilot', 'agents', 'mine.md'), 'utf8'), 'my agent\n');
+  assert.equal(await readFile(join(home, '.cursor', 'agents', 'user.md'), 'utf8'), 'user cursor agent\n');
+});
+
+test('unix uninstaller still removes an old-style Copilot agent link into this clone', unixOnly, async (t) => {
+  const { repo, home, run } = await createInstallSandbox(t);
+  await mkdir(join(home, '.copilot', 'agents'), { recursive: true });
+  await symlink(join(repo, '.agents', 'claude-agents', 'scout.md'), join(home, '.copilot', 'agents', 'scout.md'));
+  await writeFile(join(home, '.copilot', 'agents', 'mine.md'), 'my agent\n');
+  run('uninstall-aw-unix.sh');
+  await assert.rejects(lstat(join(home, '.copilot', 'agents', 'scout.md')), { code: 'ENOENT' });
+  assert.equal(await readFile(join(home, '.copilot', 'agents', 'mine.md'), 'utf8'), 'my agent\n');
+});
+
+test('windows installer and uninstaller wire the per-app agent and Copilot instruction links', async () => {
+  const install = await readFile(join(repoRoot, 'scripts', 'install-aw-windows.ps1'), 'utf8');
+  const uninstall = await readFile(join(repoRoot, 'scripts', 'uninstall-aw-windows.ps1'), 'utf8');
+  assert.match(install, /'\.agents\/copilot-agents'/);
+  assert.match(install, /-Filter '\*\.agent\.md'[\s\S]*New-WorkspaceLink[^\n]*copilotAgentsTarget/);
+  assert.match(install, /'\.agents\/cursor-agents'[\s\S]*cursorAgentsTarget \$agentFile\.Name/);
+  assert.match(install, /'\.agents\/opencode-agents'[\s\S]*opencodeAgentsTarget \$agentFile\.Name\) -LegacySourcePath/);
+  assert.match(install, /'\.agents\/copilot-instructions'[\s\S]*-Filter '\*\.instructions\.md'[\s\S]*copilotInstructionRulesTarget/);
+  assert.doesNotMatch(install, /New-WorkspaceLink[^\n]*copilotAgentsTarget \$agentFile\.Name\) -LegacySourcePath/);
+  assert.match(install, /\$cursorAgentsTarget,/);
+  assert.match(install, /\$copilotInstructionRulesTarget,/);
+  for (const dir of ['copilot-agents', 'cursor-agents', 'opencode-agents', 'copilot-instructions']) {
+    assert.match(uninstall, new RegExp(`Dir = '\\.agents/${dir}'`));
+    assert.match(uninstall, new RegExp(`Remove-PathIfPresent \\(Join-Path \\$repoRoot '\\.agents/${dir}'\\)`));
+  }
+  assert.match(uninstall, /Remove-WorkspaceLink -SourcePath \$kindFile\.FullName -TargetPath \$kindTarget[\s\S]*userTargets \+= \$kindTarget/);
 });
 
 test('unix installer links each agent file and leaves the user\'s other agents alone', unixOnly, async (t) => {
@@ -2771,8 +2849,8 @@ test('install-aw-unix.sh and uninstall-aw-unix.sh E2E manage Copilot links, gate
   );
   for (const role of ['advisor', 'implementer', 'runner', 'scout']) {
     assert.equal(
-      await readlink(join(copilotDir, 'agents', `${role}.md`)),
-      join(repoCopy, '.agents', 'claude-agents', `${role}.md`),
+      await readlink(join(copilotDir, 'agents', `${role}.agent.md`)),
+      join(repoCopy, '.agents', 'copilot-agents', `${role}.agent.md`),
     );
   }
   assert.equal(await readFile(join(copilotDir, 'agents', 'user-agent.md'), 'utf8'), '# user agent\n');
@@ -2926,7 +3004,7 @@ test('install-aw-unix.sh and uninstall-aw-unix.sh E2E manage OpenCode links, plu
   for (const role of ['advisor', 'implementer', 'runner', 'scout']) {
     assert.equal(
       await readlink(join(opencodeDir, 'agents', `${role}.md`)),
-      join(repoCopy, '.agents', 'agents', `${role}.md`),
+      join(repoCopy, '.agents', 'opencode-agents', `${role}.md`),
     );
   }
   assert.equal(await readFile(customAgentPath, 'utf8'), '# user custom opencode agent\n');
@@ -3237,7 +3315,8 @@ test('install-aw-unix.sh and uninstall-aw-unix.sh full 6-app E2E under AW_HOME !
   assert.equal(await readlink(join(copilotDir, 'copilot-instructions.md')), join(repoCopy, '.agents', 'global', 'AGENTS.md'));
   assert.equal(await readlink(join(copilotDir, 'skills')), join(repoCopy, '.agents', 'skills'));
   for (const role of ['advisor', 'implementer', 'runner', 'scout']) {
-    assert.equal(await readlink(join(copilotDir, 'agents', `${role}.md`)), join(repoCopy, '.agents', 'claude-agents', `${role}.md`));
+    assert.equal(await readlink(join(copilotDir, 'agents', `${role}.agent.md`)), join(repoCopy, '.agents', 'copilot-agents', `${role}.agent.md`));
+    assert.equal(await readlink(join(cursorDir, 'agents', `${role}.md`)), join(repoCopy, '.agents', 'cursor-agents', `${role}.md`));
   }
   const copilotDoc = JSON.parse(await readFile(join(copilotDir, 'hooks', 'aw-hooks.json'), 'utf8'));
   assert.ok(copilotDoc.hooks.postToolUse.some((h) => h.bash === 'echo keep-user-copilot'));
@@ -3252,7 +3331,7 @@ test('install-aw-unix.sh and uninstall-aw-unix.sh full 6-app E2E under AW_HOME !
   assert.equal(await readlink(join(opencodeDir, 'references')), join(repoCopy, '.agents', 'references'));
   assert.equal(await readlink(join(opencodeDir, 'skills')), join(repoCopy, '.agents', 'skills'));
   for (const role of ['advisor', 'implementer', 'runner', 'scout']) {
-    assert.equal(await readlink(join(opencodeDir, 'agents', `${role}.md`)), join(repoCopy, '.agents', 'agents', `${role}.md`));
+    assert.equal(await readlink(join(opencodeDir, 'agents', `${role}.md`)), join(repoCopy, '.agents', 'opencode-agents', `${role}.md`));
   }
   const ocPluginDir = join(opencodeDir, 'plugins', 'aw-memory');
   assert.equal(JSON.parse(await readFile(join(ocPluginDir, 'package.json'), 'utf8')).name, 'aw-memory-opencode-plugin');

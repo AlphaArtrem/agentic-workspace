@@ -84,16 +84,19 @@ When `CODEX_HOME` is set, the installers and uninstallers use it for Codex hooks
 The `scout`, `runner`, `implementer`, and `advisor` (Opus, for hard judgement from a Sonnet main session) subagent definitions live in `.aw_registry/workspace/agents/`. Edit them there and run `node scripts/sync-instructions.mjs`.
 
 - **Claude Code:** mirrored verbatim to `.agents/claude-agents/<name>.md` (gitignored) and linked file by file into `~/.claude/agents/`; your own agents in that folder are never replaced.
-- **Antigravity:** converted into `.agents/agents/<name>.md` (gitignored) with Antigravity native tool names (`read_file`, `edit_file`, `write_file`, `run_command`, `manage_task`, `search_web`, `send_message`), `subagent: true`, `mainAgent: false`, `commandExecutionPolicy: sandbox`, and `model` from `ANTIGRAVITY_MODEL_BY_CLAUDE_MODEL`. Because Antigravity discovers workspace subagents in `<repo>/.agents/agents/*.md` at higher priority than `~/.gemini/config/agents/*.md`, keeping Antigravity-native files in `.agents/agents/` avoids shadowing inside this repository while linking the same files into `~/.gemini/config/agents/`.
-- **Codex:** converted into `.agents/codex-agents/<name>.toml` and copied into `~/.codex/agents/`.
+- **Antigravity:** converted into `.agents/agents/<name>.md` (gitignored) with Antigravity native tool names (`read_file`, `edit_file`, `write_file`, `run_command`, `manage_task`, `search_web`, `send_message`; a read-only agent gets no `run_command`, `manage_task`, `edit_file` or `write_file`), `subagent: true`, `mainAgent: false`, `commandExecutionPolicy: sandbox`, and `model` from `ANTIGRAVITY_MODEL_BY_CLAUDE_MODEL`. Because Antigravity discovers workspace subagents in `<repo>/.agents/agents/*.md` at higher priority than `~/.gemini/config/agents/*.md`, keeping Antigravity-native files in `.agents/agents/` avoids shadowing inside this repository while linking the same files into `~/.gemini/config/agents/`.
+- **Codex:** converted into `.agents/codex-agents/<name>.toml` and copied into `~/.codex/agents/`. Role files carry no turn limit: Codex has no such key.
+- **GitHub Copilot (VS Code and CLI):** converted into `.agents/copilot-agents/<name>.agent.md` and linked into `~/.copilot/agents/`. Tools use Copilot's aliases (`read`, `search`, `edit`, `execute`, `web`); no `model`, so the agent runs on the session's model.
+- **Cursor:** converted into `.agents/cursor-agents/<name>.md` (`model: fast` for `haiku`, otherwise `inherit`; `readonly`) and linked into `~/.cursor/agents/`, which the Cursor app reads. The `cursor-agent` CLI reads only a repository's `.cursor/agents/`.
+- **OpenCode:** converted into `.agents/opencode-agents/<name>.md` (`mode: subagent`, no `model`) and linked into `~/.config/opencode/agents/`.
 
-| Claude `model` | Codex model | Antigravity model |
-| --- | --- | --- |
-| `fable` | `gpt-6.2-astra` | `pro` |
-| `opus` | `gpt-6.2-sol` | `pro` |
-| `sonnet` | `gpt-6.2-sol` | `inherit` |
-| `haiku` | `gpt-6-luna` | `flash` |
+| Claude `model` | Codex model | Antigravity model | Cursor model |
+| --- | --- | --- | --- |
+| `fable` | `gpt-6.3-astra` | `pro` | `inherit` |
+| `opus` | `gpt-6.2-sol` | `pro` | `inherit` |
+| `sonnet` | `gpt-6.1-sol` | `inherit` | `inherit` |
+| `haiku` | `gpt-6-luna` | `flash` | `fast` |
 
-An agent's `codexSandbox` frontmatter key (`read-only` or `workspace-write`) sets its Codex sandbox; `scout` uses `read-only`. Without it, an agent that can run shell commands or edit files gets `workspace-write`, the same reach it has in Claude Code, and any other gets `read-only`. Claude Code ignores the key. A new Claude tier fails the sync until it is added to the map.
+An agent's `codexSandbox` frontmatter key (`read-only` or `workspace-write`) sets its Codex sandbox; `scout` and `advisor` use `read-only`. A read-only agent gets no shell or write tool in any app: Antigravity drops `run_command`, `manage_task`, `edit_file` and `write_file`, Copilot drops `execute` and `edit`, Cursor sets `readonly: true`, and OpenCode denies `edit` and `bash`. Unlike in Claude Code, where both list `Bash`, `scout` and `advisor` cannot run shell commands (`git diff`, `rg`) in those apps, so put a diff to review in the advisor's brief. Without it, an agent that can run shell commands or edit files gets `workspace-write`, the same reach it has in Claude Code, and any other gets `read-only`. Claude Code ignores the key. A new Claude tier fails the sync until it is added to the map.
 
 Each Claude agent also sets `maxTurns` frontmatter (`scout: 30`, `runner: 20`, `implementer: 150`, `advisor: 50`) to cap runaway loops without blocking normal slices. `scout` and `runner` set `omitClaudeMd: true` to save startup context, whereas `implementer` and `advisor` omit `omitClaudeMd` so they keep `CLAUDE.md` and project memory rules when editing code or reviewing decisions.

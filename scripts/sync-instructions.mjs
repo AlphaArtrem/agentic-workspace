@@ -18,14 +18,19 @@ const antigravityRulesDir = fromRepoRoot('.agents', 'antigravity-rules');
 const agentsSourceDir = fromRepoRoot('.aw_registry', 'workspace', 'agents');
 const claudeAgentsDir = fromRepoRoot('.agents', 'claude-agents');
 const agentsDir = fromRepoRoot('.agents', 'agents');
+const copilotAgentsDir = fromRepoRoot('.agents', 'copilot-agents');
+const cursorAgentsDir = fromRepoRoot('.agents', 'cursor-agents');
+const opencodeAgentsDir = fromRepoRoot('.agents', 'opencode-agents');
+const copilotInstructionsDir = fromRepoRoot('.agents', 'copilot-instructions');
 const codexAgentsDir = fromRepoRoot('.agents', 'codex-agents');
 // Claude model tier -> the Codex model with the same workflow role, checked
-// against Codex's bundled model catalog (codex debug models --bundled), 2026-12-04.
+// against Codex's bundled model catalog (codex debug models --bundled), 2026-12-15.
+// Each tier gets its own model so a cheaper role never runs on the advisor's model.
 // An agent naming a tier missing here fails the sync instead of guessing.
 export const CODEX_MODEL_BY_CLAUDE_MODEL = Object.freeze({
-  fable: 'gpt-6.2-astra',
+  fable: 'gpt-6.3-astra',
   opus: 'gpt-6.2-sol',
-  sonnet: 'gpt-6.2-sol',
+  sonnet: 'gpt-6.1-sol',
   haiku: 'gpt-6-luna',
 });
 export const ANTIGRAVITY_MODEL_BY_CLAUDE_MODEL = Object.freeze({
@@ -45,6 +50,26 @@ export const CLAUDE_TO_ANTIGRAVITY_TOOLS = Object.freeze({
   WebSearch: Object.freeze(['search_web']),
   WebFetch: Object.freeze(['search_web']),
 });
+// Antigravity tools that run commands or change files; a read-only agent gets none.
+const ANTIGRAVITY_WRITE_TOOLS = new Set(['run_command', 'manage_task', 'edit_file', 'write_file']);
+// Claude tool -> the cross-app tool alias that VS Code Copilot and Copilot CLI accept.
+export const CLAUDE_TO_COPILOT_TOOLS = Object.freeze({
+  Read: 'read',
+  Grep: 'search',
+  Glob: 'search',
+  Edit: 'edit',
+  MultiEdit: 'edit',
+  Write: 'edit',
+  Bash: 'execute',
+  WebSearch: 'web',
+  WebFetch: 'web',
+});
+const COPILOT_WRITE_TOOLS = new Set(['edit', 'execute']);
+// Cursor subagents take `inherit` (the session model) or `fast`; only the cheapest tier asks for fast.
+const CURSOR_MODEL_BY_CLAUDE_MODEL = Object.freeze({ fable: 'inherit', opus: 'inherit', sonnet: 'inherit', haiku: 'fast' });
+// Per-domain text that AW4's PreToolUse hooks inject once per session. Sized so no
+// MUST rule is cut (largest domain, QA, is ~600 characters); the sync fails above it.
+export const MAX_COMPACT_RULE_CHARS = 700;
 const CODEX_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 const RULE_FILE_PATTERN = /^aw-.+\.md$/;
 
@@ -96,7 +121,7 @@ export async function buildGeneratedInstructions() {
 
   const body = `${instructions}\n\n${digest.trim()}`;
   return {
-    'AGENTS.md': `${buildHeader('AGENTS.md')}${body.replace(CLAUDE_AUTO_MEMORY, 'Codex memory')}\n`,
+    'AGENTS.md': `${buildHeader('AGENTS.md')}${body.replace(CLAUDE_AUTO_MEMORY, 'harness memory')}\n`,
     'CLAUDE.md': `${buildHeader('CLAUDE.md')}${body}\n`,
     'AGENT.md': `${buildHeader('AGENT.md')}${body.replace(CLAUDE_AUTO_MEMORY, 'harness memory')}\n`,
     '.cursor/rules/agentic-workspace.mdc': buildCursorRule(body.replace(CLAUDE_AUTO_MEMORY, 'harness memory')),
@@ -153,6 +178,24 @@ export function expandAntigravityGlobs(globs) {
   return [...new Set(expanded)].join(', ');
 }
 
+// `.agents/rules-compact.json`: one short text per path-scoped domain, with its globs
+// brace-expanded, for hooks that add a domain's rules when a matching file is touched.
+export function buildCompactRulesJson(scoped) {
+  const domains = {};
+  for (const [domain, { title, globs, lines }] of scoped) {
+    const text = lines.map((line) => line.replace(/^- /, '').replace(/ \(details: [^)]*\)$/, '')).join(' ');
+    if (text.length > MAX_COMPACT_RULE_CHARS) {
+      throw new Error(`rules-compact: ${domain} is ${text.length} characters (cap ${MAX_COMPACT_RULE_CHARS}); shorten its rules`);
+    }
+    domains[domain] = {
+      title,
+      globs: [...new Set(globs.flatMap((glob) => expandBraces(String(glob).trim())).filter(Boolean))],
+      text,
+    };
+  }
+  return `${JSON.stringify({ version: 1, generatedFrom: 'rule-manifest.json', domains }, null, 2)}\n`;
+}
+
 // The user-level files linked into ~/.claude, ~/.codex, and ~/.gemini: global.md
 // plus a compact rules digest, and one path-scoped rules file per domain with globs.
 export async function buildGlobalInstructions() {
@@ -173,7 +216,7 @@ export async function buildGlobalInstructions() {
   ].join('\n');
   const scopedSections = [...scoped.values()].map((d) => `### ${d.title}\n\n${d.lines.join('\n')}`).join('\n\n');
   const agents = [
-    '# AGENTS.md', '', generatedFrom, '', global.replace(CLAUDE_AUTO_MEMORY, 'Codex memory'), '',
+    '# AGENTS.md', '', generatedFrom, '', global.replace(CLAUDE_AUTO_MEMORY, 'harness memory'), '',
     rules(`${globalSections}\n\n${scopedSections}`), '',
   ].join('\n');
   assertWithinCap('.agents/global/CLAUDE.md', claude, MAX_GLOBAL_CLAUDE_BYTES);
@@ -201,7 +244,18 @@ export async function buildGlobalInstructions() {
     outputs[`.agents/antigravity-rules/aw-${domain}.md`] = [
       ...antigravityFrontmatter, '', `# ${title} rules`, '', generatedFrom, '', ...lines, '',
     ].join('\n');
+
+    // VS Code Copilot and Copilot CLI read ~/.copilot/instructions/*.instructions.md and
+    // apply each one when a file matches its comma-separated `applyTo` globs.
+    const copilotGlobs = [...new Set(globs.flatMap((glob) => expandBraces(String(glob).trim())).filter(Boolean))];
+    outputs[`.agents/copilot-instructions/aw-${domain}.instructions.md`] = [
+      '---',
+      `description: ${JSON.stringify(`${title} engineering rules for matching files.`)}`,
+      `applyTo: ${JSON.stringify(copilotGlobs.join(','))}`,
+      '---', '', `# ${title} rules`, '', generatedFrom, '', ...lines, '',
+    ].join('\n');
   }
+  outputs['.agents/rules-compact.json'] = buildCompactRulesJson(scoped);
   return outputs;
 }
 
@@ -244,6 +298,28 @@ export function parseAgentDefinition(name, text) {
 const tomlString = (value) => JSON.stringify(value).replace(/\u007f/g, '\\u007F');
 const CODEX_SANDBOXES = new Set(['read-only', 'workspace-write']);
 
+// An agent's sandbox in every app: `codexSandbox` if set (Claude Code ignores keys it
+// does not know); otherwise one that can run shell commands or edit files may write
+// in the workspace, as in Claude Code. A read-only agent gets no shell or write tool
+// in any app.
+export function agentSandbox(name, fields) {
+  if (fields.codexSandbox && !CODEX_SANDBOXES.has(fields.codexSandbox)) {
+    throw new Error(`${name}: codexSandbox must be read-only or workspace-write`);
+  }
+  const tools = (fields.tools ?? '').split(',').map((tool) => tool.trim());
+  return fields.codexSandbox
+    || (tools.some((tool) => ['Bash', 'Edit', 'Write', 'MultiEdit'].includes(tool)) ? 'workspace-write' : 'read-only');
+}
+
+const agentTools = (fields) => (fields.tools ?? '').split(',').map((tool) => tool.trim()).filter(Boolean);
+const generatedMarker = (name) => `<!-- Generated from .aw_registry/workspace/agents/${name} by scripts/sync-instructions.mjs; do not edit. -->`;
+async function readAgents(sourceDir = agentsSourceDir) {
+  const names = (await readdir(sourceDir)).filter((name) => name.endsWith('.md')).sort();
+  return Promise.all(names.map(async (name) => ({
+    name, ...parseAgentDefinition(name, await readFile(resolve(sourceDir, name), 'utf8')),
+  })));
+}
+
 // One Codex role file per canonical agent, so Codex gets the same scout,
 // runner and implementer as Claude Code. Codex discovers role files in
 // ~/.codex/agents/*.toml; the installer links each one there.
@@ -256,15 +332,8 @@ export async function buildCodexAgents() {
     if (!model) throw new Error(`${name}: no Codex model for Claude model "${fields.model}"; add it to CODEX_MODEL_BY_CLAUDE_MODEL`);
     if (fields.effort && !CODEX_EFFORTS.has(fields.effort)) throw new Error(`${name}: effort "${fields.effort}" has no Codex equivalent`);
     if (body.includes("'''")) throw new Error(`${name}: the body cannot contain ''' (it ends a TOML literal string)`);
-    const tools = (fields.tools ?? '').split(',').map((tool) => tool.trim());
-    // In Codex the sandbox is the main guard. An agent may set `codexSandbox`
-    // (Claude Code ignores keys it does not know); otherwise one that can run
-    // shell commands or edit files may write in the workspace, as in Claude Code.
-    if (fields.codexSandbox && !CODEX_SANDBOXES.has(fields.codexSandbox)) {
-      throw new Error(`${name}: codexSandbox must be read-only or workspace-write`);
-    }
-    const sandbox = fields.codexSandbox
-      || (tools.some((tool) => ['Bash', 'Edit', 'Write'].includes(tool)) ? 'workspace-write' : 'read-only');
+    // In Codex the sandbox is the main guard.
+    const sandbox = agentSandbox(name, fields);
     const lines = [
       `# Generated from .aw_registry/workspace/agents/${name} by scripts/sync-instructions.mjs; do not edit.`,
       `name = ${tomlString(fields.name)}`,
@@ -303,7 +372,9 @@ export async function buildAntigravityAgents(sourceDir = agentsSourceDir) {
       }
       return CLAUDE_TO_ANTIGRAVITY_TOOLS[tool];
     });
-    const tools = [...new Set([...mappedTools, 'send_message'])];
+    const readOnly = agentSandbox(name, fields) === 'read-only';
+    const tools = [...new Set([...mappedTools, 'send_message'])]
+      .filter((tool) => !(readOnly && ANTIGRAVITY_WRITE_TOOLS.has(tool)));
     const lines = [
       '---',
       `name: ${fields.name}`,
@@ -326,12 +397,75 @@ export async function buildAntigravityAgents(sourceDir = agentsSourceDir) {
   return outputs;
 }
 
+// VS Code Copilot and Copilot CLI: ~/.copilot/agents/<name>.agent.md. No `model`, so
+// the agent runs on the session's model (Copilot's model names are not verified here).
+export async function buildCopilotAgents(sourceDir = agentsSourceDir) {
+  const outputs = {};
+  for (const { name, fields, body } of await readAgents(sourceDir)) {
+    const readOnly = agentSandbox(name, fields) === 'read-only';
+    const tools = [...new Set(agentTools(fields).map((tool) => {
+      if (!Object.hasOwn(CLAUDE_TO_COPILOT_TOOLS, tool)) {
+        throw new Error(`${name}: no Copilot tool for Claude tool "${tool}"; add it to CLAUDE_TO_COPILOT_TOOLS`);
+      }
+      return CLAUDE_TO_COPILOT_TOOLS[tool];
+    }))].filter((tool) => !(readOnly && COPILOT_WRITE_TOOLS.has(tool)));
+    outputs[`.agents/copilot-agents/${name.replace(/\.md$/, '.agent.md')}`] = [
+      '---',
+      `name: ${fields.name}`,
+      `description: ${JSON.stringify(fields.description)}`,
+      `tools: ${JSON.stringify(tools)}`,
+      '---', '', generatedMarker(name), '', body, '',
+    ].join('\n');
+  }
+  return outputs;
+}
+
+// Cursor (the app reads ~/.cursor/agents; cursor-agent CLI reads only a repo's .cursor/agents).
+export async function buildCursorAgents(sourceDir = agentsSourceDir) {
+  const outputs = {};
+  for (const { name, fields, body } of await readAgents(sourceDir)) {
+    const model = Object.hasOwn(CURSOR_MODEL_BY_CLAUDE_MODEL, fields.model) ? CURSOR_MODEL_BY_CLAUDE_MODEL[fields.model] : null;
+    if (!model) throw new Error(`${name}: no Cursor model for Claude model "${fields.model}"; add it to CURSOR_MODEL_BY_CLAUDE_MODEL`);
+    outputs[`.agents/cursor-agents/${name}`] = [
+      '---',
+      `name: ${fields.name}`,
+      `description: ${JSON.stringify(fields.description)}`,
+      `model: ${model}`,
+      `readonly: ${agentSandbox(name, fields) === 'read-only'}`,
+      '---', '', generatedMarker(name), '', body, '',
+    ].join('\n');
+  }
+  return outputs;
+}
+
+// OpenCode: ~/.config/opencode/agents/<name>.md, a subagent named after its file. No
+// `model` (OpenCode wants provider/model ids), so it runs on the session's model; a
+// read-only agent may not edit files or run shell commands.
+export async function buildOpenCodeAgents(sourceDir = agentsSourceDir) {
+  const outputs = {};
+  for (const { name, fields, body } of await readAgents(sourceDir)) {
+    const readOnly = agentSandbox(name, fields) === 'read-only';
+    outputs[`.agents/opencode-agents/${name}`] = [
+      '---',
+      `description: ${JSON.stringify(fields.description)}`,
+      'mode: subagent',
+      ...(readOnly ? ['permission:', '  edit: deny', '  bash: deny'] : []),
+      '---', '', generatedMarker(name), '', body, '',
+    ].join('\n');
+  }
+  return outputs;
+}
+
 const GENERATED_DIRS = [
   { dir: rulesDir, relativeDir: '.agents/rules', pattern: RULE_FILE_PATTERN },
   { dir: antigravityRulesDir, relativeDir: '.agents/antigravity-rules', pattern: RULE_FILE_PATTERN },
   { dir: claudeAgentsDir, relativeDir: '.agents/claude-agents', pattern: /\.md$/ },
   { dir: agentsDir, relativeDir: '.agents/agents', pattern: /\.md$/ },
   { dir: codexAgentsDir, relativeDir: '.agents/codex-agents', pattern: /\.toml$/ },
+  { dir: copilotAgentsDir, relativeDir: '.agents/copilot-agents', pattern: /\.agent\.md$/ },
+  { dir: cursorAgentsDir, relativeDir: '.agents/cursor-agents', pattern: /\.md$/ },
+  { dir: opencodeAgentsDir, relativeDir: '.agents/opencode-agents', pattern: /\.md$/ },
+  { dir: copilotInstructionsDir, relativeDir: '.agents/copilot-instructions', pattern: /^aw-.+\.instructions\.md$/ },
 ];
 
 async function staleFiles(dir, relativeDir, pattern, expected) {
@@ -349,6 +483,9 @@ async function main() {
     ...(await buildClaudeAgents()),
     ...(await buildAntigravityAgents()),
     ...(await buildCodexAgents()),
+    ...(await buildCopilotAgents()),
+    ...(await buildCursorAgents()),
+    ...(await buildOpenCodeAgents()),
   };
 
   if (process.argv.includes('--check')) {
@@ -380,7 +517,7 @@ async function main() {
       await rm(resolve(dir, name));
     }
   }
-  process.stdout.write('Synced canonical instructions into repo instruction files, .agents/global/, .agents/rules/, .agents/antigravity-rules/, .agents/claude-agents/, .agents/agents/, and .agents/codex-agents/.\n');
+  process.stdout.write('Synced canonical instructions into repo instruction files, .agents/global/, .agents/rules/, .agents/antigravity-rules/, .agents/claude-agents/, .agents/agents/, .agents/codex-agents/, .agents/copilot-agents/, .agents/cursor-agents/,\n.agents/opencode-agents/, .agents/copilot-instructions/, and .agents/rules-compact.json.\n');
 }
 
 // Runs only as a script, so tests can import buildGeneratedInstructions.

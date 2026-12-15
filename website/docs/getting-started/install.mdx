@@ -22,7 +22,7 @@ Run the installer from the cloned repository.
    | Script | Writes (inside the clone) |
    | --- | --- |
    | `scripts/sync-rules.mjs` | `.aw_rules/AGENTS.md`, a readable digest of the engineering rules |
-   | `scripts/sync-instructions.mjs` | `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/agentic-workspace.mdc`, `.agents/global/`, `.agents/rules/`, `.agents/antigravity-rules/`, `.agents/agents/`, `.agents/claude-agents/`, and `.agents/codex-agents/` |
+   | `scripts/sync-instructions.mjs` | `AGENTS.md`, `CLAUDE.md`, `AGENT.md`, `.cursor/rules/agentic-workspace.mdc`, `.agents/global/`, `.agents/rules/`, `.agents/antigravity-rules/`, `.agents/agents/`, `.agents/claude-agents/`, `.agents/codex-agents/`, `.agents/copilot-agents/`, `.agents/cursor-agents/`, `.agents/opencode-agents/`, `.agents/copilot-instructions/`, and `.agents/rules-compact.json` |
    | `scripts/sync-skills.mjs` | `.agents/skills/` (one folder per skill plus a `README.md` catalog) and `.agents/references/` |
 
    These outputs are not committed to Git, which is why a fresh clone needs this step.
@@ -39,11 +39,13 @@ Run the installer from the cloned repository.
    | `~/.cursor/references` | `.agents/references` | References the skills link to |
    | `~/.copilot/copilot-instructions.md` | `.agents/global/AGENTS.md` | GitHub Copilot CLI and VS Code Copilot global instructions |
    | `~/.copilot/skills` | `.agents/skills` | GitHub Copilot CLI and VS Code Copilot |
-   | `~/.copilot/agents/<name>.md` | `.agents/claude-agents/<name>.md` | Copilot subagents `scout`, `runner`, `implementer`, `advisor`, linked file by file so your own agents stay |
+   | `~/.copilot/agents/<name>.agent.md` | `.agents/copilot-agents/<name>.agent.md` | Copilot subagents `scout`, `runner`, `implementer`, `advisor`, linked file by file so your own agents stay (an older `<name>.md` link into the clone is removed) |
+   | `~/.copilot/instructions/aw-<domain>.instructions.md` | `.agents/copilot-instructions/aw-<domain>.instructions.md` | Domain rules VS Code Copilot and Copilot CLI apply only to matching files (`applyTo`) |
+   | `~/.cursor/agents/<name>.md` | `.agents/cursor-agents/<name>.md` | Cursor app subagents, linked file by file so your own agents stay |
    | `~/.config/opencode/AGENTS.md` | `.agents/global/AGENTS.md` | OpenCode global instructions (`OPENCODE_CONFIG_DIR` or `$XDG_CONFIG_HOME/opencode` overrides `~/.config/opencode`) |
    | `~/.config/opencode/references` | `.agents/references` | References linked from OpenCode skills |
    | `~/.config/opencode/skills` | `.agents/skills` | OpenCode |
-   | `~/.config/opencode/agents/<name>.md` | `.agents/agents/<name>.md` | OpenCode custom subagents `scout`, `runner`, `implementer`, `advisor`, linked file by file so your own agents stay |
+   | `~/.config/opencode/agents/<name>.md` | `.agents/opencode-agents/<name>.md` | OpenCode custom subagents `scout`, `runner`, `implementer`, `advisor`, linked file by file so your own agents stay |
    | `~/.claude/CLAUDE.md` | `.agents/global/CLAUDE.md` | Claude Code user instructions (small, under 4,300 bytes) |
    | `~/.claude/rules` | `.agents/rules` | Domain rules Claude Code loads only when matching files are touched |
    | `~/.claude/agents/<name>.md` | `.agents/claude-agents/<name>.md` | Subagents `scout`, `runner`, `implementer`, `advisor`, linked file by file so your own agents stay |
@@ -69,7 +71,7 @@ For Google Antigravity (`$GEMINI_CONFIG_DIR`, default `~/.gemini/config`), both 
 
 For Cursor, alongside the `~/.cursor/skills` and `~/.cursor/references` symlinks, both installers merge user-level AW memory hooks (`sessionStart`, `beforeSubmitPrompt`, `preToolUse`, `preCompact`, `stop`) into `~/.cursor/hooks.json` (overridable via `CURSOR_HOOKS_PATH`), migrating any legacy AW `beforeShellExecution` hook while keeping third-party hooks untouched and without creating `~/.cursor/AGENTS.md`, `~/.cursor/rules/`, or `~/.cursor/mcp.json`.
 
-For GitHub Copilot CLI and VS Code Copilot, alongside `~/.copilot/copilot-instructions.md`, `~/.copilot/skills`, and `~/.copilot/agents/<name>.md`, both installers merge user-level AW memory hooks (`sessionStart`, `userPromptSubmitted`, `preToolUse`, `postToolUse`, `agentStop`, `sessionEnd`) into `~/.copilot/hooks/aw-hooks.json` (overridable via `AW_COPILOT_USER_SETTINGS` or `COPILOT_HOOKS_PATH`) without writing any MCP config. For VS Code, the installers also run `scripts/lib/vscode-jsonc.mjs install` to enable `"chat.useAgentsMdFile": true` in VS Code's user `settings.json` (JSONC-safe, skipped if invalid JSONC or already `false`) and record the AW-added key in the sibling `aw-added-settings.json` so uninstall restores only AW-owned changes.
+For GitHub Copilot CLI and VS Code Copilot, alongside `~/.copilot/copilot-instructions.md`, `~/.copilot/skills`, `~/.copilot/instructions/aw-<domain>.instructions.md`, and `~/.copilot/agents/<name>.agent.md`, both installers merge user-level AW memory hooks (`sessionStart`, `userPromptSubmitted`, `preToolUse`, `postToolUse`, `agentStop`, `sessionEnd`) into `~/.copilot/hooks/aw-hooks.json` (overridable via `AW_COPILOT_USER_SETTINGS` or `COPILOT_HOOKS_PATH`) without writing any MCP config. For VS Code, the installers also run `scripts/lib/vscode-jsonc.mjs install` to enable `"chat.useAgentsMdFile": true` in VS Code's user `settings.json` (JSONC-safe, skipped if invalid JSONC or already `false`) and record the AW-added key in the sibling `aw-added-settings.json` so uninstall restores only AW-owned changes.
 
 For OpenCode (`OPENCODE_CONFIG_DIR`, `$XDG_CONFIG_HOME/opencode`, or `~/.config/opencode`), alongside the `AGENTS.md`, `references`, `skills`, and `agents/<name>.md` symlinks, both installers install the OpenCode v2 native memory plugin under `~/.config/opencode/plugins/aw-memory/` (`package.json`, `index.mjs` pinning `stableNodePath` and `scripts/aw-memory.mjs`, plus `rtk.json` when `rtk` is on `PATH`) without altering `opencode.jsonc` or writing any MCP config.
 
@@ -168,7 +170,8 @@ The output lists the sync steps, installed paths, backups, and the optional MCP 
 
 ```text
 Synced rule-manifest.json into .aw_rules/AGENTS.md.
-Synced canonical instructions into AGENTS.md, CLAUDE.md, AGENT.md, .cursor/rules/agentic-workspace.mdc, .agents/global, .agents/rules, .agents/agents, and .agents/codex-agents.
+Synced canonical instructions into repo instruction files, .agents/global/, .agents/rules/, .agents/antigravity-rules/, .agents/claude-agents/, .agents/agents/, .agents/codex-agents/, .agents/copilot-agents/, .agents/cursor-agents/,
+.agents/opencode-agents/, .agents/copilot-instructions/, and .agents/rules-compact.json.
 Synced canonical skills into .agents/skills.
 Backed up /home/you/.claude/CLAUDE.md -> /home/you/.claude/CLAUDE.md.aw-backup-20260919T101500Z
 Installed Agentic Workspace links:
