@@ -8,13 +8,13 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
-## 2026-12-15: Save reminders now work in Claude Code, Codex and Cursor
+## 2026-12-15: Save reminders now work in Claude Code, Codex, Cursor and Antigravity
 
 The reminder to save unrecorded work to project memory, at the end of a turn and when a subagent finishes, only ever fired in Copilot CLI. It depended on a hook that runs after every tool call, which only Copilot installs. It now reads the session transcript the stop hooks already receive, so it adds no cost to any tool call.
 
 ### Fixed
 
-- At the end of a turn, edits and commits found in the transcript with no save to memory after them start the verified capture and the one-time save reminder, in Claude Code, Codex and Cursor. A later save in the transcript clears it.
+- At the end of a turn, edits and commits found in the transcript with no save to memory after them start the verified capture and the one-time save reminder, in Claude Code, Codex, Cursor and Antigravity. A later save in the transcript clears it.
 - A subagent in Claude Code that changed files without saving anything is reminded once as it finishes, read from its own transcript.
 - Look-alike commands no longer count as work (`git merge-base`, quoted `"git commit"`), and listing attempts no longer counts as a save.
 
