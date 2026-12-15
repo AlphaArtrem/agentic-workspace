@@ -377,6 +377,6 @@ test('aw-memory thread routes through the shim, and linked worktrees and worker 
   assert.equal(swept.events.length, 2);
 
   // AW's own commands never shadow it, and a bad id fails without touching the store.
-  await assert.rejects(run(['thread', 'note', '../../escape', '--text', 'x'], main), (error) => error.code !== 0);
+  await assert.rejects(run(['thread', 'note', '../../escape', '--text', 'x'], main), (error) => error.code === 1 && /invalid thread id/.test(error.stderr));
   await assert.rejects(stat(join(dir, 'escape')), { code: 'ENOENT' });
 });

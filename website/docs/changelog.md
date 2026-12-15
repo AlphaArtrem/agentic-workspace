@@ -18,7 +18,7 @@ Swarm workers and parallel sessions run in linked git worktrees. A new test prov
 - Work threads for MCP-only clients (mnema bump): `mnema_thread_list` and `mnema_thread_show` (read-only), and `mnema_thread_new` and `mnema_thread_note` (append-only), in the opt-in `aw-memory-mcp` server, so an app with no hooks, such as Claude Desktop, can read and add to the same threads. The thread store is checked for links before every call, errors never carry paths, and a headless reviewer cannot write.
 
 ### How to use
-Nothing changes for you. CI runs the test with the other project memory tests.
+Nothing changes for you. CI runs the test with the other project memory tests. An app that uses the opt-in `aw-memory-mcp` server now lists four more tools, and needs nothing installed to get them.
 
 ## 2026-12-16: A live board for worker swarms
 

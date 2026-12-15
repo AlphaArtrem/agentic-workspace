@@ -118,7 +118,7 @@ Any client that launches stdio MCP servers can use the same command. For example
 
 ## Tools
 
-The server exposes 14 memory tools and 5 AW tools (listed after this table) (using the canonical `mnema_*` tool names defined in [Memory MCP tools](../reference/generated/memory-mcp-tools.md)). Each runs the same code as a CLI command:
+The server exposes 18 memory tools and 5 AW tools (listed after this table) (using the canonical `mnema_*` tool names defined in [Memory MCP tools](../reference/generated/memory-mcp-tools.md)). Each runs the same code as a CLI command:
 
 | MCP tool | CLI equivalent | Writes |
 | --- | --- | --- |
