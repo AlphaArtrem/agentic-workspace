@@ -1549,23 +1549,24 @@ export async function runHookHealth(options = {}) {
   const claudeAutoMemoryNotice = await detectClaudeAutoMemoryNotice(home, options.claudeSettingsPath);
   if (claudeAutoMemoryNotice) notices.push(claudeAutoMemoryNotice);
   const psBudget = Math.max(100, timeBudgetMs - (Date.now() - startMs));
-  const idleClaudeProcesses = detectIdleClaudeProcesses({
+  const idleWorkerProcesses = detectIdleWorkerProcesses({
     platform: options.platform ?? process.platform,
     psRunner: options.psRunner ?? null,
     env,
     timeBudgetMs: Math.min(1000, psBudget),
   });
-  if (idleClaudeProcesses.length > 0) {
-    const totalMb = idleClaudeProcesses.reduce((sum, proc) => sum + proc.rssMb, 0);
+  if (idleWorkerProcesses.length > 0) {
+    const totalMb = idleWorkerProcesses.reduce((sum, proc) => sum + proc.rssMb, 0);
+    const apps = [...new Set(idleWorkerProcesses.map((proc) => proc.app))].sort();
     notices.push({
-      code: 'idle_claude_processes',
+      code: 'idle_worker_processes',
       severity: 'notice',
-      app: 'claude',
+      app: apps.join(','),
       path: null,
       awOwned: false,
-      count: idleClaudeProcesses.length,
-      processes: idleClaudeProcesses,
-      message: `${idleClaudeProcesses.length} idle claude worker process(es) running >2h and >150 MB (~${totalMb} MB total); inspect with ps or stop unused sessions manually.`,
+      count: idleWorkerProcesses.length,
+      processes: idleWorkerProcesses,
+      message: `${idleWorkerProcesses.length} idle agent worker process(es) (${apps.join(', ')}) running >2h and >150 MB (~${totalMb} MB total); inspect with ps or stop unused sessions manually.`,
     });
   }
 
@@ -1578,19 +1579,60 @@ export async function runHookHealth(options = {}) {
       noticeCount: notices.length,
       transcriptErrorCount: transcriptErrors.length,
       activeTranscriptErrorCount: activeTranscriptErrors.length,
-      idleClaudeProcessCount: idleClaudeProcesses.length,
+      idleWorkerProcessCount: idleWorkerProcesses.length,
     },
     configs,
     issues,
     notices,
     transcriptErrors,
     activeTranscriptErrors,
-    idleClaudeProcesses,
+    idleWorkerProcesses,
   };
 }
 
-const IDLE_CLAUDE_MIN_SECONDS = 7200; // > 2h
-const IDLE_CLAUDE_MIN_RSS_KB = 153600; // > 150 MB
+const IDLE_WORKER_MIN_SECONDS = 7200; // > 2h
+const IDLE_WORKER_MIN_RSS_KB = 153600; // > 150 MB
+// Agent CLIs whose long-lived, memory-heavy processes are worth a notice, by
+// the program name `ps args` shows (argv0). Several ship under another name or
+// behind a wrapper: `opencode` runs `opencode-cli`, `agy` runs `antigravity`,
+// `cursor-agent` runs node with `exec -a` (argv0 stays cursor-agent), and the
+// terminal `codex` runs the binary inside ChatGPT.app. Matching argv0, not the
+// image name (`comm`, which is `node` for cursor-agent on Linux), covers them all.
+const IDLE_WORKER_APPS = new Map([
+  ['claude', 'claude'],
+  ['codex', 'codex'],
+  ['cursor-agent', 'cursor-agent'],
+  ['copilot', 'copilot'],
+  ['opencode', 'opencode'],
+  ['opencode-cli', 'opencode'],
+  ['agy', 'agy'],
+  ['antigravity', 'agy'],
+]);
+// Desktop apps keep their own long-running service copies of these CLIs (the
+// ChatGPT app's `codex app-server`, the OpenCode app's `opencode-cli serve`);
+// those are services, not idle workers.
+const DESKTOP_SERVICE_SUBCOMMANDS = new Set(['app-server', 'serve']);
+
+// Returns the worker app for a `ps args` line, or null. argv0 is the text
+// before the program name: either one token with no spaces, or an absolute
+// path (which may contain spaces, as in "Application Support"). Arguments
+// that only mention a CLI (`grep claude`, `vim notes/claude`) do not count.
+export function classifyWorkerCommand(args) {
+  const head = String(args).split(/\s-/)[0];
+  const match = /(?:^|\/)(claude|codex|cursor-agent|copilot|opencode-cli|opencode|agy|antigravity)(?=\s|$)/.exec(head);
+  if (!match) return null;
+  const prefix = head.slice(0, match.index + (match[0].startsWith('/') ? 1 : 0));
+  // A space is allowed only inside a directory name of an absolute path; a
+  // space followed by `/` starts a second word (`/usr/bin/vim /tmp/claude`,
+  // `/bin/bash ~/.local/bin/claude`), so the CLI is only an argument there.
+  if (/\s/.test(prefix) && (!prefix.startsWith('/') || /\s[/~]/.test(prefix))) return null;
+  // Electron helpers (renderer, GPU, utility) of a desktop app share its binary.
+  if (/(?:^|\s)--type=/.test(args)) return null;
+  const app = IDLE_WORKER_APPS.get(match[1]);
+  const subcommand = head.slice(match.index + match[0].length).trim().split(/\s+/)[0];
+  if (app !== 'claude' && DESKTOP_SERVICE_SUBCOMMANDS.has(subcommand)) return null;
+  return app;
+}
 
 export function parsePsElapsedSeconds(etime) {
   if (typeof etime !== 'string') return null;
@@ -1624,7 +1666,7 @@ export function parsePsElapsedSeconds(etime) {
   return null;
 }
 
-export function detectIdleClaudeProcesses({
+export function detectIdleWorkerProcesses({
   platform = process.platform,
   psRunner = null,
   env = process.env,
@@ -1639,8 +1681,8 @@ export function detectIdleClaudeProcesses({
       result = psRunner({ platform, env, timeBudgetMs });
     } else {
       const args = typeof process.getuid === 'function'
-        ? ['-u', String(process.getuid()), '-o', 'pid=,ppid=,etime=,rss=,comm=']
-        : ['-axo', 'pid=,ppid=,etime=,rss=,comm='];
+        ? ['-u', String(process.getuid()), '-o', 'pid=,ppid=,etime=,rss=,args=']
+        : ['-axo', 'pid=,ppid=,etime=,rss=,args='];
       result = spawnSync('ps', args, {
         encoding: 'utf8',
         timeout: timeoutMs,
@@ -1675,10 +1717,11 @@ export function detectIdleClaudeProcesses({
     if (!Number.isSafeInteger(pid) || pid <= 0 || !Number.isSafeInteger(ppid) || ppid < 0 || !Number.isSafeInteger(rssKb)) {
       continue;
     }
-    if (command.split('/').pop().trim() !== 'claude') continue;
+    const app = classifyWorkerCommand(command);
+    if (!app) continue;
     const elapsedSeconds = parsePsElapsedSeconds(etime);
-    if (elapsedSeconds === null || elapsedSeconds <= IDLE_CLAUDE_MIN_SECONDS) continue;
-    if (rssKb <= IDLE_CLAUDE_MIN_RSS_KB) continue;
+    if (elapsedSeconds === null || elapsedSeconds <= IDLE_WORKER_MIN_SECONDS) continue;
+    if (rssKb <= IDLE_WORKER_MIN_RSS_KB) continue;
 
     matches.push({
       pid,
@@ -1687,6 +1730,7 @@ export function detectIdleClaudeProcesses({
       elapsedSeconds,
       rssKb,
       rssMb: Math.round(rssKb / 1024),
+      app,
       command,
     });
   }
@@ -2070,10 +2114,10 @@ export function formatHealthText(report, fixResult = null) {
       lines.push(`  - [${notice.code}] (${notice.app}) ${notice.message}`);
     }
   }
-  if ((report.idleClaudeProcesses?.length ?? 0) > 0) {
-    lines.push(`Idle Claude worker processes (${report.idleClaudeProcesses.length}, >2h & >150 MB):`);
-    for (const proc of report.idleClaudeProcesses) {
-      lines.push(`  - PID ${proc.pid} (ppid ${proc.ppid}): etime ${proc.etime}, ${proc.rssMb} MB — ${proc.command}`);
+  if ((report.idleWorkerProcesses?.length ?? 0) > 0) {
+    lines.push(`Idle agent worker processes (${report.idleWorkerProcesses.length}, >2h & >150 MB):`);
+    for (const proc of report.idleWorkerProcesses) {
+      lines.push(`  - PID ${proc.pid} (ppid ${proc.ppid}, ${proc.app}): etime ${proc.etime}, ${proc.rssMb} MB — ${proc.command}`);
     }
   }
   if (report.transcriptErrors.length > 0) {

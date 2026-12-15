@@ -44,7 +44,8 @@ import {
   applySafeFixes,
   checkNodeVersionRequirement,
   checkPythonVersionRequirement,
-  detectIdleClaudeProcesses,
+  detectIdleWorkerProcesses,
+  classifyWorkerCommand,
   discoverHookConfigs,
   formatHealthNotice,
   formatHealthText,
@@ -978,7 +979,7 @@ test('parsePsElapsedSeconds parses MM:SS, HH:MM:SS, D-HH:MM:SS and rejects inval
   }
 });
 
-test('detectIdleClaudeProcesses and runHookHealth detect idle claude workers on darwin/linux without killing or affecting healthy', async (t) => {
+test('detectIdleWorkerProcesses and runHookHealth detect idle claude workers on darwin/linux without killing or affecting healthy', async (t) => {
   const darwinPs = [
     // Included: >2h (03:15:20 = 11720s) and >150 MB (204800 KB = 200 MB), macOS path with spaces
     ' 12345     1    03:15:20 204800 /Users/dev/Library/Application Support/Claude/claude-code/2.1.323/claude',
@@ -998,7 +999,7 @@ test('detectIdleClaudeProcesses and runHookHealth detect idle claude workers on 
     ' 55559     1    05:00:00 400000 grep claude',
   ].join('\n');
 
-  const detectedDarwin = detectIdleClaudeProcesses({
+  const detectedDarwin = detectIdleWorkerProcesses({
     platform: 'darwin',
     psRunner: () => ({ status: 0, stdout: darwinPs }),
   });
@@ -1010,6 +1011,7 @@ test('detectIdleClaudeProcesses and runHookHealth detect idle claude workers on 
       elapsedSeconds: 90000,
       rssKb: 307200,
       rssMb: 300,
+      app: 'claude',
       command: 'claude',
     },
     {
@@ -1019,6 +1021,7 @@ test('detectIdleClaudeProcesses and runHookHealth detect idle claude workers on 
       elapsedSeconds: 11720,
       rssKb: 204800,
       rssMb: 200,
+      app: 'claude',
       command: '/Users/dev/Library/Application Support/Claude/claude-code/2.1.323/claude',
     },
     {
@@ -1028,6 +1031,7 @@ test('detectIdleClaudeProcesses and runHookHealth detect idle claude workers on 
       elapsedSeconds: 7201,
       rssKb: 153601,
       rssMb: 150,
+      app: 'claude',
       command: '/usr/local/bin/claude',
     },
   ]);
@@ -1037,7 +1041,7 @@ test('detectIdleClaudeProcesses and runHookHealth detect idle claude workers on 
     ' 200   1 03:00:00 200000 claude',
     ' 100   1 03:00:00 200000 /opt/claude/bin/claude',
   ].join('\n');
-  const detectedLinux = detectIdleClaudeProcesses({
+  const detectedLinux = detectIdleWorkerProcesses({
     platform: 'linux',
     psRunner: () => tiePs,
   });
@@ -1059,18 +1063,18 @@ test('detectIdleClaudeProcesses and runHookHealth detect idle claude workers on 
   });
   assert.equal(report.healthy, true);
   assert.deepEqual(report.issues, []);
-  assert.equal(report.summary.idleClaudeProcessCount, 3);
+  assert.equal(report.summary.idleWorkerProcessCount, 3);
   assert.equal(report.summary.noticeCount, 1);
-  assert.equal(report.idleClaudeProcesses.length, 3);
+  assert.equal(report.idleWorkerProcesses.length, 3);
   assert.equal(report.notices.length, 1);
   const idleNotice = report.notices[0];
-  assert.equal(idleNotice.code, 'idle_claude_processes');
+  assert.equal(idleNotice.code, 'idle_worker_processes');
   assert.equal(idleNotice.severity, 'notice');
   assert.equal(idleNotice.app, 'claude');
   assert.equal(idleNotice.path, null);
   assert.equal(idleNotice.awOwned, false);
   assert.equal(idleNotice.count, 3);
-  assert.deepEqual(idleNotice.processes, report.idleClaudeProcesses);
+  assert.deepEqual(idleNotice.processes, report.idleWorkerProcesses);
 
   const fixResult = await applySafeFixes(report, { env: { HOME: home, PATH: process.env.PATH } });
   assert.deepEqual(fixResult.fixed, []);
@@ -1080,15 +1084,58 @@ test('detectIdleClaudeProcesses and runHookHealth detect idle claude workers on 
 
   const text = formatHealthText(report);
   assert.match(text, /Notices \(1\):/);
-  assert.match(text, /idle_claude_processes/);
+  assert.match(text, /idle_worker_processes/);
   assert.match(text, /PID 9876.*1-01:00:00.*300 MB/);
   assert.match(text, /PID 12345.*03:15:20.*200 MB/);
   assert.match(text, /PID 22222.*120:01.*150 MB/);
 });
 
-test('detectIdleClaudeProcesses skips win32 without calling psRunner and fails open on ps errors', async (t) => {
+test('detectIdleWorkerProcesses counts every agent CLI by argv0 and skips desktop services', () => {
+  const ps = [
+    // Terminal codex: the ChatGPT app's wrapper runs the binary inside CodexCLI.app.
+    ' 61001     1    03:00:00 204800 /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex resume',
+    // cursor-agent: node started with exec -a, so argv0 stays cursor-agent.
+    ' 61002     1    03:00:00 204800 /opt/homebrew/bin/cursor-agent --use-system-ca /opt/cursor/dist-package/index.js',
+    ' 61003     1    03:00:00 204800 /opt/homebrew/Caskroom/copilot-cli/1.0.125/copilot',
+    ' 61004     1    03:00:00 204800 /Applications/OpenCode.app/Contents/Resources/opencode-cli',
+    ' 61005     1    03:00:00 204800 /opt/homebrew/Caskroom/antigravity-cli/1.5.27/antigravity --model x',
+    // Excluded: desktop service copies.
+    ' 61006     1    03:00:00 204800 /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex app-server --listen stdio',
+    ' 61007     1    03:00:00 204800 /Users/dev/Library/Application Support/ai.opencode.desktop/cli/2.5.1-arm64/opencode-cli serve --service',
+    // Excluded: a CLI named only in an argument, a wrapper around claude, unrelated names.
+    ' 61008     1    03:00:00 204800 vim notes/codex',
+    ' 61009     1    03:00:00 204800 /Applications/Claude.app/Contents/Helpers/disclaimer --pgroup -- /x/claude.app/Contents/MacOS/claude --',
+    ' 61010     1    03:00:00 204800 /usr/local/bin/codex-helper',
+    ' 61011     1    03:00:00 204800 /usr/bin/node /srv/app.js',
+  ].join('\n');
+  const found = detectIdleWorkerProcesses({ platform: 'darwin', psRunner: () => ({ status: 0, stdout: ps }) });
+  assert.deepEqual(found.map((proc) => [proc.pid, proc.app]), [
+    [61001, 'codex'],
+    [61002, 'cursor-agent'],
+    [61003, 'copilot'],
+    [61004, 'opencode'],
+    [61005, 'agy'],
+  ]);
+});
+
+test('classifyWorkerCommand reads the program, not its arguments', () => {
+  assert.equal(classifyWorkerCommand('claude --resume abc'), 'claude');
+  assert.equal(classifyWorkerCommand('/Users/dev/Library/Application Support/Claude/claude-code/2.1.323/claude --output-format stream-json'), 'claude');
+  assert.equal(classifyWorkerCommand('agy'), 'agy');
+  assert.equal(classifyWorkerCommand('grep claude'), null);
+  assert.equal(classifyWorkerCommand('claude-helper'), null);
+  assert.equal(classifyWorkerCommand('/usr/bin/vim /tmp/claude'), null);
+  assert.equal(classifyWorkerCommand('/usr/bin/python3 /x/claude'), null);
+  assert.equal(classifyWorkerCommand('/bin/bash /home/u/.local/bin/claude'), null);
+  assert.equal(classifyWorkerCommand('bash ~/.local/bin/claude'), null);
+  assert.equal(classifyWorkerCommand('/opt/antigravity/antigravity --type=renderer --lang=en'), null);
+  // Claude keeps counting every claude process, whatever the subcommand.
+  assert.equal(classifyWorkerCommand('claude serve'), 'claude');
+});
+
+test('detectIdleWorkerProcesses skips win32 without calling psRunner and fails open on ps errors', async (t) => {
   let called = false;
-  const winResult = detectIdleClaudeProcesses({
+  const winResult = detectIdleWorkerProcesses({
     platform: 'win32',
     psRunner: () => {
       called = true;
@@ -1098,19 +1145,19 @@ test('detectIdleClaudeProcesses skips win32 without calling psRunner and fails o
   assert.equal(called, false);
   assert.deepEqual(winResult, []);
 
-  assert.deepEqual(detectIdleClaudeProcesses({
+  assert.deepEqual(detectIdleWorkerProcesses({
     platform: 'darwin',
     psRunner: () => { throw new Error('ps unavailable'); },
   }), []);
-  assert.deepEqual(detectIdleClaudeProcesses({
+  assert.deepEqual(detectIdleWorkerProcesses({
     platform: 'linux',
     psRunner: () => ({ status: 1, stdout: '' }),
   }), []);
-  assert.deepEqual(detectIdleClaudeProcesses({
+  assert.deepEqual(detectIdleWorkerProcesses({
     platform: 'darwin',
     psRunner: () => ({ status: null, stdout: '', error: new Error('ENOENT') }),
   }), []);
-  assert.deepEqual(detectIdleClaudeProcesses({
+  assert.deepEqual(detectIdleWorkerProcesses({
     platform: 'darwin',
     psRunner: () => null,
   }), []);
@@ -1128,11 +1175,11 @@ test('detectIdleClaudeProcesses skips win32 without calling psRunner and fails o
   });
   assert.equal(called, false);
   assert.equal(winReport.healthy, true);
-  assert.equal(winReport.summary.idleClaudeProcessCount, 0);
-  assert.deepEqual(winReport.idleClaudeProcesses, []);
+  assert.equal(winReport.summary.idleWorkerProcessCount, 0);
+  assert.deepEqual(winReport.idleWorkerProcesses, []);
 });
 
-test('runHealthHookSessionStart emits idle_claude_processes user-only notice once per 24h on Claude/Codex and Antigravity', async (t) => {
+test('runHealthHookSessionStart emits idle_worker_processes user-only notice once per 24h on Claude/Codex and Antigravity', async (t) => {
   const DAY_MS = 24 * 60 * 60 * 1000;
   const { root, home, project } = await makeSandbox(t);
   await mkdir(join(home, '.claude'), { recursive: true });
@@ -1156,7 +1203,7 @@ test('runHealthHookSessionStart emits idle_claude_processes user-only notice onc
   assert.equal(claudeOut.additionalContext, undefined);
   assert.equal(claudeOut.hookSpecificOutput, undefined);
   assert.equal(claudeOut.systemMessage.length > 0 && claudeOut.systemMessage.length <= 300, true);
-  assert.match(claudeOut.systemMessage, /idle_claude_processes/);
+  assert.match(claudeOut.systemMessage, /idle_worker_processes/);
 
   const claudeSecond = await runHealthHookSessionStart({
     argv: [],
@@ -1176,7 +1223,7 @@ test('runHealthHookSessionStart emits idle_claude_processes user-only notice onc
     healthOptions,
   });
   assert.equal(claudeNextDay.exitCode, 0);
-  assert.match(JSON.parse(claudeNextDay.stdout).systemMessage, /idle_claude_processes/);
+  assert.match(JSON.parse(claudeNextDay.stdout).systemMessage, /idle_worker_processes/);
 
   // Antigravity: strict schema, <=300-char user_markdown once per 24h
   const agCache = join(root, 'cache-idle-ag', 'health.json');
@@ -1197,7 +1244,7 @@ test('runHealthHookSessionStart emits idle_claude_processes user-only notice onc
   assert.deepEqual(Object.keys(agOut.injectSteps[0].systemMessage.metadata), ['user_markdown']);
   const userMd = agOut.injectSteps[0].systemMessage.metadata.user_markdown;
   assert.equal(userMd.length > 0 && userMd.length <= 300, true);
-  assert.match(userMd, /idle_claude_processes/);
+  assert.match(userMd, /idle_worker_processes/);
 
   const agSecond = await runHealthHookSessionStart({
     argv: ['--antigravity'],
@@ -1217,7 +1264,7 @@ test('runHealthHookSessionStart emits idle_claude_processes user-only notice onc
     healthOptions,
   });
   assert.equal(agNextDay.exitCode, 0);
-  assert.match(JSON.parse(agNextDay.stdout).injectSteps[0].systemMessage.metadata.user_markdown, /idle_claude_processes/);
+  assert.match(JSON.parse(agNextDay.stdout).injectSteps[0].systemMessage.metadata.user_markdown, /idle_worker_processes/);
 });
 
 test('runHookHealth + applySafeFixes detects broken Cellar Node path in Antigravity aw-skill-nudge and rewrites both occurrences to stableNodePath', { skip: process.platform === 'win32' }, async (t) => {
