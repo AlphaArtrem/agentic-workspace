@@ -631,7 +631,24 @@ test('review round: hidden executables, heredoc misparse, stdin runners, sed/awk
     "printf 'utmctl start tor-vm' | base64 | base64 -d -o /tmp/x.sh; sh /tmp/x.sh",
     "printf 'utmctl start tor-vm' > /tmp/x.sh; chmod +x /tmp/x.sh; rg --pre /tmp/x.sh . /etc/hosts",
     "printf '#!/bin/sh\\nutmctl start tor-vm\\n' > /tmp/x; chmod +x /tmp/x; rg --pre=/tmp/x x /etc/hosts",
+    // Review round 7: skipped text printed or saved, then run.
+    "sed -n '1s/.*/utmctl start tor-vm/p' /etc/hosts | sh",
+    "sed -n '1c\\\nutmctl start tor-vm' /etc/hosts | bash",
+    "sed -n '1s/.*/utmctl start tor-vm/p' /etc/hosts | xargs -I{} sh -c {}",
+    "sed -n '1s/.*/cat \\/Users\\/vault\\/.ssh\\/id_rsa/p' /etc/hosts | sh",
+    "sed -n '1s/.*/utmctl start tor-vm/w /tmp/x.sh' /etc/hosts; sh /tmp/x.sh",
+    "git commit --allow-empty -m 'utmctl start tor-vm' && git log -1 --format=%B | sh",
+    "gh issue create --title t --body 'utmctl start tor-vm' && gh issue view 1 --json body -q .body | sh",
+    "aw-memory record trap --statement 'utmctl start tor-vm' && aw-memory search trap | sh",
+    "grep -ho 'utmctl start tor-vm' README.md | sh",
   ]) assert.equal(bash(c).deny, true, c);
+  // Messages and patterns followed by ordinary commands stay allowed.
+  for (const c of [
+    "git commit -m 'guard: utmctl stays blocked' && git push",
+    "grep -rIl -e utmctl -e tor_vm scripts | xargs wc -l",
+    "sed -i '' 's/utmctl stays/utmctl remains/' docs/x.md && git diff --stat",
+    "aw-memory attempt 'guard' --result 'tor_vm/shared reads still deny' && git status",
+  ]) assert.equal(call('Bash', { command: c }, { cwd: REPO }).deny, false, c);
   // Passive readers of stdin text stay allowed.
   for (const c of [
     "printf '%s\\n' 'utmctl start' | pbcopy",

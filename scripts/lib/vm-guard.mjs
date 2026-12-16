@@ -631,6 +631,8 @@ function inspectCommand(cmd, o) {
   let feeding = false; // the previous statement's output carries stdin text
   let wrote = false;   // an earlier statement wrote a file
   let sawText = false; // an earlier statement produced echo, printf, heredoc or here-string text
+  const skippedText = []; // words skipped as non-paths (patterns, scripts, messages, notes)
+  let skippedLive = false;
   let stdinLive = null; // 'full' | 'code' when stdin text reaches a non-passive command
 
   let cwd = o.cwd;
@@ -682,6 +684,17 @@ function inspectCommand(cmd, o) {
     }
     feeding = provides || consumes;
     if (provides) sawText = true;
+    // Skipped text (sed scripts, patterns, messages, notes) can be printed back out (`sed .../p`,
+    // `git log --format=%B`) or saved (`sed w`) and then run. Once some has appeared, a statement
+    // that executes code (a shell, interpreter, stdin runner other than xargs' argument mode, or
+    // a path-named program) makes it live. Plain follow-ups like `git push` do not.
+    const executes = positions.some((p) => {
+      const e = exeName(words[p]);
+      return SHELLS.has(e) || CODE_INTERPRETERS.test(e) || (STDIN_RUNNERS.has(e) && e !== 'xargs' && e !== 'parallel')
+        || words[p].includes('/');
+    });
+    if (skippedText.length && executes) skippedLive = true;
+    for (const i of notPaths) skippedText.push(words[i]);
     // A redirect, tee, dd, `git config` or `gh alias set` leaves something a later command may run.
     if (words.writes || exes.some((e) => e === 'tee' || e === 'dd')
       || (name === 'git' && words.includes('config')) || (name === 'gh' && words.includes('alias'))) wrote = true;
@@ -753,6 +766,7 @@ function inspectCommand(cmd, o) {
 
   // Write a script, then run it in the same command (`cat > x <<EOF ... ; bash x`): what was written
   // is about to run, so it is live text.
+  if (skippedLive) live.push(...skippedText);
   if (stdinLive === 'full') live.push(...stdinText);
   else if (stdinLive === 'code') live.push(...stdinText.map(codeLiveText));
 
