@@ -33,7 +33,7 @@ import {
 } from './process-supervisor.mjs';
 import { protectedPathReason } from './vm-guard.mjs';
 import { VM_GUARD_APPS, vmGuardStatus } from './vm-guard-install.mjs';
-import { findRtkOnPath, rtkHookInstalled } from './rtk-wiring.mjs';
+import { findRtkOnPath, hasExternalRtkHook, rtkHookInstalled } from './rtk-wiring.mjs';
 
 export const SWARM_STATE_SCHEMA = 'aw.swarm-state.v1';
 const GiB = 1024 ** 3;
@@ -324,7 +324,9 @@ const RTK_TARGET_BY_APP = Object.freeze({ antigravity: 'antigravity' });
 // rtk wiring is verified from the app's settings file (the same file the VM guard status names) for
 // claude/codex/cursor/copilot. antigravity (bundle-based) and opencode (plugin rtk.json) are best-effort:
 // they are treated as wired because their wiring is not stored in that settings file.
-function defaultRtkWired(app, statusEntry) {
+// A user's own `rtk hook <app>` counts as wired: the installer leaves it in place instead of adding AW's
+// (mergeRtkHook skippedReason 'user-rtk-present'), so requiring AW's marker made every worker fail rtk_missing.
+export function defaultRtkWired(app, statusEntry) {
   if (app === 'antigravity' || app === 'opencode') return true;
   let settings;
   try {
@@ -333,7 +335,12 @@ function defaultRtkWired(app, statusEntry) {
     if (error.code === 'ENOENT') return false;
     throw new SwarmError('rtk_check_failed', `cannot read ${statusEntry.path}: ${error.message}`);
   }
-  return rtkHookInstalled(settings, RTK_TARGET_BY_APP[app] ?? app);
+  const target = RTK_TARGET_BY_APP[app] ?? app;
+  if (rtkHookInstalled(settings, target)) return true;
+  // The user's hook must name this app (`rtk hook claude`), not another one such as `rtk hook gemini`.
+  const forThisApp = new RegExp(`rtk(?:\\.exe)?['"]?\\s+hook\\s+${target}\\b`);
+  return ['claude', 'codex', 'cursor', 'copilot'].includes(target)
+    && hasExternalRtkHook(settings, target) && forThisApp.test(JSON.stringify(settings));
 }
 
 // Fail closed before every spawn. `status` returns vmGuardStatus()-shaped data; `rtk` is

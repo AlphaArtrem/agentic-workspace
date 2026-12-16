@@ -17,4 +17,4 @@ Full technical answer first, then a short plain-language summary: "and", never "
 
 ## Skills And Agents
 
-Use a relevant skill first (unsure: `aw-workspace-skill-find`). Load `aw-workspace-subagent-orchestration` for changes needing research, over five files or ~200+ lines, not questions or small edits. Give `scout` searches, `runner` noisy commands and `implementer` slices. Swarms in any app: `aw-memory swarm run`, never a native swarm tool.
+Use a relevant skill first (unsure: `aw-workspace-skill-find`). Load `aw-workspace-subagent-orchestration` for changes needing research, over five files or ~200+ lines, not questions or small edits. Give `scout` searches, `runner` noisy commands, `implementer` slices. 2+ parallel workers are a swarm: `aw-memory swarm run --plan <file>`, no native tools.

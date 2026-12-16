@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { cleanupActiveProcessGroups } from './lib/process-supervisor.mjs';
 import * as realRegistry from './lib/worker-registry.mjs';
 import {
-  MAX_CRITIC_DIFF_CHARS, addsGitlink, assertWorkerGuards, boundedPool, capDiff, checkMergeAllowed, computeConcurrency, defaultGit, parseCriticVerdict,
+  MAX_CRITIC_DIFF_CHARS, addsGitlink, assertWorkerGuards, defaultRtkWired, boundedPool, capDiff, checkMergeAllowed, computeConcurrency, defaultGit, parseCriticVerdict,
   parseMemAvailable, parseVmStat, prepareWorktree, pruneSwarm, readHardware, readSwarmState, recordCriticVerdict,
   readVerdicts, writeVerdicts, runSupervisedWorker, runSwarm, runWave, swarmStatePath, updateWorkerState, validateId, validateTaskId, verdictsPath,
   scopedKeyEnv, writeSwarmState,
@@ -209,6 +209,22 @@ test('assertWorkerGuards fails closed', () => {
   assert.throws(() => assertWorkerGuards('claude', { status: guardStatus(true), rtk: unwired }), (e) => e.code === 'rtk_missing');
   const wired = { find: () => '/usr/bin/rtk', wired: () => true };
   assert.doesNotThrow(() => assertWorkerGuards('claude', { status: guardStatus(true), rtk: wired }));
+});
+
+test('defaultRtkWired accepts AW and user rtk hooks, rejects none', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'aw-rtk-wired-'));
+  const wiredFor = (settings) => {
+    const path = join(dir, 'settings.json');
+    writeFileSync(path, JSON.stringify(settings));
+    return defaultRtkWired('claude', { path });
+  };
+  const hook = (command) => ({ hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command }] }] } });
+  assert.equal(wiredFor(hook('rtk hook claude')), true, 'user-installed rtk hook');
+  assert.equal(wiredFor(hook('AW_RTK_HOOK=1 rtk hook claude')), true, 'AW rtk hook');
+  assert.equal(wiredFor(hook('rtk hook gemini')), false, 'a hook for another app is not this app');
+  assert.equal(wiredFor(hook('echo unrelated')), false);
+  assert.equal(wiredFor({}), false);
+  assert.equal(defaultRtkWired('claude', { path: join(dir, 'missing.json') }), false);
 });
 
 test('assertWorkerGuards ignores MNEMA_HOOKS_DISABLED', () => {

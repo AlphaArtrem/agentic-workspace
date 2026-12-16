@@ -8,6 +8,20 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-16: Swarms launch from OpenCode and Copilot, not only Claude Code
+
+A live test asked six apps for a three-worker swarm. OpenCode and Copilot tried `aw-memory swarm run` first and fell back to native workers (OpenCode three `scout` subagents, Copilot three `claude -p` processes). The cause was not their wording: every swarm worker on the `claude` profile was refused with `rtk_missing`, because the check only accepted AW's own rtk hook and ignored a user's `rtk hook claude`, which the installer deliberately leaves in place.
+
+### Fixed
+- `aw-memory swarm run` counts a user-installed `rtk hook <app>` as wired, so workers are no longer refused when rtk was set up by hand.
+
+### Improved
+- The swarm skill and the global instructions now say that two or more parallel workers are a swarm however they start (parallel subagent calls, headless `claude -p` / `codex exec` processes, a workflow tool), that read-only jobs count, and what to do when `swarm run` fails: read its `errorCode`, then fall back to one subagent with a one-line reason, never to several shell-started CLIs.
+- The swarm nudge also fires when a task starts two or more headless coding-app runs from the shell (Claude Code, Codex, Cursor, Copilot).
+
+### How to use
+Nothing to do. The next install picks it up. Ask any app for "a swarm of N workers" and it should run `aw-memory swarm run --plan <file>`.
+
 ## 2026-12-16: Memory hooks never run a repository's git fsmonitor
 
 Memory hooks run git in your repo on every turn: the branch lookup, `git status` at session close, and `ls-files`. A repository can set `core.fsmonitor` to any command, and git runs it whenever it refreshes the index. So opening an untrusted repo in an agent app could run that command through a memory hook.

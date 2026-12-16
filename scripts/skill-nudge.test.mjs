@@ -28,6 +28,7 @@ import {
   subagentWrapupNudgeFor,
   taskKey,
   updateTask,
+  countHeadlessLaunches,
 } from './lib/skill-nudge.mjs';
 
 const hook = fileURLToPath(new URL('./skill-nudge-hook.mjs', import.meta.url));
@@ -879,6 +880,38 @@ test('a native Workflow call nudges toward aw-memory swarm, even after the orche
   assert.equal(nudge.signal, 'native_swarm');
   assert.match(nudge.text, /aw-memory swarm run/);
   assert.equal(nudgeFor(updateTask(emptyTask(), [read(1)])), null);
+});
+
+const bash = (command) => ({ tool_name: 'Bash', tool_input: { command } });
+
+test('two headless CLI launches in one task nudge toward aw-memory swarm, one does not', () => {
+  const one = updateTask(emptyTask(), [bash('claude -p --permission-mode plan "summarize README.md"')]);
+  assert.equal(nudgeFor(one), null);
+  const two = updateTask(one, [bash('rtk codex exec -s read-only "summarize x"')]);
+  assert.equal(nudgeFor(two).signal, 'native_swarm');
+  const oneLine = updateTask(emptyTask(), [bash('claude -p "a" & claude -p "b" & wait')]);
+  assert.equal(nudgeFor(oneLine).signal, 'native_swarm');
+  const copilotTwo = updateTask(emptyTask(), ['copilot -p "a"', 'opencode run "b"'].flatMap((command) =>
+    normalizeHarnessToolCall('copilot', { sessionId: 's', toolName: 'bash', toolArgs: { command } })));
+  assert.equal(nudgeFor(copilotTwo).signal, 'native_swarm');
+});
+
+test('common launch forms count: env prefix, loops, xargs, absolute path, long flags', () => {
+  for (const command of [
+    'FOO=1 claude -p "x"', 'for f in a b; do claude -p "$f"; done', 'timeout 60 codex exec "x"', '/opt/homebrew/bin/claude --print "x"',
+    'ls | xargs -P3 claude -p', 'nohup opencode run "x" &', 'copilot --prompt "x"', 'codex -a never exec "x"',
+  ]) assert.ok(countHeadlessLaunches(command) >= 1, command);
+  for (const command of ['claude mcp add s -- npx -p pkg', 'claude --help', 'git commit -m "claude -p x"']) {
+    assert.equal(countHeadlessLaunches(command), 0, command);
+  }
+});
+
+test('commands that only mention headless CLIs do not count as launches', () => {
+  const task = updateTask(emptyTask(), [
+    bash('grep -rn "claude -p" scripts'), bash('echo codex exec'), bash('claude --help'), bash('claude auth status'),
+  ]);
+  assert.equal(task.headlessLaunches, 0);
+  assert.equal(nudgeFor(task), null);
 });
 
 test('the swarm nudge fires once per task and does not use up the research nudge', () => {

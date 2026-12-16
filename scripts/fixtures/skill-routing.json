@@ -1,6 +1,7 @@
 {
   "note": "Routing eval for `aw-skills find`. Prompts were written before the finder was run on them; do not tune them to pass.",
   "cases": [
+    { "prompt": "run a swarm of 3 parallel read-only workers that each summarize one file", "expected": ["aw-workspace-swarm-orchestration"] },
     { "prompt": "my endpoint should reject clients that hammer it with too many requests", "expected": ["aw-services-rate-limiting"] },
     { "prompt": "stop cascading failures when a downstream service keeps timing out", "expected": ["aw-services-circuit-breaker"] },
     { "prompt": "one customer must never see another customer's rows", "expected": ["aw-services-multi-tenancy", "aw-services-tenant-isolation-audit"] },
