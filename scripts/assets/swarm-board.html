@@ -60,6 +60,16 @@ th { color: var(--color-muted); font-weight: 600; }
 .s-done, .v-approve, .v-approved, .v-pass { color: var(--color-ok); }
 .s-failed, .s-killed, .v-reject, .v-rejected, .v-fail { color: var(--color-bad); }
 .s-other { color: var(--color-warn); }
+.workers { display: grid; grid-template-columns: repeat(auto-fill, minmax(21rem, 1fr)); gap: var(--space-3); margin-top: var(--space-2); }
+.worker { border: 1px solid var(--color-border); border-radius: var(--radius); padding: var(--space-3); background: var(--color-bg); min-width: 0; }
+.worker h4 { margin: 0; font-size: var(--font-body); display: flex; gap: var(--space-2); align-items: baseline; flex-wrap: wrap; }
+.worker .desc { margin: var(--space-1) 0 var(--space-2); overflow-wrap: anywhere; }
+dl.facts { display: grid; grid-template-columns: max-content 1fr; gap: 0 var(--space-3); margin: 0; font-size: var(--font-small); }
+dl.facts dt { color: var(--color-muted); }
+dl.facts dd { margin: 0; overflow-wrap: anywhere; }
+.unavailable { color: var(--color-warn); }
+pre.transcript { max-height: 18rem; overflow: auto; margin: var(--space-2) 0 0; padding: var(--space-2); background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius); font: var(--font-small)/1.35 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+summary { cursor: pointer; font-size: var(--font-small); margin-top: var(--space-2); }
 a:focus-visible, button:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
 </style>
 </head>
@@ -110,19 +120,102 @@ function table(caption, headers, rows) {
 
 function shortSha(sha) { return sha ? String(sha).slice(0, 10) : null; }
 
-function renderThread(thread) {
+const openTranscripts = new Set(); // keys of transcripts the person has expanded; survives re-renders
+const transcriptText = new Map();
+const transcriptTimers = new Map(); // key -> interval id, so a re-render never leaves an old poller running  // key -> last fetched text
+
+function fmtInt(n) { return n === null || n === undefined ? null : Number(n).toLocaleString(); }
+
+function usageFacts(w) {
+  const rows = [];
+  const u = w.usage;
+  const b = w.billing;
+  rows.push(["Billing", b ? b.mode + (b.plan ? " (" + b.plan + ")" : "") : "not recorded yet"]);
+  if (u && u.tokens) {
+    const t = u.tokens;
+    rows.push(["Tokens", [t.input !== null ? fmtInt(t.input) + " in" : null, t.output !== null ? fmtInt(t.output) + " out" : null,
+      t.cacheRead ? fmtInt(t.cacheRead) + " cached" : null].filter(Boolean).join(", ") || "-"]);
+  } else if (u) rows.push(["Tokens", u.tokensNote || "unavailable", true]);
+  if (u && u.costUsd !== null) rows.push(["Cost", "$" + u.costUsd.toFixed(4) + (u.costNote ? " (" + u.costNote + ")" : "")]);
+  else if (u && b && b.mode === "api") rows.push(["Cost", u.costNote || "unavailable", true]);
+  else if (u && u.costNote) rows.push(["Cost", u.costNote]);
+  if (u && u.limit) {
+    u.limit.windows.forEach((win) => rows.push(["Limit " + (win.window || ""), (win.remainingPct === null ? "?" : win.remainingPct + "%") + " remaining" +
+      (win.resetsAt ? ", resets " + win.resetsAt : "") + " (" + (win.group || "") + ")"]));
+  } else if (u && u.limitNote) rows.push(["Plan limit", u.limitNote, true]);
+  if (w.cooldown) rows.push(["Cooldown", "provider cooling down until " + (w.cooldown.until || "?") + " (" + (w.cooldown.class || "?") + ")", true]);
+  return rows;
+}
+
+function facts(rows) {
+  const dl = el("dl", null, "facts");
+  rows.forEach(([k, v, warn]) => { dl.appendChild(el("dt", k)); dl.appendChild(el("dd", v, warn ? "unavailable" : "")); });
+  return dl;
+}
+
+function transcriptBlock(repoId, thread, w) {
+  const key = repoId + "/" + thread.threadId + "/" + w.id;
+  const details = el("details");
+  details.appendChild(el("summary", "Transcript" + (w.transcriptBytes ? " (" + fmtInt(w.transcriptBytes) + " bytes)" : "")));
+  const pre = el("pre", transcriptText.get(key) || "", "transcript");
+  pre.tabIndex = 0;
+  details.appendChild(pre);
+  const load = async () => {
+    try {
+      const q = "repo=" + encodeURIComponent(repoId) + "&thread=" + encodeURIComponent(thread.threadId) + "&worker=" + encodeURIComponent(w.id);
+      const res = await fetch("/api/transcript?" + q);
+      if (!res.ok) { pre.textContent = "Transcript unavailable (" + res.status + ")."; return; }
+      const data = await res.json();
+      const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 8;
+      const text = data.exists ? (data.truncated ? "[earlier output omitted]\n" : "") + data.text : "No transcript captured for this worker.";
+      transcriptText.set(key, text);
+      pre.textContent = text || "(empty so far; claude prints its JSON result when it finishes)";
+      if (atBottom) pre.scrollTop = pre.scrollHeight;
+    } catch (error) { pre.textContent = "Transcript unavailable: " + error.message; }
+  };
+  const stop = () => { clearInterval(transcriptTimers.get(key)); transcriptTimers.delete(key); };
+  const start = () => { stop(); load(); if (w.status === "running" || w.status === "queued") transcriptTimers.set(key, setInterval(load, 2000)); };
+  details.addEventListener("toggle", () => {
+    if (details.open) { openTranscripts.add(key); start(); } else { openTranscripts.delete(key); stop(); }
+  });
+  if (openTranscripts.has(key)) { details.open = true; }
+  return details;
+}
+
+function workerCard(repoId, thread, w, verdict) {
+  const card = el("article", null, "worker");
+  const h = el("h4");
+  h.appendChild(document.createTextNode(w.name || w.id));
+  h.appendChild(badge(w.status, "s-"));
+  if (w.role === "critic") h.appendChild(el("span", "critic of " + (w.reviews || "?"), "muted"));
+  card.appendChild(h);
+  card.appendChild(el("p", w.description || "(no description)", "desc muted"));
+  const rows = [
+    ["Id", w.id], ["Wave", w.wave], ["Model", (w.model || "default") + (w.family ? " / " + w.family : "")],
+    ["Profile", (w.profileId || "-") + (w.harness ? " via " + w.harness : "")],
+    ["Last activity", (w.alive ? "alive, " : "") + (w.lastActivityAt || "-")],
+  ];
+  if (w.branch) rows.push(["Branch", w.branch + (w.commitSha ? " @ " + shortSha(w.commitSha) : "")]);
+  if (w.exitCode !== null) rows.push(["Exit", w.exitCode]);
+  card.appendChild(facts(rows.concat(usageFacts(w))));
+  if (verdict) {
+    card.appendChild(facts([["Critic verdict", verdict.verdict + " on " + (shortSha(verdict.reviewed_commit_sha) || "-") +
+      " (" + (verdict.criticProfileId || "?") + ", " + (verdict.criticFamily || "?") + " reviewing " + (verdict.workerFamily || "?") + ")" +
+      (verdict.error ? " - " + verdict.error : ""), verdict.verdict !== "approved"]]));
+  }
+  card.appendChild(transcriptBlock(repoId, thread, w));
+  return card;
+}
+
+function renderThread(repoId, thread) {
   const card = el("section", null, "card");
   card.appendChild(el("h3", "Thread " + thread.threadId));
   card.appendChild(el("p", "base " + (shortSha(thread.baseSha) || "-") + ", updated " + (thread.updatedAt || "-"), "muted"));
-  const workers = thread.workers.map((w) => [
-    w.id, w.wave, badge(w.status, "s-"), w.profileId, w.harness, w.branch, shortSha(w.commitSha),
-    w.exitCode, w.lastActivityAt, w.alive ? "yes" : "no",
-  ]);
-  card.appendChild(table("Workers", ["Worker", "Wave", "Status", "Profile", "Harness", "Branch", "Commit", "Exit", "Last activity", "Alive"], workers));
-  if (thread.verdicts.length) {
-    const verdicts = thread.verdicts.map((v) => [v.workerId, badge(v.verdict, "v-"), shortSha(v.reviewed_commit_sha), v.workerFamily, v.criticFamily]);
-    card.appendChild(table("Critic verdicts", ["Worker", "Verdict", "Reviewed commit", "Worker family", "Critic family"], verdicts));
-  }
+  const grid = el("div", null, "workers");
+  const latest = {};
+  thread.verdicts.forEach((v) => { latest[v.workerId] = v; });
+  thread.workers.forEach((w) => grid.appendChild(workerCard(repoId, thread, w, w.role === "critic" ? null : latest[w.id])));
+  card.appendChild(grid);
   return card;
 }
 
@@ -135,7 +228,7 @@ function render(snapshot) {
     section.appendChild(el("h2", repo.name));
     section.appendChild(el("p", repo.root, "muted mono"));
     if (!repo.threads.length) section.appendChild(el("p", "No threads.", "muted"));
-    repo.threads.forEach((thread) => section.appendChild(renderThread(thread)));
+    repo.threads.forEach((thread) => section.appendChild(renderThread(repo.repoId, thread)));
     reposEl.appendChild(section);
   });
   const workers = repos.flatMap((r) => r.threads).flatMap((t) => t.workers);

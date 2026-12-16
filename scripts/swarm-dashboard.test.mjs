@@ -1,0 +1,225 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { cleanupActiveProcessGroups } from './lib/process-supervisor.mjs';
+import { validatePlan, UsageError } from './aw-swarm.mjs';
+import { computeCostUsd, loadPriceTable, priceFor } from './lib/model-prices.mjs';
+import { buildSnapshot, createBoardServer } from './lib/swarm-board-server.mjs';
+import { readSwarmState, registerRepoForBoard, runSwarm, writeSwarmState, SWARM_STATE_SCHEMA } from './lib/swarm-orchestrator.mjs';
+import {
+  MAX_TRANSCRIPT_BYTES, createTranscriptWriter, readTranscriptTail, redactSecrets, transcriptPath,
+} from './lib/swarm-transcript.mjs';
+import { buildUsage, detectBilling, parseAgyLimits, parseTokenUsage } from './lib/swarm-usage.mjs';
+import { defaultGit } from './lib/swarm-orchestrator.mjs';
+
+const dirs = [];
+const servers = [];
+test.after(async () => {
+  cleanupActiveProcessGroups();
+  await Promise.all(servers.map((s) => s.close()));
+  for (const d of dirs) rmSync(d, { recursive: true, force: true });
+});
+const tmp = (p = 'aw-dash-') => { const d = mkdtempSync(join(realpathSync(tmpdir()), p)); dirs.push(d); return d; };
+const git = (args, opts) => defaultGit(['-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'core.hooksPath=/dev/null', ...args], opts);
+const FAKE_KEY = 'sk-ant-api03-abcdefghijklmnopqrstuvwx';
+
+// ---------------------------------------------------------------- redaction + writer
+
+test('redactSecrets masks key shapes, labelled values and known env values but keeps token counts', () => {
+  const text = [`key ${FAKE_KEY}`, 'Authorization: Bearer abcdefghijklmnopqrstuvwxyz012345', 'password=hunter2hunter2',
+    '"input_tokens":1234567', 'ghp_abcdefghijklmnopqrstuvwxyz0123', 'custom MYVALUE-12345678 here'].join('\n');
+  const out = redactSecrets(text, ['MYVALUE-12345678']);
+  assert.doesNotMatch(out, /sk-ant|abcdefghijklmnopqrstuvwxyz0|hunter2|ghp_|MYVALUE/);
+  assert.match(out, /"input_tokens":1234567/);
+});
+
+test('writer redacts line by line, tags stderr, masks private key blocks and caps size', () => {
+  const file = join(tmp(), 'a', 'w.log');
+  const w = createTranscriptWriter({ file, secrets: [], maxBytes: 400 });
+  w.write('stdout', `hello ${FAKE_KEY.slice(0, 20)}`);
+  w.write('stdout', `${FAKE_KEY.slice(20)} world\n-----BEGIN PRIVATE KEY-----\nMIIEv\n-----END PRIVATE KEY-----\n`);
+  w.write('stderr', 'oops\n');
+  w.end();
+  const text = readFileSync(file, 'utf8');
+  assert.match(text, /hello \[REDACTED\] world/);
+  assert.doesNotMatch(text, /MIIEv|sk-ant/);
+  assert.match(text, /\[stderr\] oops/);
+  const w2 = createTranscriptWriter({ file: join(tmp(), 'b.log'), maxBytes: 100 });
+  for (let i = 0; i < 50; i += 1) w2.write('stdout', 'x'.repeat(30) + '\n');
+  w2.end();
+  assert.ok(w2.bytes() <= 100);
+  assert.ok(MAX_TRANSCRIPT_BYTES > 0);
+});
+
+test('readTranscriptTail returns the tail, redacts again and refuses symlinks', () => {
+  const dir = tmp();
+  const file = join(dir, 't.log');
+  writeFileSync(file, `${'line\n'.repeat(100)}late ${FAKE_KEY}\n`);
+  const tail = readTranscriptTail(file, 50);
+  assert.equal(tail.truncated, true);
+  assert.doesNotMatch(tail.text, /sk-ant/);
+  symlinkSync(file, join(dir, 'link.log'));
+  assert.equal(readTranscriptTail(join(dir, 'link.log')), null);
+  assert.equal(readTranscriptTail(join(dir, 'missing.log')), null);
+  assert.throws(() => transcriptPath(dir, 't1', '../x'));
+});
+
+// ---------------------------------------------------------------- prices + usage
+
+test('price lookup is longest-prefix, unknown models have no price, user file extends the table', () => {
+  assert.equal(priceFor('gpt-5-mini-2026').key, 'gpt-5-mini');
+  assert.equal(priceFor('gpt-5.1').key, 'gpt-5');
+  assert.equal(priceFor('some-new-model'), null);
+  assert.equal(computeCostUsd({ input: 1e6, output: 1e6 }, { input: 3, output: 15 }), 18);
+  const file = join(tmp(), 'p.json');
+  writeFileSync(file, JSON.stringify({ models: { 'my-model': { input: 2, output: 4 }, bad: { input: -1 } } }));
+  const table = loadPriceTable({ AW_MODEL_PRICES_FILE: file });
+  assert.equal(priceFor('my-model-1', table).output, 4);
+  assert.equal(priceFor('bad', table), null);
+});
+
+test('detectBilling follows the env the worker gets', () => {
+  assert.equal(detectBilling({ harness: 'claude', kind: 'native' }, {}).mode, 'subscription');
+  assert.equal(detectBilling({ harness: 'claude', kind: 'native' }, { ANTHROPIC_API_KEY: 'x' }).mode, 'api');
+  assert.equal(detectBilling({ harness: 'claude', kind: 'anthropic-relay' }, {}).mode, 'api');
+  assert.equal(detectBilling({ harness: 'codex', kind: 'openai-local' }, {}).mode, 'local');
+  assert.equal(detectBilling({ harness: 'cursor', kind: 'native' }, { CURSOR_API_KEY: 'x' }).mode, 'subscription');
+  assert.equal(detectBilling({ harness: 'opencode', kind: 'native' }, {}).mode, 'unknown');
+});
+
+test('token parsers read claude, codex and agy output; others report nothing', () => {
+  const claude = JSON.stringify({ usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 100, cache_creation_input_tokens: 2 }, modelUsage: { 'claude-sonnet-4-5': {} } });
+  assert.deepEqual(parseTokenUsage('claude', claude), { tokens: { input: 10, output: 5, cacheRead: 100, cacheWrite: 2 }, model: 'claude-sonnet-4-5' });
+  const codex = ['{"type":"turn.completed","usage":{"input_tokens":1000,"cached_input_tokens":400,"output_tokens":50}}', 'not json'].join('\n');
+  assert.deepEqual(parseTokenUsage('codex', codex).tokens, { input: 600, output: 50, cacheRead: 400, cacheWrite: null });
+  assert.equal(parseTokenUsage('agy', JSON.stringify({ usage: { input_tokens: 9, output_tokens: 1, cache_read_tokens: 4 } })).tokens.input, 5);
+  assert.equal(parseTokenUsage('cursor', '{}'), null);
+  assert.equal(parseTokenUsage('claude', 'garbage'), null);
+});
+
+test('buildUsage: api cost from table, unavailable when model has no price, subscription shows limit or says not exposed', () => {
+  const stdout = JSON.stringify({ usage: { input_tokens: 1e6, output_tokens: 1e6 } });
+  const api = buildUsage({ profile: { harness: 'claude', model: 'claude-sonnet-4-5', family: 'claude' }, billing: { mode: 'api', plan: 'API key' }, stdout, limitProbe: () => null });
+  assert.equal(api.costUsd, 18);
+  const unknown = buildUsage({ profile: { harness: 'claude', model: 'claude-future-9', family: 'claude' }, billing: { mode: 'api', plan: 'API key' }, stdout, limitProbe: () => null });
+  assert.equal(unknown.costUsd, null);
+  assert.match(unknown.costNote, /no price for claude-future-9/);
+  const sub = buildUsage({ profile: { harness: 'claude', family: 'claude' }, billing: { mode: 'subscription', plan: 'p' }, stdout, limitProbe: () => null });
+  assert.equal(sub.costUsd, null);
+  assert.match(sub.limitNote, /does not expose/);
+  const limits = { windows: [{ group: 'Gemini Models', window: '5h', remainingPct: 99, resetsAt: null }, { group: 'Claude and GPT models', window: '5h', remainingPct: 100, resetsAt: null }] };
+  const agy = buildUsage({ profile: { harness: 'agy', family: 'gemini' }, billing: { mode: 'subscription', plan: 'p' }, stdout: '', limitProbe: () => limits });
+  assert.deepEqual(agy.limit.windows.map((w) => w.group), ['Gemini Models']);
+});
+
+test('parseAgyLimits reads agy usage --json', () => {
+  const doc = { command: { data: { groups: [{ name: 'G', buckets: [{ window: 'weekly', remaining_fraction: 0.5, reset_time: '2026-12-20T00:00:00Z' }, { window: 'x' }] }] } } };
+  assert.deepEqual(parseAgyLimits(JSON.stringify(doc)), { windows: [{ group: 'G', window: 'weekly', remainingPct: 50, resetsAt: '2026-12-20T00:00:00Z' }] });
+  assert.equal(parseAgyLimits('nope'), null);
+});
+
+// ---------------------------------------------------------------- plan
+
+test('validatePlan keeps optional name and description and rejects bad ones', () => {
+  const plan = validatePlan({ threadId: 't', wave1: [{ id: 'a', prompt: 'p', profileId: 'x', name: ' Scout ', description: 'finds things' }, { id: 'b', prompt: 'p', profileId: 'x' }] });
+  assert.equal(plan.wave1[0].name, 'Scout');
+  assert.equal(plan.wave1[0].description, 'finds things');
+  assert.equal('name' in plan.wave1[1], false);
+  assert.throws(() => validatePlan({ threadId: 't', wave1: [{ id: 'a', prompt: 'p', profileId: 'x', name: 5 }] }), UsageError);
+  assert.throws(() => validatePlan({ threadId: 't', wave1: [{ id: 'a', prompt: 'p', profileId: 'x', description: 'x'.repeat(301) }] }), UsageError);
+});
+
+// ---------------------------------------------------------------- orchestrator -> state -> board
+
+const guardOk = { status: () => ({ claude: { installed: true, path: '/x' } }), rtk: { find: () => null } };
+
+async function runFakeSwarm({ apiKey }) {
+  const repo = tmp('aw-dash-repo-');
+  git(['init', '-q', '-b', 'main'], { cwd: repo });
+  writeFileSync(join(repo, 'a.txt'), '1\n');
+  git(['add', '.'], { cwd: repo });
+  git(['commit', '-q', '-m', 'i'], { cwd: repo });
+  const profile = { id: 'worker', family: 'claude', harness: 'claude', kind: 'native', model: 'claude-sonnet-4-5', healthKey: 'claude', fallbackProfileIds: [] };
+  const envelope = JSON.stringify({ result: `done ${FAKE_KEY}`, usage: { input_tokens: 1e6, output_tokens: 0 } });
+  const registry = {
+    selectProfile: ({ profiles }, id) => ({ profile: profiles.get(id), skipped: [] }),
+    buildWorkerLaunch: (p, { cwd }) => ({ bin: process.execPath, args: ['-e', `process.stdout.write(${JSON.stringify(`${envelope}\n`)})`], cwd, stdin: null }),
+    resolveLaunchEnv: (_p, env) => ({ ok: true, env: { ...env, ...(apiKey ? { ANTHROPIC_API_KEY: apiKey } : {}) } }),
+    recordProfileFailure: () => null, recordProfileSuccess() {}, pickCriticProfile: () => null, modelFamily: () => 'unknown',
+  };
+  const home = tmp('aw-dash-home-');
+  const env = { ...process.env, AW_SWARM_HOME: home, AW_WORKER_HEALTH_FILE: join(home, 'health.json'), AW_BOARD_FILE: join(home, 'board.json'), AW_MODEL_PRICES_FILE: join(home, 'none.json') };
+  delete env.ANTHROPIC_API_KEY;
+  await runSwarm({
+    repo, threadId: 't', registry, profiles: new Map([['worker', profile]]), git: (a, o) => git(a, o), env, guardOptions: guardOk,
+    hardware: { perfCores: 10, availableRamBytes: 24 * 1024 ** 3, freeDiskBytes: 100 * 1024 ** 3 }, limitProbe: () => null,
+    wave1: [{ id: 'scout', profileId: 'worker', prompt: 'first line\nsecond', name: 'Scout', description: 'Maps the repo' }], timeoutMs: 20_000,
+  });
+  return { repo, env };
+}
+
+test('runSwarm records identity, billing, usage and a redacted transcript per worker', async () => {
+  const { repo } = await runFakeSwarm({ apiKey: 'test-key-value-0123456789' });
+  const w = readSwarmState(repo, 't').workers.scout;
+  assert.equal(w.name, 'Scout');
+  assert.equal(w.description, 'Maps the repo');
+  assert.equal(w.role, 'worker');
+  assert.equal(w.model, 'claude-sonnet-4-5');
+  assert.equal(w.billing.mode, 'api');
+  assert.equal(w.usage.costUsd, 3);
+  assert.equal(w.usage.tokens.input, 1e6);
+  const transcript = readFileSync(transcriptPath(repo, 't', 'scout'), 'utf8');
+  assert.doesNotMatch(transcript, /sk-ant/);
+  assert.match(transcript, /REDACTED/);
+  assert.doesNotMatch(JSON.stringify(readSwarmState(repo, 't')), /test-key-value/);
+});
+
+test('without a key the worker is subscription: no cost, limit not exposed', async () => {
+  const { repo } = await runFakeSwarm({ apiKey: null });
+  const w = readSwarmState(repo, 't').workers.scout;
+  assert.equal(w.billing.mode, 'subscription');
+  assert.equal(w.usage.costUsd, null);
+  assert.match(w.usage.limitNote, /does not expose/);
+});
+
+test('board snapshot exposes the new fields, defaults, cooldowns; transcript endpoint serves a tail and rejects bad input', async () => {
+  const { repo, env } = await runFakeSwarm({ apiKey: 'test-key-value-0123456789' });
+  writeFileSync(env.AW_WORKER_HEALTH_FILE, JSON.stringify({ version: 1, providers: { claude: { state: 'unavailable', class: 'quota', until: new Date(Date.now() + 3600_000).toISOString(), failing: 2, at: new Date().toISOString() } } }));
+  const snap = buildSnapshot({ env });
+  const [r] = snap.repos;
+  const worker = r.threads[0].workers.find((x) => x.id === 'scout');
+  assert.equal(worker.name, 'Scout');
+  assert.equal(worker.usage.costUsd, 3);
+  assert.ok(r.repoId);
+  const server = await createBoardServer({ env, pollMs: 60_000 });
+  servers.push(server);
+  const get = async (path, auth = true) => fetch(`${server.url}${path}`, { headers: auth ? { cookie: `aw_board=${server.token}` } : {}, redirect: 'manual' });
+  const q = `repo=${r.repoId}&thread=t&worker=scout`;
+  assert.equal((await get(`/api/transcript?${q}`, false)).status, 401);
+  const ok = await (await get(`/api/transcript?${q}`)).json();
+  assert.equal(ok.exists, true);
+  assert.doesNotMatch(ok.text, /sk-ant/);
+  assert.equal((await get(`/api/transcript?repo=${r.repoId}&thread=t&worker=..%2Fx`)).status, 400);
+  assert.equal((await get('/api/transcript?repo=zz&thread=t&worker=scout')).status, 400);
+  assert.equal((await (await get(`/api/transcript?repo=${r.repoId}&thread=t&worker=nope`)).json()).exists, false);
+  // A symlinked transcript pointing outside the cache is refused.
+  const outside = join(tmp(), 'secret.log');
+  writeFileSync(outside, 'TOP-SECRET');
+  const link = transcriptPath(repo, 't', 'evil');
+  mkdirSync(join(link, '..'), { recursive: true });
+  symlinkSync(outside, link);
+  assert.equal((await get(`/api/transcript?repo=${r.repoId}&thread=t&worker=evil`)).status, 404);
+});
+
+test('cooldown from the health store is attached to workers of that provider', () => {
+  const home = tmp();
+  const env = { ...process.env, AW_SWARM_HOME: join(home, 'swarm'), AW_WORKER_HEALTH_FILE: join(home, 'h.json') };
+  const repo = tmp('aw-dash-repo-');
+  registerRepoForBoard(repo, env);
+  writeSwarmState(repo, { schema: SWARM_STATE_SCHEMA, threadId: 't', baseSha: 'abc1234', verdicts: [], workers: { w: { status: 'done', healthKey: 'codex' } } });
+  writeFileSync(env.AW_WORKER_HEALTH_FILE, JSON.stringify({ version: 1, providers: { codex: { state: 'unavailable', class: 'quota', until: new Date(Date.now() + 3600_000).toISOString(), failing: 2, at: new Date().toISOString() } } }));
+  const w = buildSnapshot({ env }).repos[0].threads[0].workers[0];
+  assert.equal(w.cooldown.class, 'quota');
+});

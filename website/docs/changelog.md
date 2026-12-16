@@ -8,6 +8,22 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-16: Swarm board shows each agent's name, transcript and usage
+
+The swarm board listed workers as a bare table: an id, a status, a profile. You could not tell what a worker was for, read what it said, or see what it cost. Antigravity's `/swarm board` shows its members, briefs and quota; the AW board now shows the same kind of detail for every app's workers.
+
+### Added
+- Each worker is a card with name, description, role (worker or critic), wave, status, model, profile, app and family, plus the critic verdict (who reviewed which commit) on its card.
+- Live and saved transcripts per worker, kept in the git-ignored thread cache with keys and tokens masked.
+- Usage by billing mode. API-key and relay workers show tokens and a cost computed from a documented price table (`scripts/lib/model-prices.mjs`, extendable in `~/.aw-memory/model-prices.json`). Subscription workers show no cost, the plan limit where the app exposes it (Antigravity) and any cooldown.
+- Plan tasks accept optional `name` and `description`.
+
+### Improved
+- Anything unknown says so on the card (no token counts, model not in the price table, limit not exposed by the app) instead of showing a guess.
+
+### How to use
+Nothing to install. Add `"name"` and `"description"` to tasks in your plan file, run `aw-memory swarm run --plan <file>`, and open the board address it prints; click Transcript on a card. Claude prints its result only when it finishes, so its transcript fills at the end.
+
 ## 2026-12-16: Memory hooks never run a repository's git fsmonitor
 
 Memory hooks run git in your repo on every turn: the branch lookup, `git status` at session close, and `ls-files`. A repository can set `core.fsmonitor` to any command, and git runs it whenever it refreshes the index. So opening an untrusted repo in an agent app could run that command through a memory hook.
