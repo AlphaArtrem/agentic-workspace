@@ -31,6 +31,8 @@ const USAGE = [
 
 export const MAX_TASKS_PER_WAVE = 16;
 export const MAX_PROMPT_CHARS = 100_000;
+export const MAX_NAME_CHARS = 60;
+export const MAX_DESCRIPTION_CHARS = 300;
 
 export class UsageError extends Error {}
 
@@ -54,7 +56,7 @@ export function parseArgs(argv) {
   return { command, flags };
 }
 
-// Validates a plan object: { threadId?, wave1?: [task], wave2?: [task] }, task = { id, prompt, profileId }.
+// Validates a plan object: { threadId?, wave1?: [task], wave2?: [task] }, task = { id, prompt, profileId, name?, description? }.
 // Returns { threadId, wave1, wave2 } with only the known fields; throws UsageError naming the problem.
 export function validatePlan(plan, { threadId: threadOverride } = {}) {
   if (!plan || typeof plan !== 'object' || Array.isArray(plan)) throw new UsageError('plan must be a JSON object');
@@ -75,13 +77,22 @@ export function validatePlan(plan, { threadId: threadOverride } = {}) {
       if (typeof task.prompt !== 'string' || task.prompt.trim() === '') throw new UsageError(`${where}.prompt must be a non-empty string`);
       if (task.prompt.length > MAX_PROMPT_CHARS) throw new UsageError(`${where}.prompt is longer than ${MAX_PROMPT_CHARS} characters`);
       if (typeof task.profileId !== 'string' || task.profileId === '') throw new UsageError(`${where}.profileId must be a profile id`);
-      return { id: task.id, prompt: task.prompt, profileId: task.profileId };
+      const taskName = optionalText(task.name, `${where}.name`, MAX_NAME_CHARS);
+      const description = optionalText(task.description, `${where}.description`, MAX_DESCRIPTION_CHARS);
+      return { id: task.id, prompt: task.prompt, profileId: task.profileId, ...(taskName ? { name: taskName } : {}), ...(description ? { description } : {}) };
     });
   };
   const wave1 = wave('wave1');
   const wave2 = wave('wave2');
   if (wave1.length + wave2.length === 0) throw new UsageError('plan has no tasks');
   return { threadId, wave1, wave2 };
+}
+
+// Optional display text for the board: a short string, shown as text only.
+function optionalText(value, label, max) {
+  if (value === undefined) return null;
+  if (typeof value !== 'string' || value.length > max) throw new UsageError(`${label} must be a string of at most ${max} characters`);
+  return value.trim() || null;
 }
 
 function checkTaskId(id, label) {
