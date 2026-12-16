@@ -2304,6 +2304,7 @@ test('install-aw-unix.sh E2E idempotently migrates Cellar Node in Antigravity aw
   await cp(join(repoRoot, 'packages', 'mnema'), join(repoCopy, 'packages', 'mnema'), { recursive: true, filter: noGitFilter });
 
   const env = {
+    AW_VM_GUARD: 'on', // these tests install the guard into a sandbox home that has no VM folders
     ...process.env,
     HOME: home,
     AW_HOME: home,
@@ -2458,6 +2459,7 @@ test('install-aw-unix.sh and uninstall-aw-unix.sh E2E manage Cursor memory + RTK
   await cp(join(repoRoot, 'packages', 'mnema'), join(repoCopy, 'packages', 'mnema'), { recursive: true, filter: noGitFilter });
 
   const env = {
+    AW_VM_GUARD: 'on', // these tests install the guard into a sandbox home that has no VM folders
     ...process.env,
     HOME: home,
     AW_HOME: home,
@@ -2821,6 +2823,7 @@ test('install-aw-unix.sh and uninstall-aw-unix.sh E2E manage Copilot links, gate
   await writeFile(vscodeSettingsPath, initialVscodeSettings, 'utf8');
 
   const env = {
+    AW_VM_GUARD: 'on', // these tests install the guard into a sandbox home that has no VM folders
     ...process.env,
     HOME: home,
     AW_HOME: home,
@@ -2971,6 +2974,7 @@ test('install-aw-unix.sh and uninstall-aw-unix.sh E2E manage OpenCode links, plu
   await writeFile(opencodeJsoncPath, initialOpencodeJsonc, 'utf8');
 
   const env = {
+    AW_VM_GUARD: 'on', // these tests install the guard into a sandbox home that has no VM folders
     ...process.env,
     HOME: home,
     AW_HOME: home,
@@ -3088,6 +3092,7 @@ test('install-aw-unix.sh and uninstall-aw-unix.sh export AW_HOME to child node p
     "import { appendFileSync } from 'node:fs';\nappendFileSync(new URL('../aw-home-env.log', import.meta.url), `${process.env.AW_HOME ?? 'UNSET'}\\n`);\n",
   );
   const env = {
+    AW_VM_GUARD: 'on', // these tests install the guard into a sandbox home that has no VM folders
     ...process.env,
     HOME: home,
     CI: 'true',
@@ -3228,6 +3233,7 @@ test('install-aw-unix.sh and uninstall-aw-unix.sh full 6-app E2E under AW_HOME !
   await writeFile(vscodeSettingsPath, initialVscodeSettings, 'utf8');
 
   const env = {
+    AW_VM_GUARD: 'on', // these tests install the guard into a sandbox home that has no VM folders
     ...process.env,
     HOME: realHome,
     AW_HOME: awHome,
