@@ -811,6 +811,11 @@ test('mirrored skill descriptions are YAML-safe scalars', async () => {
   assert.ok(rewriteSkillName('---\nname: a:b\ndescription: plain words, no colon\n---\n', 'aw-b').includes('description: plain words, no colon\n'));
   assert.match(rewriteSkillName('---\nname: a:b\ndescription: "already: quoted"\n---\n', 'aw-b'), /description: "already: quoted"\n/);
 
+  for (const risky of ['ends with:', '? q', '"a" and "b"', '# hash first']) {
+    const quoted = rewriteSkillName(`---\nname: a:b\ndescription: ${risky}\n---\n`, 'aw-b');
+    assert.match(quoted, /^description: "/m, risky);
+  }
+
   const unsafe = [];
   for (const file of await collectSkillFiles(generatedSkillsDir)) {
     if (!file.endsWith('SKILL.md')) continue;

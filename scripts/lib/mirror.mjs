@@ -94,7 +94,8 @@ export function rewriteSkillName(contents, slug) {
 // skill, so the mirror quotes such descriptions. Canonical files stay plain; quoted values are kept.
 function yamlSafeScalar(value) {
   const trimmed = value.trim();
-  if (/^(['"]).*\1$/.test(trimmed) || !/(:\s| #)|^[\[\]{}&*!|>'"%@`-]/.test(trimmed)) return value;
+  const alreadyQuoted = /^"(?:[^"\\]|\\.)*"$|^'(?:[^']|'')*'$/.test(trimmed);
+  if (alreadyQuoted || !/(:\s| #|:$)|^[\[\]{}&*!|>'"%@`#?,-]/.test(trimmed)) return value;
   return JSON.stringify(trimmed);
 }
 
