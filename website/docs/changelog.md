@@ -14,7 +14,7 @@ When `aw-memory swarm run` found no usable worker (`claude` and `codex` signed o
 
 ### Improved
 - The swarm skill now tells the agent to ask first, in the app's question tool, and offer: sign in to `claude` or `codex`, add a worker profile for another model or relay in `~/.aw-memory/worker-profiles.json`, or run it with the single subagent tool. A headless run with nobody to ask still falls back to one subagent with a one-line reason.
-- The skill states that OpenCode-hosted models cannot yet serve as Wave 1 read-only workers (their read-only mode is unverified, so the registry refuses them), but can still be critics.
+- The skill states that OpenCode-hosted models cannot be swarm workers or critics yet (their read-only mode is unverified); an `anthropic-relay` (harness `claude`) or `openai-local` (harness `codex`) profile works.
 
 ### How to use
 Nothing to do. The next install picks it up. Ask an app for a swarm while `claude` is signed out and it should ask which alternative you want.
