@@ -102,13 +102,9 @@ async function main() {
     if (!text.trim()) throw new Error('empty stdin');
     const payload = JSON.parse(text);
     if (payload === null || typeof payload !== 'object') throw new Error('payload is not an object');
-    const { checkToolCall, legacyTokenReason } = await import('./lib/vm-guard.mjs');
-    // Intentionally stricter than the other harnesses: the legacy Codex guard scanned the whole
-    // lowercased stdin (content and metadata included), so this net is kept for Codex only.
-    const legacy = harness === 'codex' ? legacyTokenReason(text) : null;
-    const verdict = legacy
-      ? { deny: true, reason: `Blocked by aw-vm-guard: ${legacy}. The user has not allowed agents to access the tor-vm VM, UTM or the VM's shared folders. Do not retry or work around this; tell the user.` }
-      : checkToolCall(normalize(harness, payload));
+    const { checkToolCall } = await import('./lib/vm-guard.mjs');
+    // Every harness gets the same matcher: what the call does, never what its text mentions.
+    const verdict = checkToolCall(normalize(harness, payload));
     if (verdict.deny) emitDeny(harness, verdict.reason);
     else if (harness === 'cursor') process.stdout.write('{"permission":"allow"}\n');
   } catch {
