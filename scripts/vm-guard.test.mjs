@@ -565,6 +565,23 @@ test('review round: hidden executables, heredoc misparse, stdin runners, sed/awk
     // Shell strings in interpreter code with a cd chain.
     `python3 -c "import os; os.system('cd ~/Desktop/workspace/tor_vm && cat shared/x')"`,
   ]) assert.equal(bash(c).deny, true, c);
+  // Review round 2.
+  for (const c of [
+    'rg --pre utmctl x .',
+    'rg --pre /Applications/UTM.app/Contents/MacOS/utmctl x .',
+    "sed 'e utmctl start tor-vm' /dev/null",
+    "sed 's/.*/utmctl start/e' /dev/null",
+    "echo 'utmctl start tor-vm' | at now",
+    "at now <<'EOF'\nutmctl start tor-vm\nEOF",
+    "echo '* * * * * utmctl start tor-vm' | crontab -",
+    "echo 'utmctl start tor-vm' | ssh localhost",
+    "python3 - <<'EOF'\n# don't\nimport os; os.system('utmctl start tor-vm')\nEOF",
+    "perl <<'EOF'\nqx{utmctl start tor-vm};\nEOF",
+    "ruby <<'EOF'\n%x(utmctl start)\nEOF",
+    "printf 'utmctl start tor-vm' > /tmp/x.sh && sh /tmp/x.sh",
+    "cat > /tmp/x <<'EOF'\nutmctl start tor-vm\nEOF\nbash /tmp/x",
+    'git diff --no-index --summary /Users/vault/a /dev/null',
+  ]) assert.equal(bash(c).deny, true, c);
   // A database tool's query can name a file; only memory tools' queries are prose.
   assert.equal(call('mcp__db__run', { query: "ATTACH '/Users/vault/x.db'" }).deny, true);
 });

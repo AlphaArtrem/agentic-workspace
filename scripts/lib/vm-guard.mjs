@@ -281,8 +281,20 @@ function extractSubstitutions(cmd, platform) {
 // String literals in interpreter code ('...', "...", `...`). Each is judged as if it were a shell
 // command, so ['utmctl', 'start'], os.system("open -a UTM") and open("/Users/vault/x") all block,
 // while a literal of prose ("notes about utmctl") does not.
-function stringLiterals(code) {
+// Perl/Ruby quote operators: q{}, qq(), qx[], qw<>, %x(), %w{} ... (closing bracket matches opener).
+const QUOTE_OP_RE = /(?:\bq[qxw]?|%[xqQwWi]?)\s*([{(\[<\/|!])/g;
+const CLOSERS = { '{': '}', '(': ')', '[': ']', '<': '>' };
+
+function stringLiterals(rawCode) {
   const out = [];
+  for (const m of rawCode.matchAll(QUOTE_OP_RE)) {
+    const close = CLOSERS[m[1]] ?? m[1];
+    const start = m.index + m[0].length;
+    const end = rawCode.indexOf(close, start);
+    out.push(rawCode.slice(start, end === -1 ? rawCode.length : end));
+  }
+  // `#` comments (Python, Perl, Ruby, shell) would unbalance quote pairing ("# don't"): drop them.
+  const code = rawCode.replace(/(^|[ \t])#[^\n]*/g, '$1');
   for (let i = 0; i < code.length; i += 1) {
     const q = code[i];
     if (q !== "'" && q !== '"' && q !== '`') continue;
@@ -359,7 +371,7 @@ function interpreterPayloads(words, i) {
 // xargs, parallel, source and . always run what stdin gives them. A shell or interpreter reads its
 // program from stdin unless it has an inline program or a script-file argument (a word with a "/" or
 // a script extension; option values like `-o errexit` are not scripts).
-const STDIN_RUNNERS = new Set(['xargs', 'parallel', 'source', '.']);
+const STDIN_RUNNERS = new Set(['xargs', 'parallel', 'source', '.', 'at', 'batch', 'crontab', 'ssh', 'script', 'tmux', 'screen']);
 const STDIN_NAMES = new Set(['-', '-s', '/dev/stdin', '/dev/fd/0']);
 function readsStdin(words, i) {
   const base = exeName(words[i]);
@@ -409,7 +421,8 @@ const ALWAYS_RECURSIVE = new Set(['rg', 'ag', 'ack', 'find', 'tree', 'du']);
 const PATTERN_FIRST = new Set(['rg', 'ag', 'ack', 'grep', 'egrep', 'fgrep']);
 
 // Flags that consume the next word. -E takes a value in rg/ag/ack (encoding) but not in grep.
-const VALUE_FLAGS = new Set(['-A', '-B', '-C', '-m', '-g', '-t', '-T', '--glob', '--type', '--max-count', '--context', '--after-context', '--before-context']);
+// rg's --pre value is a program run on every file: as a value it stays a live word, not a pattern.
+const VALUE_FLAGS = new Set(['-A', '-B', '-C', '-m', '-g', '-t', '-T', '--glob', '--type', '--max-count', '--context', '--after-context', '--before-context', '--pre', '--pre-glob']);
 const PATTERN_FLAGS = new Set(['-e', '--regexp']);
 const PATTERN_FILE_FLAGS = new Set(['-f', '--file']);
 
@@ -488,10 +501,12 @@ function nonPathWords(name, words, head) {
   // Message flags are prose only for tools whose flags are known to take messages; elsewhere a
   // boolean flag such as `diff --text` must not hide the path after it.
   if (!MESSAGE_COMMANDS.has(name)) return skip;
+  // VCS tools: only -m/--message take a message (git's --summary or --text are booleans).
+  const flags = MESSAGE_M_COMMANDS.has(name) ? new Set(['-m', '--message']) : PROSE_FLAGS;
   for (let i = head + 1; i < words.length; i += 1) {
     const w = words[i];
-    if (PROSE_FLAGS.has(w) || (w === '-m' && MESSAGE_M_COMMANDS.has(name))) add(i + 1);
-    else if (PROSE_FLAGS.has(w.split('=')[0]) && w.includes('=')) add(i);
+    if (flags.has(w)) add(i + 1);
+    else if (flags.has(w.split('=')[0]) && w.includes('=')) add(i);
   }
   return skip;
 }
@@ -577,6 +592,7 @@ function inspectCommand(cmd, o) {
   const stdinReaders = [];
   let killerSeen = false;
   let patchReader = false;
+  let scriptRunner = false;
 
   let cwd = o.cwd;
   for (const words of statements) {
@@ -602,6 +618,7 @@ function inspectCommand(cmd, o) {
         if (why) return why;
       }
       if (readsStdin(words, p)) stdinReaders.push(exeName(words[p]));
+      else if (SHELLS.has(exe) || CODE_INTERPRETERS.test(exe)) scriptRunner = true;
     }
     for (const i of words.hereStrings) stdinText.push(words[i]);
     if (name === 'echo' || name === 'printf') stdinText.push(words.slice(head + 1).join(' '));
@@ -622,6 +639,8 @@ function inspectCommand(cmd, o) {
         for (const m of words[i].matchAll(/(?:^|[;\n{}]|\/[gpiImMe0-9]*)\s*[0-9,$]*\s*[rRwW]\s*([^;\n}]+)/g)) {
           if (protectedPathReason(m[1].trim(), ctx)) return CMD_PATH_REASON;
         }
+        // GNU sed's `e` command and s///e flag run shell commands: such a script is live text.
+        if (/(^|[;\n{}])\s*[0-9,$]*\s*e(\s|$)|\/[gpiImM0-9]*e[gpiImM0-9]*\s*($|[;}\n])/.test(words[i])) live.push(words[i]);
       }
     }
     if (!o.absoluteOnly) words.forEach((w, i) => { if (!notPaths.has(i)) live.push(w); });
@@ -667,6 +686,10 @@ function inspectCommand(cmd, o) {
       if (why) return why;
     }
   }
+
+  // Write a script, then run it in the same command (`cat > x <<EOF ... ; bash x`): what was written
+  // is about to run, so it is live text.
+  if (scriptRunner && /[^<0-9&]>|^>|\btee\b/.test(text)) live.push(...stdinText);
 
   for (const t of live) {
     const lower = normalizeSep(t.toLowerCase());
