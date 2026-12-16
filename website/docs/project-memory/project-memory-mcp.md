@@ -138,6 +138,7 @@ The server exposes 18 memory tools and 5 AW tools (listed after this table) (usi
 | `mnema_bootstrap_repo` | `aw-memory bootstrap-repo (--name <name> \| --decline)` | Initializes `git init -b main` + `.aw/memory/` + team files, or records decline in `~/.aw-memory/non-git-choices.json` |
 | `mnema_thread_list` | `aw-memory thread list [--all]` | Nothing; returns open threads (all with `all: true`), text marked as data |
 | `mnema_thread_show` | `aw-memory thread show <id>` | Nothing; returns the thread and its latest events, text marked as data |
+| `mnema_resume` | `aw-memory resume [<id>]` | Nothing; returns the threads a session can resume (id, name, app, age, one-line description, newest work first), or one thread's brief with `id`; text marked as data |
 | `mnema_thread_new` | `aw-memory thread new --title ... [--branch ...]` | Appends a new thread to the cache thread store (`app: mcp`); refused in a headless reviewer |
 | `mnema_thread_note` | `aw-memory thread note <id> --text ...` | Appends one note event; never rewrites earlier events; refused in a headless reviewer |
 

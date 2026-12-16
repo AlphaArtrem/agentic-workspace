@@ -1838,6 +1838,19 @@
       "reviewedAt": "2026-07-02"
     },
     {
+      "name": "workspace:resume",
+      "type": "skill",
+      "path": "workspace/skills/resume/SKILL.md",
+      "description": "Use when the user sends just \"resume\", or asks which sessions or threads they can continue or pick up in this app, to list the resumable work threads with their ids and how to continue one.",
+      "phases": [
+        "plan",
+        "build"
+      ],
+      "status": "stable",
+      "domain": "workspace",
+      "reviewedAt": "2026-12-16"
+    },
+    {
       "name": "workspace:retro",
       "type": "skill",
       "path": "workspace/skills/retro/SKILL.md",
