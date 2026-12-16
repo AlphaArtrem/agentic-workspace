@@ -24,6 +24,7 @@ The board's transcript was plain text, and for Claude it only appeared when the 
 
 ### Fixed
 - Antigravity critic verdicts were read from the wrong field of its JSON output and never counted.
+- If the live transcript cannot start or misses a run's final line, the critic verdict and token usage are still read from the streamed output instead of being lost.
 
 ### Removed
 - The "does not expose plan limits" wording: it is now "reported no plan limit in this run" or "keeps no plan limit on this machine".

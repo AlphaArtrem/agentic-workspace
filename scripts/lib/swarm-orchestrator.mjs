@@ -546,6 +546,21 @@ const summarize = (profile, result) => ({
   idleKilled: Boolean(result.idleKilled), errorCode: result.errorCode ?? null,
 });
 
+// The last stream-json line that is the run's final result (claude: type "result"; agy: event "result").
+export function lastResultLine(stdout) {
+  if (typeof stdout !== 'string') return null;
+  const lines = stdout.split('\n');
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i].trim();
+    if (!line.startsWith('{') || !line.includes('"result"')) continue;
+    try {
+      const event = JSON.parse(line);
+      if (event && (event.type === 'result' || event.event === 'result')) return line;
+    } catch { /* not a whole JSON line: keep looking */ }
+  }
+  return null;
+}
+
 // A worker's own stdout is repo text and must not cool a profile down. Only claude's JSON error envelope
 // ({ is_error: true, result }) is provider output; its `result` is passed on, anything else is dropped.
 function claudeErrorStdout(stdout) {
@@ -657,7 +672,7 @@ function makeExecutor({ repo, threadId, wave, registry, profiles, guardOptions, 
         session = null;
         process.emitWarning(`live transcript disabled for ${task.id}: ${error.message}`);
       }
-      const launch = registry.buildWorkerLaunch(profile, { prompt: task.prompt, cwd, readOnly: Boolean(task.readOnly), isolated: task.isolated === true, outputFile: null, live: true, sessionId: copilotSessionId });
+      const launch = registry.buildWorkerLaunch(profile, { prompt: task.prompt, cwd, readOnly: Boolean(task.readOnly), isolated: task.isolated === true, outputFile: null, live: Boolean(session), sessionId: copilotSessionId });
       result = await runner({
         launch, env: workerEnv, timeoutMs, idleTtlMs,
         onEvent: (e) => {
@@ -681,7 +696,8 @@ function makeExecutor({ repo, threadId, wave, registry, profiles, guardOptions, 
       if (!streamed.stderr && (result.stderr || result.spawnError)) safeSession(() => session?.stderr(result.stderr || result.spawnError));
       // The run's final summary from the live stream: it survives the captured-output cap, and keeps the
       // verdict and usage parsers reading the single-JSON shape they were written for.
-      const envelope = session?.envelope();
+      // When the session could not catch it (no live transcript, an oversized line) read it from the stdout itself.
+      const envelope = session?.envelope() ?? (session ? lastResultLine(result.stdout) : null);
       if (envelope && (profile.harness === 'claude' || profile.harness === 'agy')) result = { ...result, stdout: envelope };
       // Output a stream did not already deliver (non-streaming runners, claude's envelope) is written now.
       const rest = (text) => (text ? `${text}${text.endsWith('\n') ? '' : '\n'}` : '');
