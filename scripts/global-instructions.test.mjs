@@ -500,7 +500,7 @@ test('rules-compact.json holds every path-scoped domain within the size cap, wit
 test('global instructions route swarms to aw-memory swarm run and fit the cap', async () => {
   const outputs = await buildGlobalInstructions();
   for (const path of ['.agents/global/CLAUDE.md', '.agents/global/AGENTS.md']) {
-    assert.match(outputs[path], /Swarms \(parallel workers\) in any app: `aw-memory swarm run`, never a native swarm or workflow tool/, path);
+    assert.match(outputs[path], /Swarms in any app: `aw-memory swarm run`, never a native swarm tool/, path);
     assert.ok(Buffer.byteLength(outputs[path]) <= 4300, path);
   }
 });

@@ -13,14 +13,14 @@ Notable changes, newest first. Each milestone names the pull request or commits 
 A swarm launched with an app's own workflow tool is invisible to `aw-memory board`, has no worktree isolation and gets no critic from another model family. A session that ran swarms through Claude Code's `Workflow` tool showed nothing on the board for exactly that reason.
 
 ### Added
-- A rule in the global instructions: swarms (parallel workers) in any app, CLI or MCP client run through `aw-memory swarm run`, never the app's native swarm or workflow tool.
+- A rule in the global instructions: swarms (parallel workers) in any app, CLI or MCP client run through `aw-memory swarm run`, never the app's native swarm tool.
 - A routing line in Claude Code: the first time a task calls the native `Workflow` tool, the agent is told to use `aw-memory swarm run` instead, or say in one line why it cannot. It fires once per prompt and is separate from the research, wide and deep line.
 
 ### Improved
 - The swarm and subagent orchestration skills now state the routing rule: a single `scout`, `runner` or `implementer` subagent is not a swarm and stays allowed.
 
 ### Removed
-- To stay under the 4,300-byte cap on the global instructions, three phrases were shortened: the list of doc names in the docs bullet, the note that the first write starts project memory, and the note to say which of memory or docs is stale.
+- To stay under the 4,300-byte cap on the global instructions, three phrases were shortened: the note to say which of memory or docs is stale, "unexplained shorthand" in the summary style line, and "each with only the facts needed" after the subagent roles.
 
 ### How to use
 Nothing to do. The next install picks up the rule. Codex, Cursor, Copilot CLI and Antigravity get the instruction only, because their native swarm tool names have not been confirmed in live hook payloads. `AW_SKILLS_NUDGE=off` silences the Claude Code line.
