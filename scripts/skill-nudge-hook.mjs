@@ -7,9 +7,13 @@ import { join } from 'node:path';
 import {
   agentIdOf,
   antigravityTaskKey,
+  HARNESSES,
   emptyTask,
+  harnessSessionId,
+  harnessTaskKey,
   isSystemMessageWakeup,
   normalizeAntigravityToolCall,
+  normalizeHarnessToolCall,
   nudgeFor,
   readSubagentContextUsage,
   subagentKey,
@@ -96,12 +100,49 @@ async function evaluateSubagentWrapup(input, dir) {
   return nudge;
 }
 
+// Reply shape each harness accepts as post-tool context. Empty stdout is accepted by all three.
+const HARNESS_REPLY = {
+  codex: (text) => ({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: text } }),
+  cursor: (text) => ({ additional_context: text }),
+  copilot: (text) => ({ additionalContext: text }),
+};
+
+// Codex, Cursor and Copilot CLI PostToolUse: one call per tool, nudge at most once per task.
+// Silent on every other path; errors go to hook.log.
+function runHarness(harness, raw) {
+  if (process.env.AW_SKILLS_NUDGE === 'off' || !HARNESSES.includes(harness) || !raw.trim()) return;
+  const dir = stateDir();
+  try {
+    const input = JSON.parse(raw);
+    const session = harnessSessionId(harness, input);
+    if (session === null) return;
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, `${harness}-${safeName(session)}.json`);
+    const state = loadState(file);
+    const key = harnessTaskKey(harness, input);
+    const task = updateTask({ ...emptyTask(), ...state[key] }, normalizeHarnessToolCall(harness, input));
+    const nudge = nudgeFor(task);
+    if (nudge) task.nudged = true;
+    saveState(file, state, key, task);
+    // Print before housekeeping, so a pruning error cannot swallow the nudge.
+    if (nudge) process.stdout.write(JSON.stringify(HARNESS_REPLY[harness](nudge.text)));
+    pruneOld(dir);
+  } catch (error) {
+    logError(dir, error);
+  }
+}
+
 async function main() {
   let raw = '';
   try {
     raw = readFileSync(0, 'utf8');
   } catch {
     raw = '';
+  }
+  const harnessAt = process.argv.indexOf('--harness');
+  if (harnessAt !== -1) {
+    runHarness(process.argv[harnessAt + 1], raw);
+    return;
   }
   const isAntigravityFlag = process.argv.includes('--antigravity');
   const antigravityHint = /"(?:conversationId|hookEventName|toolCall)"/.test(raw);

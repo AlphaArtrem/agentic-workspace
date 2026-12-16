@@ -70,11 +70,23 @@ import {
 import {
   antigravityNudgeCommand,
   antigravityNudgeHookInstalled,
+  codexNudgeEntry,
+  codexNudgeHookInstalled,
+  copilotNudgeEntry,
+  copilotNudgeHookInstalled,
+  cursorNudgeEntry,
+  cursorNudgeHookInstalled,
   mergeAntigravityNudgeHook,
+  mergeCodexNudgeHook,
+  mergeCopilotNudgeHook,
+  mergeCursorNudgeHook,
   mergeNudgeHook,
   nudgeCommand,
   nudgeHookInstalled,
   removeAntigravityNudgeHook,
+  removeCodexNudgeHook,
+  removeCopilotNudgeHook,
+  removeCursorNudgeHook,
   removeNudgeHook,
 } from './lib/skill-nudge-install.mjs';
 import {
@@ -647,15 +659,26 @@ async function hooksCommand(argv) {
     return;
   }
 
-  const target = resolveTarget(flags['--target']);
+  const target = resolveTarget(flags['--target'], { allowCodex: true, allowCursor: true, allowCopilot: true });
   const defaultPath = target === 'antigravity'
     ? join(antigravityConfigDir(), 'hooks.json')
-    : join(userHome(), '.claude', 'settings.json');
+    : target === 'codex'
+      ? join(codexConfigDir(), 'hooks.json')
+      : target === 'cursor'
+        ? join(userHome(), '.cursor', 'hooks.json')
+        : target === 'copilot'
+          ? join(userHome(), '.copilot', 'hooks', 'aw-hooks.json')
+          : join(userHome(), '.claude', 'settings.json');
   const path = resolve(flags['--settings'] ?? defaultPath);
   const settings = await readSettings(path);
-  const installed = target === 'antigravity'
-    ? antigravityNudgeHookInstalled(settings)
-    : nudgeHookInstalled(settings);
+  const nudgeOps = {
+    antigravity: { installed: antigravityNudgeHookInstalled, merge: () => mergeAntigravityNudgeHook(settings, antigravityNudgeCommand()), remove: removeAntigravityNudgeHook },
+    codex: { installed: codexNudgeHookInstalled, merge: () => mergeCodexNudgeHook(settings, codexNudgeEntry()), remove: removeCodexNudgeHook },
+    cursor: { installed: cursorNudgeHookInstalled, merge: () => mergeCursorNudgeHook(settings, cursorNudgeEntry()), remove: removeCursorNudgeHook },
+    copilot: { installed: copilotNudgeHookInstalled, merge: () => mergeCopilotNudgeHook(settings, copilotNudgeEntry()), remove: removeCopilotNudgeHook },
+    claude: { installed: nudgeHookInstalled, merge: () => mergeNudgeHook(settings, nudgeCommand()), remove: removeNudgeHook },
+  }[target];
+  const installed = nudgeOps.installed(settings);
 
   if (action === 'status') {
     if (flags['--json']) console.log(JSON.stringify({ path, installed }, null, 2));
@@ -663,9 +686,7 @@ async function hooksCommand(argv) {
     return;
   }
   const install = action === 'install';
-  const next = target === 'antigravity'
-    ? (install ? mergeAntigravityNudgeHook(settings, antigravityNudgeCommand()) : removeAntigravityNudgeHook(settings))
-    : (install ? mergeNudgeHook(settings, nudgeCommand()) : removeNudgeHook(settings));
+  const next = install ? nudgeOps.merge() : nudgeOps.remove(settings);
   if (JSON.stringify(next) === JSON.stringify(settings)) {
     console.log(`No change: ${path}`);
     return;

@@ -72,7 +72,7 @@ When a change needs research, spans more than five files, or changes roughly 200
 
 ### Routing nudge for big tasks
 
-Instruction text alone does not reliably make an agent load `aw-workspace-subagent-orchestration`: agents start working and never stop to check the rule. So the installer also adds a small hook (`PostToolBatch` in Claude Code, `PostToolUse` + `PostInvocation` under `"aw-skill-nudge"` in Antigravity) that watches what the agent actually does in the main session, per prompt, and adds one short line to its context the first time a task crosses one of these lines:
+Instruction text alone does not reliably make an agent load `aw-workspace-subagent-orchestration`: agents start working and never stop to check the rule. So the installer also adds a small hook (`PostToolBatch` in Claude Code, `PostToolUse` + `PostInvocation` under `"aw-skill-nudge"` in Antigravity, `PostToolUse` in Codex, `postToolUse` in Cursor and Copilot CLI) that watches what the agent actually does in the main session, per prompt, and adds one short line to its context the first time a task crosses one of these lines:
 
 | Signal | Fires when |
 | --- | --- |
@@ -80,13 +80,15 @@ Instruction text alone does not reliably make an agent load `aw-workspace-subage
 | Wide | it has edited 6 or more files |
 | Deep | it has changed about 200 lines or more, even in one file |
 
+Codex, Cursor and Copilot CLI call the hook once per tool (Claude Code calls it once per batch), which costs about 55 ms per call. A task there is one Codex turn (`turn_id`), one Cursor generation, or a whole Copilot session, since Copilot sends no turn id. Patch edits (`apply_patch` in Codex and Copilot) count each file in the patch and its added lines.
+
 The line tells the agent to load the skill and follow its fit check, or to say why the task does not need it. The research signal fires at the first edit, before the work is built. The wide and deep signals can only fire once the work is under way, often near its end, so they mostly bring the skill's review and test steps. It fires at most once per prompt, never after the skill is loaded, never after a subagent is invoked in Antigravity, never for subagents' own tool calls, and never for questions that only read. When a subagent call includes `agent_id` (`PostToolBatch` in Claude Code, or `PostInvocation` in Antigravity), the hook skips main-session routing and instead checks the trailing `256 KiB` of the subagent transcript (`packages/mnema/lib/memory/context-usage.mjs`), emitting a one-time `<=200`-character wrap-up checkpoint reminder at `80,000` tokens (`subagent-*.json`, written only when fired, failing open on unreadable transcripts or unwritable state). Live Antigravity subagents omit `agent_id` on `PostToolUse`/`PostInvocation` (and `PreInvocation` skips wrapper-only subagent prompts), so they rely on the `80K` ceiling in the subagent brief unless `agent_id` is supplied. It prints nothing on every other batch, so it adds no tokens to simple tasks. Counts are kept in `~/.cache/aw-skills/nudge/` (file paths and numbers only, never file contents) and pruned after 7 days. Set `AW_SKILLS_NUDGE=off` to silence it, or remove it with `node scripts/aw-skills.mjs hooks uninstall --user` (add `--target antigravity` for Antigravity). Codex and Cursor have no equivalent post-tool hook event.
 
 Four commands manage skills (`node scripts/aw-skills.mjs ...`):
 
 - `report [--project <dir>] [--settings <file>] [--json]` estimates the listing size (characters and about chars/4 tokens) with everything on, and with your user, project, and project-local `skillOverrides` applied (local wins).
 - `apply --user [--target claude|antigravity] [--settings <file>] [--dry-run] [--remove]` merges the generated overrides into `~/.claude/settings.json` (default `--target claude`) or registers `<clone>/.agents/skills` in `~/.gemini/config/skills.json` (`--target antigravity`, preserving `inherits` and your own `entries`). It writes `<file>.aw-backup-<timestamp>` before any change, changes nothing when already current, and refuses to touch a file that is not valid JSON. `--remove` deletes only what AW added.
-- `hooks install|uninstall|status --user [--target claude|antigravity] [--settings <file>] [--dry-run] [--json]` adds, removes, or reports the routing nudge hook in `~/.claude/settings.json` or `~/.gemini/config/hooks.json`, with the same backup and safety rules as `apply`; other hooks and bundles, including `aw-memory`, stay.
+- `hooks install|uninstall|status --user [--target claude|antigravity|codex|cursor|copilot] [--settings <file>] [--dry-run] [--json]` adds, removes, or reports the routing nudge hook in `~/.claude/settings.json`, `~/.gemini/config/hooks.json`, `$CODEX_HOME/hooks.json`, `~/.cursor/hooks.json` or `~/.copilot/hooks/aw-hooks.json`, with the same backup and safety rules as `apply`; other hooks and bundles, including `aw-memory`, stay.
 - `use <stack...> [--project <dir>]` turns every skill in the stacks fully on in the project's `.claude/settings.local.json`. `use --list` shows stacks with skill counts and `use --clear` removes the `aw-*` entries from that file.
 
 ## Phases

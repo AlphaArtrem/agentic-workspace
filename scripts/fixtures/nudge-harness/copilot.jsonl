@@ -1,0 +1,6 @@
+{"sessionId": "eae56856-d480-414d-b07c-4ebe7f954726", "toolName": "view", "toolArgs": {"path": "/work/a.txt"}}
+{"sessionId": "eae56856-d480-414d-b07c-4ebe7f954726", "toolName": "bash", "toolArgs": {"command": "printf 'x\\n' >> b.txt && ls", "description": "Append x to b.txt and list files"}}
+{"sessionId": "014f740c-d109-41a1-bb56-544024182b29", "toolName": "view", "toolArgs": {"path": "/work/a.txt"}}
+{"sessionId": "014f740c-d109-41a1-bb56-544024182b29", "toolName": "glob", "toolArgs": {"pattern": "c.txt", "paths": "/work"}}
+{"sessionId": "014f740c-d109-41a1-bb56-544024182b29", "toolName": "view", "toolArgs": {"path": "/work/c.txt"}}
+{"sessionId": "014f740c-d109-41a1-bb56-544024182b29", "toolName": "apply_patch", "toolArgs": "*** Begin Patch\n*** Update File: /work/a.txt\n@@\n l1\n-L2-edited\n+L2-edited\n l3\n*** Update File: /work/c.txt\n@@\n-hello\n+hello\n*** End Patch\n"}

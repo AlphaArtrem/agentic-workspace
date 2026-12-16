@@ -9,6 +9,20 @@ import { hookCommand, mergeHookSettings, removeHookSettings } from '../packages/
 import { stableNodePath } from './lib/memory/hook-install.mjs';
 import {
   ANTIGRAVITY_NUDGE_BUNDLE,
+  CODEX_NUDGE_MATCHER,
+  CURSOR_NUDGE_MATCHER,
+  codexNudgeEntry,
+  codexNudgeHookInstalled,
+  copilotNudgeEntry,
+  copilotNudgeHookInstalled,
+  cursorNudgeEntry,
+  cursorNudgeHookInstalled,
+  mergeCodexNudgeHook,
+  mergeCopilotNudgeHook,
+  mergeCursorNudgeHook,
+  removeCodexNudgeHook,
+  removeCopilotNudgeHook,
+  removeCursorNudgeHook,
   ANTIGRAVITY_NUDGE_MATCHER,
   NUDGE_HOOK_PATH,
   antigravityNudgeCommand,
@@ -278,4 +292,121 @@ test('CLI hooks install --target antigravity rewrites broken Cellar command whil
   if (!stable.includes('/Cellar/')) {
     assert.equal(expected.includes('/Cellar/'), false);
   }
+});
+
+// ---- Codex, Cursor and Copilot CLI nudge hooks ----
+
+const runtime = process.execPath;
+const harnessKit = {
+  codex: {
+    entry: () => codexNudgeEntry(NUDGE_HOOK_PATH, { runtime }),
+    merge: mergeCodexNudgeHook,
+    remove: removeCodexNudgeHook,
+    installed: codexNudgeHookInstalled,
+    other: { hooks: { PostToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'echo mine' }] }], SessionStart: [{ hooks: [{ type: 'command', command: 'echo start' }] }] } },
+    file: ['.codex', 'hooks.json'],
+  },
+  cursor: {
+    entry: () => cursorNudgeEntry(NUDGE_HOOK_PATH, { platform: 'darwin', runtime }),
+    merge: mergeCursorNudgeHook,
+    remove: removeCursorNudgeHook,
+    installed: cursorNudgeHookInstalled,
+    other: { version: 1, hooks: { postToolUse: [{ command: 'echo mine', matcher: 'Read' }], sessionStart: [{ command: 'echo start' }] } },
+    file: ['.cursor', 'hooks.json'],
+  },
+  copilot: {
+    entry: () => copilotNudgeEntry(NUDGE_HOOK_PATH, { runtime }),
+    merge: mergeCopilotNudgeHook,
+    remove: removeCopilotNudgeHook,
+    installed: copilotNudgeHookInstalled,
+    other: { version: 1, hooks: { postToolUse: [{ type: 'command', bash: 'echo mine' }], sessionStart: [{ type: 'command', bash: 'echo start' }] } },
+    file: ['.copilot', 'hooks', 'aw-hooks.json'],
+  },
+};
+
+test('entries carry the marker, the --harness flag and the pinned runtime, and exit 0 when files are missing', () => {
+  const codex = codexNudgeEntry(NUDGE_HOOK_PATH, { runtime });
+  assert.equal(codex.matcher, CODEX_NUDGE_MATCHER);
+  assert.equal(codex.hook.type, 'command');
+  assert.ok(codex.hook.command.includes('--harness codex') && isNudgeCommand(codex.hook.command));
+  assert.ok(codex.hook.commandWindows.includes('--harness codex') && isNudgeCommand(codex.hook.commandWindows));
+  const cursor = cursorNudgeEntry(NUDGE_HOOK_PATH, { platform: 'darwin', runtime });
+  assert.equal(cursor.matcher, CURSOR_NUDGE_MATCHER);
+  assert.ok(cursor.command.includes('--harness cursor') && isNudgeCommand(cursor.command));
+  const winCursor = cursorNudgeEntry('C:\\aw\\skill-nudge-hook.mjs', { platform: 'win32', runtime: 'C:\\node\\node.exe' });
+  assert.ok(winCursor.command.includes('--harness cursor') && isNudgeCommand(winCursor.command));
+  const copilot = copilotNudgeEntry(NUDGE_HOOK_PATH, { runtime });
+  assert.ok(copilot.bash.includes('--harness copilot') && isNudgeCommand(copilot.bash) && isNudgeCommand(copilot.powershell));
+  assert.equal(copilot.timeoutSec, 5);
+  for (const sh of [codex.hook.command, cursor.command, copilot.bash]) {
+    assert.ok(sh.includes(runtime) && sh.includes(NUDGE_HOOK_PATH));
+  }
+  // Missing hook file or runtime: silent success, no stdout.
+  const gone = codexNudgeEntry('/nonexistent/aw/skill-nudge-hook.mjs', { runtime }).hook.command;
+  const noRuntime = codexNudgeEntry(NUDGE_HOOK_PATH, { runtime: '/nonexistent/node' }).hook.command;
+  for (const cmd of [gone, noRuntime]) {
+    const run = spawnSync('sh', ['-c', cmd], { input: '{}', encoding: 'utf8' });
+    assert.equal(run.status, 0);
+    assert.equal(run.stdout, '');
+  }
+});
+
+for (const [name, kit] of Object.entries(harnessKit)) {
+  test(`${name}: merge is idempotent, keeps other hooks, and status/remove work`, () => {
+    assert.equal(kit.installed({}), false);
+    const once = kit.merge(kit.other, kit.entry());
+    const twice = kit.merge(once, kit.entry());
+    assert.deepEqual(twice, once);
+    assert.equal(kit.installed(once), true);
+    // Other hooks survive the merge untouched.
+    assert.deepEqual(kit.merge({}, kit.entry()).hooks !== undefined, true);
+    for (const [event, list] of Object.entries(kit.other.hooks)) assert.ok(once.hooks[event].length >= list.length);
+    assert.deepEqual(kit.remove(once), kit.other);
+    assert.equal(kit.installed(kit.remove(once)), false);
+  });
+
+  test(`${name}: remove drops emptied containers and refreshes a stale entry in place`, () => {
+    const only = kit.merge({}, kit.entry());
+    const gone = kit.remove(only);
+    assert.equal(gone.hooks, undefined);
+    assert.equal(kit.remove({}).hooks, undefined);
+    const stale = JSON.parse(JSON.stringify(only).replaceAll(NUDGE_HOOK_PATH, '/old/path.mjs'));
+    assert.deepEqual(kit.merge(stale, kit.entry()), only);
+    assert.equal(kit.installed({ hooks: 'broken' }), false);
+    assert.throws(() => kit.merge({ hooks: 'broken' }, kit.entry()), TypeError);
+  });
+
+  test(`${name}: CLI install, status and remove round-trip with --settings and default path under HOME`, async (t) => {
+    const home = await mkdtemp(join(tmpdir(), 'aw-nudge-home-'));
+    t.after(() => rm(home, { recursive: true, force: true }));
+    const env = { ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: '' };
+    const run = (...args) => spawnSync(process.execPath, [cli, 'hooks', ...args, '--user', '--target', name], { encoding: 'utf8', env });
+    const file = join(home, ...kit.file);
+    assert.match(run('status').stdout, /not installed/);
+    assert.equal(run('install').status, 0);
+    const doc = JSON.parse(await readFile(file, 'utf8'));
+    assert.equal(kit.installed(doc), true);
+    assert.match(run('status').stdout, / installed/);
+    assert.match(run('install').stdout, /No change/);
+    assert.equal(run('uninstall').status, 0);
+    assert.equal(kit.installed(JSON.parse(await readFile(file, 'utf8'))), false);
+  });
+}
+
+test('CLI nudge install does not touch the health hook or other targets', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'aw-nudge-settings-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, 'hooks.json');
+  await writeFile(file, JSON.stringify(harnessKit.cursor.other));
+  const result = spawnSync(process.execPath, [cli, 'hooks', 'install', '--user', '--target', 'cursor', '--settings', file], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  const doc = JSON.parse(await readFile(file, 'utf8'));
+  assert.deepEqual(doc.hooks.sessionStart, harnessKit.cursor.other.hooks.sessionStart);
+  assert.equal(doc.hooks.postToolUse.length, 2);
+});
+
+test('PowerShell nudge commands forward stdin to node', () => {
+  const runtime = '/opt/node/bin/node';
+  assert.match(codexNudgeEntry(NUDGE_HOOK_PATH, { runtime }).hook.commandWindows, /\$input \| & '/);
+  assert.match(copilotNudgeEntry(NUDGE_HOOK_PATH, { runtime }).powershell, /\$input \| & '/);
 });

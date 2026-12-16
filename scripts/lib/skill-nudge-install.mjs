@@ -153,3 +153,175 @@ export function removeAntigravityNudgeHook(settings) {
   delete next[ANTIGRAVITY_NUDGE_BUNDLE];
   return next;
 }
+
+// ---- Codex, Cursor and Copilot CLI user hooks (PostToolUse, flag `--harness <name>`) ----
+//
+// Same marker and ownership rule as above. The command runs the pinned Node runtime on the hook file and
+// exits 0 without output when either is missing.
+
+export const CODEX_NUDGE_MATCHER = 'Bash|apply_patch|Edit|Write|Read|Grep|Glob|exec_command|shell';
+export const CURSOR_NUDGE_MATCHER = 'Read|Write|StrReplace|MultiEdit|Delete|Shell|Grep|Glob|ApplyPatch|apply_patch';
+export const CODEX_NUDGE_EVENT = 'PostToolUse';
+export const FLAT_NUDGE_EVENT = 'postToolUse';
+
+const shQuote = (value) => `'${String(value).replaceAll("'", `'"'"'`)}'`;
+const psQuote = (value) => String(value).replaceAll("'", "''");
+const resolveHookPath = (path) => (/^[A-Za-z]:[\\/]/.test(String(path)) ? String(path) : resolve(String(path)));
+
+function unixHarnessCommand(path, runtime, harness) {
+  return `[ -f ${shQuote(path)} ] && [ -x ${shQuote(runtime)} ] || exit 0; ${shQuote(runtime)} ${shQuote(path)} --harness ${harness} || exit 0 # ${NUDGE_MARKER}`;
+}
+
+// `$input |` forwards the hook's stdin to node (a bare `& node` gets none), as vm-guard-install does.
+function powershellHarnessCommand(path, runtime, harness) {
+  return `if ((Test-Path -LiteralPath '${psQuote(path)}' -PathType Leaf) -and (Test-Path -LiteralPath '${psQuote(runtime)}' -PathType Leaf)) { $input | & '${psQuote(runtime)}' '${psQuote(path)}' --harness ${harness} }; exit 0 # ${NUDGE_MARKER}`;
+}
+
+export function codexNudgeEntry(path = NUDGE_HOOK_PATH, { runtime = stableNodePath() } = {}) {
+  const resolved = resolveHookPath(path);
+  return {
+    matcher: CODEX_NUDGE_MATCHER,
+    hook: {
+      type: 'command',
+      command: unixHarnessCommand(resolved, runtime, 'codex'),
+      commandWindows: powershellHarnessCommand(resolved, runtime, 'codex'),
+      timeout: NUDGE_TIMEOUT_SECONDS,
+    },
+  };
+}
+
+// Cursor has one `command` per entry, so pick the shell form by platform (cmd on Windows).
+export function cursorNudgeEntry(path = NUDGE_HOOK_PATH, { platform = process.platform, runtime = stableNodePath({ platform }) } = {}) {
+  const resolved = resolveHookPath(path);
+  if (platform === 'win32') {
+    const winRuntime = String(runtime).replace(/["%]/g, '');
+    const winPath = resolved.replace(/["%]/g, '');
+    return {
+      matcher: CURSOR_NUDGE_MATCHER,
+      command: `if exist "${winRuntime}" (if exist "${winPath}" ("${winRuntime}" "${winPath}" --harness cursor)) & rem ${NUDGE_MARKER}`,
+      timeout: NUDGE_TIMEOUT_SECONDS,
+    };
+  }
+  return { matcher: CURSOR_NUDGE_MATCHER, command: unixHarnessCommand(resolved, runtime, 'cursor'), timeout: NUDGE_TIMEOUT_SECONDS };
+}
+
+export function copilotNudgeEntry(path = NUDGE_HOOK_PATH, { runtime = stableNodePath() } = {}) {
+  const resolved = resolveHookPath(path);
+  return {
+    type: 'command',
+    bash: unixHarnessCommand(resolved, runtime, 'copilot'),
+    powershell: powershellHarnessCommand(resolved, runtime, 'copilot'),
+    timeoutSec: NUDGE_TIMEOUT_SECONDS,
+  };
+}
+
+// Copilot entries carry the command in `bash`/`powershell` instead of `command`.
+const isOursFlat = (hook) => isNudgeCommand(hook?.command) || isNudgeCommand(hook?.bash) || isNudgeCommand(hook?.powershell);
+
+function nestedGroups(settings) {
+  if (settings.hooks === undefined) return [];
+  if (!isPlainObject(settings.hooks)) throw new TypeError('"hooks" is not an object');
+  const groups = settings.hooks[CODEX_NUDGE_EVENT];
+  if (groups === undefined) return [];
+  if (!Array.isArray(groups)) throw new TypeError(`"hooks.${CODEX_NUDGE_EVENT}" is not an array`);
+  return groups;
+}
+
+function flatList(settings) {
+  if (settings.hooks === undefined) return [];
+  if (!isPlainObject(settings.hooks)) throw new TypeError('"hooks" is not an object');
+  const list = settings.hooks[FLAT_NUDGE_EVENT];
+  if (list === undefined) return [];
+  if (!Array.isArray(list)) throw new TypeError(`"hooks.${FLAT_NUDGE_EVENT}" is not an array`);
+  return list;
+}
+
+export function codexNudgeHookInstalled(settings) {
+  try {
+    return isPlainObject(settings) && nestedGroups(settings).some((group) => Array.isArray(group?.hooks) && group.hooks.some(isOurs));
+  } catch {
+    return false;
+  }
+}
+
+export function mergeCodexNudgeHook(settings, entry = codexNudgeEntry()) {
+  if (!isPlainObject(settings)) throw new TypeError('settings is not an object');
+  const next = structuredClone(settings);
+  const groups = nestedGroups(next);
+  const owner = groups.find((group) => Array.isArray(group?.hooks) && group.hooks.some(isOurs));
+  if (owner) {
+    owner.matcher = entry.matcher;
+    owner.hooks = owner.hooks.map((hook) => (isOurs(hook) ? { ...hook, ...entry.hook } : hook));
+  } else {
+    groups.push({ matcher: entry.matcher, hooks: [entry.hook] });
+  }
+  next.hooks ??= {};
+  next.hooks[CODEX_NUDGE_EVENT] = groups;
+  return next;
+}
+
+export function removeCodexNudgeHook(settings) {
+  if (!isPlainObject(settings)) return settings;
+  const next = structuredClone(settings);
+  let groups;
+  try {
+    groups = nestedGroups(next);
+  } catch {
+    return next;
+  }
+  const kept = groups.flatMap((group) => {
+    if (!Array.isArray(group?.hooks)) return [group];
+    const hooks = group.hooks.filter((hook) => !isOurs(hook));
+    if (hooks.length === group.hooks.length) return [group];
+    return hooks.length > 0 ? [{ ...group, hooks }] : [];
+  });
+  if (kept.length > 0) next.hooks[CODEX_NUDGE_EVENT] = kept;
+  else if (next.hooks) delete next.hooks[CODEX_NUDGE_EVENT];
+  if (next.hooks && Object.keys(next.hooks).length === 0) delete next.hooks;
+  return next;
+}
+
+export function flatNudgeHookInstalled(settings) {
+  try {
+    return isPlainObject(settings) && flatList(settings).some(isOursFlat);
+  } catch {
+    return false;
+  }
+}
+
+function mergeFlatNudge(settings, wanted) {
+  if (!isPlainObject(settings)) throw new TypeError('settings is not an object');
+  const next = structuredClone(settings);
+  const list = flatList(next);
+  const at = list.findIndex(isOursFlat);
+  if (at >= 0) list[at] = { ...list[at], ...wanted };
+  else list.push(wanted);
+  next.version ??= 1;
+  next.hooks ??= {};
+  next.hooks[FLAT_NUDGE_EVENT] = list;
+  return next;
+}
+
+export function removeFlatNudgeHook(settings) {
+  if (!isPlainObject(settings)) return settings;
+  const next = structuredClone(settings);
+  let list;
+  try {
+    list = flatList(next);
+  } catch {
+    return next;
+  }
+  const kept = list.filter((hook) => !isOursFlat(hook));
+  if (kept.length === list.length) return next;
+  if (kept.length > 0) next.hooks[FLAT_NUDGE_EVENT] = kept;
+  else delete next.hooks[FLAT_NUDGE_EVENT];
+  if (Object.keys(next.hooks).length === 0) delete next.hooks;
+  return next;
+}
+
+export const mergeCursorNudgeHook = (settings, entry = cursorNudgeEntry()) => mergeFlatNudge(settings, entry);
+export const mergeCopilotNudgeHook = (settings, entry = copilotNudgeEntry()) => mergeFlatNudge(settings, entry);
+export const removeCursorNudgeHook = removeFlatNudgeHook;
+export const removeCopilotNudgeHook = removeFlatNudgeHook;
+export const cursorNudgeHookInstalled = flatNudgeHookInstalled;
+export const copilotNudgeHookInstalled = flatNudgeHookInstalled;
