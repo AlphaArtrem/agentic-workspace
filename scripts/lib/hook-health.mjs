@@ -31,6 +31,7 @@ import {
   isAwRtkHookCommand,
 } from './rtk-wiring.mjs';
 import { isNudgeCommand } from './skill-nudge-install.mjs';
+import { isSwarmBlockCommand } from './swarm-block-install.mjs';
 import { addedSettingsPath } from './skill-overrides.mjs';
 
 export const VALID_EVENTS = Object.freeze({
@@ -201,6 +202,7 @@ export function isAwOwnedCommand(command, addedHooks = {}) {
     || command.includes('AW_CURSOR_USER_MEMORY_HOOK')
     || command.includes('AW_COPILOT_USER_MEMORY_HOOK')
     || isNudgeCommand(command)
+    || isSwarmBlockCommand(command)
     || command.includes(MODEL_SPLIT_MARKER)
     || isHealthHookCommand(command)
     || isAwRtkHookCommand(command)

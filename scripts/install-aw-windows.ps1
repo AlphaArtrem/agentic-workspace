@@ -723,6 +723,8 @@ console.log(`modelSettings autoCompactWindow updated for ${updated.join(', ')}`)
   if ($LASTEXITCODE -ne 0) { throw 'aw-skills Cursor nudge hook install failed' }
   & node 'scripts/aw-skills.mjs' 'hooks' 'install' '--user' '--target' 'copilot' '--settings' (Join-Path $awHome '.copilot/hooks/aw-hooks.json')
   if ($LASTEXITCODE -ne 0) { throw 'aw-skills Copilot nudge hook install failed' }
+  & node 'scripts/aw-skills.mjs' 'hooks' 'install' '--user' '--target' 'opencode'
+  if ($LASTEXITCODE -ne 0) { throw 'aw-skills OpenCode swarm-block plugin install failed' }
   # Hook health doctor: daily cached SessionStart check that surfaces broken hooks once per 24h.
   & node 'scripts/aw-skills.mjs' 'hooks' 'install' '--user' '--health' '--target' 'claude' '--settings' (Join-Path $awHome '.claude/settings.json')
   if ($LASTEXITCODE -ne 0) { throw 'aw-skills Claude health hook install failed' }

@@ -21,7 +21,7 @@ Antigravity shares one personal customization directory (`~/.gemini/config` by d
 | `~/.gemini/config/skills.json` | Adds `{ "path": "<clone>/.agents/skills" }` to `entries` | Registers all `aw-*` skills globally while keeping your own `~/.gemini/config/skills/` folder and other `skills.json` entries intact. |
 | `~/.gemini/config/references` | `.agents/references` (link) | Supporting reference library next to `~/.gemini/config/skills` (`~/.agents/references` is also linked next to `.agents/skills` inside the clone so `../../references/<name>.md` resolves). |
 | `~/.gemini/config/agents/<name>.md` | `.agents/agents/<name>.md` (per-file links) | Custom subagent roles (`scout`, `runner`, `implementer`, `advisor`) mapped to Antigravity native tools and model tiers (`flash`, `inherit`, `pro`); your own agents stay untouched. |
-| `~/.gemini/config/hooks.json` | Merges `"aw-memory"`, `"aw-skill-nudge"`, and `"aw-health"` bundles | User-level project memory hooks, the orchestration routing nudge hook, and the cached `SessionStart` hook-health check; your own hook bundles and `"enabled"` toggles stay untouched. |
+| `~/.gemini/config/hooks.json` | Merges `"aw-memory"`, `"aw-skill-nudge"`, `"aw-swarm-block"`, and `"aw-health"` bundles | User-level project memory hooks, the orchestration routing nudge hook, the `PreToolUse` block on `invoke_subagent` (native sub-agents; point to `aw-memory swarm run`, `scout`/`runner`/`implementer`/`advisor` pass), and the cached `SessionStart` hook-health check; your own hook bundles and `"enabled"` toggles stay untouched. |
 
 :::caution `GEMINI_CONFIG_DIR`
 

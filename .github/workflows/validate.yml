@@ -74,6 +74,9 @@ jobs:
       - name: Run skill nudge tests
         run: node --test scripts/skill-nudge.test.mjs scripts/skill-nudge-install.test.mjs
 
+      - name: Swarm block tests
+        run: node --test scripts/swarm-block.test.mjs
+
       - name: Run model split tests
         run: node --test scripts/model-split.test.mjs
 

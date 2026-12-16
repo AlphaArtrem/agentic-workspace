@@ -8,6 +8,25 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-16: Native swarm tools are blocked in every app
+
+The previous update only told agents to use `aw-memory swarm run` instead of an app's own swarm tool, and only Claude Code got a line from a hook; the other apps relied on the instruction text alone. Live checks of Codex, Cursor, Copilot CLI, OpenCode and Antigravity found each app's native spawn tool and showed that a `PreToolUse` hook can refuse it in all of them, so the rule is now enforced, not only requested.
+
+### Added
+- A `PreToolUse` block (`scripts/swarm-block-hook.mjs`) that denies the native tool and tells the agent to write a plan and run `aw-memory swarm run --plan <file>`: Claude Code `Workflow`, Codex `spawn_agent` (`collaborationspawn_agent` in hook payloads), Cursor `Task`, Copilot CLI `task`, OpenCode `subagent` (as the `aw-swarm-block` plugin) and Antigravity `invoke_subagent`.
+- An escape hatch: set `AW_SWARM_ALLOW_NATIVE=1` before starting the app, or create `~/.cache/aw-skills/allow-native-swarm` (works where a plugin cannot see your shell environment).
+- `aw-skills hooks install|uninstall|status --user --target opencode`, which manages the OpenCode plugin directory.
+
+### Improved
+- `aw-skills hooks install --user --target <app>` now installs the nudge and the block together, and `status` reports installed only when both are present. The installers and uninstallers run it for all six apps, and `aw-skills doctor hooks` treats the new hooks as AW-owned and flags a moved script.
+- The swarm orchestration skill tells the agent what a "Blocked by aw-skills" message means and not to retry.
+
+### Fixed
+- The docs said only Claude Code got a hook for swarms and that the other apps' tool names were unconfirmed. Live captures confirmed them.
+
+### How to use
+Nothing to do: the next install adds the hooks, and an agent that reaches for a native swarm tool sees the block message and switches. One bounded helper is not a swarm, so a spawn that names `scout`, `runner`, `implementer` or `advisor` still passes (Claude's `Workflow` has no such form). Any other native spawn in these apps is now denied; set `AW_SWARM_ALLOW_NATIVE=1` if you want it. Codex asks you once to review the new user-level hook in `/hooks`. Antigravity's `swarm` and `run_workflow` tools are not blocked: no live call was seen, and a warning that allows the call is not shown to the model there, so they rely on the global rule, which the agent was seen to follow. The hooks fail open, so a moved or broken script never stops the app.
+
 ## 2026-12-16: Swarms in any app run through `aw-memory swarm`
 
 A swarm launched with an app's own workflow tool is invisible to `aw-memory board`, has no worktree isolation and gets no critic from another model family. A session that ran swarms through Claude Code's `Workflow` tool showed nothing on the board for exactly that reason.

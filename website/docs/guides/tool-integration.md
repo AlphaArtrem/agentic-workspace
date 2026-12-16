@@ -124,7 +124,7 @@ Setup, skill invocation, and checks: [Antigravity guide](./antigravity.md).
 - Global instructions link `~/.gemini/config/AGENTS.md` to `.agents/global/GEMINI.md`; path-scoped rules link `~/.gemini/config/rules/aw-<domain>.md` to `.agents/antigravity-rules/`.
 - `aw-skills.mjs apply --user --target antigravity` registers `.agents/skills/` in `~/.gemini/config/skills.json` without replacing `~/.gemini/config/skills/`.
 - Custom subagents in `.agents/agents/` link into `~/.gemini/config/agents/`, while Claude Code's verbatim subagent mirrors live in `.agents/claude-agents/`.
-- User-level `aw-memory` and `aw-skill-nudge` hook bundles merge into `~/.gemini/config/hooks.json`.
+- User-level `aw-memory`, `aw-skill-nudge` and `aw-swarm-block` hook bundles merge into `~/.gemini/config/hooks.json`.
 
 ## Cursor
 

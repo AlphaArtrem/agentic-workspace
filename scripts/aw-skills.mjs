@@ -5,7 +5,7 @@
 //           long bundled skills (only where the user set none), in the user settings
 //   find    search skills and references for a task
 //   use     turn whole stacks fully on for one project (settings.local.json)
-//   hooks   install/uninstall/status of the skill-nudge PostToolBatch hook
+//   hooks   install/uninstall/status of the skill-nudge hook and the native-swarm block
 import { realpathSync } from 'node:fs';
 import { copyFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -89,6 +89,15 @@ import {
   removeCursorNudgeHook,
   removeNudgeHook,
 } from './lib/skill-nudge-install.mjs';
+import {
+  installOpenCodeBlockPlugin,
+  mergeSwarmBlock,
+  openCodeBlockPluginDir,
+  openCodeBlockPluginInstalled,
+  removeOpenCodeBlockPlugin,
+  removeSwarmBlock,
+  swarmBlockInstalled,
+} from './lib/swarm-block-install.mjs';
 import {
   OVERRIDE_PREFIX,
   addBundledNameOnly,
@@ -659,7 +668,11 @@ async function hooksCommand(argv) {
     return;
   }
 
-  const target = resolveTarget(flags['--target'], { allowCodex: true, allowCursor: true, allowCopilot: true });
+  const target = resolveTarget(flags['--target'], { allowCodex: true, allowCursor: true, allowCopilot: true, allowOpencode: true });
+  if (target === 'opencode') {
+    await openCodeSwarmBlock(action, flags);
+    return;
+  }
   const defaultPath = target === 'antigravity'
     ? join(antigravityConfigDir(), 'hooks.json')
     : target === 'codex'
@@ -678,26 +691,50 @@ async function hooksCommand(argv) {
     copilot: { installed: copilotNudgeHookInstalled, merge: () => mergeCopilotNudgeHook(settings, copilotNudgeEntry()), remove: removeCopilotNudgeHook },
     claude: { installed: nudgeHookInstalled, merge: () => mergeNudgeHook(settings, nudgeCommand()), remove: removeNudgeHook },
   }[target];
-  const installed = nudgeOps.installed(settings);
+  const installed = nudgeOps.installed(settings) && swarmBlockInstalled(target, settings);
 
   if (action === 'status') {
     if (flags['--json']) console.log(JSON.stringify({ path, installed }, null, 2));
-    else console.log(`skill-nudge hook ${installed ? 'installed' : 'not installed'}: ${path}`);
+    else console.log(`skill-nudge and swarm-block hooks ${installed ? 'installed' : 'not installed'}: ${path}`);
     return;
   }
   const install = action === 'install';
-  const next = install ? nudgeOps.merge() : nudgeOps.remove(settings);
+  const next = install ? mergeSwarmBlock(target, nudgeOps.merge()) : removeSwarmBlock(target, nudgeOps.remove(settings));
   if (JSON.stringify(next) === JSON.stringify(settings)) {
     console.log(`No change: ${path}`);
     return;
   }
   const verb = install ? 'install' : 'remove';
   if (flags['--dry-run']) {
-    console.log(`Would update ${path} (${verb} skill-nudge hook)`);
+    console.log(`Would update ${path} (${verb} skill-nudge and swarm-block hooks)`);
     return;
   }
   await writeSettings(path, next, { backup: true });
-  console.log(`Updated ${path} (${install ? 'installed' : 'removed'} skill-nudge hook)`);
+  console.log(`Updated ${path} (${install ? 'installed' : 'removed'} skill-nudge and swarm-block hooks)`);
+}
+
+// OpenCode has no settings file for these: the swarm block is a plugin directory. --settings may name
+// the plugin directory (or its index.mjs).
+async function openCodeSwarmBlock(action, flags) {
+  const given = flags['--settings'] ? resolve(flags['--settings']) : null;
+  const pluginDir = given
+    ? (basename(given) === 'index.mjs' ? dirname(given) : given)
+    : openCodeBlockPluginDir(opencodeUserConfigDir(process.env));
+  const installed = openCodeBlockPluginInstalled(pluginDir);
+  if (action === 'status') {
+    console.log(flags['--json']
+      ? JSON.stringify({ path: pluginDir, installed }, null, 2)
+      : `swarm-block plugin (opencode) ${installed ? 'installed' : 'not installed'}: ${pluginDir}`);
+    return;
+  }
+  const install = action === 'install';
+  const verb = install ? 'install' : 'remove';
+  if (flags['--dry-run']) {
+    console.log(install === installed ? `No change: ${pluginDir}` : `Would update ${pluginDir} (${verb} swarm-block plugin)`);
+    return;
+  }
+  const changed = install ? installOpenCodeBlockPlugin(pluginDir) : removeOpenCodeBlockPlugin(pluginDir);
+  console.log(changed ? `Updated ${pluginDir} (${install ? 'installed' : 'removed'} swarm-block plugin)` : `No change: ${pluginDir}`);
 }
 
 async function refreshHealthCacheBestEffort(report, env = process.env) {

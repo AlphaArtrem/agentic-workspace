@@ -712,11 +712,13 @@ console.log(`modelSettings autoCompactWindow updated for ${updated.join(', ')}`)
 MODEL_SETTINGS_JS
 
 # Skill nudge: a PostToolBatch / PostInvocation hook that points big tasks at the orchestration skill.
+# The same call adds the native-swarm block (PreToolUse; the OpenCode target is its plugin) for every app.
 node scripts/aw-skills.mjs hooks install --user --settings "${AW_HOME}/.claude/settings.json"
 node scripts/aw-skills.mjs hooks install --user --target antigravity --settings "${AW_GEMINI_CONFIG_DIR}/hooks.json"
 node scripts/aw-skills.mjs hooks install --user --target codex --settings "${AW_CODEX_HOME}/hooks.json"
 node scripts/aw-skills.mjs hooks install --user --target cursor --settings "${AW_HOME}/.cursor/hooks.json"
 node scripts/aw-skills.mjs hooks install --user --target copilot --settings "${AW_HOME}/.copilot/hooks/aw-hooks.json"
+AW_OPENCODE_CONFIG_DIR="${AW_OPENCODE_CONFIG_DIR}" node scripts/aw-skills.mjs hooks install --user --target opencode
 
 # Hook health doctor: daily cached SessionStart check that surfaces broken hooks once per 24h.
 node scripts/aw-skills.mjs hooks install --user --health --target claude --settings "${AW_HOME}/.claude/settings.json"

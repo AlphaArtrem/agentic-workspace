@@ -451,6 +451,7 @@ test('unix installer and uninstaller call aw-skills against Claude, Codex, Antig
     + `hooks install --user --target codex --settings ${codexHooks}\n`
     + `hooks install --user --target cursor --settings ${cursorHooks}\n`
     + `hooks install --user --target copilot --settings ${copilotHooks}\n`
+    + `hooks install --user --target opencode\n`
     + `hooks install --user --health --target claude --settings ${settings}\n`
     + `hooks install --user --health --target codex --settings ${codexHooks}\n`
     + `hooks install --user --health --target antigravity --settings ${geminiHooks}\n`
@@ -469,6 +470,7 @@ test('unix installer and uninstaller call aw-skills against Claude, Codex, Antig
     + `hooks uninstall --user --target codex --settings ${codexHooks}\n`
     + `hooks uninstall --user --target cursor --settings ${cursorHooks}\n`
     + `hooks uninstall --user --target copilot --settings ${copilotHooks}\n`
+    + `hooks uninstall --user --target opencode\n`
     + `hooks uninstall --user --health --target claude --settings ${settings}\n`
     + `hooks uninstall --user --health --target codex --settings ${codexHooks}\n`
     + `hooks uninstall --user --health --target antigravity --settings ${geminiHooks}\n`
