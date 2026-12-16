@@ -267,3 +267,32 @@ test('readableOutput unwraps claude JSON and leaves other output alone', () => {
   assert.equal(readableOutput('claude', '{broken'), '{broken');
   assert.equal(readableOutput('codex', '{"a":1}'), '{"a":1}');
 });
+
+test('readableOutput falls back to the raw text when result is not a string', () => {
+  const raw = JSON.stringify({ result: { a: 1 } });
+  assert.equal(readableOutput('claude', raw), raw);
+});
+
+test('a spawn failure lands in the transcript as stderr', async () => {
+  const repo = tmp('aw-dash-repo-');
+  git(['init', '-q', '-b', 'main'], { cwd: repo });
+  writeFileSync(join(repo, 'a.txt'), '1\n');
+  git(['add', '.'], { cwd: repo });
+  git(['commit', '-q', '-m', 'i'], { cwd: repo });
+  const profile = { id: 'worker', family: 'claude', harness: 'claude', kind: 'native', healthKey: 'claude', fallbackProfileIds: [] };
+  const registry = {
+    selectProfile: ({ profiles }, id) => ({ profile: profiles.get(id), skipped: [] }),
+    buildWorkerLaunch: (p, { cwd }) => ({ bin: '/nonexistent/aw-binary', args: [], cwd, stdin: null }),
+    resolveLaunchEnv: (_p, env) => ({ ok: true, env }),
+    recordProfileFailure: () => null, recordProfileSuccess() {}, pickCriticProfile: () => null, modelFamily: () => 'unknown',
+  };
+  const home = tmp('aw-dash-home-');
+  await runSwarm({
+    repo, threadId: 't', registry, profiles: new Map([['worker', profile]]), git: (a, o) => git(a, o),
+    env: { ...process.env, AW_SWARM_HOME: home, AW_WORKER_HEALTH_FILE: join(home, 'h.json') }, guardOptions: guardOk, limitProbe: () => null,
+    hardware: { perfCores: 10, availableRamBytes: 24 * 1024 ** 3, freeDiskBytes: 100 * 1024 ** 3 },
+    wave1: [{ id: 'bad', profileId: 'worker', prompt: 'x' }], timeoutMs: 10_000,
+  });
+  assert.match(readFileSync(transcriptPath(repo, 't', 'bad'), 'utf8'), /\[stderr\] .*ENOENT/);
+  assert.equal(readSwarmState(repo, 't').workers.bad.status, 'failed');
+});

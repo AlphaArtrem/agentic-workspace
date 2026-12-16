@@ -50,8 +50,8 @@ export function readableOutput(harness, stdout) {
   try {
     const doc = JSON.parse(text);
     if (doc && typeof doc.result === 'string') return `${doc.is_error === true ? '[error] ' : ''}${doc.result}\n`;
-  } catch (error) {
-    if (!(error instanceof SyntaxError)) throw error;
+  } catch {
+    // Not a JSON envelope (cut at the output cap, or another format): show it as printed.
   }
   return text;
 }
@@ -78,7 +78,6 @@ export function createTranscriptWriter({ file, secrets = [], maxBytes = MAX_TRAN
   let written = 0;
   let truncated = false;
   let inPrivateKey = false;
-  let sawChunk = false;
 
   const emitLine = (stream, line) => {
     if (truncated) return;
@@ -118,14 +117,10 @@ export function createTranscriptWriter({ file, secrets = [], maxBytes = MAX_TRAN
 
   return {
     write(stream, chunk) {
-      sawChunk = true;
       const key = stream === 'stderr' ? 'stderr' : 'stdout';
       pending[key] += String(chunk);
       drain(key, false);
     },
-    // Runners that do not stream hand over their captured output here instead.
-    writeWhole(stream, text) { if (text) this.write(stream, text.endsWith('\n') ? text : `${text}\n`); },
-    streamed: () => sawChunk,
     end() {
       drain('stdout', true); drain('stderr', true);
       if (fd !== null) { closeSync(fd); fd = null; }

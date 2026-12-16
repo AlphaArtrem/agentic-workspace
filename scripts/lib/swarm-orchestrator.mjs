@@ -662,7 +662,7 @@ function makeExecutor({ repo, threadId, wave, registry, profiles, guardOptions, 
       // Output a stream did not already deliver (non-streaming runners, claude's envelope) is written now.
       const rest = (text) => (text ? `${text}${text.endsWith('\n') ? '' : '\n'}` : '');
       if (!streamed.stdout) safeWrite(writer, 'stdout', rest(readableOutput(profile.harness, result.stdout)));
-      if (!streamed.stderr) safeWrite(writer, 'stderr', rest(result.stderr));
+      if (!streamed.stderr) safeWrite(writer, 'stderr', rest(result.stderr || result.spawnError));
     } catch (error) {
       result = { errorCode: error.code ?? 'worker_error', stderr: String(error.message), stdout: '', exitCode: null };
       if (!streamed.stderr) safeWrite(writer, 'stderr', `${result.stderr}\n`);
