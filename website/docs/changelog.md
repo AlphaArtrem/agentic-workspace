@@ -170,6 +170,19 @@ Nothing changes for you. CI runs the test with the other project memory tests. A
 
 ### How to use
 Run a swarm as before; the board address appears on its output. The board closes itself 30 minutes after the last worker and the last open page are gone. `aw-memory board --status` shows whether one is running.
+## 2026-12-16: `resume <thread id>` now joins the thread in Copilot CLI
+
+A live test in Copilot CLI showed that sending `resume <thread id>` as the first prompt did not join the thread: Copilot reports its start before the prompt, and the resume check took that as "not the first prompt". The session started its own thread and kept the name `resume thr_...`. This is Fixed in the mnema bump.
+
+### Fixed
+
+- A session whose first prompt is `resume <thread id>` joins that thread in Copilot CLI, writes its checkpoints there, and is renamed to the thread's name.
+- A one-prompt session, such as a headless run, is renamed at the end of its turn, when its own session store exists.
+
+### How to use
+
+Nothing to do: the next install picks this up. In Cursor's headless mode no prompt hook runs, so a resume there still needs an interactive session.
+
 ## 2026-12-16: Sessions resume by thread, not by branch
 
 Every session on a branch used to share one thread, and the session-title sync then gave all of them the same name (on `main`, "work on main"). A branch can carry unrelated work, so sessions now belong to a thread of their own, and you join a specific one on purpose.
