@@ -33,7 +33,7 @@ import {
 } from './process-supervisor.mjs';
 import { protectedPathReason } from './vm-guard.mjs';
 import { VM_GUARD_APPS, vmGuardStatus } from './vm-guard-install.mjs';
-import { findRtkOnPath, rtkHookInstalled } from './rtk-wiring.mjs';
+import { findRtkOnPath, hasExternalRtkHook, rtkHookInstalled } from './rtk-wiring.mjs';
 
 export const SWARM_STATE_SCHEMA = 'aw.swarm-state.v1';
 const GiB = 1024 ** 3;
@@ -324,7 +324,7 @@ const RTK_TARGET_BY_APP = Object.freeze({ antigravity: 'antigravity' });
 // rtk wiring is verified from the app's settings file (the same file the VM guard status names) for
 // claude/codex/cursor/copilot. antigravity (bundle-based) and opencode (plugin rtk.json) are best-effort:
 // they are treated as wired because their wiring is not stored in that settings file.
-function defaultRtkWired(app, statusEntry) {
+export function defaultRtkWired(app, statusEntry) {
   if (app === 'antigravity' || app === 'opencode') return true;
   let settings;
   try {
@@ -333,7 +333,10 @@ function defaultRtkWired(app, statusEntry) {
     if (error.code === 'ENOENT') return false;
     throw new SwarmError('rtk_check_failed', `cannot read ${statusEntry.path}: ${error.message}`);
   }
-  return rtkHookInstalled(settings, RTK_TARGET_BY_APP[app] ?? app);
+  const target = RTK_TARGET_BY_APP[app] ?? app;
+  // The installer leaves a user's own `rtk init -g` hook alone (user-rtk-present), so an external
+  // rtk hook is as wired as the AW one; requiring the AW marker made reinstalling unable to fix it.
+  return rtkHookInstalled(settings, target) || hasExternalRtkHook(settings, target);
 }
 
 // Fail closed before every spawn. `status` returns vmGuardStatus()-shaped data; `rtk` is
@@ -345,7 +348,7 @@ export function assertWorkerGuards(harness, { status = () => vmGuardStatus(), rt
   if (!entry?.installed) throw new SwarmError('vm_guard_missing', `VM guard is not installed for ${app}`);
   const find = rtk?.find ?? (() => findRtkOnPath());
   const wired = rtk?.wired ?? defaultRtkWired;
-  if (find() && !wired(app, entry)) throw new SwarmError('rtk_missing', `rtk is on PATH but not wired for ${app}`);
+  if (find() && !wired(app, entry)) throw new SwarmError('rtk_missing', `rtk is on PATH but no rtk hook is wired for ${app} in ${entry.path}; run aw-skills hooks install --user --rtk`);
 }
 
 // ---------------------------------------------------------------- state
