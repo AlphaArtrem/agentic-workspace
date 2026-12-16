@@ -18,6 +18,17 @@ Copilot CLI never loaded `aw-workspace-swarm-orchestration`: it parses skill fro
 ### How to use
 Nothing to do. The next install regenerates the mirror, and Copilot loads the 23 skills it skipped before.
 
+## 2026-12-16: Swarm transcripts read as text, with the model the run used
+
+A real swarm run showed two gaps on the new worker cards: Claude's transcript was its raw JSON envelope (timings, session ids), and the model read "default" although the run reported one.
+
+### Fixed
+- A Claude worker's transcript now holds what it said (its `result`, or `[error] ...`); token counts and cost stay in the usage fields.
+- The card shows the model the run reported when the profile names none.
+
+### How to use
+Nothing to do. The next `aw-memory swarm run` records it.
+
 ## 2026-12-16: Swarm board shows each agent's name, transcript and usage
 
 The swarm board listed workers as a bare table: an id, a status, a profile. You could not tell what a worker was for, read what it said, or see what it cost. Antigravity's `/swarm board` shows its members, briefs and quota; the AW board now shows the same kind of detail for every app's workers.

@@ -191,7 +191,7 @@ function workerCard(repoId, thread, w, verdict) {
   card.appendChild(h);
   card.appendChild(el("p", w.description || "(no description)", "desc muted"));
   const rows = [
-    ["Id", w.id], ["Wave", w.wave], ["Model", (w.model || "default") + (w.family ? " / " + w.family : "")],
+    ["Id", w.id], ["Wave", w.wave], ["Model", (w.model || (w.usage && w.usage.model) || "default (not reported)") + (w.family ? " / " + w.family : "")],
     ["Profile", (w.profileId || "-") + (w.harness ? " via " + w.harness : "")],
     ["Last activity", (w.alive ? "alive, " : "") + (w.lastActivityAt || "-")],
   ];
