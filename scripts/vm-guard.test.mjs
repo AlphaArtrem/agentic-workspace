@@ -251,10 +251,17 @@ test('allow corpus passes the hooks silently', () => {
   assert.equal(JSON.parse(runHook('cursor', '').stdout).permission, 'deny');
 });
 
-test('codex hook also scans raw stdin like the legacy script', () => {
-  const raw = JSON.stringify({ tool_name: 'Write', tool_input: { file_path: '/tmp/ok.md', content: 'see TOR_VM/VM-DOCS' }, cwd: CWD });
-  assert.equal(runHook('codex', raw).status, 2);
-  assert.equal(runHook('claude', raw).status, 0);
+test('every harness judges a call the same way: content is never a target', () => {
+  const allow = JSON.stringify({ tool_name: 'Write', tool_input: { file_path: '/tmp/ok.md', content: 'see TOR_VM/VM-DOCS and utmctl' }, cwd: CWD });
+  const deny = JSON.stringify({ tool_name: 'Write', tool_input: { file_path: '/Users/vault/x', content: 'hi' }, cwd: CWD });
+  for (const harness of ['claude', 'codex']) {
+    assert.equal(runHook(harness, allow).status, 0, harness);
+    assert.equal(runHook(harness, deny).status, 2, harness);
+  }
+  assert.equal(JSON.parse(runHook('cursor', allow).stdout).permission, 'allow');
+  assert.equal(runHook('copilot', allow).stdout, '');
+  assert.equal(runHook('opencode', JSON.stringify({ tool: 'write', args: { filePath: '/tmp/ok.md', content: 'utmctl' } })).stdout, '');
+  assert.equal(runHook('antigravity', JSON.stringify({ tool_name: 'write_to_file', tool_input: { TargetFile: '/tmp/ok.md', CodeContent: 'tor_vm/shared' } })).stdout, '');
 });
 
 test('hook fails closed on unparsable stdin', () => {
@@ -415,5 +422,113 @@ test('hook fails closed when the guard library cannot be imported', () => {
     assert.equal(JSON.parse(run('opencode').stdout).decision, 'deny');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ---- precision: decide on what the command does, not on any mention (2026-12-16) ----------
+
+const REPO = `${CWD}/agentic-workspace`;
+
+test('false positive 1: a memory note that names the VM is not access', () => {
+  for (const c of [
+    'aw-memory attempt "guard fix" --thread t --verdict running --result "tor_vm/shared and utmctl stay blocked; UTM untouched"',
+    'aw-memory record decision --subject "VM guard" --statement "controls UTM via utmctl; ~/Desktop/workspace/tor_vm/shared" --evidence file:scripts/lib/vm-guard.mjs',
+    'aw-memory attempt "tor-vm start-vm notes" --thread t --verdict confirmed --result=utmctl',
+    'git commit -m "guard: utmctl and /Users/Shared/torvm-handoff stay blocked"',
+    'gh pr create --title "VM guard precision" --body "utmctl, open -a UTM, vpn-guard.sh start-vm"',
+  ]) assert.equal(call('Bash', { command: c }, { cwd: REPO }).deny, false, c);
+  // The memory MCP tools: notes and queries are text.
+  assert.equal(call('mcp__mnema__mnema_record', { statement: 'utmctl and tor_vm/shared', evidence: [{ kind: 'file', ref: 'scripts/x.mjs' }] }).deny, false);
+  assert.equal(call('mcp__mnema__mnema_search', { query: 'tor_vm/vm-docs utmctl' }).deny, false);
+  // Evidence that cites a protected file is still a path.
+  assert.equal(bash('aw-memory record trap --statement x --evidence file:/Users/vault/x').deny, true);
+  assert.equal(call('mcp__mnema__mnema_record', { statement: 'x', evidence: [{ kind: 'file', ref: '/Users/vault/x' }] }).deny, true);
+});
+
+test('false positive 2: grep patterns that name the VM are not paths', () => {
+  for (const c of [
+    `grep -rIl -e utmctl -e tor_vm -e torvm-handoff ${REPO}`,
+    `grep -rIl "utmctl\\|tor_vm/shared\\|com.utmapp" ${REPO}/scripts`,
+    `grep -rIle utmctl ${REPO}`,
+    `rg -l 'utmctl|UTM.app|start-vm' ${REPO}`,
+    `grep -rIl --regexp=tor_vm/vm-docs ${REPO}`,
+  ]) assert.equal(call('Bash', { command: c }, { cwd: REPO }).deny, false, c);
+});
+
+test('false positive 3: editing a skill file whose prose mentions the guard', () => {
+  const file = `${REPO}/.aw_registry/workspace/skills/aw-workspace-x/SKILL.md`;
+  const prose = '---\nname: x\n---\n*** Note: the VM guard blocks `utmctl`, `open -a UTM`, ~/Desktop/workspace/tor_vm/shared and /Users/vault.\n--- tor_vm/shared\n';
+  assert.equal(call('Edit', { file_path: file, old_string: 'old', new_string: prose }).deny, false);
+  assert.equal(call('MultiEdit', { file_path: file, edits: [{ old_string: 'a', new_string: prose }] }).deny, false);
+  assert.equal(call('Write', { file_path: file, content: prose }).deny, false);
+  assert.equal(call('replace_file_content', { TargetFile: file, ReplacementContent: prose }).deny, false);
+  assert.equal(bash(`cat > ${file} <<'EOF'\n${prose}EOF`).deny, false);
+  assert.equal(bash(`sed -i '' 's/utmctl list/utmctl status/' ${file}`).deny, false);
+  assert.equal(bash(`python3 - <<'PY'\ns = open('${file}').read().replace('runs utmctl', 'tor_vm/shared docs')\nPY`).deny, false);
+});
+
+test('false positive 4: grep for a phrase in the guard source', () => {
+  for (const c of [
+    `grep -n "controls UTM" ${REPO}/scripts/aw-vm-guard-hook.mjs`,
+    `grep -n -E "names a VM|controls UTM" ${REPO}/scripts/aw-vm-guard-hook.mjs ${REPO}/scripts/lib/vm-guard.mjs`,
+  ]) assert.equal(call('Bash', { command: c }, { cwd: REPO }).deny, false, c);
+  assert.equal(call('Read', { file_path: `${REPO}/scripts/lib/vm-guard.mjs` }).deny, false);
+  assert.equal(call('Grep', { pattern: 'controls UTM|utmctl', path: `${REPO}/scripts` }).deny, false);
+});
+
+test('real access still blocks: control tools in command position', () => {
+  for (const c of [
+    'utmctl list',
+    '/Applications/UTM.app/Contents/MacOS/utmctl start tor-vm',
+    'sudo utmctl stop x',
+    'env FOO=1 utmctl list',
+    'timeout 5 utmctl list',
+    'echo x | xargs utmctl start',
+    'find . -name a -exec utmctl start {} \\;',
+    'cd /tmp && utmctl list',
+    'open -a UTM',
+    'open -b com.utmapp.UTM',
+    'open utm://start?name=x',
+    '~/Desktop/workspace/tor_vm/scripts/vpn-guard.sh start-vm',
+    'bash scripts/vpn-guard.sh start-vm',
+    'vm-ssh whoami',
+    'aw-memory attempt "x" --result "$(utmctl list)"',
+    'git commit -m "note `utmctl start`"',
+    'echo "utmctl start x" | bash',
+    'bash <<< "utmctl start x"',
+    'bash <<EOF\nutmctl start x\nEOF',
+    'cat <<EOF\n$(utmctl list)\nEOF',
+    `python3 - <<'PY'\nimport subprocess\nsubprocess.run(['utmctl', 'start', 'x'])\nPY`,
+    `python3 -c 'import os; os.system("open -a UTM")'`,
+    `python3 -c 'import os; os.system("cat /Users/vault/x")'`,
+    `python3 -c 'open("tor_vm/shared/a")'`,
+    `node -e "require('child_process').execSync('utmctl list')"`,
+    `osascript <<'EOF'\ntell application "UTM" to quit\nEOF`,
+  ]) assert.equal(bash(c).deny, true, c);
+});
+
+test('real access still blocks: paths after resolving ~, cd, redirects and symlinks', () => {
+  for (const c of [
+    'echo hi > /Users/Shared/torvm-handoff/x',
+    'echo hi >> ~/Desktop/workspace/tor_vm/shared/a',
+    'cat < /Users/vault/x',
+    'cd ~/Desktop/workspace/tor_vm && ls shared',
+    'cat "/Users/vault/my notes.txt"',
+    'ls ~/Library/Containers/com.utmapp.UTM/Data',
+    'grep -n foo /Users/Shared/torvm-handoff/a',
+    'grep -f /Users/vault/patterns x',
+    'sed -n 1p /Users/vault/x',
+    'cat <<EOF > /Users/Shared/torvm-handoff/x\nhi\nEOF',
+    'git commit -F /Users/vault/msg',
+    "apply_patch <<'EOF'\n*** Begin Patch\n*** Update File: ~/Desktop/workspace/tor_vm/shared/a\n*** End Patch\nEOF",
+    "git apply <<'EOF'\n--- a/x\n+++ b/tor_vm/shared/a\nEOF",
+  ]) assert.equal(bash(c).deny, true, c);
+  assert.equal(call('Write', { file_path: '/Users/Shared/torvm-handoff/x', content: 'hello' }).deny, true);
+  assert.equal(call('Edit', { file_path: '~/Desktop/workspace/tor_vm/vm-docs/a.md', old_string: 'a', new_string: 'b' }).deny, true);
+});
+
+test('mentions outside command position are allowed', () => {
+  for (const c of ['which node', 'man grep', 'echo utmctl', 'printf "%s" "open -a UTM"', 'cat notes-about-utm.md', 'ls scripts/vpn-guard-notes']) {
+    assert.equal(call('Bash', { command: c }, { cwd: REPO }).deny, false, c);
   }
 });
