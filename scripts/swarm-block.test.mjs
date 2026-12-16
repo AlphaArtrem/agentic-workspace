@@ -193,6 +193,19 @@ test('the installed command keeps Codex exit 2, allows on a missing script, and 
   assert.equal(run('codex', crashing, SPAWN_PAYLOAD.codex).status, 0, 'a crashing hook must not block');
 });
 
+test('Windows command forms: exit 2 kept for Codex, JSON fallback for Antigravity, Git Bash form for Claude', () => {
+  const win = (app) => swarmBlockCommand(app, 'C:\\aw\\swarm-block-hook.mjs', { platform: 'win32', runtime: 'C:\\node\\node.exe' });
+  for (const app of ['codex', 'copilot']) {
+    assert.match(win(app), /\$input \|/, app);
+    assert.match(win(app), /if \(\$LASTEXITCODE -eq 2\) \{ exit 2 \}/, app);
+    assert.match(win(app), /AW_SWARM_BLOCK_HOOK$/, app);
+  }
+  assert.match(win('antigravity'), /--app antigravity \|\| echo \{"decision":"allow"\}/);
+  assert.match(win('cursor'), /--app cursor/);
+  assert.match(win('claude'), /^\[ -f 'C:\/aw\/swarm-block-hook\.mjs' \]/);
+  assert.match(mergeSwarmBlock('codex', {}, { platform: 'win32', runtime: 'C:\\node\\node.exe' }).hooks.PreToolUse[0].hooks[0].commandWindows, /LASTEXITCODE/);
+});
+
 test('merge and remove: idempotent, keep user hooks, drop emptied containers, per app', () => {
   const userNested = { matcher: 'Bash', hooks: [{ type: 'command', command: 'echo mine' }] };
   const userFlat = { command: 'echo mine' };

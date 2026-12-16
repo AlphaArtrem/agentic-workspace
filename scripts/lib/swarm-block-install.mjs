@@ -66,7 +66,7 @@ function cmdCommand(app, path, runtime) {
   const winPath = String(path).replace(/["%]/g, '');
   const run = `"${winRuntime}" "${winPath}" --app ${app}`;
   if (app !== 'antigravity') return `if exist "${winRuntime}" (if exist "${winPath}" (${run})) & rem ${SWARM_BLOCK_MARKER}`;
-  return `if exist "${winRuntime}" (if exist "${winPath}" (${run}) else (echo ${ALLOW_JSON})) else (echo ${ALLOW_JSON}) & rem ${SWARM_BLOCK_MARKER}`;
+  return `if exist "${winRuntime}" (if exist "${winPath}" (${run} || echo ${ALLOW_JSON}) else (echo ${ALLOW_JSON})) else (echo ${ALLOW_JSON}) & rem ${SWARM_BLOCK_MARKER}`;
 }
 
 // Claude Code on Windows runs `command` through Git Bash, so it keeps the POSIX form with forward slashes.
