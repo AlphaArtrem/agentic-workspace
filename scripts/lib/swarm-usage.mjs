@@ -141,7 +141,7 @@ export function buildUsage({ profile, billing, stdout, env = process.env, limitP
   const usage = {
     tokens: tokens ? { ...tokens, total: sum(tokens.input, tokens.output, tokens.cacheRead, tokens.cacheWrite) } : null,
     tokensNote: tokens ? null : `${profile.harness} printed no token counts`,
-    costUsd: null, costNote: null, limit: null, limitNote: null,
+    model, costUsd: null, costNote: null, limit: null, limitNote: null,
   };
   if (billing.mode === 'api') {
     const table = prices ?? loadPriceTable(env);

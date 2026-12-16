@@ -42,6 +42,20 @@ export function redactSecrets(text, secrets = []) {
   return out.replace(LABELLED, `$1${MASK}`);
 }
 
+// Claude prints one JSON envelope (usage, timings, session ids) when it finishes; the transcript shows what
+// the worker said (`result`), and the numbers live in the usage fields. Anything else is shown as printed.
+export function readableOutput(harness, stdout) {
+  const text = String(stdout ?? '');
+  if (harness !== 'claude' || !/^\s*\{/.test(text)) return text;
+  try {
+    const doc = JSON.parse(text);
+    if (doc && typeof doc.result === 'string') return `${doc.is_error === true ? '[error] ' : ''}${doc.result}\n`;
+  } catch {
+    // Not a JSON envelope (cut at the output cap, or another format): show it as printed.
+  }
+  return text;
+}
+
 export const transcriptDir = (repo, threadId) => {
   if (!ID_RE.test(threadId) || threadId.includes('..')) throw new Error(`invalid thread id: ${String(threadId).slice(0, 40)}`);
   return join(resolve(repo), '.aw', 'memory', 'cache', 'threads', threadId, 'transcripts');
@@ -64,7 +78,6 @@ export function createTranscriptWriter({ file, secrets = [], maxBytes = MAX_TRAN
   let written = 0;
   let truncated = false;
   let inPrivateKey = false;
-  let sawChunk = false;
 
   const emitLine = (stream, line) => {
     if (truncated) return;
@@ -104,14 +117,10 @@ export function createTranscriptWriter({ file, secrets = [], maxBytes = MAX_TRAN
 
   return {
     write(stream, chunk) {
-      sawChunk = true;
       const key = stream === 'stderr' ? 'stderr' : 'stdout';
       pending[key] += String(chunk);
       drain(key, false);
     },
-    // Runners that do not stream hand over their captured output here instead.
-    writeWhole(stream, text) { if (text) this.write(stream, text.endsWith('\n') ? text : `${text}\n`); },
-    streamed: () => sawChunk,
     end() {
       drain('stdout', true); drain('stderr', true);
       if (fd !== null) { closeSync(fd); fd = null; }
