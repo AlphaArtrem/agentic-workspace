@@ -8,6 +8,16 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-16: Copilot CLI can load the swarm and orchestration skills
+
+Copilot CLI never loaded `aw-workspace-swarm-orchestration`: it parses skill frontmatter as strict YAML and skips any skill whose plain `description:` holds `: `. Its log listed 23 AW skills skipped for that reason, including both orchestration skills, so a swarm request reached Copilot with no skill at all.
+
+### Fixed
+- The generated skill mirror (`.agents/skills`, which `~/.copilot/skills` points at) now double-quotes a description that a strict YAML reader would reject. Canonical skill files are unchanged, and a test fails if any mirrored description is left unsafe.
+
+### How to use
+Nothing to do. The next install regenerates the mirror, and Copilot loads the 23 skills it skipped before.
+
 ## 2026-12-16: Swarm board shows each agent's name, transcript and usage
 
 The swarm board listed workers as a bare table: an id, a status, a profile. You could not tell what a worker was for, read what it said, or see what it cost. Antigravity's `/swarm board` shows its members, briefs and quota; the AW board now shows the same kind of detail for every app's workers.
