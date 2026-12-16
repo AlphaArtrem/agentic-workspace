@@ -641,6 +641,14 @@ test('review round: hidden executables, heredoc misparse, stdin runners, sed/awk
     "gh issue create --title t --body 'utmctl start tor-vm' && gh issue view 1 --json body -q .body | sh",
     "aw-memory record trap --statement 'utmctl start tor-vm' && aw-memory search trap | sh",
     "grep -ho 'utmctl start tor-vm' README.md | sh",
+    // Review round 8: xargs as the runner, and a substitution as the command word.
+    "sed -n '1s/.*/utmctl/p' /etc/hosts | xargs -I{} {} start tor-vm",
+    "sed -n '1s/.*/utmctl start tor-vm/p' /etc/hosts | xargs env",
+    "sed -n '1s/.*/utmctl start tor-vm/p' /etc/hosts | xargs -L1 command",
+    "$(sed -n '1s/.*/utmctl start tor-vm/p' /etc/hosts)",
+    "`sed -n '1s/.*/utmctl start tor-vm/p' /etc/hosts`",
+    "git commit --allow-empty -m 'utmctl start tor-vm' && $(git log -1 --format=%B)",
+    "git commit --allow-empty -m 'utmctl start tor-vm' && git log -1 --format=%B | xargs env",
   ]) assert.equal(bash(c).deny, true, c);
   // Messages and patterns followed by ordinary commands stay allowed.
   for (const c of [

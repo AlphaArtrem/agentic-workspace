@@ -632,6 +632,9 @@ function inspectCommand(cmd, o) {
   let wrote = false;   // an earlier statement wrote a file
   let sawText = false; // an earlier statement produced echo, printf, heredoc or here-string text
   const skippedText = []; // words skipped as non-paths (patterns, scripts, messages, notes)
+  // A substitution in command position (`$(...)`, backticks, `$VAR`) runs whatever it expands to.
+  // The lexer splits `$(` and backticks into their own statements, so detect it on the text.
+  const substCommand = /(^|[;&|\n]|\b(?:then|do|else)\b)\s*(?:\$\(|`|\$\{?[A-Za-z_])/.test(text);
   let skippedLive = false;
   let stdinLive = null; // 'full' | 'code' when stdin text reaches a non-passive command
 
@@ -688,10 +691,16 @@ function inspectCommand(cmd, o) {
     // `git log --format=%B`) or saved (`sed w`) and then run. Once some has appeared, a statement
     // that executes code (a shell, interpreter, stdin runner other than xargs' argument mode, or
     // a path-named program) makes it live. Plain follow-ups like `git push` do not.
-    const executes = positions.some((p) => {
+    // xargs/parallel run their input as code unless the command they run is a known reader
+    // (`xargs wc -l`); `xargs -I{} {}`, `xargs env` or a bare `xargs` run the input itself.
+    const runnerCmdSafe = positions.some((p) => {
       const e = exeName(words[p]);
-      return SHELLS.has(e) || CODE_INTERPRETERS.test(e) || (STDIN_RUNNERS.has(e) && e !== 'xargs' && e !== 'parallel')
-        || words[p].includes('/');
+      return !WRAPPERS.has(e) && (INERT.has(e) || PASSIVE.has(e));
+    });
+    const executes = substCommand || positions.some((p) => {
+      const e = exeName(words[p]);
+      if (e === 'xargs' || e === 'parallel') return !runnerCmdSafe;
+      return SHELLS.has(e) || CODE_INTERPRETERS.test(e) || STDIN_RUNNERS.has(e) || words[p].includes('/');
     });
     if (skippedText.length && executes) skippedLive = true;
     for (const i of notPaths) skippedText.push(words[i]);
@@ -766,6 +775,7 @@ function inspectCommand(cmd, o) {
 
   // Write a script, then run it in the same command (`cat > x <<EOF ... ; bash x`): what was written
   // is about to run, so it is live text.
+  if (substCommand && skippedText.length) skippedLive = true;
   if (skippedLive) live.push(...skippedText);
   if (stdinLive === 'full') live.push(...stdinText);
   else if (stdinLive === 'code') live.push(...stdinText.map(codeLiveText));
