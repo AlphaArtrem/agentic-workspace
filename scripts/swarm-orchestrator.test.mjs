@@ -436,6 +436,7 @@ test('parseCriticVerdict reads only the final answer and only a last-line marker
   assert.equal(parseCriticVerdict(copilotStream('ok\n[APPROVED]')), 'approved', 'copilot assistant.message data.content');
   assert.equal(parseCriticVerdict(copilotStream('no\n[CHANGES]')), 'changes');
   assert.equal(parseCriticVerdict(copilotStream('[APPROVED]\nbut wait')), 'none', 'copilot: not on the last line');
+  assert.equal(parseCriticVerdict([copilotStream('[APPROVED]'), cp('assistant.message', { content: 'x\n[CHANGES]', phase: 'final_answer' })].join('\n')), 'changes', 'copilot: the last assistant.message wins');
   assert.equal(parseCriticVerdict([cp('user.message', { content: 'x\n[APPROVED]' })].join('\n')), 'none', 'a prompt echo is not an answer');
   assert.equal(parseCriticVerdict(''), 'none');
   assert.equal(parseCriticVerdict(undefined), 'none');
@@ -770,7 +771,7 @@ test('validateTaskId caps length at 56 and rejects the .critic suffix; runSwarm 
 });
 
 // Real registry, fake runner. The worker only edits files; the orchestrator must commit and review them.
-async function realRegistrySwarm({ runner, wave2Profile = 'claude', extraEnv = {}, profiles, registry = realRegistry, wave2 = null }) {
+async function realRegistrySwarm({ runner, wave2Profile = 'claude', extraEnv = {}, profiles, registry = realRegistry, wave2 = null, hardware = bigHardware }) {
   const { repo } = makeRepo();
   const dir = tmp('aw-swarm-fix-');
   const home = join(dir, 'home');
@@ -778,13 +779,39 @@ async function realRegistrySwarm({ runner, wave2Profile = 'claude', extraEnv = {
     ...process.env, AW_SWARM_HOME: home, AW_WORKER_HEALTH_FILE: join(dir, 'health.json'), AW_WORKER_PROFILES: join(dir, 'none.json'), ...extraEnv,
   };
   const result = await runSwarm({
-    repo, threadId: 't', registry, git, env, runner, hardware: bigHardware, profiles,
+    repo, threadId: 't', registry, git, env, runner, hardware, profiles,
     wave2: wave2 ?? [{ id: 'impl', profileId: wave2Profile, prompt: 'build' }],
     guardOptions: { status: () => Object.fromEntries(['claude', 'codex', 'antigravity'].map((a) => [a, { installed: true, path: '/x' }])), rtk: { find: () => null } },
     freeDisk: () => 100 * GiB, timeoutMs: 20_000,
   });
   return { repo, env, home, result };
 }
+
+test('a critic that hits a quota limit does not starve the next worker\'s critic in the same swarm', async () => {
+  let criticCalls = 0;
+  const runner = async ({ launch }) => {
+    if (JSON.stringify(launch).includes('independent reviewer')) {
+      criticCalls += 1;
+      return criticCalls === 1
+        ? { exitCode: 1, stdout: '', stderr: '429 rate limit exceeded: quota reached, try again later' }
+        : { exitCode: 0, stderr: '', stdout: JSON.stringify({ result: 'fine\n[APPROVED]' }) };
+    }
+    writeFileSync(join(launch.cwd, `${launch.cwd.split('/').at(-1)}.txt`), 'x\n');
+    return { exitCode: 0, stdout: 'ok', stderr: '' };
+  };
+  // One worker at a time, so the first critic has failed (and cooled codex) before the second selects; no fallback critic exists.
+  const profiles = new Map([
+    ['claude', { ...realRegistry.NATIVE_PROFILES.claude, fallbackProfileIds: [] }],
+    ['codex', { ...realRegistry.NATIVE_PROFILES.codex, fallbackProfileIds: [] }],
+  ]);
+  const { result } = await realRegistrySwarm({
+    runner, profiles, hardware: { perfCores: 2, availableRamBytes: 24 * GiB, freeDiskBytes: 100 * GiB },
+    wave2: ['one', 'two'].map((id) => ({ id, profileId: 'claude', prompt: 'build' })),
+  });
+  assert.deepEqual(result.verdicts.map((v) => v.workerId), ['one', 'two']);
+  assert.equal(result.verdicts[0].verdict, 'none');
+  assert.equal(result.verdicts[1].verdict, 'approved', JSON.stringify(result.verdicts[1]));
+});
 
 test('the orchestrator commits a wave-2 worker\'s edits; verdicts land in the home store and gate check-merge', async () => {
   const launches = [];

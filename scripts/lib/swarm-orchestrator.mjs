@@ -943,7 +943,8 @@ export async function runSwarm({
     const reviewable = results2.map((outcome, i) => ({ outcome, task: prepared[i] })).filter((x) => x.outcome.status === 'done');
     // Sibling critics share one health entry per profile. Reading health once, before any critic starts, means
     // one critic's failure cools the profile for later runs but cannot starve a sibling of the same wave.
-    // A task still sees its own cooldowns (runTask), so its fallback still works.
+    // A task still sees its own cooldowns (runTask), so its fallback still works. Siblings that all try a profile
+    // that is really rate limited each add to its failure streak (longer backoff): the accepted cost.
     const criticHealthSnapshot = health();
     const criticHealth = () => criticHealthSnapshot;
     const runCriticWave = (tasks, maxWorkers) => runWave({ ...waveOptions, health: criticHealth, tasks, maxWorkers, execute: exec(2) });
