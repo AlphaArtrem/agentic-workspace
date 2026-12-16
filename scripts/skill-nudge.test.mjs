@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import {
   NUDGE_SKILL,
   SUBAGENT_WRAPUP_MAX_CHARS,
+  SWARM_NUDGE,
   SUBAGENT_WRAPUP_NUDGE,
   SUBAGENT_WRAPUP_THRESHOLD,
   THRESHOLDS,
@@ -16,6 +17,7 @@ import {
   emptyTask,
   harnessSessionId,
   harnessTaskKey,
+  markNudged,
   normalizeAntigravityToolCall,
   normalizeHarnessToolCall,
   nudgeFor,
@@ -834,4 +836,46 @@ test('rtk-wrapped shell reads count as lookups (Codex rewrites cat to rtk read)'
     normalizeHarnessToolCall('codex', { session_id: 's', turn_id: 't', tool_name: 'Bash', tool_input: { command } }));
   const task = updateTask(emptyTask(), calls);
   assert.equal(task.searchesBeforeFirstEdit, 4);
+});
+
+const workflow = { tool_name: 'Workflow', tool_input: { script: 'export const meta = {}' } };
+
+test('a native Workflow call nudges toward aw-memory swarm, even after the orchestration skill loaded', () => {
+  const skill = { tool_name: 'Skill', tool_input: { skill: NUDGE_SKILL } };
+  const task = updateTask(emptyTask(), [skill, workflow]);
+  const nudge = nudgeFor(task);
+  assert.equal(nudge.signal, 'native_swarm');
+  assert.match(nudge.text, /aw-memory swarm run/);
+  assert.equal(nudgeFor(updateTask(emptyTask(), [read(1)])), null);
+});
+
+test('the swarm nudge fires once per task and does not use up the research nudge', () => {
+  let task = updateTask(emptyTask(), [workflow]);
+  markNudged(task, nudgeFor(task));
+  assert.equal(task.swarmNudged, true);
+  assert.equal(task.nudged, false);
+  assert.equal(nudgeFor(task), null);
+  task = updateTask(task, [...reads(1, 12), edit(1)]);
+  assert.equal(nudgeFor(task).signal, 'research');
+});
+
+test('hook sends the swarm nudge once with the PostToolBatch shape', async (t) => {
+  const dir = await sandbox(t);
+  const first = runHook({ tool_calls: [workflow] }, dir);
+  assert.equal(first.status, 0);
+  const out = JSON.parse(first.stdout);
+  assert.equal(out.hookSpecificOutput.hookEventName, 'PostToolBatch');
+  assert.equal(out.hookSpecificOutput.additionalContext, SWARM_NUDGE);
+  assert.equal(runHook({ tool_calls: [workflow] }, dir).stdout, '');
+});
+
+test('a batch with a Workflow call and a research crossing sends the swarm line first, the research line next', () => {
+  let task = updateTask(emptyTask(), [workflow, ...reads(1, 12), edit(1)]);
+  const first = nudgeFor(task);
+  assert.equal(first.signal, 'native_swarm');
+  markNudged(task, first);
+  const second = nudgeFor(task);
+  assert.equal(second.signal, 'research');
+  markNudged(task, second);
+  assert.equal(nudgeFor(task), null);
 });

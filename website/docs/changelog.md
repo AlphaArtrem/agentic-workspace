@@ -8,6 +8,23 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-16: Swarms in any app run through `aw-memory swarm`
+
+A swarm launched with an app's own workflow tool is invisible to `aw-memory board`, has no worktree isolation and gets no critic from another model family. A session that ran swarms through Claude Code's `Workflow` tool showed nothing on the board for exactly that reason.
+
+### Added
+- A rule in the global instructions: swarms (parallel workers) in any app, CLI or MCP client run through `aw-memory swarm run`, never the app's native swarm tool.
+- A routing line in Claude Code: the first time a task calls the native `Workflow` tool, the agent is told to use `aw-memory swarm run` instead, or say in one line why it cannot. It fires once per prompt and is separate from the research, wide and deep line.
+
+### Improved
+- The swarm and subagent orchestration skills now state the routing rule: a single `scout`, `runner` or `implementer` subagent is not a swarm and stays allowed.
+
+### Removed
+- To stay under the 4,300-byte cap on the global instructions, three phrases were shortened: the note to say which of memory or docs is stale, "unexplained shorthand" in the summary style line, and "each with only the facts needed" after the subagent roles.
+
+### How to use
+Nothing to do. The next install picks up the rule. Codex, Cursor, Copilot CLI and Antigravity get the instruction only, because their native swarm tool names have not been confirmed in live hook payloads. `AW_SKILLS_NUDGE=off` silences the Claude Code line.
+
 ## 2026-12-16: The routing nudge works in Codex, Cursor and Copilot
 
 The one-line nudge that points a big task at `aw-workspace-subagent-orchestration` only ran in Claude Code and Antigravity. In Codex, Cursor and Copilot CLI an agent could read 30 files or rewrite 10 without ever being reminded. A live check confirmed that all three apps put text a post-tool hook prints into the model's context, so the same nudge now runs there.

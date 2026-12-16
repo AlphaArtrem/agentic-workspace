@@ -18,6 +18,8 @@ Instruction files are generated from two canonical files plus the rule manifest:
 
 All four are gitignored. Each starts with a header saying it is generated and must not be edited.
 
+`global.md` is held under the 4,300-byte cap, so a new rule there replaces words instead of adding lines. The "Skills And Agents" paragraph carries one rule that matters for orchestration: swarms in any app run through `aw-memory swarm run`, never an app's native swarm tool. The detail lives in the `aw-workspace-swarm-orchestration` skill.
+
 ## What loads where
 
 | Where | What | Size |
