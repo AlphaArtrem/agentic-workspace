@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { after } from 'node:test';
@@ -42,6 +42,17 @@ test('layers: cached LiteLLM copy < built-in table < the user override', () => {
   assert.equal(none['gpt-5'].input, 1.25);
 });
 
+test('a dated key from the cached copy never beats an undated built-in or user key', () => {
+  const lite = join(dir, 'lite2.json');
+  const user = join(dir, 'user2.json');
+  writeFileSync(lite, JSON.stringify({ models: { 'claude-sonnet-4-5-20250929': { input: 99, output: 99 }, 'my-model-20261201': { input: 99, output: 99 } } }));
+  writeFileSync(user, JSON.stringify({ models: { 'my-model': { input: 1, output: 2 } } }));
+  const table = loadPriceTable({ AW_LITELLM_PRICES_FILE: lite, AW_MODEL_PRICES_FILE: user });
+  assert.equal(priceFor('claude-sonnet-4-5-20250929', table).input, BUILTIN_PRICES['claude-sonnet-4-5'].input);
+  assert.equal(priceFor('my-model-20261201', table).input, 1);
+  assert.equal(priceFor('my-model', table).key, 'my-model');
+});
+
 const many = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`m${i}`, { mode: 'chat', input_cost_per_token: 1e-6, output_cost_per_token: 2e-6 }]));
 const reply = (body, ok = true, status = 200) => async () => ({ ok, status, text: async () => body });
 
@@ -57,6 +68,17 @@ test('refresh stores a pruned file with mode 0600 and refuses bad downloads', as
   await assert.rejects(refreshLitellmPrices({ env, fetchImpl: reply(JSON.stringify({ a: many.m1 })) }), /only 1 usable/);
   await assert.rejects(refreshLitellmPrices({ env, fetchImpl: async () => { throw new Error('offline'); } }), /could not download.*offline/);
   assert.equal(JSON.parse(readFileSync(file, 'utf8')).models.m3.input, 1, 'a failed refresh keeps the old file');
+});
+
+test('a declared or actual size over the cap is refused, and a failed write leaves no temp file', async () => {
+  const env = { AW_LITELLM_PRICES_FILE: join(dir, 'size', 'lite.json') };
+  const big = async () => ({ ok: true, status: 200, headers: { get: () => String(30 * 1024 * 1024) }, text: async () => { throw new Error('must not read'); } });
+  await assert.rejects(refreshLitellmPrices({ env, fetchImpl: big }), /larger than 25 MiB/);
+  // The target is a directory, so the final rename fails after the temp file was written.
+  const blocked = join(dir, 'blocked.json');
+  mkdirSync(blocked);
+  await assert.rejects(refreshLitellmPrices({ env: { AW_LITELLM_PRICES_FILE: blocked }, fetchImpl: reply(JSON.stringify(many)) }), /could not store/);
+  assert.deepEqual(readdirSync(dir).filter((n) => n.endsWith('.tmp')), []);
 });
 
 test('aw-memory swarm prices reports the cache without downloading', async () => {

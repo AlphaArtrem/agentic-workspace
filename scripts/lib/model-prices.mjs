@@ -5,7 +5,7 @@
 //   { "models": { "<model id prefix>": { "input": 3, "output": 15, "cacheRead": 0.3, "cacheWrite": 3.75 } } }
 // Matching is the exact lower-cased model id, optionally with a date suffix (`-20251001` or `@20251001`). A
 // newer or different model (opus-4-6, gpt-5-nano, ...) is NOT priced as its older sibling: it has no price.
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -67,8 +67,10 @@ export async function refreshLitellmPrices({ env = process.env, fetchImpl = fetc
     throw new Error(`could not download the price file: ${error.message}`);
   }
   if (!response.ok) throw new Error(`could not download the price file: HTTP ${response.status}`);
+  const declared = Number(response.headers?.get?.('content-length'));
+  if (Number.isFinite(declared) && declared > LITELLM_MAX_BYTES) throw new Error('price file is larger than 25 MiB: not stored');
   const text = await response.text();
-  if (text.length > LITELLM_MAX_BYTES) throw new Error('price file is larger than 25 MiB: not stored');
+  if (Buffer.byteLength(text) > LITELLM_MAX_BYTES) throw new Error('price file is larger than 25 MiB: not stored');
   let json;
   try { json = JSON.parse(text); } catch { throw new Error('price file is not valid JSON: not stored'); }
   const models = convertLitellm(json);
@@ -77,8 +79,13 @@ export async function refreshLitellmPrices({ env = process.env, fetchImpl = fetc
   const file = litellmPricesFile(env);
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify({ source: LITELLM_URL, fetchedAt: now().toISOString(), models })}\n`, { mode: 0o600 });
-  renameSync(tmp, file);
+  try {
+    writeFileSync(tmp, `${JSON.stringify({ source: LITELLM_URL, fetchedAt: now().toISOString(), models })}\n`, { mode: 0o600 });
+    renameSync(tmp, file);
+  } catch (error) {
+    rmSync(tmp, { force: true }); // never leave a half-written temp file behind
+    throw new Error(`could not store the price file: ${error.message}`);
+  }
   return { file, count, fetchedAt: now().toISOString() };
 }
 
@@ -93,13 +100,22 @@ function readModels(file) {
 
 // Layers, lowest first: the cached LiteLLM copy, the built-in table, the user's overrides. A bad or missing
 // file is ignored: each only adds entries.
+// priceFor matches a dated id (`-20250929`) to its undated key, and takes the first key that fits. So a layer
+// that sets an id must first remove the lower layer's dated variants of it, or those would be found first.
+function setPrice(table, id, price) {
+  const key = id.toLowerCase();
+  const dated = new RegExp(`^${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[-@]\\d{8}$`);
+  for (const k of Object.keys(table)) if (dated.test(k)) delete table[k];
+  table[key] = price;
+}
+
 export function loadPriceTable(env = process.env) {
   const table = {};
   for (const [id, price] of Object.entries(readModels(litellmPricesFile(env)))) if (validPrice(price)) table[id.toLowerCase()] = price;
-  Object.assign(table, BUILTIN_PRICES);
+  for (const [id, price] of Object.entries(BUILTIN_PRICES)) setPrice(table, id, price);
   try {
     const user = JSON.parse(readFileSync(userPricesFile(env), 'utf8'))?.models;
-    if (user && typeof user === 'object') for (const [id, price] of Object.entries(user)) if (validPrice(price)) table[id.toLowerCase()] = price;
+    if (user && typeof user === 'object') for (const [id, price] of Object.entries(user)) if (validPrice(price)) setPrice(table, id, price);
   } catch {
     // Missing or unreadable overrides file: built-in prices only.
   }

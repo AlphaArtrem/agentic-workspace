@@ -20,7 +20,7 @@ The limit bars showed only what is left. A bar that is 70% used after three hour
 - Price priority is the cached LiteLLM copy, then the built-in table, then your `model-prices.json`. With no copy, nothing changes.
 
 ### How to use
-The pace line appears on its own for Claude, Codex and Antigravity limits. Prices are optional: run `aw-memory swarm prices --refresh` once if an API-key worker shows "cost unavailable". Nothing downloads on its own. ccusage is not used: it is not installed here, and installing it would be a download of its own, so it stays out until you ask for it.
+The pace line appears on its own for Claude and Codex limits (Antigravity's window labels were not checked, so its bars may show none). Prices are optional: run `aw-memory swarm prices --refresh` once if an API-key worker shows "cost unavailable". Nothing downloads on its own. ccusage is not used: it is not installed here, and installing it would be a download of its own, so it stays out until you ask for it.
 
 ## 2026-12-16: Live, readable transcripts for every app on the swarm board
 

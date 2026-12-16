@@ -15,6 +15,10 @@ import { transcriptEventsPath } from './lib/swarm-transcript.mjs';
 import { buildUsage, detectBilling, parseAgyLimits, parseTokenUsage } from './lib/swarm-usage.mjs';
 import { defaultGit } from './lib/swarm-orchestrator.mjs';
 
+// Prices come only from the built-in table here: a cached LiteLLM copy or user file on the machine running the tests must not change the results.
+process.env.AW_LITELLM_PRICES_FILE = '/nonexistent/aw-test/litellm-prices.json';
+process.env.AW_MODEL_PRICES_FILE = '/nonexistent/aw-test/model-prices.json';
+
 const dirs = [];
 const servers = [];
 test.after(async () => {
