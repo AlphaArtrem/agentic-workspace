@@ -11,7 +11,8 @@ import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { providerAvailability } from '../../packages/mnema/lib/memory/ai-health.mjs';
 import { isGroupAlive } from './process-supervisor.mjs';
-import { MAX_TAIL_BYTES, readTranscriptTail, transcriptPath } from './swarm-transcript.mjs';
+import { MAX_TAIL_BYTES, readTranscriptTail, transcriptEventsPath, transcriptPath } from './swarm-transcript.mjs';
+import { readEventsFrom } from './transcript/event-log.mjs';
 import { defaultHealthFile, readWorkerHealth } from './worker-registry.mjs';
 import { REPO_REGISTRY_SCHEMA, SWARM_STATE_SCHEMA, readVerdicts, repoIdFor, swarmHome, swarmStatePath } from './swarm-orchestrator.mjs';
 
@@ -28,9 +29,17 @@ const THREAD_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const REPO_ID_RE = /^[0-9a-f]{16}$/;
 const ACTIVE_STATUSES = new Set(['running', 'queued']);
 const COOKIE_NAME = 'aw_board';
-const HTML_FILE = join(dirname(fileURLToPath(import.meta.url)), '..', 'assets', 'swarm-board.html');
+const ASSET_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'assets');
+const HTML_FILE = join(ASSET_DIR, 'swarm-board.html');
+// The only scripts and styles the page may load, by exact name: nothing else under /assets is ever served.
+export const ASSET_FILES = Object.freeze({
+  '/assets/board.js': ['board.js', 'text/javascript; charset=utf-8'],
+  '/assets/transcript-render.mjs': ['transcript-render.mjs', 'text/javascript; charset=utf-8'],
+  '/assets/marked.esm.js': ['marked.esm.js', 'text/javascript; charset=utf-8'],
+  '/assets/board.css': ['board.css', 'text/css; charset=utf-8'],
+});
 export const SECURITY_HEADERS = {
-  'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  'Content-Security-Policy': "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
   'Cache-Control': 'no-store',
@@ -330,23 +339,23 @@ export async function createBoardServer({
     return undefined;
   }
 
-  // Tail of one worker's transcript. Every id is validated, the repo must be a registered one, and the file
-  // must resolve inside that repo's thread cache (a planted symlink is refused).
-  function handleTranscript(url, res) {
+  // The file of one worker's transcript. Every id is validated, the repo must be a registered one, and the
+  // file must resolve inside that repo's thread cache (a planted symlink is refused). Returns { file } (the
+  // resolved path, or null when it does not exist yet) or { response } already sent.
+  function workerFile(url, res, pathFor) {
     const repoId = url.searchParams.get('repo');
     const threadId = url.searchParams.get('thread');
     const workerId = url.searchParams.get('worker');
     if (!REPO_ID_RE.test(repoId ?? '') || !THREAD_ID_RE.test(threadId ?? '') || !THREAD_ID_RE.test(workerId ?? '') || `${threadId}${workerId}`.includes('..')) {
-      return send(res, 400, 'bad request\n');
+      return { response: send(res, 400, 'bad request\n') };
     }
     const root = readRegisteredRoot(swarmHome(env), repoId);
-    if (!root) return send(res, 404, 'not found\n');
-    const file = transcriptPath(root, threadId, workerId);
+    if (!root) return { response: send(res, 404, 'not found\n') };
     let real;
     try {
-      real = realpathSync(file);
+      real = realpathSync(pathFor(root, threadId, workerId));
     } catch (error) {
-      return sendJson(res, 200, { text: '', size: 0, truncated: false, exists: false });
+      return { file: null };
     }
     // The threads folder must be the real one under the repo (no symlinked .aw or cache), and the transcript
     // must live inside it; the read then uses the resolved path.
@@ -354,11 +363,37 @@ export async function createBoardServer({
     try {
       dir = realpathSync(join(root, '.aw', 'memory', 'cache', 'threads'));
     } catch (error) {
+      return { response: send(res, 404, 'not found\n') };
+    }
+    if (dir !== join(root, '.aw', 'memory', 'cache', 'threads') || !real.startsWith(`${dir}/`)) return { response: send(res, 404, 'not found\n') };
+    return { file: real };
+  }
+
+  function handleTranscript(url, res) {
+    const found = workerFile(url, res, transcriptPath);
+    if (found.response !== undefined) return found.response;
+    const tail = found.file ? readTranscriptTail(found.file, MAX_TAIL_BYTES) : null;
+    return sendJson(res, 200, tail ? { ...tail, exists: true } : { text: '', size: 0, truncated: false, exists: false });
+  }
+
+  // Normalised events from a byte offset: the viewer asks again with `next` and only ever gets what is new.
+  function handleWorkerEvents(url, res) {
+    const found = workerFile(url, res, transcriptEventsPath);
+    if (found.response !== undefined) return found.response;
+    const offset = Number(url.searchParams.get('offset') ?? 0);
+    if (!found.file) return sendJson(res, 200, { events: [], next: 0, size: 0, exists: false });
+    return sendJson(res, 200, { ...readEventsFrom(found.file, Number.isFinite(offset) ? offset : 0), exists: true });
+  }
+
+  function handleAsset(pathname, res) {
+    const [name, type] = ASSET_FILES[pathname];
+    let body;
+    try {
+      body = readFileSync(join(ASSET_DIR, name));
+    } catch (error) {
       return send(res, 404, 'not found\n');
     }
-    if (dir !== join(root, '.aw', 'memory', 'cache', 'threads') || !real.startsWith(`${dir}/`)) return send(res, 404, 'not found\n');
-    const tail = readTranscriptTail(real, MAX_TAIL_BYTES);
-    return sendJson(res, 200, tail ? { ...tail, exists: true } : { text: '', size: 0, truncated: false, exists: false });
+    return send(res, 200, body, { 'Content-Type': type });
   }
 
   function route(req, res) {
@@ -371,10 +406,12 @@ export async function createBoardServer({
       if (given === null || !safeEqual(given, token)) return send(res, 401, 'unauthorized\n');
       return send(res, 303, '', { Location: '/', 'Set-Cookie': `${COOKIE_NAME}=${token}; HttpOnly; SameSite=Strict; Path=/` });
     }
-    if (!['/', '/api/state', '/api/transcript', '/events'].includes(url.pathname)) return send(res, 404, 'not found\n');
+    if (!['/', '/api/state', '/api/transcript', '/api/events', '/events'].includes(url.pathname) && !Object.hasOwn(ASSET_FILES, url.pathname)) return send(res, 404, 'not found\n');
     if (!authed(req)) return send(res, 401, 'unauthorized\n');
     if (url.pathname === '/') return send(res, 200, html, { 'Content-Type': 'text/html; charset=utf-8' });
+    if (Object.hasOwn(ASSET_FILES, url.pathname)) return handleAsset(url.pathname, res);
     if (url.pathname === '/api/transcript') return handleTranscript(url, res);
+    if (url.pathname === '/api/events') return handleWorkerEvents(url, res);
     if (url.pathname === '/api/state') return send(res, 200, snapshotJson(), { 'Content-Type': 'application/json; charset=utf-8' });
     return handleEvents(req, res);
   }

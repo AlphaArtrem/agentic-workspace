@@ -11,6 +11,7 @@ import { readSwarmState, registerRepoForBoard, runSwarm, writeSwarmState, SWARM_
 import {
   MAX_TRANSCRIPT_BYTES, createTranscriptWriter, readTranscriptTail, readableOutput, redactSecrets, transcriptPath,
 } from './lib/swarm-transcript.mjs';
+import { transcriptEventsPath } from './lib/swarm-transcript.mjs';
 import { buildUsage, detectBilling, parseAgyLimits, parseTokenUsage } from './lib/swarm-usage.mjs';
 import { defaultGit } from './lib/swarm-orchestrator.mjs';
 
@@ -114,7 +115,7 @@ test('buildUsage: api cost from table, unavailable when model has no price, subs
   assert.match(unknown.costNote, /no price for claude-future-9/);
   const sub = buildUsage({ profile: { harness: 'claude', family: 'claude' }, billing: { mode: 'subscription', plan: 'p' }, stdout, limitProbe: () => null });
   assert.equal(sub.costUsd, null);
-  assert.match(sub.limitNote, /does not expose/);
+  assert.match(sub.limitNote, /reported no plan limit/);
   const limits = { windows: [{ group: 'Gemini Models', window: '5h', remainingPct: 99, resetsAt: null }, { group: 'Claude and GPT models', window: '5h', remainingPct: 100, resetsAt: null }] };
   const agy = buildUsage({ profile: { harness: 'agy', family: 'gemini' }, billing: { mode: 'subscription', plan: 'p' }, stdout: '', limitProbe: () => limits });
   assert.deepEqual(agy.limit.windows.map((w) => w.group), ['Gemini Models']);
@@ -218,7 +219,7 @@ test('without a key the worker is subscription: no cost, limit not exposed', asy
   const w = readSwarmState(repo, 't').workers.scout;
   assert.equal(w.billing.mode, 'subscription');
   assert.equal(w.usage.costUsd, null);
-  assert.match(w.usage.limitNote, /does not expose/);
+  assert.match(w.usage.limitNote, /reported no plan limit/);
 });
 
 test('board snapshot exposes the new fields, defaults, cooldowns; transcript endpoint serves a tail and rejects bad input', async () => {
@@ -295,4 +296,60 @@ test('a spawn failure lands in the transcript as stderr', async () => {
   });
   assert.match(readFileSync(transcriptPath(repo, 't', 'bad'), 'utf8'), /\[stderr\] .*ENOENT/);
   assert.equal(readSwarmState(repo, 't').workers.bad.status, 'failed');
+});
+
+// ---------------------------------------------------------------- live transcript
+
+test('a run writes a normalised, redacted events log that /api/events serves from an offset', async () => {
+  const { repo, env } = await runFakeSwarm({ apiKey: 'test-key-value-0123456789' });
+  const file = transcriptEventsPath(repo, 't', 'scout');
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  const lines = readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(lines[0].kind, 'user', 'the brief comes first');
+  assert.equal(lines[0].brief, true);
+  assert.equal(lines.at(-1).kind, 'status');
+  assert.doesNotMatch(readFileSync(file, 'utf8'), /sk-ant-api03/);
+  const [r] = buildSnapshot({ env }).repos;
+  const server = await createBoardServer({ env, pollMs: 60_000 });
+  servers.push(server);
+  const get = (path, auth = true) => fetch(`${server.url}${path}`, { headers: auth ? { cookie: `aw_board=${server.token}` } : {}, redirect: 'manual' });
+  const q = `repo=${r.repoId}&thread=t&worker=scout`;
+  assert.equal((await get(`/api/events?${q}`, false)).status, 401);
+  const first = await (await get(`/api/events?${q}&offset=0`)).json();
+  assert.equal(first.exists, true);
+  assert.equal(first.events.length, lines.length);
+  const rest = await (await get(`/api/events?${q}&offset=${first.next}`)).json();
+  assert.deepEqual(rest.events, [], 'a caught-up viewer gets nothing new');
+  assert.equal((await get(`/api/events?repo=${r.repoId}&thread=t&worker=..%2Fx`)).status, 400);
+  assert.equal((await (await get(`/api/events?repo=${r.repoId}&thread=t&worker=nope`)).json()).exists, false);
+  const outside = join(tmp(), 'secret.events.log');
+  writeFileSync(outside, '{"kind":"note","text":"TOP-SECRET"}\n');
+  symlinkSync(outside, transcriptEventsPath(repo, 't', 'evil'));
+  assert.equal((await get(`/api/events?repo=${r.repoId}&thread=t&worker=evil`)).status, 404);
+});
+
+test('only the named assets are served, behind the cookie, and scripts must come from the page origin', async () => {
+  const { env } = await runFakeSwarm({ apiKey: null });
+  const server = await createBoardServer({ env, pollMs: 60_000 });
+  servers.push(server);
+  const get = (path, auth = true) => fetch(`${server.url}${path}`, { headers: auth ? { cookie: `aw_board=${server.token}` } : {}, redirect: 'manual' });
+  assert.equal((await get('/assets/board.js', false)).status, 401);
+  assert.equal((await get('/assets/..%2Fswarm-board.html')).status, 404);
+  assert.equal((await get('/assets/marked.LICENSE')).status, 404);
+  const page = await get('/');
+  const csp = page.headers.get('content-security-policy');
+  assert.match(csp, /script-src 'self'(;|$)/);
+  assert.doesNotMatch(csp, /script-src[^;]*unsafe/);
+  assert.doesNotMatch(await page.text(), /<script(?![^>]*\bsrc=)/i, 'the page has no inline script');
+  const js = await get('/assets/transcript-render.mjs');
+  assert.equal(js.status, 200);
+  assert.match(js.headers.get('content-type'), /text\/javascript/);
+});
+
+test('buildUsage prefers the limit the app reported during the run, as remaining percent', () => {
+  const live = { source: 'claude rate_limit_event', windows: [{ id: 'five_hour', label: '5h', usedPct: 35, resetsAt: Date.UTC(2026, 11, 20) }, { id: 'bad', usedPct: null }] };
+  const u = buildUsage({ profile: { harness: 'claude', family: 'claude' }, billing: { mode: 'subscription', plan: 'p' }, stdout: '', limitProbe: () => null, liveLimits: live });
+  assert.equal(u.limit.source, 'claude rate_limit_event');
+  assert.deepEqual(u.limit.windows.map((w) => [w.window, w.remainingPct, w.resetsAt]), [['5h', 65, '2026-12-20T00:00:00.000Z']]);
+  assert.equal(u.limitNote, null);
 });

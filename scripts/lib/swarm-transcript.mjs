@@ -66,6 +66,10 @@ export const transcriptPath = (repo, threadId, workerId) => {
   return join(transcriptDir(repo, threadId), `${workerId}.log`);
 };
 
+// Normalised events of the same worker (aw.transcript.v1 JSON lines), what the board's transcript view reads.
+// Named `.events.log` so the existing `*.log` ignore rule keeps it out of git.
+export const transcriptEventsPath = (repo, threadId, workerId) => transcriptPath(repo, threadId, workerId).replace(/\.log$/, '.events.log');
+
 // Appends redacted complete lines. stdout and stderr keep separate partial-line buffers, so a half line from
 // one never splices into the other. Returns { write(stream, chunk), end(), bytes() }.
 export function createTranscriptWriter({ file, secrets = [], maxBytes = MAX_TRANSCRIPT_BYTES, append = false }) {
