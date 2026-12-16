@@ -630,6 +630,7 @@ function inspectCommand(cmd, o) {
   let patchReader = false;
   let feeding = false; // the previous statement's output carries stdin text
   let wrote = false;   // an earlier statement wrote a file
+  let sawText = false; // an earlier statement produced echo, printf, heredoc or here-string text
   let stdinLive = null; // 'full' | 'code' when stdin text reaches a non-passive command
 
   let cwd = o.cwd;
@@ -672,12 +673,15 @@ function inspectCommand(cmd, o) {
       && !(e === 'git' && gitRuns));
     // Once a file was written, only commands that cannot run anything stay clear: git, gh, awk,
     // sed and the memory CLIs can all run a written file (editor, rebase --exec, aliases, -f).
-    const inert = exes.every((e) => INERT.has(e));
-    if (((consumes && !passive) || (wrote && !inert)) && !(name === 'echo' || name === 'printf')) {
+    // Text tools (sed w, awk print >, sort -o, base64 -o ...) can save earlier text to a file without
+    // a redirect, so once text has appeared, a later non-inert statement makes it live too.
+    const inert = exes.every((e) => INERT.has(e)) && !(exes.includes('rg') && words.some((w) => /^--pre/.test(w)));
+    if (((consumes && !passive) || (wrote && !inert) || (sawText && !consumes && !inert)) && !(name === 'echo' || name === 'printf')) {
       const code = exes.some((e) => CODE_INTERPRETERS.test(e)) && !exes.some((e) => SHELLS.has(e) || STDIN_RUNNERS.has(e));
       stdinLive = stdinLive === 'full' || !code ? 'full' : 'code';
     }
     feeding = provides || consumes;
+    if (provides) sawText = true;
     // A redirect, tee, dd, `git config` or `gh alias set` leaves something a later command may run.
     if (words.writes || exes.some((e) => e === 'tee' || e === 'dd')
       || (name === 'git' && words.includes('config')) || (name === 'gh' && words.includes('alias'))) wrote = true;

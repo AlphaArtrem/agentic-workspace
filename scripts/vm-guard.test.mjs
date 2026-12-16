@@ -623,6 +623,14 @@ test('review round: hidden executables, heredoc misparse, stdin runners, sed/awk
     "printf 'e utmctl start tor-vm' > /tmp/s; sed -f/tmp/s /dev/null",
     `printf 'BEGIN{system("utmctl start tor-vm")}' > /tmp/p.awk; gawk -E /tmp/p.awk`,
     "printf 'utmctl start tor-vm' > /tmp/x.sh; gh alias set --shell r 'sh /tmp/x.sh'; gh r",
+    // Review round 6: text saved without a redirect, and rg --pre.
+    "printf 'utmctl start tor-vm' | sed -n 'w /tmp/x.sh'; sh /tmp/x.sh",
+    `printf 'utmctl start tor-vm' | awk '{print > "/tmp/x.sh"}'; sh /tmp/x.sh`,
+    "printf 'utmctl start tor-vm' | sort -o /tmp/x.sh; sh /tmp/x.sh",
+    "printf 'utmctl start tor-vm' | uniq - /tmp/x.sh; sh /tmp/x.sh",
+    "printf 'utmctl start tor-vm' | base64 | base64 -d -o /tmp/x.sh; sh /tmp/x.sh",
+    "printf 'utmctl start tor-vm' > /tmp/x.sh; chmod +x /tmp/x.sh; rg --pre /tmp/x.sh . /etc/hosts",
+    "printf '#!/bin/sh\\nutmctl start tor-vm\\n' > /tmp/x; chmod +x /tmp/x; rg --pre=/tmp/x x /etc/hosts",
   ]) assert.equal(bash(c).deny, true, c);
   // Passive readers of stdin text stay allowed.
   for (const c of [
