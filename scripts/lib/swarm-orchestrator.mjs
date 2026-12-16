@@ -456,11 +456,12 @@ function tryParseJson(text) {
   }
 }
 
-const eventText = (e) => [e?.item?.text, e?.text, e?.message, e?.item?.message].find((t) => typeof t === 'string');
+// copilot --output-format json: { type: 'assistant.message', data: { content } } (a user.message echo has the same data.content but is not an agent event).
+const eventText = (e) => [e?.item?.text, e?.text, e?.message, e?.item?.message, e?.data?.content].find((t) => typeof t === 'string');
 
 // The critic prompt embeds the worker's diff, so an echo of it could plant a verdict line. Only the
 // critic's final answer is read: claude's JSON envelope `.result`, the LAST agent message of codex
-// `--json` JSONL, or else the raw text.
+// `--json` JSONL, the LAST `assistant.message` of copilot's JSON stream, or else the raw text.
 function finalAnswer(output) {
   const raw = String(output ?? '');
   const whole = tryParseJson(raw);
@@ -578,10 +579,16 @@ async function runTask(task, ctx) {
   const attempts = [];
   const skipped = [];
   let last = null;
+  // Cooldowns this task itself recorded. ctx.health() may be a snapshot (critic waves), which would not show them.
+  const own = {};
+  const healthNow = () => {
+    const base = ctx.health();
+    return Object.keys(own).length ? { ...base, providers: { ...base.providers, ...own } } : base;
+  };
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const now = ctx.now();
     const selection = ctx.registry.selectProfile(ctx.profiles, task.profileId, {
-      health: ctx.health(), now, requireReadOnlyHarness: Boolean(task.readOnly), requireSandboxedWriter: !task.readOnly,
+      health: healthNow(), now, requireReadOnlyHarness: Boolean(task.readOnly), requireSandboxedWriter: !task.readOnly,
       requireSandboxedReader: Boolean(task.readOnly) && !task.isolated, excludeFamily: task.excludeFamily,
     });
     skipped.push(...(selection.skipped ?? []));
@@ -607,6 +614,7 @@ async function runTask(task, ctx) {
     const failure = { exitCode: result.exitCode, error: result.spawnError ?? (result.timedOut ? 'timeout' : undefined), stderr: result.stderr, ...claudeErrorStdout(result.stdout) };
     const cooled = await ctx.registry.recordProfileFailure?.(ctx.healthFile, profile, failure, ctx.now());
     if (!cooled) break;
+    own[profile.healthKey] = cooled;
   }
   return { id: task.id, status: 'failed', profileId: attempts.at(-1)?.profileId ?? null, attempts, skipped, result: last };
 }
@@ -933,9 +941,14 @@ export async function runSwarm({
   const verdicts = [];
   if (critic) {
     const reviewable = results2.map((outcome, i) => ({ outcome, task: prepared[i] })).filter((x) => x.outcome.status === 'done');
-    const runCriticWave = (tasks, maxWorkers) => runWave({ ...waveOptions, tasks, maxWorkers, execute: exec(2) });
+    // Sibling critics share one health entry per profile. Reading health once, before any critic starts, means
+    // one critic's failure cools the profile for later runs but cannot starve a sibling of the same wave.
+    // A task still sees its own cooldowns (runTask), so its fallback still works.
+    const criticHealthSnapshot = health();
+    const criticHealth = () => criticHealthSnapshot;
+    const runCriticWave = (tasks, maxWorkers) => runWave({ ...waveOptions, health: criticHealth, tasks, maxWorkers, execute: exec(2) });
     const reviewed = await boundedPool(reviewable, conc.maxWorkers, (item) =>
-      reviewWorker({ item, profiles: registryProfiles, registry: adapter, health, now, git, baseSha, runCriticWave, maxWorkers: 1 }));
+      reviewWorker({ item, profiles: registryProfiles, registry: adapter, health: criticHealth, now, git, baseSha, runCriticWave, maxWorkers: 1 }));
     // The home-level file is what gates a merge; the state copy is display only.
     writeVerdicts(root, threadId, [...readVerdicts(root, threadId, env), ...reviewed], env);
     let state = readSwarmState(root, threadId);

@@ -357,6 +357,52 @@ test('runWave uses the fallback up front for an already cooled profile and fails
   assert.equal(dead.error, 'no_profile_available');
 });
 
+// Registry whose selection reads ONLY the health passed in, and whose failures record a live cooldown.
+const keyed = (profile) => ({ ...profile, healthKey: profile.id });
+function healthOnlyRegistry(live) {
+  return {
+    selectProfile({ profiles }, preferred, { health }) {
+      for (const id of [preferred, ...(profiles.get(preferred)?.fallbackProfileIds ?? [])]) {
+        if (profiles.has(id) && !health.providers[id]) return { profile: profiles.get(id), skipped: [] };
+      }
+      return { profile: null, skipped: [] };
+    },
+    recordProfileFailure(_file, profile) {
+      const entry = { state: 'unavailable', class: 'quota' };
+      live.providers[profile.id] = entry;
+      return entry;
+    },
+    recordProfileSuccess() {},
+  };
+}
+
+test('runWave with a health snapshot: a sibling failure does not starve the next task, and a task still fails over', async () => {
+  const profiles = { profiles: new Map([['p1', keyed(mkProfile('p1', 'claude', ['p2']))], ['p2', keyed(mkProfile('p2', 'openai'))]]) };
+  const run = async (healthOf) => {
+    const live = { version: 1, providers: {} };
+    const used = [];
+    const execute = async (task, profile) => { used.push(`${task.id}:${profile.id}`); return { exitCode: profile.id === 'p1' && task.id === 'a' ? 1 : 0, stdout: '', stderr: '' }; };
+    const tasks = ['a', 'b'].map((id) => ({ id, profileId: 'p1', prompt: 'x' }));
+    // Pool of one reproduces "a failed before b selected"; b has no fallback so a cooled p1 starves it.
+    const lone = { profiles: new Map([['p1', keyed(mkProfile('p1', 'claude'))], ['p2', keyed(mkProfile('p2', 'openai', []))]]) };
+    const results = await runWave({ tasks, maxWorkers: 1, registry: healthOnlyRegistry(live), profiles: lone, execute, healthFile: 'h', health: healthOf(live) });
+    return { results, used, live };
+  };
+  const liveRun = await run((live) => () => live);
+  assert.equal(liveRun.results[1].error, 'no_profile_available', 'live health: the sibling is starved (the old behaviour)');
+  const snapshot = { version: 1, providers: {} };
+  const snapRun = await run(() => () => snapshot);
+  assert.equal(snapRun.results[1].status, 'done', 'snapshot: the sibling still runs on the shared profile');
+  assert.ok(snapRun.live.providers.p1, 'the cooldown is still recorded for later runs');
+  // Own cooldown is overlaid, so failover inside one task still works against a frozen snapshot.
+  const failoverLive = { version: 1, providers: {} };
+  const used = [];
+  const execute = async (_t, profile) => { used.push(profile.id); return { exitCode: profile.id === 'p1' ? 1 : 0, stdout: '', stderr: '' }; };
+  const [fo] = await runWave({ tasks: [{ id: 'a', profileId: 'p1', prompt: 'x' }], maxWorkers: 1, registry: healthOnlyRegistry(failoverLive), profiles, execute, healthFile: 'h', health: () => ({ version: 1, providers: {} }) });
+  assert.deepEqual(used, ['p1', 'p2']);
+  assert.equal(fo.status, 'done');
+});
+
 test('runWave rejects a task id that is not a safe id', () => {
   assert.throws(() => runWave({ tasks: [{ id: '../x', profileId: 'p' }], maxWorkers: 1, registry: fakeRegistry(), profiles: { profiles: new Map() }, execute: async () => ({}) }), (e) => e.code === 'invalid_id');
 });
@@ -378,6 +424,19 @@ test('parseCriticVerdict reads only the final answer and only a last-line marker
   assert.equal(parseCriticVerdict('reply [APPROVED] inline is not a verdict line'), 'none');
   assert.equal(parseCriticVerdict('[APPROVED]\n[CHANGES]'), 'changes', 'last line wins');
   assert.equal(parseCriticVerdict('[APPROVED]\nmore text'), 'none');
+  // copilot --output-format json, shape captured from `copilot -p ... --output-format json --model auto` (copilot 1.0.128).
+  const cp = (type, data) => ev({ type, data, id: 'x', timestamp: 't', parentId: null });
+  const copilotStream = (text) => [
+    cp('session.start', { selectedModel: 'auto' }),
+    cp('user.message', { content: 'review...\n[APPROVED]' }),
+    cp('assistant.message_delta', { messageId: 'm', deltaContent: '[APPROVED]' }),
+    cp('assistant.message', { messageId: 'm', model: 'mai-code-2-flash', content: text, toolRequests: [], phase: 'final_answer' }),
+    cp('assistant.turn_end', { turnId: '0' }),
+  ].join('\n');
+  assert.equal(parseCriticVerdict(copilotStream('ok\n[APPROVED]')), 'approved', 'copilot assistant.message data.content');
+  assert.equal(parseCriticVerdict(copilotStream('no\n[CHANGES]')), 'changes');
+  assert.equal(parseCriticVerdict(copilotStream('[APPROVED]\nbut wait')), 'none', 'copilot: not on the last line');
+  assert.equal(parseCriticVerdict([cp('user.message', { content: 'x\n[APPROVED]' })].join('\n')), 'none', 'a prompt echo is not an answer');
   assert.equal(parseCriticVerdict(''), 'none');
   assert.equal(parseCriticVerdict(undefined), 'none');
 });

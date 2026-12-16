@@ -8,6 +8,18 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-17: Copilot critics count, sibling critics no longer starve each other, and `auto` is not a family
+
+A live swarm on real apps found three defects in the critic gate: a Copilot critic that wrote `[APPROVED]` scored no verdict, so every merge was refused; one failed critic could leave the next worker's critic with no profile; and a Copilot profile on model `auto` could route to the writer's own model family while being counted as another.
+
+### Fixed
+- The critic verdict is read from Copilot's JSON stream (its last `assistant.message`), so a Copilot critic's `[APPROVED]` or `[CHANGES]` counts. A prompt echo in the stream still cannot plant a verdict.
+- Critics for several workers in one swarm choose their profile from the health state as it was before any of them started. One critic's failure still cools the profile for later runs, but no longer starves a sibling in the same wave; a critic that fails still falls back to its fallback profile.
+- A Copilot, Cursor or OpenCode profile with no model, or the model `auto`, is always family `unknown`, even if the profile file declares a family, so it never counts as a cross-family critic. Give it an explicit model to give it a family.
+
+### How to use
+Nothing to run. If a Copilot critic is what you want, set an explicit model on its profile; an `auto` Copilot profile will not be picked as the reviewer. Your profile files are not changed.
+
 ## 2026-12-16: The VM guard installs only on a machine that has the VM
 
 Machines with no virtual machine were blocked from using AW: the guard's hook refuses every call when its script cannot be found, and the guard was registered everywhere, so any machine whose copy of the script was missing or moved stopped working.
