@@ -28,6 +28,8 @@ Select the installed role when available (`scout` for read-only search, `runner`
 - **Wide:** parallel `implementer` agents on disjoint file sets.
 - **Deep:** one `implementer` or the orchestrator builds in stages; planning, gates, review, and test loops provide the leverage.
 
+Several parallel workers that should be isolated, critic-reviewed or visible on `aw-memory board` are a swarm: run them with `aw-memory swarm run` (see [swarm-orchestration](../swarm-orchestration/SKILL.md)), never the app's native swarm or workflow tool. Plain `scout`, `runner` and `implementer` subagents stay as described here.
+
 Read the affected code first, then write one plan file in a shared gitignored scratch path inside the workspace (never a conversation-private artifact directory subagents cannot read). Include findings, slices, disjoint file owners, interface contracts (function names, return shapes, errors), and a resume point.
 
 ### 3. Brief Each Subagent

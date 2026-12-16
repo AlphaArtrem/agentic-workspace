@@ -13,6 +13,7 @@ import {
   harnessTaskKey,
   isSystemMessageWakeup,
   normalizeAntigravityToolCall,
+  markNudged,
   normalizeHarnessToolCall,
   nudgeFor,
   readSubagentContextUsage,
@@ -122,7 +123,7 @@ function runHarness(harness, raw) {
     const key = harnessTaskKey(harness, input);
     const task = updateTask({ ...emptyTask(), ...state[key] }, normalizeHarnessToolCall(harness, input));
     const nudge = nudgeFor(task);
-    if (nudge) task.nudged = true;
+    if (nudge) markNudged(task, nudge);
     saveState(file, state, key, task);
     // Print before housekeeping, so a pruning error cannot swallow the nudge.
     if (nudge) process.stdout.write(JSON.stringify(HARNESS_REPLY[harness](nudge.text)));
@@ -235,7 +236,7 @@ async function main() {
       const task = { ...emptyTask(), ...state[key] };
       const nudge = nudgeFor(task);
       if (nudge) {
-        task.nudged = true;
+        markNudged(task, nudge);
         saveState(file, state, key, task);
         writeOut(JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: nudge.text } }] }));
       } else {
@@ -264,7 +265,7 @@ async function main() {
     const key = taskKey(input);
     const task = updateTask({ ...emptyTask(), ...state[key] }, input.tool_calls);
     const nudge = nudgeFor(task);
-    if (nudge) task.nudged = true;
+    if (nudge) markNudged(task, nudge);
 
     saveState(file, state, key, task);
 
