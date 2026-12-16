@@ -22,7 +22,7 @@ Agent files and swarm tasks named Claude models, which mean nothing in Codex, Cu
 - The orchestration skills describe a thin standard-tier orchestrator: briefs of about 150 words, replies of at most 60 words, results recorded with `aw-memory attempt --thread <plan>`, a 300k-token ceiling for subagents followed by a checkpoint and a continuation, and only the orchestrator and advisor compact. Guidance names tiers, not models.
 
 ### How to use
-Nothing to do. The next install regenerates every app's agent files with the right model for its tier, and orchestrated work follows the thinner rules on its own. A swarm plan that names a `tier` instead of a `profileId` picks a matching worker.
+Nothing to do. The next install regenerates every app's agent files with the right model for its tier, and orchestrated work follows the thinner rules on its own. A swarm task that names only a `tier` needs a profile in `~/.aw-memory/worker-profiles.json` that declares `tier`; the built-in profiles declare none, so use `profileId` otherwise.
 
 ## 2026-12-16: The routing nudge works in Codex, Cursor and Copilot
 

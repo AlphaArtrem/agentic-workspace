@@ -17,7 +17,7 @@ Copy and fill one brief per slice (~150 words). Keep the brief self-contained so
 
 ## Context Ceiling
 - Finish well under `300K` tokens; never compact.
-- At ~`300K` tokens, write a **checkpoint** with `aw-memory attempt --thread <plan>` and stop:
+- At ~`300K` tokens, write a **checkpoint** with `aw-memory attempt "<idea>" --thread <plan> --verdict running --result "<summary>"` and stop:
   - `path:line` inspected or changed
   - Done vs. not done
   - Exact next step
@@ -32,7 +32,7 @@ Copy and fill one brief per slice (~150 words). Keep the brief self-contained so
 - **Never** `git commit`, `git push`, `git stash`, `git checkout`, or `git reset`.
 
 ## Result Handoff
-- Record the full result with `aw-memory attempt --thread <plan>`; other agents read it there, not via the orchestrator:
+- Record the full result with `aw-memory attempt "<idea>" --thread <plan> --verdict running --result "<summary>"`; other agents read it there, not via the orchestrator:
   - `path:line` evidence, exact commands with pass/fail counts, open risks or cross-slice blockers (do not fix other slices)
 - Reply to the orchestrator in `<= 60` words: changed `<path>` list, pass/fail, blockers. No whole-file or diff dumps.
 ```

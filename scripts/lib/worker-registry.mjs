@@ -14,6 +14,7 @@
 // (checked 2026-12-16), so there is nothing real to strip. resolveLaunchEnv
 // still deletes a few defensive names so a future switch cannot leak into a
 // worker, and never adds MNEMA_HOOKS_DISABLED.
+import { TIERS } from './model-tiers.mjs';
 import { chmodSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -25,8 +26,7 @@ import {
 export const WORKER_PROFILE_SCHEMA = 'aw.worker-profile.v1';
 export const HARNESSES = Object.freeze(['claude', 'codex', 'agy', 'cursor', 'copilot', 'opencode']);
 export const MODEL_FAMILIES = Object.freeze(['claude', 'openai', 'gemini', 'local', 'unknown']);
-// Model tiers. Must match scripts/lib/model-tiers.mjs TIERS.
-export const TIERS = Object.freeze(['deep', 'standard', 'fast']);
+export { TIERS };
 const KINDS = Object.freeze(['native', 'anthropic-relay', 'openai-local']);
 
 const ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;

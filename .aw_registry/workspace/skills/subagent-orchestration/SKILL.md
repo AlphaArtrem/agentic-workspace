@@ -44,10 +44,10 @@ Read the affected code first, then write one plan file in a shared gitignored sc
 Copy and fill `references/brief-template.md` for every slice so each brief includes:
 - **Goal & disjoint files:** exact owned paths (plus its own test file); shared entrypoints, docs, and changelog get one owner or a later slice; small glue belongs to the orchestrator.
 - **Read budget:** exact `path` and line ranges to read; grep before reading and skip unrelated files.
-- **Slice size and 300K checkpoint:** size each slice to justify an agent yet finish well under `300K` tokens, with no compaction. At ~`300K` the subagent writes a checkpoint with `aw-memory attempt --thread <plan>` (`path:line`, done vs. not done, next step) and stops; the orchestrator starts a continuation from it. Only the orchestrator and advisor compact.
+- **Slice size and 300K checkpoint:** size each slice to justify an agent yet finish well under `300K` tokens, with no compaction. At ~`300K` the subagent writes a checkpoint with `aw-memory attempt "<idea>" --thread <plan> --verdict running --result "<summary>"` (`path:line`, done vs. not done, next step) and stops; the orchestrator starts a continuation from it. Only the orchestrator and advisor compact.
 - **Parallel tool calls:** batch independent `Read`, `Grep`, `Glob`, or read-only checks in one turn rather than serializing one call per turn.
 - **Done-when commands & git safety:** write failing tests first (TDD), run listed checks, and never `commit`, `push`, `stash`, `checkout`, or `reset`.
-- **Handoff via memory:** the slice writes its full result (`path:line` evidence, exact pass/fail counts, open risks) with `aw-memory attempt --thread <plan>`; results and checkpoints pass between agents there, not through the orchestrator. The reply to the orchestrator is `<= 60` words: changed paths, pass/fail, blockers. Attribute cross-slice failures without editing other slices' files; no file or diff dumps.
+- **Handoff via memory:** the slice writes its full result (`path:line` evidence, exact pass/fail counts, open risks) with `aw-memory attempt "<idea>" --thread <plan> --verdict running --result "<summary>"`; results and checkpoints pass between agents there, not through the orchestrator. The reply to the orchestrator is `<= 60` words: changed paths, pass/fail, blockers. Attribute cross-slice failures without editing other slices' files; no file or diff dumps.
 
 ### 4. Launch, Gate, and Loop
 
