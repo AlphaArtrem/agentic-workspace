@@ -1,6 +1,7 @@
 // The swarm board page. Everything shown is built with createElement and textContent from plain trees
 // (transcript-render.mjs): nothing from a snapshot or a transcript is ever parsed as HTML.
 import { createEventStore, eventTree, fmtCount, fmtDuration, h, markdownTree } from './transcript-render.mjs';
+import { etaText } from './limit-eta.mjs';
 
 const $ = (id) => document.getElementById(id);
 const SAFE_ATTR = /^(id|class|href|target|rel|type|checked|disabled|start|scope|tabindex|role|aria-[a-z-]+|data-[a-z-]+)$/;
@@ -214,6 +215,11 @@ function renderTranscriptBody() {
 
 // ---------------------------------------------------------------- side panel (usage, limits)
 
+function etaLine(win) {
+  const resetsAtMs = win.resetsAt ? Date.parse(win.resetsAt) : NaN;
+  return etaText({ usedPct: Number.isFinite(win.remainingPct) ? 100 - win.remainingPct : NaN, resetsAtMs, label: win.window });
+}
+
 function limitBars(windows, source) {
   return windows.map((win) => {
     const left = Number.isFinite(win.remainingPct) ? win.remainingPct : null;
@@ -221,6 +227,7 @@ function limitBars(windows, source) {
     return h('div', { class: 'lim' },
       h('div', { class: 'row' }, h('span', {}, `${win.window || 'window'}${win.group ? ` · ${win.group}` : ''}`), h('span', {}, left === null ? '?' : `${left}% left`)),
       h('div', { class: 'bar', role: 'img', 'aria-label': left === null ? 'unknown' : `${left}% left` }, h('i', { class: cls, style: undefined }, '')),
+      etaLine(win) ? h('div', { class: 'src eta' }, etaLine(win)) : null,
       win.resetsAt ? h('div', { class: 'src' }, `resets ${new Date(win.resetsAt).toLocaleString()}`) : null,
       source ? h('div', { class: 'src' }, `from ${source}`) : null);
   });
