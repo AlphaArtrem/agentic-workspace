@@ -9,7 +9,10 @@ import { createServer, request as httpRequest } from 'node:http';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { providerAvailability } from '../../packages/mnema/lib/memory/ai-health.mjs';
 import { isGroupAlive } from './process-supervisor.mjs';
+import { MAX_TAIL_BYTES, readTranscriptTail, transcriptPath } from './swarm-transcript.mjs';
+import { defaultHealthFile, readWorkerHealth } from './worker-registry.mjs';
 import { REPO_REGISTRY_SCHEMA, SWARM_STATE_SCHEMA, readVerdicts, repoIdFor, swarmHome, swarmStatePath } from './swarm-orchestrator.mjs';
 
 export const BOARD_SCHEMA = 'aw.swarm-board.v1';
@@ -67,11 +70,52 @@ function workerAlive(status, pgid, lastActivityAt, isAlive, now) {
   return ACTIVE_STATUSES.has(status) && fresh && Number.isInteger(pgid) && pgid > 1 && isAlive(pgid);
 }
 
-export function sanitizeWorker(id, raw, isAlive = isGroupAlive, now = Date.now()) {
+const finiteOrNull = (value) => (Number.isFinite(value) && value >= 0 ? value : null);
+const MODES = new Set(['subscription', 'api', 'local', 'unknown']);
+
+function sanitizeTokens(raw) {
+  if (!isPlainObject(raw)) return null;
+  return { input: finiteOrNull(raw.input), output: finiteOrNull(raw.output), cacheRead: finiteOrNull(raw.cacheRead), cacheWrite: finiteOrNull(raw.cacheWrite), total: finiteOrNull(raw.total) };
+}
+
+function sanitizeLimit(raw) {
+  if (!isPlainObject(raw) || !Array.isArray(raw.windows)) return null;
+  return {
+    source: clip(raw.source),
+    windows: raw.windows.slice(0, 8).filter(isPlainObject).map((w) => ({
+      group: clip(w.group), window: clip(w.window), remainingPct: finiteOrNull(w.remainingPct), resetsAt: isoOrNull(w.resetsAt),
+    })),
+  };
+}
+
+function sanitizeUsage(raw) {
+  if (!isPlainObject(raw)) return null;
+  return {
+    tokens: sanitizeTokens(raw.tokens), tokensNote: clip(raw.tokensNote), costUsd: finiteOrNull(raw.costUsd), costNote: clip(raw.costNote),
+    limit: sanitizeLimit(raw.limit), limitNote: clip(raw.limitNote),
+  };
+}
+
+// cooldowns: healthKey -> { until, class } for providers still cooling down.
+export function sanitizeWorker(id, raw, isAlive = isGroupAlive, now = Date.now(), cooldowns = {}) {
   if (!isPlainObject(raw)) return null;
   const status = clip(raw.status);
+  const healthKey = clip(raw.healthKey);
+  const billing = isPlainObject(raw.billing) && MODES.has(raw.billing.mode) ? { mode: raw.billing.mode, plan: clip(raw.billing.plan) } : null;
   return {
     id: clip(id),
+    name: clip(raw.name),
+    description: clip(raw.description),
+    role: raw.role === 'critic' ? 'critic' : 'worker',
+    reviews: clip(raw.reviews),
+    model: clip(raw.model),
+    family: clip(raw.family),
+    billing,
+    usage: sanitizeUsage(raw.usage),
+    cooldown: healthKey && Object.hasOwn(cooldowns, healthKey) ? cooldowns[healthKey] : null,
+    startedAt: isoOrNull(raw.startedAt),
+    endedAt: isoOrNull(raw.endedAt),
+    transcriptBytes: finiteOrNull(raw.transcriptBytes),
     wave: intOrNull(raw.wave),
     status,
     profileId: clip(raw.profileId),
@@ -92,10 +136,12 @@ export function sanitizeVerdict(raw) {
     reviewed_commit_sha: clip(raw.reviewed_commit_sha),
     workerFamily: clip(raw.workerFamily),
     criticFamily: clip(raw.criticFamily),
+    criticProfileId: clip(raw.criticProfileId),
+    error: clip(raw.error),
   };
 }
 
-function readThread(root, threadId, env, isAlive) {
+function readThread(root, threadId, env, isAlive, cooldowns) {
   let state;
   try {
     state = readJsonFile(swarmStatePath(root, threadId));
@@ -104,7 +150,7 @@ function readThread(root, threadId, env, isAlive) {
   }
   if (!isPlainObject(state) || state.schema !== SWARM_STATE_SCHEMA || !isPlainObject(state.workers)) return null;
   const workers = Object.entries(state.workers).slice(0, MAX_WORKERS)
-    .map(([id, raw]) => sanitizeWorker(id, raw, isAlive)).filter(Boolean);
+    .map(([id, raw]) => sanitizeWorker(id, raw, isAlive, Date.now(), cooldowns)).filter(Boolean);
   let verdicts = [];
   try {
     verdicts = readVerdicts(root, threadId, env).slice(-MAX_WORKERS).map(sanitizeVerdict).filter(Boolean);
@@ -147,8 +193,25 @@ function listRepoIds(home) {
   }
 }
 
+// healthKey -> { until, class } for providers the worker-health store says are cooling down right now.
+export function readCooldowns(env, now) {
+  const health = readWorkerHealth(defaultHealthFile(env));
+  const out = {};
+  for (const key of Object.keys(health.providers).slice(0, 64)) {
+    const status = providerAvailability(health, key, now);
+    if (!status.available) out[key] = { until: isoOrNull(status.until), class: clip(status.class) };
+  }
+  return out;
+}
+
 export function buildSnapshot({ env = process.env, now = new Date(), isAlive = isGroupAlive } = {}) {
   const home = swarmHome(env);
+  let cooldowns = {};
+  try {
+    cooldowns = readCooldowns(env, now);
+  } catch (error) {
+    cooldowns = {}; // an unreadable health store shows as "no cooldowns"
+  }
   const repos = [];
   for (const repoId of listRepoIds(home)) {
     if (repos.length >= MAX_REPOS) break;
@@ -169,14 +232,14 @@ export function buildSnapshot({ env = process.env, now = new Date(), isAlive = i
     for (const threadId of threadIds) {
       let thread = null;
       try {
-        thread = readThread(root, threadId, env, isAlive);
+        thread = readThread(root, threadId, env, isAlive, cooldowns);
       } catch (error) {
         thread = null; // one bad thread never takes the board down
       }
       if (thread) threads.push(thread);
     }
     threads.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
-    repos.push({ root: clip(root), name: clip(basename(root)), threads: threads.slice(0, MAX_THREADS) });
+    repos.push({ repoId, root: clip(root), name: clip(basename(root)), threads: threads.slice(0, MAX_THREADS) });
   }
   return { schema: BOARD_SCHEMA, generatedAt: now.toISOString(), repos };
 }
@@ -267,6 +330,37 @@ export async function createBoardServer({
     return undefined;
   }
 
+  // Tail of one worker's transcript. Every id is validated, the repo must be a registered one, and the file
+  // must resolve inside that repo's thread cache (a planted symlink is refused).
+  function handleTranscript(url, res) {
+    const repoId = url.searchParams.get('repo');
+    const threadId = url.searchParams.get('thread');
+    const workerId = url.searchParams.get('worker');
+    if (!REPO_ID_RE.test(repoId ?? '') || !THREAD_ID_RE.test(threadId ?? '') || !THREAD_ID_RE.test(workerId ?? '') || `${threadId}${workerId}`.includes('..')) {
+      return send(res, 400, 'bad request\n');
+    }
+    const root = readRegisteredRoot(swarmHome(env), repoId);
+    if (!root) return send(res, 404, 'not found\n');
+    const file = transcriptPath(root, threadId, workerId);
+    let real;
+    try {
+      real = realpathSync(file);
+    } catch (error) {
+      return sendJson(res, 200, { text: '', size: 0, truncated: false, exists: false });
+    }
+    // The threads folder must be the real one under the repo (no symlinked .aw or cache), and the transcript
+    // must live inside it; the read then uses the resolved path.
+    let dir;
+    try {
+      dir = realpathSync(join(root, '.aw', 'memory', 'cache', 'threads'));
+    } catch (error) {
+      return send(res, 404, 'not found\n');
+    }
+    if (dir !== join(root, '.aw', 'memory', 'cache', 'threads') || !real.startsWith(`${dir}/`)) return send(res, 404, 'not found\n');
+    const tail = readTranscriptTail(real, MAX_TAIL_BYTES);
+    return sendJson(res, 200, tail ? { ...tail, exists: true } : { text: '', size: 0, truncated: false, exists: false });
+  }
+
   function route(req, res) {
     if (!hostAllowed(req.headers.host)) return send(res, 403, 'forbidden host\n');
     if (req.method !== 'GET') return send(res, 405, 'method not allowed\n', { Allow: 'GET' });
@@ -277,9 +371,10 @@ export async function createBoardServer({
       if (given === null || !safeEqual(given, token)) return send(res, 401, 'unauthorized\n');
       return send(res, 303, '', { Location: '/', 'Set-Cookie': `${COOKIE_NAME}=${token}; HttpOnly; SameSite=Strict; Path=/` });
     }
-    if (!['/', '/api/state', '/events'].includes(url.pathname)) return send(res, 404, 'not found\n');
+    if (!['/', '/api/state', '/api/transcript', '/events'].includes(url.pathname)) return send(res, 404, 'not found\n');
     if (!authed(req)) return send(res, 401, 'unauthorized\n');
     if (url.pathname === '/') return send(res, 200, html, { 'Content-Type': 'text/html; charset=utf-8' });
+    if (url.pathname === '/api/transcript') return handleTranscript(url, res);
     if (url.pathname === '/api/state') return send(res, 200, snapshotJson(), { 'Content-Type': 'application/json; charset=utf-8' });
     return handleEvents(req, res);
   }
