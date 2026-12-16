@@ -35,6 +35,7 @@ const HTML_FILE = join(ASSET_DIR, 'swarm-board.html');
 export const ASSET_FILES = Object.freeze({
   '/assets/board.js': ['board.js', 'text/javascript; charset=utf-8'],
   '/assets/transcript-render.mjs': ['transcript-render.mjs', 'text/javascript; charset=utf-8'],
+  '/assets/limit-eta.mjs': ['limit-eta.mjs', 'text/javascript; charset=utf-8'],
   '/assets/marked.esm.js': ['marked.esm.js', 'text/javascript; charset=utf-8'],
   '/assets/board.css': ['board.css', 'text/css; charset=utf-8'],
 });

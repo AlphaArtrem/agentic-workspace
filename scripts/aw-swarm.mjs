@@ -8,7 +8,7 @@
 //   check-merge --thread <id> --worker <id>   may this worker's branch merge?
 //   prune --thread <id>      stop idle workers, remove merged clean worktrees, keep the rest as orphaned
 // The plan file is untrusted input: it is validated before anything runs.
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { providerAvailability } from '../packages/mnema/lib/memory/ai-health.mjs';
@@ -17,12 +17,14 @@ import {
 } from './lib/swarm-orchestrator.mjs';
 import { ensureBoard } from './lib/swarm-board-server.mjs';
 import * as registry from './lib/worker-registry.mjs';
+import { litellmPricesFile, loadPriceTable, refreshLitellmPrices } from './lib/model-prices.mjs';
 
 const USAGE = [
   'Usage: aw-memory swarm <command> [options]',
-  '  aw-memory swarm hardware|profiles|run|status|check-merge|prune',
+  '  aw-memory swarm hardware|profiles|prices|run|status|check-merge|prune',
   '  hardware [--json]',
   '  profiles [--json]',
+  '  prices [--refresh] [--json]   show or refresh the cached LiteLLM price file (API-billed workers only)',
   '  run --plan <file> [--thread <id>] [--repo <dir>] [--no-critic] [--no-board] [--json]',
   '  status --thread <id> [--repo <dir>] [--json]',
   '  check-merge --thread <id> --worker <id> [--repo <dir>] [--json]',
@@ -37,7 +39,7 @@ export const MAX_DESCRIPTION_CHARS = 300;
 export class UsageError extends Error {}
 
 const VALUE_FLAGS = new Set(['--plan', '--thread', '--worker', '--repo']);
-const BOOLEAN_FLAGS = new Set(['--json', '--no-critic', '--no-board']);
+const BOOLEAN_FLAGS = new Set(['--json', '--no-critic', '--no-board', '--refresh']);
 
 export function parseArgs(argv) {
   const [command, ...rest] = argv;
@@ -165,6 +167,11 @@ async function dispatch({ command, flags }, { env, cwd, stderr }) {
     return { ...hardware, ...computeConcurrency(hardware) };
   }
   if (command === 'profiles') return describeProfiles({ env });
+  if (command === 'prices') {
+    if (flags['--refresh']) return { refreshed: await refreshLitellmPrices({ env }) };
+    const file = litellmPricesFile(env);
+    return { file, cached: existsSync(file), models: Object.keys(loadPriceTable(env)).length };
+  }
   if (command === 'run') {
     const plan = validatePlan(readPlanFile(resolve(cwd, requireFlag(flags, '--plan'))), { threadId: flags['--thread'] });
     await announceBoard({ flags, env, stderr });

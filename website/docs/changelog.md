@@ -8,6 +8,20 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-16: Plan limits show a pace estimate, and prices can use the LiteLLM file
+
+The limit bars showed only what is left. A bar that is 70% used after three hours is a different situation from one that is 70% used after four and a half, and the board did not say which. Cost for API-key workers also knew only ten models.
+
+### Added
+- Each plan-limit bar says "at this pace, runs out in 77 min (before it resets)" or "at this pace, lasts until it resets", from the percent used and how far into the window it is. It says nothing when the window has just started or its length is unknown.
+- `aw-memory swarm prices` shows the cached price file; `--refresh` downloads the public LiteLLM price file, keeps chat models and stores it with mode `0600`. Models it lists now get a cost for API-key workers.
+
+### Improved
+- Price priority is the cached LiteLLM copy, then the built-in table, then your `model-prices.json`. With no copy, nothing changes.
+
+### How to use
+The pace line appears on its own for Claude, Codex and Antigravity limits. Prices are optional: run `aw-memory swarm prices --refresh` once if an API-key worker shows "cost unavailable". Nothing downloads on its own. ccusage is not used: it is not installed here, and installing it would be a download of its own, so it stays out until you ask for it.
+
 ## 2026-12-16: Live, readable transcripts for every app on the swarm board
 
 The board's transcript was plain text, and for Claude it only appeared when the worker finished. Each app keeps its own session somewhere else (a stream, a JSONL file, a SQLite database), so the board could not show what a worker was doing, or its plan limit, as it happened.
