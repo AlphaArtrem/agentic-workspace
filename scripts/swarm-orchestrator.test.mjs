@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { cleanupActiveProcessGroups } from './lib/process-supervisor.mjs';
 import * as realRegistry from './lib/worker-registry.mjs';
 import {
-  MAX_CRITIC_DIFF_CHARS, addsGitlink, assertWorkerGuards, boundedPool, capDiff, checkMergeAllowed, computeConcurrency, defaultGit, parseCriticVerdict,
+  MAX_CRITIC_DIFF_CHARS, addsGitlink, assertWorkerGuards, defaultRtkWired, boundedPool, capDiff, checkMergeAllowed, computeConcurrency, defaultGit, parseCriticVerdict,
   parseMemAvailable, parseVmStat, prepareWorktree, pruneSwarm, readHardware, readSwarmState, recordCriticVerdict,
   readVerdicts, writeVerdicts, runSupervisedWorker, runSwarm, runWave, swarmStatePath, updateWorkerState, validateId, validateTaskId, verdictsPath,
   scopedKeyEnv, writeSwarmState,
@@ -209,6 +209,18 @@ test('assertWorkerGuards fails closed', () => {
   assert.throws(() => assertWorkerGuards('claude', { status: guardStatus(true), rtk: unwired }), (e) => e.code === 'rtk_missing');
   const wired = { find: () => '/usr/bin/rtk', wired: () => true };
   assert.doesNotThrow(() => assertWorkerGuards('claude', { status: guardStatus(true), rtk: wired }));
+});
+
+test('defaultRtkWired accepts AW and user-owned rtk hooks, rejects none', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rtkwired-'));
+  const write = (name, obj) => { const f = join(dir, name); writeFileSync(f, JSON.stringify(obj)); return { path: f }; };
+  const hook = (command) => ({ hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command }] }] } });
+  try {
+    assert.equal(defaultRtkWired('claude', write('user.json', hook('rtk hook claude'))), true, 'user rtk init -g hook');
+    assert.equal(defaultRtkWired('claude', write('aw.json', hook('AW_RTK_HOOK=1 rtk hook claude'))), true, 'AW hook');
+    assert.equal(defaultRtkWired('claude', write('none.json', hook('echo hi'))), false, 'no rtk hook');
+    assert.equal(defaultRtkWired('claude', { path: join(dir, 'missing.json') }), false, 'no settings file');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('assertWorkerGuards ignores MNEMA_HOOKS_DISABLED', () => {

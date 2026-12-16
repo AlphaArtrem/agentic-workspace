@@ -8,6 +8,16 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-16: Swarms accept your own rtk hook
+
+`aw-memory swarm run` refused every worker with `rtk_missing` when rtk was on `PATH` and the app's hook was one you had added yourself (`rtk init -g`). The installer leaves such a hook alone, but the swarm only accepted the AW-written one, so reinstalling could never fix it. The failure appeared only in apps whose `PATH` included rtk (Antigravity), which is why Claude Code and Cursor runs passed.
+
+### Fixed
+- The swarm's rtk check now counts an rtk hook you added as wired, the same rule the installer uses. The error names the settings file and the command to run when no rtk hook exists.
+
+### How to use
+Nothing to do. The next install picks it up and swarms start from any app.
+
 ## 2026-12-16: Memory hooks never run a repository's git fsmonitor
 
 Memory hooks run git in your repo on every turn: the branch lookup, `git status` at session close, and `ls-files`. A repository can set `core.fsmonitor` to any command, and git runs it whenever it refreshes the index. So opening an untrusted repo in an agent app could run that command through a memory hook.
