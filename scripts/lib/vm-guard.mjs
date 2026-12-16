@@ -659,7 +659,14 @@ function inspectCommand(cmd, o) {
     const provides = name === 'echo' || name === 'printf' || words.heredoc || words.hereStrings.size > 0;
     const consumes = words.heredoc || words.hereStrings.size > 0 || (words.piped && feeding);
     const exes = positions.map((p) => exeName(words[p]));
-    const passive = exes.every((e) => PASSIVE.has(e));
+    // awk/sed with a program file (-f) and git with a `!` alias, a hooks path, or hooks written
+    // earlier in this command run the text they are given, so they are not passive then.
+    const programFile = words.some((w) => /^(-f|--file)$|^--file=|^-[a-zA-Z]*f$/.test(w));
+    const gitRuns = words.some((w) => /^alias\.[^=]*=\s*!|core\.hookspath|core\.fsmonitor|core\.sshcommand|core\.pager/i.test(w))
+      || (wrote && /\.git\/hooks|\.husky\//.test(text));
+    const passive = exes.every((e) => PASSIVE.has(e)
+      && !(['awk', 'gawk', 'sed', 'gsed'].includes(e) && programFile)
+      && !(e === 'git' && gitRuns));
     if ((consumes || wrote) && !passive && !(name === 'echo' || name === 'printf')) {
       const code = exes.some((e) => CODE_INTERPRETERS.test(e)) && !exes.some((e) => SHELLS.has(e) || STDIN_RUNNERS.has(e));
       stdinLive = stdinLive === 'full' || !code ? 'full' : 'code';

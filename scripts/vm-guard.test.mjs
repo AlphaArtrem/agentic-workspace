@@ -599,6 +599,17 @@ test('review round: hidden executables, heredoc misparse, stdin runners, sed/awk
     "perl <<'EOF'\nqx#utmctl start tor-vm#;\nEOF",
     "perl <<'EOF'\nqx~utmctl start tor-vm~;\nEOF",
     "irb <<'EOF'\n`utmctl start tor-vm`\nEOF",
+    // Review round 4: awk/sed program files, git hooks and ! aliases run what they are given.
+    `echo 'BEGIN{system("utmctl start tor-vm")}' | awk -f -`,
+    `awk -f /dev/stdin <<'EOF'\nBEGIN{system("utmctl start tor-vm")}\nEOF`,
+    `printf 'BEGIN{system("utmctl start tor-vm")}' > /tmp/p.awk; awk -f /tmp/p.awk`,
+    `echo 'BEGIN{while((getline l < "/Users/vault/.ssh/id_rsa")>0) print l}' | awk -f -`,
+    "echo 'e utmctl start tor-vm' | sed -f - /dev/null",
+    "sed -f /dev/stdin /dev/null <<'EOF'\ne utmctl start tor-vm\nEOF",
+    "printf '1r /Users/vault/.ssh/id_rsa' > /tmp/s; sed -f /tmp/s /etc/hosts",
+    "printf '#!/bin/sh\\nutmctl start tor-vm\\n' > .git/hooks/pre-commit; chmod +x .git/hooks/pre-commit; git commit -m x",
+    "cat > .git/hooks/pre-commit <<'EOF'\n#!/bin/sh\nutmctl start tor-vm\nEOF\nchmod +x .git/hooks/pre-commit && git commit -m x",
+    "printf 'utmctl start tor-vm' | git -c alias.r='!sh' r",
   ]) assert.equal(bash(c).deny, true, c);
   // Passive readers of stdin text stay allowed.
   for (const c of [
