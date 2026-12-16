@@ -23,7 +23,7 @@ const USAGE = [
   '  aw-memory swarm hardware|profiles|run|status|check-merge|prune',
   '  hardware [--json]',
   '  profiles [--json]',
-  '  run --plan <file> [--thread <id>] [--repo <dir>] [--no-critic] [--no-board] [--json]',
+  '  run --plan <file> (tasks name a profileId or a tier: deep|standard|fast; profileId wins) [--thread <id>] [--repo <dir>] [--no-critic] [--no-board] [--json]',
   '  status --thread <id> [--repo <dir>] [--json]',
   '  check-merge --thread <id> --worker <id> [--repo <dir>] [--json]',
   '  prune --thread <id> [--repo <dir>] [--json]',
@@ -54,7 +54,7 @@ export function parseArgs(argv) {
   return { command, flags };
 }
 
-// Validates a plan object: { threadId?, wave1?: [task], wave2?: [task] }, task = { id, prompt, profileId }.
+// Validates a plan object: { threadId?, wave1?: [task], wave2?: [task] }, task = { id, prompt, profileId | tier } (profileId wins when both are given).
 // Returns { threadId, wave1, wave2 } with only the known fields; throws UsageError naming the problem.
 export function validatePlan(plan, { threadId: threadOverride } = {}) {
   if (!plan || typeof plan !== 'object' || Array.isArray(plan)) throw new UsageError('plan must be a JSON object');
@@ -74,8 +74,10 @@ export function validatePlan(plan, { threadId: threadOverride } = {}) {
       seen.add(task.id);
       if (typeof task.prompt !== 'string' || task.prompt.trim() === '') throw new UsageError(`${where}.prompt must be a non-empty string`);
       if (task.prompt.length > MAX_PROMPT_CHARS) throw new UsageError(`${where}.prompt is longer than ${MAX_PROMPT_CHARS} characters`);
-      if (typeof task.profileId !== 'string' || task.profileId === '') throw new UsageError(`${where}.profileId must be a profile id`);
-      return { id: task.id, prompt: task.prompt, profileId: task.profileId };
+      if (task.profileId !== undefined && (typeof task.profileId !== 'string' || task.profileId === '')) throw new UsageError(`${where}.profileId must be a profile id`);
+      if (task.tier !== undefined && !registry.TIERS.includes(task.tier)) throw new UsageError(`${where}.tier must be one of ${registry.TIERS.join(', ')}`);
+      if (task.profileId === undefined && task.tier === undefined) throw new UsageError(`${where}.profileId must be a profile id (or give a tier)`);
+      return { id: task.id, prompt: task.prompt, ...(task.profileId !== undefined ? { profileId: task.profileId } : {}), ...(task.tier !== undefined ? { tier: task.tier } : {}) };
     });
   };
   const wave1 = wave('wave1');

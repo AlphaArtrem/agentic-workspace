@@ -5,6 +5,7 @@
 // Ownership of settings entries: a hook is ours when its command mentions
 // AW_MODEL_SPLIT_HOOK; every other hook and setting is kept.
 import { fileURLToPath } from 'node:url';
+import { resolveModel as resolveTierModel } from './model-tiers.mjs';
 
 export const MODEL_SPLIT_MARKER = 'AW_MODEL_SPLIT_HOOK';
 export const MODEL_SPLIT_HOOK_PATH = fileURLToPath(new URL('../model-split-hook.mjs', import.meta.url));
@@ -12,7 +13,7 @@ export const MODEL_SPLIT_EVENTS = [
   { event: 'SessionStart', timeout: 10 },
   { event: 'UserPromptSubmit', timeout: 85 },
 ];
-export const MODEL_SET_BY_AW = 'sonnet';
+export const MODEL_SET_BY_AW = resolveTierModel('claude', 'standard');
 
 export const ADVISOR_COOLDOWN_PROMPTS = 3;
 export const ADVISOR_MAX_CALLS_PER_SESSION = 8;
@@ -79,8 +80,9 @@ export function isInteractive({ entrypoint, parentArgs } = {}) {
   return INTERACTIVE_ENTRYPOINTS.includes(kind) && !isHeadless(parentArgs);
 }
 
+// True when the session model is the Claude standard tier (the alias 'sonnet').
 export function isSonnet(model) {
-  return typeof model === 'string' && /sonnet/i.test(model);
+  return typeof model === 'string' && model.toLowerCase().includes(MODEL_SET_BY_AW);
 }
 
 // Model of the last real assistant entry; a bad (partial) line is skipped.

@@ -8,6 +8,22 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-16: Agents and swarm workers pick a model tier, and orchestration stays thin
+
+Agent files and swarm tasks named Claude models, which mean nothing in Codex, Cursor or Antigravity, and the orchestration guidance let the orchestrator carry long briefs and replies. Both now work from three capability tiers, `deep`, `standard` and `fast`, so each app picks its own model and the orchestrator stays small.
+
+### Added
+- `scripts/lib/model-tiers.mjs` maps each tier to a model per app (Claude, Codex, Antigravity, Cursor; Copilot and OpenCode inherit) in one place, with `model-tiers.test.mjs`.
+- Swarm profiles and plan tasks accept `tier`. A task that names a tier gets the first available profile of that tier; `profileId` wins when both are given.
+
+### Improved
+- Agent sources use `tier:` instead of a model name; the sync turns it into each app's model. The model-split advisor runs on the deep tier.
+- The swarm critic prefers a deep-tier profile and is still from a different model family than the worker.
+- The orchestration skills describe a thin standard-tier orchestrator: briefs of about 150 words, replies of at most 60 words, results recorded with `aw-memory attempt --thread <plan>`, a 300k-token ceiling for subagents followed by a checkpoint and a continuation, and only the orchestrator and advisor compact. Guidance names tiers, not models.
+
+### How to use
+Nothing to do. The next install regenerates every app's agent files with the right model for its tier, and orchestrated work follows the thinner rules on its own. A swarm plan that names a `tier` instead of a `profileId` picks a matching worker.
+
 ## 2026-12-16: The routing nudge works in Codex, Cursor and Copilot
 
 The one-line nudge that points a big task at `aw-workspace-subagent-orchestration` only ran in Claude Code and Antigravity. In Codex, Cursor and Copilot CLI an agent could read 30 files or rewrite 10 without ever being reminded. A live check confirmed that all three apps put text a post-tool hook prints into the model's context, so the same nudge now runs there.

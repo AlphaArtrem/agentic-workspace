@@ -6,11 +6,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { fromRepoRoot } from './lib/paths.mjs';
+import { CLAUDE_MODEL_BY_TIER, CODEX_MODEL_BY_TIER, ANTIGRAVITY_MODEL_BY_TIER } from './lib/model-tiers.mjs';
 import {
-  ANTIGRAVITY_MODEL_BY_CLAUDE_MODEL,
   CLAUDE_TO_ANTIGRAVITY_TOOLS,
   CLAUDE_TO_COPILOT_TOOLS,
-  CODEX_MODEL_BY_CLAUDE_MODEL,
   MAX_COMPACT_RULE_CHARS,
   MAX_GLOBAL_GEMINI_BYTES,
   agentSandbox,
@@ -28,6 +27,9 @@ import {
 } from './sync-instructions.mjs';
 
 const execFile = promisify(execFileCallback);
+// Canonical (tier-declaring) agent source; the Claude mirror carries a native `model:` instead.
+const readSourceAgent = async (name) => parseAgentDefinition(`${name}.md`, await readFile(fromRepoRoot('.aw_registry', 'workspace', 'agents', `${name}.md`), 'utf8'));
+const EXPECTED_TIERS = { advisor: 'deep', implementer: 'standard', runner: 'fast', scout: 'fast' };
 const sync = (...args) => execFile('node', [fromRepoRoot('scripts', 'sync-instructions.mjs'), ...args]);
 
 test('global CLAUDE.md is small and carries only cross-project guidance', async () => {
@@ -69,7 +71,7 @@ test('global GEMINI.md is small, plain Markdown without frontmatter, and uses ha
   assert.equal(gemini, claude.replace("Claude's auto memory", 'harness memory'));
 });
 
-test('canonical agents are mirrored verbatim into .agents/claude-agents, with required frontmatter, and drift is detected', async () => {
+test('canonical agents are mirrored into .agents/claude-agents with tier turned into a model alias, with required frontmatter, and drift is detected', async () => {
   assert.equal(buildAgentMirrors, buildClaudeAgents);
   const mirrors = await buildClaudeAgents();
   assert.deepEqual(Object.keys(mirrors).sort(), [
@@ -86,7 +88,9 @@ test('canonical agents are mirrored verbatim into .agents/claude-agents, with re
   };
   for (const [path, text] of Object.entries(mirrors)) {
     const frontmatter = text.split('---')[1];
-    assert.match(frontmatter, /^model: \w+$/m, path);
+    const role = path.split('/').pop().replace('.md', '');
+    assert.match(frontmatter, new RegExp(`^model: ${CLAUDE_MODEL_BY_TIER[EXPECTED_TIERS[role]]}$`, 'm'), path);
+    assert.doesNotMatch(frontmatter, /^tier:/m, path);
     assert.match(frontmatter, /^tools: .+$/m, path);
     assert.match(frontmatter, new RegExp(`^maxTurns: ${expectedMaxTurns[path]}$`, 'm'), path);
     // implementer and advisor keep CLAUDE.md: they need the project's rules and memory to work or judge.
@@ -235,27 +239,28 @@ test('each canonical agent becomes a Codex role with the mapped model, its effor
   for (const [path, toml] of Object.entries(roles)) {
     const name = path.split('/').pop().replace('.toml', '');
     const claude = mirrors[`.agents/claude-agents/${name}.md`];
-    const claudeModel = /^model: (\w+)$/m.exec(claude)[1];
+    const { fields: source } = await readSourceAgent(name);
+    assert.equal(source.tier, EXPECTED_TIERS[name]);
     const effort = /^effort: (\w+)$/m.exec(claude)?.[1];
     assert.match(toml, new RegExp(`^name = "${name}"$`, 'm'));
-    assert.match(toml, new RegExp(`^model = "${CODEX_MODEL_BY_CLAUDE_MODEL[claudeModel]}"$`, 'm'), path);
+    assert.match(toml, new RegExp(`^model = "${CODEX_MODEL_BY_TIER[source.tier]}"$`, 'm'), path);
     if (effort) assert.match(toml, new RegExp(`^model_reasoning_effort = "${effort}"$`, 'm'), path);
     assert.match(toml, /^sandbox_mode = "(read-only|workspace-write)"$/m);
     const body = claude.split(/^---$/m)[2].trim();
     assert.ok(toml.includes(`developer_instructions = '''\n${body}\n'''`), `${path} carries the agent's instructions verbatim`);
   }
   // Verified against `codex debug models --bundled`; every tier has its own model.
-  assert.deepEqual({ ...CODEX_MODEL_BY_CLAUDE_MODEL }, { fable: 'gpt-6.3-astra', opus: 'gpt-6.2-sol', sonnet: 'gpt-6.1-sol', haiku: 'gpt-6-luna' });
-  assert.equal(new Set(Object.values(CODEX_MODEL_BY_CLAUDE_MODEL)).size, 4);
+  assert.deepEqual({ ...CODEX_MODEL_BY_TIER }, { deep: 'gpt-6.2-sol', standard: 'gpt-6.1-sol', fast: 'gpt-6-luna' });
+  assert.equal(new Set(Object.values(CODEX_MODEL_BY_TIER)).size, 3);
   for (const toml of Object.values(roles)) assert.doesNotMatch(toml, /max_turns|maxTurns/, 'Codex role TOMLs have no turn limit key');
 });
 
 test('agent frontmatter parses with CRLF endings and quotes, and refuses what would make broken TOML', () => {
-  const crlf = '---\r\nname: scout\r\ndescription: "Finds things."\r\nmodel: haiku\r\n---\r\n\r\nBody line.\r\n';
+  const crlf = '---\r\nname: scout\r\ndescription: "Finds things."\r\ntier: fast\r\n---\r\n\r\nBody line.\r\n';
   const { fields, body } = parseAgentDefinition('scout.md', crlf);
-  assert.deepEqual([fields.name, fields.description, fields.model, body], ['scout', 'Finds things.', 'haiku', 'Body line.']);
-  assert.throws(() => parseAgentDefinition('x.md', '---\nname: x\nmodel: haiku\n---\nb'), /needs a description/);
-  assert.throws(() => parseAgentDefinition('x.md', '---\nname: x\ndescription: >\nmodel: haiku\n---\nb'), /multi-line YAML/);
+  assert.deepEqual([fields.name, fields.description, fields.tier, body], ['scout', 'Finds things.', 'fast', 'Body line.']);
+  assert.throws(() => parseAgentDefinition('x.md', '---\nname: x\ntier: fast\n---\nb'), /needs a description/);
+  assert.throws(() => parseAgentDefinition('x.md', '---\nname: x\ndescription: >\ntier: fast\n---\nb'), /multi-line YAML/);
 });
 
 test('scout is read-only in Codex while runner and implementer may write', async () => {
@@ -295,15 +300,9 @@ test('regenerating removes stale rule files and --check flags drift', async () =
 });
 
 test('each canonical agent becomes an Antigravity custom subagent with mapped model, tools, and sandbox policy', async () => {
-  assert.deepEqual(ANTIGRAVITY_MODEL_BY_CLAUDE_MODEL, {
-    fable: 'pro',
-    opus: 'pro',
-    sonnet: 'inherit',
-    haiku: 'flash',
-  });
+  assert.deepEqual({ ...ANTIGRAVITY_MODEL_BY_TIER }, { deep: 'pro', standard: 'inherit', fast: 'flash' });
   assert.deepEqual(CLAUDE_TO_ANTIGRAVITY_TOOLS.Bash, ['run_command', 'manage_task']);
 
-  const mirrors = await buildClaudeAgents();
   const agents = await buildAntigravityAgents();
   assert.deepEqual(Object.keys(agents).sort(), [
     '.agents/agents/advisor.md',
@@ -322,7 +321,7 @@ test('each canonical agent becomes an Antigravity custom subagent with mapped mo
   for (const [role, expected] of Object.entries(expectedByRole)) {
     const path = `.agents/agents/${role}.md`;
     const contents = agents[path];
-    const canonical = parseAgentDefinition(`${role}.md`, mirrors[`.agents/claude-agents/${role}.md`]);
+    const canonical = await readSourceAgent(role);
     const expectedFrontmatter = [
       '---',
       `name: ${role}`,
@@ -344,13 +343,13 @@ test('each canonical agent becomes an Antigravity custom subagent with mapped mo
   }
 });
 
-test('buildAntigravityAgents maps web/multi-edit tools and throws on unknown Claude model or unmapped tool', async (t) => {
+test('buildAntigravityAgents maps web/multi-edit tools and throws on unknown tier or unmapped tool', async (t) => {
   const scratch = await realpath(await mkdtemp(join(tmpdir(), 'aw-ag-agents-')));
   t.after(() => rm(scratch, { recursive: true, force: true }));
 
   await writeFile(
     join(scratch, 'researcher.md'),
-    '---\nname: researcher\ndescription: Web + multi-edit agent.\nmodel: fable\ntools: MultiEdit, WebSearch, WebFetch\n---\n\nResearch body.\n',
+    '---\nname: researcher\ndescription: Web + multi-edit agent.\ntier: deep\ntools: MultiEdit, WebSearch, WebFetch\n---\n\nResearch body.\n',
   );
   const valid = await buildAntigravityAgents(scratch);
   assert.match(valid['.agents/agents/researcher.md'], /tools:\n  - edit_file\n  - search_web\n  - send_message\n/);
@@ -358,14 +357,14 @@ test('buildAntigravityAgents maps web/multi-edit tools and throws on unknown Cla
 
   await writeFile(
     join(scratch, 'bad-model.md'),
-    '---\nname: bad-model\ndescription: Unknown model.\nmodel: unknown-tier\ntools: Read\n---\n\nBody.\n',
+    '---\nname: bad-model\ndescription: Unknown tier.\ntier: unknown-tier\ntools: Read\n---\n\nBody.\n',
   );
-  await assert.rejects(buildAntigravityAgents(scratch), /bad-model\.md:.*ANTIGRAVITY_MODEL_BY_CLAUDE_MODEL/);
+  await assert.rejects(buildAntigravityAgents(scratch), /bad-model\.md:.*unknown model tier "unknown-tier"/);
   await rm(join(scratch, 'bad-model.md'));
 
   await writeFile(
     join(scratch, 'bad-tool.md'),
-    '---\nname: bad-tool\ndescription: Unmapped tool.\nmodel: haiku\ntools: Read, NotebookEdit\n---\n\nBody.\n',
+    '---\nname: bad-tool\ndescription: Unmapped tool.\ntier: fast\ntools: Read, NotebookEdit\n---\n\nBody.\n',
   );
   await assert.rejects(buildAntigravityAgents(scratch), /bad-tool\.md:.*NotebookEdit/);
 });
@@ -443,7 +442,6 @@ test('a read-only agent gets no shell or write tool in any app', async () => {
 });
 
 test('Copilot, Cursor and OpenCode get one native agent file per canonical agent, with its instructions', async () => {
-  const mirrors = await buildClaudeAgents();
   const builds = {
     copilot: [await buildCopilotAgents(), (role) => `.agents/copilot-agents/${role}.agent.md`],
     cursor: [await buildCursorAgents(), (role) => `.agents/cursor-agents/${role}.md`],
@@ -453,7 +451,7 @@ test('Copilot, Cursor and OpenCode get one native agent file per canonical agent
     assert.equal(Object.keys(outputs).length, 4, app);
     for (const role of ['advisor', 'implementer', 'runner', 'scout']) {
       const contents = outputs[pathFor(role)];
-      const { fields, body } = parseAgentDefinition(`${role}.md`, mirrors[`.agents/claude-agents/${role}.md`]);
+      const { fields, body } = await readSourceAgent(role);
       assert.ok(contents.startsWith('---\n'), `${app}/${role} has frontmatter`);
       assert.ok(contents.includes(`description: ${JSON.stringify(fields.description)}`), `${app}/${role}`);
       assert.ok(contents.includes(body), `${app}/${role} carries the instructions verbatim`);
@@ -495,4 +493,14 @@ test('rules-compact.json holds every path-scoped domain within the size cap, wit
   }
   assert.ok(compact.domains.frontend.globs.includes('**/*.tsx'));
   assert.match(compact.domains.qa.text, /MUST: Stop every process/);
+});
+
+test('an agent with an unknown tier fails every per-app build, and a missing tier is refused', async (t) => {
+  const scratch = await realpath(await mkdtemp(join(tmpdir(), 'aw-bad-tier-')));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  await writeFile(join(scratch, 'odd.md'), '---\nname: odd\ndescription: Bad tier.\ntier: ultra\ntools: Read\n---\n\nBody.\n');
+  await assert.rejects(buildClaudeAgents(scratch), /odd\.md:.*unknown model tier "ultra"/);
+  await assert.rejects(buildCursorAgents(scratch), /odd\.md:.*unknown model tier/);
+  await assert.rejects(buildAntigravityAgents(scratch), /odd\.md:.*unknown model tier/);
+  assert.throws(() => parseAgentDefinition('x.md', '---\nname: x\ndescription: d\n---\nb'), /needs a tier/);
 });

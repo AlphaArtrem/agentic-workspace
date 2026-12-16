@@ -554,12 +554,12 @@ async function runTask(task, ctx) {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const now = ctx.now();
     const selection = ctx.registry.selectProfile(ctx.profiles, task.profileId, {
-      health: ctx.health(), now, requireReadOnlyHarness: Boolean(task.readOnly), requireSandboxedWriter: !task.readOnly,
+      tier: task.profileId ? undefined : task.tier, health: ctx.health(), now, requireReadOnlyHarness: Boolean(task.readOnly), requireSandboxedWriter: !task.readOnly,
       requireSandboxedReader: Boolean(task.readOnly) && !task.isolated, excludeFamily: task.excludeFamily,
     });
     skipped.push(...(selection.skipped ?? []));
     const profile = selection.profile;
-    if (!profile) return { id: task.id, status: 'failed', error: 'no_profile_available', attempts, skipped, result: last };
+    if (!profile) return { id: task.id, status: 'failed', error: selection.reason ?? 'no_profile_available', attempts, skipped, result: last };
     if (attempts.some((a) => a.profileId === profile.id)) break; // fallback resolved to the same profile
     if (attempt > 0 && ctx.beforeRetry) {
       try {

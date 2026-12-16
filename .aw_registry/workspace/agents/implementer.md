@@ -1,7 +1,7 @@
 ---
 name: implementer
 description: Implements one well-scoped task from a written plan or task file (files, interfaces, acceptance checks given). Use for execution after planning is done.
-model: sonnet
+tier: standard
 effort: medium
 maxTurns: 150
 tools: Read, Edit, Write, Grep, Glob, Bash

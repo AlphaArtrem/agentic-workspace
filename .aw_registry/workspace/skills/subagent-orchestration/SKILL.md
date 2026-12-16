@@ -7,7 +7,7 @@ description: Use when a change needs research before editing, edits more than fi
 
 ## Goal
 
-Ship a large, deep, or research-heavy change by planning on the strongest model and delegating bounded slices to cheaper subagents. Review, fix, and test in rounds until no high-severity finding remains, without exhausting machine resources or agent context.
+Ship a large, deep, or research-heavy change by a thin standard-tier orchestrator that delegates bounded slices to subagents, with the deep tier (advisor) only for judgement. Review, fix, and test in rounds until no high-severity finding remains, without exhausting machine resources or agent context.
 
 ## Workflow
 
@@ -22,6 +22,15 @@ Orchestrate only when at least one holds:
 
 Select the installed role when available (`scout` for read-only search, `runner` for test/build runs, `implementer` for file-owned edits, `advisor` for hard judgement); otherwise name the task for the role and include its rules in the brief.
 
+### Tiers By Role
+
+Tiers are `deep`, `standard`, `fast`; never name a concrete model or vendor in a brief or plan.
+- **deep (advisor):** plan lock, recurring bugs, diagnosis, final review.
+- **standard:** build, test, and orchestrate.
+- **fast:** search and run (`scout`, `runner`).
+
+The orchestrator is thin and standard-tier: it sends ~150-word briefs, relays replies of `<= 60` words, and never builds or reads big files itself.
+
 ### 2. Pick the Shape and Plan (Orchestrator)
 
 - **Research first:** launch parallel `scout` agents with one question each; fold findings into the plan before building.
@@ -35,10 +44,10 @@ Read the affected code first, then write one plan file in a shared gitignored sc
 Copy and fill `references/brief-template.md` for every slice so each brief includes:
 - **Goal & disjoint files:** exact owned paths (plus its own test file); shared entrypoints, docs, and changelog get one owner or a later slice; small glue belongs to the orchestrator.
 - **Read budget:** exact `path` and line ranges to read; grep before reading and skip unrelated files.
-- **80K context ceiling:** stay `<= 80K` tokens per subagent. If approaching `80K` before finishing, stop exploring and report a checkpoint (`path:line`, done vs. not done, next step).
+- **Slice size and 300K checkpoint:** size each slice to justify an agent yet finish well under `300K` tokens, with no compaction. At ~`300K` the subagent writes a checkpoint with `aw-memory attempt --thread <plan>` (`path:line`, done vs. not done, next step) and stops; the orchestrator starts a continuation from it. Only the orchestrator and advisor compact.
 - **Parallel tool calls:** batch independent `Read`, `Grep`, `Glob`, or read-only checks in one turn rather than serializing one call per turn.
 - **Done-when commands & git safety:** write failing tests first (TDD), run listed checks, and never `commit`, `push`, `stash`, `checkout`, or `reset`.
-- **Structured report (`<= 250` words):** `path:line` evidence, exact pass/fail counts, and open risks (attribute cross-slice failures without editing other slices' files; no file or diff dumps).
+- **Handoff via memory:** the slice writes its full result (`path:line` evidence, exact pass/fail counts, open risks) with `aw-memory attempt --thread <plan>`; results and checkpoints pass between agents there, not through the orchestrator. The reply to the orchestrator is `<= 60` words: changed paths, pass/fail, blockers. Attribute cross-slice failures without editing other slices' files; no file or diff dumps.
 
 ### 4. Launch, Gate, and Loop
 
@@ -48,16 +57,16 @@ Copy and fill `references/brief-template.md` for every slice so each brief inclu
 
 ### 5. Test End to End
 
-The orchestrator designs criteria (thresholds, sample sizes, hidden ground truth) and makes the pass/fail call; cheaper `runner` or mid-tier agents execute on identical scratch copies with restricted tools, no MCP servers, and spend/time caps:
+The orchestrator designs criteria (thresholds, sample sizes, hidden ground truth) and makes the pass/fail call; `runner` or standard-tier agents execute on identical scratch copies with restricted tools, no MCP servers, and spend/time caps:
 
 | Test work | Who runs it |
 | --- | --- |
-| Run the suite and report failures | `runner` (smallest model) |
-| Walk a web or mobile app like a user | mid-tier model |
-| Run external service/API proofs of concept | mid-tier model |
-| Judge dependency fit or diagnose flaky failures | orchestrator |
+| Run the suite and report failures | `runner` (fast tier) |
+| Walk a web or mobile app like a user | standard tier |
+| Run external service/API proofs of concept | standard tier |
+| Judge dependency fit or diagnose flaky failures | `advisor` (deep tier) |
 
-Before delegating a judgement call to a cheaper model, try it once on the orchestrator at low effort. See `references/brief-template.md` for the runner addendum.
+Before delegating a judgement call to the deep tier, try it once on the orchestrator at low effort. See `references/brief-template.md` for the runner addendum.
 
 ### 6. Commit and Handoff
 
@@ -67,14 +76,15 @@ Commit once per passing round (when asked to commit) and capture durable lessons
 
 - **Plan file:** slices, disjoint file owners, interface contracts, and resume point.
 - **Per round:** slices launched, gate results, review findings (`verified` or `plausible`), fixes, and test pass/fail counts with `path:line` evidence.
-- **End-to-end comparison:** pass criteria, measurements, sample sizes, exact commands, model per part, and unmeasured gaps.
+- **End-to-end comparison:** pass criteria, measurements, sample sizes, exact commands, tier per part, and unmeasured gaps.
 - **Handoff & commits:** `aw-memory handoff --check` result when unfinished, commits made, and open items.
 
 ## Guardrails
 
 - Two agents never edit the same file; parallel runs require disjoint paths.
 - Never spawn a subagent when the work fits comfortably under ~40K tokens.
-- Keep every subagent within its `80K` context ceiling and named read budget; checkpoint early rather than compacting or thrashing.
+- Keep every subagent within its named read budget and under `300K` tokens; checkpoint to memory rather than compacting.
+- Never name concrete models or vendors; use tiers.
 - A subagent report is a claim; inspect its diff and rerun checks before building on it.
 - A `runner` never relaxes pass criteria, edits code, or sees hidden ground truth; stop it after two failed retries.
 - Scratch copies only for experiments: strip secrets, restrict tools, cap spend, and guard destructive paths (`"${DIR:?}/x"`).

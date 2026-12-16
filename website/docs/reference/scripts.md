@@ -124,8 +124,15 @@ Shared by `model-split-hook.mjs` and `token-ab.mjs`, not run by hand.
 
 Run as `aw-memory swarm <command>`; `scripts/aw-memory.mjs` routes `swarm` here before Mnema.
 
-- **Does**: `hardware` prints the worker cap; `profiles` lists worker profiles and which are cooling down; `run --plan <file>` runs a swarm; `status`, `check-merge` and `prune` read or tidy one thread's `swarm-state.json`. The plan file (`{ "threadId", "wave1": [{ "id", "prompt", "profileId" }], "wave2": [...] }`, at most 16 tasks a wave, prompts up to 100,000 characters) is validated before anything runs. Exit codes: 0 done, 1 refused or failed (`check-merge` refused), 2 usage error.
+- **Does**: `hardware` prints the worker cap; `profiles` lists worker profiles and which are cooling down; `run --plan <file>` runs a swarm; `status`, `check-merge` and `prune` read or tidy one thread's `swarm-state.json`. The plan file (`{ "threadId", "wave1": [{ "id", "prompt", "profileId" or "tier" }], "wave2": [...] }`, at most 16 tasks a wave, prompts up to 100,000 characters) is validated before anything runs. Exit codes: 0 done, 1 refused or failed (`check-merge` refused), 2 usage error.
+- **Tiers**: a task names a `profileId` or a `tier` (`deep`, `standard` or `fast`); when both are given, `profileId` wins. A tier picks the first available profile of that tier in registry order, and a tier with no profile fails that task with `no_profile_for_tier`. The critic prefers a deep-tier profile, still from a different model family than the worker. `aw-memory swarm` help lists the same `tier` values.
 - **Output**: one summary line, or `--json`. Profiles show a relay's `base_url_id` (host and port) and the name of its key variable, never a key or a full URL.
+
+### `scripts/lib/model-tiers.mjs`
+
+Shared by `sync-instructions.mjs`, `model-split.mjs` and the swarm worker registry, not run by hand.
+
+- **Does**: the one place concrete model names live. Agents and swarm profiles declare a capability tier (`deep`, `standard`, `fast`); `resolveModel(app, tier)` returns that app's model for it from the Claude, Codex, Antigravity and Cursor maps, and `inherit` for Copilot and OpenCode, whose model ids are not verified. An unknown tier or app throws.
 
 ### `aw-board.mjs` (`aw-memory board`)
 
@@ -168,7 +175,7 @@ Run by Claude Code (`PostToolBatch`), Antigravity (`PostToolUse` + `PostInvocati
 
 `node scripts/aw-model-split.mjs install|uninstall|status --user [--settings <path>] [--dry-run] [--json]`
 
-- **Does**: `install` adds the `SessionStart` and `UserPromptSubmit` hooks that run `model-split-hook.mjs`, and sets `"model": "sonnet"` when the settings name no model, unless you removed that setting after an earlier install; `uninstall` removes the hooks, and the model only if it is still the `sonnet` the installer set; `status` reports both. See [Sonnet runs the session, Opus advises](../guides/claude-code.md#sonnet-runs-the-session-opus-advises).
+- **Does**: `install` adds the `SessionStart` and `UserPromptSubmit` hooks that run `model-split-hook.mjs`, and sets `"model": "sonnet"` (the Claude standard tier from `model-tiers.mjs`; the advisor runs on the deep tier) when the settings name no model, unless you removed that setting after an earlier install; `uninstall` removes the hooks, and the model only if it is still the `sonnet` the installer set; `status` reports both. See [Sonnet runs the session, Opus advises](../guides/claude-code.md#sonnet-runs-the-session-opus-advises).
 - **When**: run by the installers and uninstallers.
 - **Reads**: the settings file (default `~/.claude/settings.json`); refuses one that is not valid JSON.
 - **Writes**: that file, backed up first and only when it changes, and `aw-model-split.json` next to it, recording that the installer set the model.
@@ -297,6 +304,13 @@ Run in CI (`validate.yml`). Cover the worker profiles (every CLI's headless comm
 
 - **Checks**: `findRtkOnPath` (`PATH` present vs absent), `mergeRtkHook` / `removeRtkHook` across Claude, Codex, Cursor, Copilot (`preToolUse` in `~/.copilot/hooks/aw-hooks.json`), and Antigravity, plus `applyOpencodeRtk` (`~/.config/opencode/plugins/aw-memory/rtk.json`), preserving existing user `rtk` hooks (including `~/.claude/settings.json`, `~/.gemini/config/plugins/rtk/hooks.json`, and external OpenCode RTK plugins) without recording them in `aw-added-settings.json`, idempotency, clean uninstall, fail-open shell fallbacks when `rtk` is absent at runtime, and `runHookHealth` reporting healthy on `aw-rtk` and OpenCode RTK entries when `rtk` is on `PATH`.
 - **When**: after changing `scripts/lib/rtk-wiring.mjs` or `hooks --rtk` in `scripts/aw-skills.mjs`. CI runs it.
+
+### `model-tiers.test.mjs`
+
+`node --test scripts/model-tiers.test.mjs`
+
+- **Checks**: every tier resolves to a model in each app's map, Copilot and OpenCode inherit, and an unknown tier or app throws.
+- **When**: after changing `scripts/lib/model-tiers.mjs`. CI runs it.
 
 ### `model-split.test.mjs`
 

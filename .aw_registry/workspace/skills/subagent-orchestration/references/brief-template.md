@@ -1,6 +1,6 @@
 # Subagent Brief Template
 
-Copy and fill one brief per slice. Keep the brief self-contained so the subagent does not spend turns rediscovering paths or constraints.
+Copy and fill one brief per slice (~150 words). Keep the brief self-contained so the subagent does not spend turns rediscovering paths or constraints.
 
 ```markdown
 ## Goal & Slice
@@ -16,8 +16,8 @@ Copy and fill one brief per slice. Keep the brief self-contained so the subagent
 - Skip unrelated files, generated mirrors, and broad repo walks.
 
 ## Context Ceiling
-- Stay `<= 80K` tokens.
-- If approaching `80K` tokens before finishing, stop exploring and return a **checkpoint** immediately:
+- Finish well under `300K` tokens; never compact.
+- At ~`300K` tokens, write a **checkpoint** with `aw-memory attempt --thread <plan>` and stop:
   - `path:line` inspected or changed
   - Done vs. not done
   - Exact next step
@@ -31,12 +31,10 @@ Copy and fill one brief per slice. Keep the brief self-contained so the subagent
   - `<lint / check command>`
 - **Never** `git commit`, `git push`, `git stash`, `git checkout`, or `git reset`.
 
-## Structured Report (<= 250 words)
-- **Changed:** `<path>` list
-- **Evidence:** `path:line` references for key edits and checks
-- **Checks:** exact commands with pass/fail counts
-- **Open risks / blockers:** anything left undone or caused by another slice (do not fix other slices)
-- No whole-file or diff dumps.
+## Result Handoff
+- Record the full result with `aw-memory attempt --thread <plan>`; other agents read it there, not via the orchestrator:
+  - `path:line` evidence, exact commands with pass/fail counts, open risks or cross-slice blockers (do not fix other slices)
+- Reply to the orchestrator in `<= 60` words: changed `<path>` list, pass/fail, blockers. No whole-file or diff dumps.
 ```
 
 ## Runner Brief Addendum
