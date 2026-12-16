@@ -110,7 +110,11 @@ const HARNESS_REPLY = {
 
 // Codex, Cursor and Copilot CLI PostToolUse: one call per tool, nudge at most once per task.
 // Silent on every other path; errors go to hook.log.
-function runHarness(harness, raw) {
+// With `--event prompt` (Copilot userPromptSubmitted) it only bumps the session's prompt counter, so the
+// next postToolUse starts a fresh task; Copilot sends no turn id.
+const PROMPT_COUNTER_KEY = '__prompts';
+
+function runHarness(harness, raw, event) {
   if (process.env.AW_SKILLS_NUDGE === 'off' || !HARNESSES.includes(harness) || !raw.trim()) return;
   const dir = stateDir();
   try {
@@ -120,7 +124,11 @@ function runHarness(harness, raw) {
     mkdirSync(dir, { recursive: true });
     const file = join(dir, `${harness}-${safeName(session)}.json`);
     const state = loadState(file);
-    const key = harnessTaskKey(harness, input);
+    if (event === 'prompt') {
+      saveState(file, state, PROMPT_COUNTER_KEY, { count: (Number(state[PROMPT_COUNTER_KEY]?.count) || 0) + 1 });
+      return;
+    }
+    const key = harnessTaskKey(harness, input, Number(state[PROMPT_COUNTER_KEY]?.count) || 0);
     const task = updateTask({ ...emptyTask(), ...state[key] }, normalizeHarnessToolCall(harness, input));
     const nudge = nudgeFor(task);
     if (nudge) markNudged(task, nudge);
@@ -142,7 +150,8 @@ async function main() {
   }
   const harnessAt = process.argv.indexOf('--harness');
   if (harnessAt !== -1) {
-    runHarness(process.argv[harnessAt + 1], raw);
+    const eventAt = process.argv.indexOf('--event');
+    runHarness(process.argv[harnessAt + 1], raw, eventAt === -1 ? undefined : process.argv[eventAt + 1]);
     return;
   }
   const isAntigravityFlag = process.argv.includes('--antigravity');

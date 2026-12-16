@@ -174,6 +174,7 @@ The project root is `--root`, else `CLAUDE_PROJECT_DIR`, else the nearest ancest
 
 - An entry is aw-memory's when its command mentions `aw-memory` or `AW_MEMORY_BIN` and runs `hook <event>`. Install adds or updates only those entries and appends new groups after the user's; a group shared with user hooks keeps its matcher. Every other key, group, and hook stays as it was. The file is rewritten only when its content changes, so re-running is byte-stable. Uninstall removes only aw-memory entries.
 - A settings file that is not valid JSON, or whose `hooks` is not an object, is never overwritten; the target is reported as skipped.
+- The git commands memory hooks run in your repo (branch lookup, `status`, `ls-files`, provenance queries) pass `-c core.fsmonitor= -c core.hooksPath=/dev/null`, so a repository's own fsmonitor command or git hooks never run because an agent session started.
 - Git hooks honour `core.hooksPath` and worktrees. An existing hook that is not aw-memory's is renamed to `<name>.aw-chained` and runs first; its exit status is kept, and a failing chained `pre-commit` stops the commit before the guard runs. A symlinked hook, or an existing `<name>.aw-chained`, is skipped with a report. Uninstall restores the original.
 - Claude Code may ask you to review new project hooks before they run. Codex runs project hooks only after you trust them in `/hooks`.
 
