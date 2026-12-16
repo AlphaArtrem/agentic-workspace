@@ -10,7 +10,7 @@ Notable changes, newest first. Each milestone names the pull request or commits 
 
 ## 2026-12-16: Swarms accept your own rtk hook
 
-`aw-memory swarm run` refused every worker with `rtk_missing` when rtk was on `PATH` and the app's hook was one you had added yourself (`rtk init -g`). The installer leaves such a hook alone, but the swarm only accepted the AW-written one, so reinstalling could never fix it. The failure appeared only in apps whose `PATH` included rtk (Antigravity), which is why Claude Code and Cursor runs passed.
+`aw-memory swarm run` refused every worker with `rtk_missing` when rtk was on `PATH` and the app's hook was one you had added yourself (`rtk init -g`). The installer leaves such a hook alone, but the swarm only accepted the AW-written one, so reinstalling could never fix it. It surfaced when the swarm was started from an app whose `PATH` contains rtk (such as Antigravity) and launched a Claude Code worker.
 
 ### Fixed
 - The swarm's rtk check now counts an rtk hook you added as wired, the same rule the installer uses. The error names the settings file and the command to run when no rtk hook exists.

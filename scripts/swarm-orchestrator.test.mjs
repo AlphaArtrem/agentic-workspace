@@ -218,6 +218,7 @@ test('defaultRtkWired accepts AW and user-owned rtk hooks, rejects none', () => 
   try {
     assert.equal(defaultRtkWired('claude', write('user.json', hook('rtk hook claude'))), true, 'user rtk init -g hook');
     assert.equal(defaultRtkWired('claude', write('aw.json', hook('AW_RTK_HOOK=1 rtk hook claude'))), true, 'AW hook');
+    assert.equal(defaultRtkWired('cursor', write('cursor.json', { version: 1, hooks: { preToolUse: [{ command: 'rtk hook cursor', matcher: 'Shell' }] } })), true, 'flat cursor entry');
     assert.equal(defaultRtkWired('claude', write('none.json', hook('echo hi'))), false, 'no rtk hook');
     assert.equal(defaultRtkWired('claude', { path: join(dir, 'missing.json') }), false, 'no settings file');
   } finally { rmSync(dir, { recursive: true, force: true }); }
