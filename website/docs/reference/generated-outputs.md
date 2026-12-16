@@ -44,6 +44,8 @@ Check: `node scripts/sync-instructions.mjs --check`; the workspace tests also ve
 
 Check: `node scripts/sync-skills.mjs --check`.
 
+Mirrored `SKILL.md` files rewrite two frontmatter fields: `name` becomes the folder name, and a `description` that holds `: ` or ` #` is double-quoted, because Copilot CLI reads frontmatter as strict YAML and skips a skill it cannot parse.
+
 `.agents/skills/synced/` belongs to another tool (the Claude desktop app syncs organization skills there). `sync-skills` never deletes it, `--check` ignores it, and the installability smoke test leaves it out of the copy it checks, so it never reaches a new install.
 
 ### `node scripts/sync-docs.mjs`
