@@ -42,6 +42,20 @@ export function redactSecrets(text, secrets = []) {
   return out.replace(LABELLED, `$1${MASK}`);
 }
 
+// Claude prints one JSON envelope (usage, timings, session ids) when it finishes; the transcript shows what
+// the worker said (`result`), and the numbers live in the usage fields. Anything else is shown as printed.
+export function readableOutput(harness, stdout) {
+  const text = String(stdout ?? '');
+  if (harness !== 'claude' || !/^\s*\{/.test(text)) return text;
+  try {
+    const doc = JSON.parse(text);
+    if (doc && typeof doc.result === 'string') return `${doc.is_error === true ? '[error] ' : ''}${doc.result}\n`;
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+  }
+  return text;
+}
+
 export const transcriptDir = (repo, threadId) => {
   if (!ID_RE.test(threadId) || threadId.includes('..')) throw new Error(`invalid thread id: ${String(threadId).slice(0, 40)}`);
   return join(resolve(repo), '.aw', 'memory', 'cache', 'threads', threadId, 'transcripts');

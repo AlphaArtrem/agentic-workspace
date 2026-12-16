@@ -35,7 +35,7 @@ import {
 import { protectedPathReason } from './vm-guard.mjs';
 import { VM_GUARD_APPS, vmGuardStatus } from './vm-guard-install.mjs';
 import { findRtkOnPath, hasExternalRtkHook, rtkHookInstalled } from './rtk-wiring.mjs';
-import { createTranscriptWriter, secretValuesFromEnv, transcriptPath } from './swarm-transcript.mjs';
+import { createTranscriptWriter, readableOutput, secretValuesFromEnv, transcriptPath } from './swarm-transcript.mjs';
 import { buildUsage, defaultLimitProbe, detectBilling } from './swarm-usage.mjs';
 
 export const SWARM_STATE_SCHEMA = 'aw.swarm-state.v1';
@@ -620,6 +620,7 @@ function makeExecutor({ repo, threadId, wave, registry, profiles, guardOptions, 
     let lastTouch = Date.now();
     let writer = null;
     let billing = null;
+    const streamed = { stdout: false, stderr: false };
     const startedAt = new Date().toISOString();
     try {
       updateWorkerState(repo, threadId, task.id, {
@@ -646,7 +647,11 @@ function makeExecutor({ repo, threadId, wave, registry, profiles, guardOptions, 
         onEvent: (e) => {
           if (e.type === 'start') updateWorkerState(repo, threadId, task.id, { pid: e.pid, pgid: e.pgid });
           else if (e.type === 'output') {
-            if (typeof e.text === 'string') safeWrite(writer, e.stream, e.text);
+            // Claude's stdout is one JSON envelope: it is written readable at the end, not streamed raw.
+            if (typeof e.text === 'string' && !(profile.harness === 'claude' && e.stream === 'stdout')) {
+              streamed[e.stream === 'stderr' ? 'stderr' : 'stdout'] = true;
+              safeWrite(writer, e.stream, e.text);
+            }
             if (Date.now() - lastTouch > ACTIVITY_WRITE_MS) {
               lastTouch = Date.now();
               updateWorkerState(repo, threadId, task.id, {}); // refreshes lastActivityAt for the board and prune
@@ -654,13 +659,13 @@ function makeExecutor({ repo, threadId, wave, registry, profiles, guardOptions, 
           }
         },
       });
-      if (writer && !writer.streamed()) { // an injected runner that does not stream
-        safeWrite(writer, 'stdout', result.stdout ? `${result.stdout}${result.stdout.endsWith('\n') ? '' : '\n'}` : '');
-        safeWrite(writer, 'stderr', result.stderr ? `${result.stderr}${result.stderr.endsWith('\n') ? '' : '\n'}` : '');
-      }
+      // Output a stream did not already deliver (non-streaming runners, claude's envelope) is written now.
+      const rest = (text) => (text ? `${text}${text.endsWith('\n') ? '' : '\n'}` : '');
+      if (!streamed.stdout) safeWrite(writer, 'stdout', rest(readableOutput(profile.harness, result.stdout)));
+      if (!streamed.stderr) safeWrite(writer, 'stderr', rest(result.stderr));
     } catch (error) {
       result = { errorCode: error.code ?? 'worker_error', stderr: String(error.message), stdout: '', exitCode: null };
-      if (writer && !writer.streamed()) safeWrite(writer, 'stderr', `${result.stderr}\n`);
+      if (!streamed.stderr) safeWrite(writer, 'stderr', `${result.stderr}\n`);
     }
     try { writer?.end(); } catch (error) { process.emitWarning(`transcript flush failed: ${error.message}`); }
     // Wave-2 writers have no shell: the orchestrator commits their work so the reviewed sha is its own.

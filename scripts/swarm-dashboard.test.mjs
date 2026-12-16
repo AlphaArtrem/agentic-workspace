@@ -9,7 +9,7 @@ import { computeCostUsd, loadPriceTable, priceFor } from './lib/model-prices.mjs
 import { buildSnapshot, createBoardServer } from './lib/swarm-board-server.mjs';
 import { readSwarmState, registerRepoForBoard, runSwarm, writeSwarmState, SWARM_STATE_SCHEMA } from './lib/swarm-orchestrator.mjs';
 import {
-  MAX_TRANSCRIPT_BYTES, createTranscriptWriter, readTranscriptTail, redactSecrets, transcriptPath,
+  MAX_TRANSCRIPT_BYTES, createTranscriptWriter, readTranscriptTail, readableOutput, redactSecrets, transcriptPath,
 } from './lib/swarm-transcript.mjs';
 import { buildUsage, detectBilling, parseAgyLimits, parseTokenUsage } from './lib/swarm-usage.mjs';
 import { defaultGit } from './lib/swarm-orchestrator.mjs';
@@ -176,7 +176,7 @@ async function runFakeSwarm({ apiKey }) {
   git(['add', '.'], { cwd: repo });
   git(['commit', '-q', '-m', 'i'], { cwd: repo });
   const profile = { id: 'worker', family: 'claude', harness: 'claude', kind: 'native', model: 'claude-sonnet-4-5', healthKey: 'claude', fallbackProfileIds: [] };
-  const envelope = JSON.stringify({ result: `done ${FAKE_KEY}`, usage: { input_tokens: 1e6, output_tokens: 0 } });
+  const envelope = JSON.stringify({ result: `done ${FAKE_KEY}`, usage: { input_tokens: 1e6, output_tokens: 0 }, modelUsage: { 'claude-sonnet-4-5': { inputTokens: 1e6 } } });
   const registry = {
     selectProfile: ({ profiles }, id) => ({ profile: profiles.get(id), skipped: [] }),
     buildWorkerLaunch: (p, { cwd }) => ({ bin: process.execPath, args: ['-e', `process.stdout.write(${JSON.stringify(`${envelope}\n`)})`], cwd, stdin: null }),
@@ -203,10 +203,13 @@ test('runSwarm records identity, billing, usage and a redacted transcript per wo
   assert.equal(w.model, 'claude-sonnet-4-5');
   assert.equal(w.billing.mode, 'api');
   assert.equal(w.usage.costUsd, 3);
+  assert.equal(w.usage.model, 'claude-sonnet-4-5');
   assert.equal(w.usage.tokens.input, 1e6);
   const transcript = readFileSync(transcriptPath(repo, 't', 'scout'), 'utf8');
   assert.doesNotMatch(transcript, /sk-ant/);
   assert.match(transcript, /REDACTED/);
+  assert.match(transcript, /^done \[REDACTED\]$/m, 'claude transcript shows the worker\'s words');
+  assert.doesNotMatch(transcript, /input_tokens|usage/, 'not the raw JSON envelope');
   assert.doesNotMatch(JSON.stringify(readSwarmState(repo, 't')), /test-key-value/);
 });
 
@@ -256,4 +259,11 @@ test('cooldown from the health store is attached to workers of that provider', (
   writeFileSync(env.AW_WORKER_HEALTH_FILE, JSON.stringify({ version: 1, providers: { codex: { state: 'unavailable', class: 'quota', until: new Date(Date.now() + 3600_000).toISOString(), failing: 2, at: new Date().toISOString() } } }));
   const w = buildSnapshot({ env }).repos[0].threads[0].workers[0];
   assert.equal(w.cooldown.class, 'quota');
+});
+
+test('readableOutput unwraps claude JSON and leaves other output alone', () => {
+  assert.equal(readableOutput('claude', JSON.stringify({ result: 'hi', usage: {} })), 'hi\n');
+  assert.equal(readableOutput('claude', JSON.stringify({ is_error: true, result: 'boom' })), '[error] boom\n');
+  assert.equal(readableOutput('claude', '{broken'), '{broken');
+  assert.equal(readableOutput('codex', '{"a":1}'), '{"a":1}');
 });

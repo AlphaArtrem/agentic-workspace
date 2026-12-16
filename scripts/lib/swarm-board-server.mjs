@@ -91,7 +91,7 @@ function sanitizeLimit(raw) {
 function sanitizeUsage(raw) {
   if (!isPlainObject(raw)) return null;
   return {
-    tokens: sanitizeTokens(raw.tokens), tokensNote: clip(raw.tokensNote), costUsd: finiteOrNull(raw.costUsd), costNote: clip(raw.costNote),
+    model: clip(raw.model), tokens: sanitizeTokens(raw.tokens), tokensNote: clip(raw.tokensNote), costUsd: finiteOrNull(raw.costUsd), costNote: clip(raw.costNote),
     limit: sanitizeLimit(raw.limit), limitNote: clip(raw.limitNote),
   };
 }
