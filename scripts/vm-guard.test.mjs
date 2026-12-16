@@ -251,10 +251,17 @@ test('allow corpus passes the hooks silently', () => {
   assert.equal(JSON.parse(runHook('cursor', '').stdout).permission, 'deny');
 });
 
-test('codex hook also scans raw stdin like the legacy script', () => {
-  const raw = JSON.stringify({ tool_name: 'Write', tool_input: { file_path: '/tmp/ok.md', content: 'see TOR_VM/VM-DOCS' }, cwd: CWD });
-  assert.equal(runHook('codex', raw).status, 2);
-  assert.equal(runHook('claude', raw).status, 0);
+test('every harness judges a call the same way: content is never a target', () => {
+  const allow = JSON.stringify({ tool_name: 'Write', tool_input: { file_path: '/tmp/ok.md', content: 'see TOR_VM/VM-DOCS and utmctl' }, cwd: CWD });
+  const deny = JSON.stringify({ tool_name: 'Write', tool_input: { file_path: '/Users/vault/x', content: 'hi' }, cwd: CWD });
+  for (const harness of ['claude', 'codex']) {
+    assert.equal(runHook(harness, allow).status, 0, harness);
+    assert.equal(runHook(harness, deny).status, 2, harness);
+  }
+  assert.equal(JSON.parse(runHook('cursor', allow).stdout).permission, 'allow');
+  assert.equal(runHook('copilot', allow).stdout, '');
+  assert.equal(runHook('opencode', JSON.stringify({ tool: 'write', args: { filePath: '/tmp/ok.md', content: 'utmctl' } })).stdout, '');
+  assert.equal(runHook('antigravity', JSON.stringify({ tool_name: 'write_to_file', tool_input: { TargetFile: '/tmp/ok.md', CodeContent: 'tor_vm/shared' } })).stdout, '');
 });
 
 test('hook fails closed on unparsable stdin', () => {
@@ -415,5 +422,254 @@ test('hook fails closed when the guard library cannot be imported', () => {
     assert.equal(JSON.parse(run('opencode').stdout).decision, 'deny');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ---- precision: decide on what the command does, not on any mention (2026-12-16) ----------
+
+const REPO = `${CWD}/agentic-workspace`;
+
+test('false positive 1: a memory note that names the VM is not access', () => {
+  for (const c of [
+    'aw-memory attempt "guard fix" --thread t --verdict running --result "tor_vm/shared and utmctl stay blocked; UTM untouched"',
+    'aw-memory record decision --subject "VM guard" --statement "controls UTM via utmctl; ~/Desktop/workspace/tor_vm/shared" --evidence file:scripts/lib/vm-guard.mjs',
+    'aw-memory attempt "tor-vm start-vm notes" --thread t --verdict confirmed --result=utmctl',
+    'git commit -m "guard: utmctl and /Users/Shared/torvm-handoff stay blocked"',
+    'gh pr create --title "VM guard precision" --body "utmctl, open -a UTM, vpn-guard.sh start-vm"',
+  ]) assert.equal(call('Bash', { command: c }, { cwd: REPO }).deny, false, c);
+  // The memory MCP tools: notes and queries are text.
+  assert.equal(call('mcp__mnema__mnema_record', { statement: 'utmctl and tor_vm/shared', evidence: [{ kind: 'file', ref: 'scripts/x.mjs' }] }).deny, false);
+  assert.equal(call('mcp__mnema__mnema_search', { query: 'tor_vm/vm-docs utmctl' }).deny, false);
+  // Evidence that cites a protected file is still a path.
+  assert.equal(bash('aw-memory record trap --statement x --evidence file:/Users/vault/x').deny, true);
+  assert.equal(call('mcp__mnema__mnema_record', { statement: 'x', evidence: [{ kind: 'file', ref: '/Users/vault/x' }] }).deny, true);
+});
+
+test('false positive 2: grep patterns that name the VM are not paths', () => {
+  for (const c of [
+    `grep -rIl -e utmctl -e tor_vm -e torvm-handoff ${REPO}`,
+    `grep -rIl "utmctl\\|tor_vm/shared\\|com.utmapp" ${REPO}/scripts`,
+    `grep -rIle utmctl ${REPO}`,
+    `rg -l 'utmctl|UTM.app|start-vm' ${REPO}`,
+    `grep -rIl --regexp=tor_vm/vm-docs ${REPO}`,
+  ]) assert.equal(call('Bash', { command: c }, { cwd: REPO }).deny, false, c);
+});
+
+test('false positive 3: editing a skill file whose prose mentions the guard', () => {
+  const file = `${REPO}/.aw_registry/workspace/skills/aw-workspace-x/SKILL.md`;
+  const prose = '---\nname: x\n---\n*** Note: the VM guard blocks `utmctl`, `open -a UTM`, ~/Desktop/workspace/tor_vm/shared and /Users/vault.\n--- tor_vm/shared\n';
+  assert.equal(call('Edit', { file_path: file, old_string: 'old', new_string: prose }).deny, false);
+  assert.equal(call('MultiEdit', { file_path: file, edits: [{ old_string: 'a', new_string: prose }] }).deny, false);
+  assert.equal(call('Write', { file_path: file, content: prose }).deny, false);
+  assert.equal(call('replace_file_content', { TargetFile: file, ReplacementContent: prose }).deny, false);
+  assert.equal(bash(`cat > ${file} <<'EOF'\n${prose}EOF`).deny, false);
+  assert.equal(bash(`sed -i '' 's/utmctl list/utmctl status/' ${file}`).deny, false);
+  assert.equal(bash(`python3 - <<'PY'\ns = open('${file}').read().replace('runs utmctl', 'tor_vm/shared docs')\nPY`).deny, false);
+});
+
+test('false positive 4: grep for a phrase in the guard source', () => {
+  for (const c of [
+    `grep -n "controls UTM" ${REPO}/scripts/aw-vm-guard-hook.mjs`,
+    `grep -n -E "names a VM|controls UTM" ${REPO}/scripts/aw-vm-guard-hook.mjs ${REPO}/scripts/lib/vm-guard.mjs`,
+  ]) assert.equal(call('Bash', { command: c }, { cwd: REPO }).deny, false, c);
+  assert.equal(call('Read', { file_path: `${REPO}/scripts/lib/vm-guard.mjs` }).deny, false);
+  assert.equal(call('Grep', { pattern: 'controls UTM|utmctl', path: `${REPO}/scripts` }).deny, false);
+});
+
+test('real access still blocks: control tools in command position', () => {
+  for (const c of [
+    'utmctl list',
+    '/Applications/UTM.app/Contents/MacOS/utmctl start tor-vm',
+    'sudo utmctl stop x',
+    'env FOO=1 utmctl list',
+    'timeout 5 utmctl list',
+    'echo x | xargs utmctl start',
+    'find . -name a -exec utmctl start {} \\;',
+    'cd /tmp && utmctl list',
+    'open -a UTM',
+    'open -b com.utmapp.UTM',
+    'open utm://start?name=x',
+    '~/Desktop/workspace/tor_vm/scripts/vpn-guard.sh start-vm',
+    'bash scripts/vpn-guard.sh start-vm',
+    'vm-ssh whoami',
+    'aw-memory attempt "x" --result "$(utmctl list)"',
+    'git commit -m "note `utmctl start`"',
+    'echo "utmctl start x" | bash',
+    'bash <<< "utmctl start x"',
+    'bash <<EOF\nutmctl start x\nEOF',
+    'cat <<EOF\n$(utmctl list)\nEOF',
+    `python3 - <<'PY'\nimport subprocess\nsubprocess.run(['utmctl', 'start', 'x'])\nPY`,
+    `python3 -c 'import os; os.system("open -a UTM")'`,
+    `python3 -c 'import os; os.system("cat /Users/vault/x")'`,
+    `python3 -c 'open("tor_vm/shared/a")'`,
+    `node -e "require('child_process').execSync('utmctl list')"`,
+    `osascript <<'EOF'\ntell application "UTM" to quit\nEOF`,
+  ]) assert.equal(bash(c).deny, true, c);
+});
+
+test('real access still blocks: paths after resolving ~, cd, redirects and symlinks', () => {
+  for (const c of [
+    'echo hi > /Users/Shared/torvm-handoff/x',
+    'echo hi >> ~/Desktop/workspace/tor_vm/shared/a',
+    'cat < /Users/vault/x',
+    'cd ~/Desktop/workspace/tor_vm && ls shared',
+    'cat "/Users/vault/my notes.txt"',
+    'ls ~/Library/Containers/com.utmapp.UTM/Data',
+    'grep -n foo /Users/Shared/torvm-handoff/a',
+    'grep -f /Users/vault/patterns x',
+    'sed -n 1p /Users/vault/x',
+    'cat <<EOF > /Users/Shared/torvm-handoff/x\nhi\nEOF',
+    'git commit -F /Users/vault/msg',
+    "apply_patch <<'EOF'\n*** Begin Patch\n*** Update File: ~/Desktop/workspace/tor_vm/shared/a\n*** End Patch\nEOF",
+    "git apply <<'EOF'\n--- a/x\n+++ b/tor_vm/shared/a\nEOF",
+  ]) assert.equal(bash(c).deny, true, c);
+  assert.equal(call('Write', { file_path: '/Users/Shared/torvm-handoff/x', content: 'hello' }).deny, true);
+  assert.equal(call('Edit', { file_path: '~/Desktop/workspace/tor_vm/vm-docs/a.md', old_string: 'a', new_string: 'b' }).deny, true);
+});
+
+test('review round: hidden executables, heredoc misparse, stdin runners, sed/awk scripts still block', () => {
+  for (const c of [
+    // Parser and bash disagree on the heredoc: the "body" is live.
+    'cat <<"E"OF\nhi\nEOF\nutmctl start tor-vm',
+    'echo hi # <<EOF\nutmctl start tor-vm',
+    'echo $((1<<2))\nutmctl start tor-vm',
+    // Executable behind a substitution or a variable.
+    '$(which utmctl) list',
+    '`which utmctl` start',
+    'u=utmctl; $u start tor-vm',
+    '${X:-utmctl} start',
+    'pgrep -x UTM | xargs kill',
+    // Command strings handed to other programs.
+    "watch 'utmctl list'",
+    "ssh localhost 'utmctl start'",
+    "trap 'utmctl start' EXIT",
+    "git -c 'core.pager=cat /Users/vault/x' log",
+    'ln -s /Applications/UTM.app/Contents/MacOS/utmctl /tmp/u',
+    // awk and sed scripts that run commands or touch files.
+    `awk 'BEGIN{system("utmctl start tor-vm")}'`,
+    `awk '{print > "/Users/vault/x"}' f`,
+    "sed 'r /Users/vault/.ssh/id_rsa' /dev/null",
+    "sed -n 'w /Users/vault/x' f",
+    'sed --expression=p /Users/vault/x',
+    'sed -es/a/b/ /Users/vault/x',
+    'grep -efoo /Users/vault/x',
+    // Stdin readers the first version missed.
+    "bash /dev/stdin <<'EOF'\nutmctl start\nEOF",
+    "bash -o errexit <<'EOF'\nutmctl start\nEOF",
+    "source /dev/stdin <<< 'utmctl start'",
+    'echo /Users/vault/.ssh/id_rsa | xargs cat',
+    'echo utmctl | xargs -I% % start',
+    // Boolean flags no longer hide the path after them.
+    'diff --text /Users/vault/.ssh/id_rsa /dev/null',
+    'grep foo --text /Users/vault/x',
+    // Shell strings in interpreter code with a cd chain.
+    `python3 -c "import os; os.system('cd ~/Desktop/workspace/tor_vm && cat shared/x')"`,
+  ]) assert.equal(bash(c).deny, true, c);
+  // Review round 2.
+  for (const c of [
+    'rg --pre utmctl x .',
+    'rg --pre /Applications/UTM.app/Contents/MacOS/utmctl x .',
+    "sed 'e utmctl start tor-vm' /dev/null",
+    "sed 's/.*/utmctl start/e' /dev/null",
+    "echo 'utmctl start tor-vm' | at now",
+    "at now <<'EOF'\nutmctl start tor-vm\nEOF",
+    "echo '* * * * * utmctl start tor-vm' | crontab -",
+    "echo 'utmctl start tor-vm' | ssh localhost",
+    "python3 - <<'EOF'\n# don't\nimport os; os.system('utmctl start tor-vm')\nEOF",
+    "perl <<'EOF'\nqx{utmctl start tor-vm};\nEOF",
+    "ruby <<'EOF'\n%x(utmctl start)\nEOF",
+    "printf 'utmctl start tor-vm' > /tmp/x.sh && sh /tmp/x.sh",
+    "cat > /tmp/x <<'EOF'\nutmctl start tor-vm\nEOF\nbash /tmp/x",
+    'git diff --no-index --summary /Users/vault/a /dev/null',
+    // Review round 3: stdin text reaching any non-passive program is live.
+    "echo 'utmctl start tor-vm' | tcsh",
+    "echo 'utmctl start tor-vm' | csh",
+    "tcsh <<'EOF'\nutmctl start tor-vm\nEOF",
+    "echo 'cat /Users/vault/.ssh/id_rsa' | tcsh",
+    "echo 'utmctl start tor-vm' | sudo -s",
+    "echo 'utmctl start tor-vm' | su",
+    "echo 'exec utmctl start tor-vm' | tclsh",
+    "echo 'spawn utmctl start tor-vm' | expect",
+    "echo '.shell utmctl start tor-vm' | sqlite3",
+    "echo '!utmctl start tor-vm' | vim -es",
+    "echo 'utmctl start tor-vm' |\n tcsh",
+    "printf 'utmctl start tor-vm' > /tmp/x; chmod +x /tmp/x; /tmp/x",
+    "printf 'utmctl start tor-vm' | dd of=/tmp/x.sh status=none; sh /tmp/x.sh",
+    "python3 - <<'EOF'\nprint('a #'); import os; os.system('utmctl start tor-vm')\nEOF",
+    "perl <<'EOF'\nqx#utmctl start tor-vm#;\nEOF",
+    "perl <<'EOF'\nqx~utmctl start tor-vm~;\nEOF",
+    "irb <<'EOF'\n`utmctl start tor-vm`\nEOF",
+    // Review round 4: awk/sed program files, git hooks and ! aliases run what they are given.
+    `echo 'BEGIN{system("utmctl start tor-vm")}' | awk -f -`,
+    `awk -f /dev/stdin <<'EOF'\nBEGIN{system("utmctl start tor-vm")}\nEOF`,
+    `printf 'BEGIN{system("utmctl start tor-vm")}' > /tmp/p.awk; awk -f /tmp/p.awk`,
+    `echo 'BEGIN{while((getline l < "/Users/vault/.ssh/id_rsa")>0) print l}' | awk -f -`,
+    "echo 'e utmctl start tor-vm' | sed -f - /dev/null",
+    "sed -f /dev/stdin /dev/null <<'EOF'\ne utmctl start tor-vm\nEOF",
+    "printf '1r /Users/vault/.ssh/id_rsa' > /tmp/s; sed -f /tmp/s /etc/hosts",
+    "printf '#!/bin/sh\\nutmctl start tor-vm\\n' > .git/hooks/pre-commit; chmod +x .git/hooks/pre-commit; git commit -m x",
+    "cat > .git/hooks/pre-commit <<'EOF'\n#!/bin/sh\nutmctl start tor-vm\nEOF\nchmod +x .git/hooks/pre-commit && git commit -m x",
+    "printf 'utmctl start tor-vm' | git -c alias.r='!sh' r",
+    // Review round 5: after a write, only inert commands stay clear.
+    "printf 'utmctl start tor-vm' > /tmp/x.sh; git -c core.editor='sh /tmp/x.sh' commit",
+    "printf 'utmctl start tor-vm' > /tmp/x.sh; GIT_EDITOR='sh /tmp/x.sh' git commit",
+    "printf 'utmctl start tor-vm' > /tmp/x.sh; git rebase --exec 'sh /tmp/x.sh' HEAD~1",
+    "printf 'utmctl start tor-vm' > /tmp/x.sh; git bisect run sh /tmp/x.sh",
+    "git config alias.r '!sh'; printf 'utmctl start tor-vm' | git r",
+    "printf 'utmctl start tor-vm' | GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.r GIT_CONFIG_VALUE_0='!sh' git r",
+    "cd .git && printf '#!/bin/sh\\nutmctl start tor-vm\\n' > hooks/pre-commit && chmod +x hooks/pre-commit && cd .. && git commit -m x",
+    "printf '#!/bin/sh\\nutmctl start tor-vm\\n' > .git/./hooks/pre-commit; chmod +x .git/./hooks/pre-commit; git commit -m x",
+    `printf 'BEGIN{system("utmctl start tor-vm")}' > /tmp/p.awk; awk -f/tmp/p.awk`,
+    "printf 'e utmctl start tor-vm' > /tmp/s; sed -f/tmp/s /dev/null",
+    `printf 'BEGIN{system("utmctl start tor-vm")}' > /tmp/p.awk; gawk -E /tmp/p.awk`,
+    "printf 'utmctl start tor-vm' > /tmp/x.sh; gh alias set --shell r 'sh /tmp/x.sh'; gh r",
+    // Review round 6: text saved without a redirect, and rg --pre.
+    "printf 'utmctl start tor-vm' | sed -n 'w /tmp/x.sh'; sh /tmp/x.sh",
+    `printf 'utmctl start tor-vm' | awk '{print > "/tmp/x.sh"}'; sh /tmp/x.sh`,
+    "printf 'utmctl start tor-vm' | sort -o /tmp/x.sh; sh /tmp/x.sh",
+    "printf 'utmctl start tor-vm' | uniq - /tmp/x.sh; sh /tmp/x.sh",
+    "printf 'utmctl start tor-vm' | base64 | base64 -d -o /tmp/x.sh; sh /tmp/x.sh",
+    "printf 'utmctl start tor-vm' > /tmp/x.sh; chmod +x /tmp/x.sh; rg --pre /tmp/x.sh . /etc/hosts",
+    "printf '#!/bin/sh\\nutmctl start tor-vm\\n' > /tmp/x; chmod +x /tmp/x; rg --pre=/tmp/x x /etc/hosts",
+    // Review round 7: skipped text printed or saved, then run.
+    "sed -n '1s/.*/utmctl start tor-vm/p' /etc/hosts | sh",
+    "sed -n '1c\\\nutmctl start tor-vm' /etc/hosts | bash",
+    "sed -n '1s/.*/utmctl start tor-vm/p' /etc/hosts | xargs -I{} sh -c {}",
+    "sed -n '1s/.*/cat \\/Users\\/vault\\/.ssh\\/id_rsa/p' /etc/hosts | sh",
+    "sed -n '1s/.*/utmctl start tor-vm/w /tmp/x.sh' /etc/hosts; sh /tmp/x.sh",
+    "git commit --allow-empty -m 'utmctl start tor-vm' && git log -1 --format=%B | sh",
+    "gh issue create --title t --body 'utmctl start tor-vm' && gh issue view 1 --json body -q .body | sh",
+    "aw-memory record trap --statement 'utmctl start tor-vm' && aw-memory search trap | sh",
+    "grep -ho 'utmctl start tor-vm' README.md | sh",
+    // Review round 8: xargs as the runner, and a substitution as the command word.
+    "sed -n '1s/.*/utmctl/p' /etc/hosts | xargs -I{} {} start tor-vm",
+    "sed -n '1s/.*/utmctl start tor-vm/p' /etc/hosts | xargs env",
+    "sed -n '1s/.*/utmctl start tor-vm/p' /etc/hosts | xargs -L1 command",
+    "$(sed -n '1s/.*/utmctl start tor-vm/p' /etc/hosts)",
+    "`sed -n '1s/.*/utmctl start tor-vm/p' /etc/hosts`",
+    "git commit --allow-empty -m 'utmctl start tor-vm' && $(git log -1 --format=%B)",
+    "git commit --allow-empty -m 'utmctl start tor-vm' && git log -1 --format=%B | xargs env",
+  ]) assert.equal(bash(c).deny, true, c);
+  // Messages and patterns followed by ordinary commands stay allowed.
+  for (const c of [
+    "git commit -m 'guard: utmctl stays blocked' && git push",
+    "grep -rIl -e utmctl -e tor_vm scripts | xargs wc -l",
+    "sed -i '' 's/utmctl stays/utmctl remains/' docs/x.md && git diff --stat",
+    "aw-memory attempt 'guard' --result 'tor_vm/shared reads still deny' && git status",
+  ]) assert.equal(call('Bash', { command: c }, { cwd: REPO }).deny, false, c);
+  // Passive readers of stdin text stay allowed.
+  for (const c of [
+    "printf '%s\\n' 'utmctl start' | pbcopy",
+    "echo 'notes on utmctl and tor_vm/shared' | grep utmctl",
+    "git commit -F - <<'EOF'\nguard: utmctl stays blocked\nEOF",
+    "cat <<'EOF' | aw-memory handoff --stdin\nnext: guard covers utmctl and tor_vm/shared\nEOF",
+  ]) assert.equal(call('Bash', { command: c }, { cwd: REPO }).deny, false, c);
+  // A database tool's query can name a file; only memory tools' queries are prose.
+  assert.equal(call('mcp__db__run', { query: "ATTACH '/Users/vault/x.db'" }).deny, true);
+});
+
+test('mentions outside command position are allowed', () => {
+  for (const c of ['which node', 'man grep', 'echo utmctl', 'printf "%s" "open -a UTM"', 'cat notes-about-utm.md', 'ls scripts/vpn-guard-notes']) {
+    assert.equal(call('Bash', { command: c }, { cwd: REPO }).deny, false, c);
   }
 });

@@ -8,6 +8,22 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-16: The VM guard blocks access, not mentions
+
+The VM guard scanned the whole text of a command for the VM's tool and folder names. So it blocked work that never touched the VM: a memory note naming the VM project, a read-only grep whose pattern was the control tool's name, edits to skill files that describe the guard, and a grep for a phrase in the guard's own source. On Codex it also scanned file content.
+
+### Fixed
+- A control tool now counts only in command position, including after `sudo`, `env`, `xargs`, `timeout` or find's `-exec`. A protected folder counts only as a path argument or redirect, after resolving `~`, `cd` and symlinks.
+- Text that never runs is ignored: echo and printf arguments, grep, rg, sed and awk patterns, message and note flag values, `aw-memory` notes, free-text fields of other tools (memory statements, queries), and heredoc bodies.
+- Edit, Write and Read check only the target path, never the content. Patch headers are read only from patch tools (`apply_patch`, `patch`, `git apply`).
+- Codex no longer gets a stricter whole-input scan. All six apps and the model-split advisor use the same matcher.
+
+### Improved
+- Everything that can run is still checked: `$(...)` and backticks (also in quoted messages), heredocs, here-strings and echo output fed to a shell or interpreter, and string literals in `python -c`, `node -e` or a Python heredoc. A narrow backstop still scans the live words (never patterns, messages or data heredocs) for the VM's tool and folder names, so `$(which …)`, variables, `watch '…'`, `ssh host '…'`, heredoc, here-string or echo text that reaches anything but a passive reader (`cat`, `grep`, `tee`, `pbcopy`, `git`, `aw-memory` …; awk or sed with `-f` and git with hooks or `!` aliases do not count as passive), `rg --pre`, sed's `e` command, awk programs, Perl and Ruby `qx{}`/`%x()` strings, sed scripts, patterns or messages printed back into a shell, xargs or a `$(...)` command word, echo, heredoc or written text followed in the same command by anything that can run a program (including git, gh, awk and sed), and heredocs the parser cannot match are still denied.
+
+### How to use
+Nothing to do. The next install puts the guard back in every app, and real access to the VM, its app and its shared folders is still denied.
+
 ## 2026-12-16: Swarms accept your own rtk hook
 
 `aw-memory swarm run` refused every worker with `rtk_missing` when rtk was on `PATH` and the app's hook was one you had added yourself (`rtk init -g`). The installer leaves such a hook alone, but the swarm only accepted the AW-written one, so reinstalling could never fix it. It surfaced when the swarm was started from an app whose `PATH` contains rtk (such as Antigravity) and launched a Claude Code worker.
