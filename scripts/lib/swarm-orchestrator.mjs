@@ -23,7 +23,7 @@
 // per thread at a time.
 import { spawnSync } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statfsSync, writeFileSync,
 } from 'node:fs';
@@ -35,7 +35,9 @@ import {
 import { protectedPathReason } from './vm-guard.mjs';
 import { VM_GUARD_APPS, vmGuardStatus } from './vm-guard-install.mjs';
 import { findRtkOnPath, hasExternalRtkHook, rtkHookInstalled } from './rtk-wiring.mjs';
-import { createTranscriptWriter, readableOutput, secretValuesFromEnv, transcriptPath } from './swarm-transcript.mjs';
+import { createTranscriptWriter, readableOutput, secretValuesFromEnv, transcriptEventsPath, transcriptPath } from './swarm-transcript.mjs';
+import { createEventLog } from './transcript/event-log.mjs';
+import { createTranscriptSession } from './transcript/session.mjs';
 import { buildUsage, defaultLimitProbe, detectBilling } from './swarm-usage.mjs';
 
 export const SWARM_STATE_SCHEMA = 'aw.swarm-state.v1';
@@ -49,6 +51,7 @@ const DEFAULT_IDLE_TTL_MS = 15 * 60_000;
 const DEFAULT_MAX_OUTPUT_BYTES = 4 * MiB;
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const ACTIVITY_WRITE_MS = 5000;
+const LIVE_POLL_MS = 700;
 const MAX_TASK_ID_LENGTH = 56; // leaves room for the '.critic' suffix inside validateId's 64
 const SHA_RE = /^[0-9a-f]{7,64}$/;
 
@@ -459,7 +462,7 @@ const eventText = (e) => [e?.item?.text, e?.text, e?.message, e?.item?.message].
 function finalAnswer(output) {
   const raw = String(output ?? '');
   const whole = tryParseJson(raw);
-  if (whole !== undefined) return typeof whole?.result === 'string' ? whole.result : '';
+  if (whole !== undefined) return typeof whole?.result === 'string' ? whole.result : (typeof whole?.response === 'string' ? whole.response : '');
   const events = raw.split('\n').map(tryParseJson).filter((e) => e && typeof e === 'object');
   if (!events.length) return raw;
   const isAgent = (e) => e.item?.type === 'agent_message' || /agent|assistant/i.test(String(e.type ?? e.item?.type ?? ''));
@@ -543,6 +546,21 @@ const summarize = (profile, result) => ({
   idleKilled: Boolean(result.idleKilled), errorCode: result.errorCode ?? null,
 });
 
+// The last stream-json line that is the run's final result (claude: type "result"; agy: event "result").
+export function lastResultLine(stdout) {
+  if (typeof stdout !== 'string') return null;
+  const lines = stdout.split('\n');
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i].trim();
+    if (!line.startsWith('{') || !line.includes('"result"')) continue;
+    try {
+      const event = JSON.parse(line);
+      if (event && (event.type === 'result' || event.event === 'result')) return line;
+    } catch { /* not a whole JSON line: keep looking */ }
+  }
+  return null;
+}
+
 // A worker's own stdout is repo text and must not cool a profile down. Only claude's JSON error envelope
 // ({ is_error: true, result }) is provider output; its `result` is passed on, anything else is dropped.
 function claudeErrorStdout(stdout) {
@@ -620,6 +638,8 @@ function makeExecutor({ repo, threadId, wave, registry, profiles, guardOptions, 
     let lastTouch = Date.now();
     let writer = null;
     let billing = null;
+    let session = null;
+    let pollTimer = null;
     const streamed = { stdout: false, stderr: false };
     const startedAt = new Date().toISOString();
     try {
@@ -641,13 +661,25 @@ function makeExecutor({ repo, threadId, wave, registry, profiles, guardOptions, 
         writer = null; // a transcript problem must never fail the worker
         process.emitWarning(`transcript disabled for ${task.id}: ${error.message}`);
       }
-      const launch = registry.buildWorkerLaunch(profile, { prompt: task.prompt, cwd, readOnly: Boolean(task.readOnly), isolated: task.isolated === true, outputFile: null });
+      // The live, structured transcript the board renders. Like the plain one it can never fail the worker.
+      const copilotSessionId = profile.harness === 'copilot' ? randomUUID() : undefined;
+      try {
+        const log = createEventLog({ file: transcriptEventsPath(repo, threadId, task.id), secrets: secretValuesFromEnv(workerEnv), append: attempt > 0 });
+        session = createTranscriptSession({ harness: profile.harness, cwd, prompt: task.prompt, sessionId: copilotSessionId, log });
+        pollTimer = setInterval(() => session?.poll(), LIVE_POLL_MS);
+        pollTimer.unref?.();
+      } catch (error) {
+        session = null;
+        process.emitWarning(`live transcript disabled for ${task.id}: ${error.message}`);
+      }
+      const launch = registry.buildWorkerLaunch(profile, { prompt: task.prompt, cwd, readOnly: Boolean(task.readOnly), isolated: task.isolated === true, outputFile: null, live: Boolean(session), sessionId: copilotSessionId });
       result = await runner({
         launch, env: workerEnv, timeoutMs, idleTtlMs,
         onEvent: (e) => {
           if (e.type === 'start') updateWorkerState(repo, threadId, task.id, { pid: e.pid, pgid: e.pgid });
           else if (e.type === 'output') {
-            // Claude's stdout is one JSON envelope: it is written readable at the end, not streamed raw.
+            if (typeof e.text === 'string') safeSession(() => (e.stream === 'stderr' ? session?.stderr(e.text) : session?.stdout(e.text)));
+            // Claude's stdout is a JSON stream: it is written readable at the end, not streamed raw.
             if (typeof e.text === 'string' && !(profile.harness === 'claude' && e.stream === 'stdout')) {
               streamed[e.stream === 'stderr' ? 'stderr' : 'stdout'] = true;
               safeWrite(writer, e.stream, e.text);
@@ -659,6 +691,14 @@ function makeExecutor({ repo, threadId, wave, registry, profiles, guardOptions, 
           }
         },
       });
+      // A runner that did not stream (tests, replays) still gets a transcript from its final output.
+      if (!streamed.stdout && result.stdout) safeSession(() => session?.stdout(result.stdout));
+      if (!streamed.stderr && (result.stderr || result.spawnError)) safeSession(() => session?.stderr(result.stderr || result.spawnError));
+      // The run's final summary from the live stream: it survives the captured-output cap, and keeps the
+      // verdict and usage parsers reading the single-JSON shape they were written for.
+      // When the session could not catch it (no live transcript, an oversized line) read it from the stdout itself.
+      const envelope = session?.envelope() ?? (session ? lastResultLine(result.stdout) : null);
+      if (envelope && (profile.harness === 'claude' || profile.harness === 'agy')) result = { ...result, stdout: envelope };
       // Output a stream did not already deliver (non-streaming runners, claude's envelope) is written now.
       const rest = (text) => (text ? `${text}${text.endsWith('\n') ? '' : '\n'}` : '');
       if (!streamed.stdout) safeWrite(writer, 'stdout', rest(readableOutput(profile.harness, result.stdout)));
@@ -668,10 +708,12 @@ function makeExecutor({ repo, threadId, wave, registry, profiles, guardOptions, 
       if (!streamed.stderr) safeWrite(writer, 'stderr', `${result.stderr}\n`);
     }
     try { writer?.end(); } catch (error) { process.emitWarning(`transcript flush failed: ${error.message}`); }
+    clearInterval(pollTimer);
+    safeSession(() => session?.finish({ exitCode: result.exitCode ?? null, error: result.spawnError ?? (result.timedOut ? 'The worker timed out.' : result.idleKilled ? 'The worker was stopped for being idle.' : null) }));
     // Wave-2 writers have no shell: the orchestrator commits their work so the reviewed sha is its own.
     const commit = task.worktree && !failedRun(result) ? commitWorkerChanges(git, task.worktree, threadId, task.id, baseSha) : null;
     if (commit?.error === 'commit_failed') result = { ...result, errorCode: 'commit_failed', stderr: `${result.stderr ?? ''}\n${commit.detail}` };
-    const usageInfo = collectUsage({ profile, billing, env, result, limitProbe });
+    const usageInfo = collectUsage({ profile, billing, env, result, limitProbe, liveLimits: session?.limits() ?? null });
     updateWorkerState(repo, threadId, task.id, {
       ...(commit?.sha ? { commitSha: commit.sha } : {}), ...(commit?.error === 'no_changes' ? { commit: 'no_changes' } : {}),
       status: failedRun(result) ? (result.timedOut || result.idleKilled ? 'killed' : 'failed') : 'done',
@@ -681,16 +723,21 @@ function makeExecutor({ repo, threadId, wave, registry, profiles, guardOptions, 
   };
 }
 
+// The live transcript is display-only: whatever goes wrong inside it is a warning, never a worker failure.
+function safeSession(fn) {
+  try { fn(); } catch (error) { process.emitWarning(`live transcript failed: ${error.message}`); }
+}
+
 function safeWrite(writer, stream, text) {
   if (!writer || !text) return;
   try { writer.write(stream, text); } catch (error) { process.emitWarning(`transcript write failed: ${error.message}`); }
 }
 
 // Never throws: usage is display-only, so a parser or probe failure only means "unavailable".
-function collectUsage({ profile, billing, env, result, limitProbe }) {
+function collectUsage({ profile, billing, env, result, limitProbe, liveLimits = null }) {
   const mode = billing ?? { mode: 'unknown', plan: 'not determined (worker did not start)' };
   try {
-    return { usage: buildUsage({ profile, billing: mode, stdout: result.stdout, env, limitProbe }) };
+    return { usage: buildUsage({ profile, billing: mode, stdout: result.stdout, env, limitProbe, liveLimits }) };
   } catch (error) {
     return { usage: { tokens: null, tokensNote: `usage unavailable: ${error.message}`, costUsd: null, costNote: null, limit: null, limitNote: null } };
   }

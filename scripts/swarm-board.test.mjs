@@ -153,13 +153,19 @@ test('security headers on every response, 405 for non-GET, 404 for unknown paths
   assert.equal((await get(board.port, '/nope')).status, 404);
 });
 
-test('page is self-contained: no select, no external URLs, no innerHTML', () => {
-  const html = readFileSync(new URL('./assets/swarm-board.html', import.meta.url), 'utf8');
+test('page is self-contained: no select, no external URLs, no innerHTML, in the page or any script it loads', () => {
+  const read = (name) => readFileSync(new URL(`./assets/${name}`, import.meta.url), 'utf8');
+  const html = read('swarm-board.html');
   assert.doesNotMatch(html, /<select/i);
   assert.doesNotMatch(html, /https?:\/\//i);
-  assert.doesNotMatch(html, /innerHTML|outerHTML|insertAdjacentHTML|document\.write/);
-  assert.match(html, /prefers-color-scheme: dark/);
   assert.match(html, /aria-live="polite"/);
+  for (const name of ['board.js', 'transcript-render.mjs']) {
+    const source = read(name);
+    assert.doesNotMatch(source, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\(|new Function/, name);
+  }
+  const css = read('board.css');
+  assert.match(css, /prefers-color-scheme: light/);
+  assert.doesNotMatch(css, /https?:\/\/|@import/i);
 });
 
 test('snapshot has no secret fields and clips strings', () => {

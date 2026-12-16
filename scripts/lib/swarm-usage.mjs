@@ -19,11 +19,11 @@ const API_KEY_VARS = {
 };
 const PLAN_NAMES = { claude: 'Claude plan login', codex: 'ChatGPT/Codex login', agy: 'Antigravity login', cursor: 'Cursor plan', copilot: 'GitHub Copilot plan' };
 const NOT_EXPOSED = {
-  claude: 'Claude Code does not expose plan limits to headless runs',
-  codex: 'Codex does not expose plan limits to headless runs',
-  cursor: 'Cursor does not expose plan limits to headless runs',
-  copilot: 'Copilot does not expose plan limits to headless runs',
-  opencode: 'OpenCode does not expose plan limits',
+  claude: 'Claude Code reported no plan limit in this run',
+  codex: 'Codex reported no plan limit in this run',
+  cursor: 'Cursor keeps no plan limit on this machine',
+  copilot: 'Copilot keeps no plan limit on this machine',
+  opencode: 'OpenCode keeps no plan limit',
 };
 
 // `env` is the environment the worker actually receives (after scopedKeyEnv).
@@ -129,10 +129,24 @@ export function defaultLimitProbe(harness, { run = spawnSync, now = Date.now } =
 }
 export const resetLimitProbeCache = () => { agyCache = null; };
 
+// Live readings arrive as used percent per window; the board shows remaining percent like `agy usage`.
+function liveLimitWindows(live) {
+  const windows = (Array.isArray(live?.windows) ? live.windows : [])
+    .filter((w) => Number.isFinite(w?.usedPct))
+    .map((w) => ({
+      group: String(live.plan ?? '').slice(0, 60), window: String(w.label ?? w.id ?? '').slice(0, 20),
+      remainingPct: Math.round(Math.max(0, 100 - w.usedPct) * 10) / 10,
+      resetsAt: Number.isFinite(w.resetsAt) ? new Date(w.resetsAt).toISOString() : null,
+    }));
+  return windows.length ? { windows } : null;
+}
+
 const modelFamilyGroup = (family) => (family === 'gemini' ? 'gemini' : 'claude and gpt');
 
 // Builds the usage object stored on the worker. `limitProbe(harness)` -> { windows } | null.
-export function buildUsage({ profile, billing, stdout, env = process.env, limitProbe = defaultLimitProbe, prices }) {
+// `liveLimits` is the plan-limit reading the app itself reported during the run (Claude's rate_limit_event,
+// Codex's rollout), as { windows: [{ id, label?, usedPct, resetsAt (epoch ms) }], source }.
+export function buildUsage({ profile, billing, stdout, env = process.env, limitProbe = defaultLimitProbe, prices, liveLimits = null }) {
   const parsed = parseTokenUsage(profile.harness, stdout);
   const tokens = parsed?.tokens ?? null;
   // The model the run reports beats the profile's (a profile may say `opus`; the run says the full id).
@@ -161,8 +175,10 @@ export function buildUsage({ profile, billing, stdout, env = process.env, limitP
     }
   } else if (billing.mode === 'subscription') {
     usage.costNote = 'subscription: no per-token cost';
-    const limit = limitProbe(profile.harness);
-    if (limit) {
+    const live = liveLimitWindows(liveLimits);
+    const limit = live ?? limitProbe(profile.harness);
+    if (live) usage.limit = { source: liveLimits.source ?? 'reported by the app', windows: live.windows };
+    else if (limit) {
       const want = modelFamilyGroup(profile.family);
       const relevant = limit.windows.filter((w) => w.group.toLowerCase().includes(want));
       usage.limit = { source: 'agy usage', windows: relevant.length ? relevant : limit.windows };

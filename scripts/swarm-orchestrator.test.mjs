@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { cleanupActiveProcessGroups } from './lib/process-supervisor.mjs';
 import * as realRegistry from './lib/worker-registry.mjs';
 import {
-  MAX_CRITIC_DIFF_CHARS, addsGitlink, assertWorkerGuards, defaultRtkWired, boundedPool, capDiff, checkMergeAllowed, computeConcurrency, defaultGit, parseCriticVerdict,
+  MAX_CRITIC_DIFF_CHARS, addsGitlink, assertWorkerGuards, defaultRtkWired, boundedPool, capDiff, checkMergeAllowed, computeConcurrency, defaultGit, lastResultLine, parseCriticVerdict,
   parseMemAvailable, parseVmStat, prepareWorktree, pruneSwarm, readHardware, readSwarmState, recordCriticVerdict,
   readVerdicts, writeVerdicts, runSupervisedWorker, runSwarm, runWave, swarmStatePath, updateWorkerState, validateId, validateTaskId, verdictsPath,
   scopedKeyEnv, writeSwarmState,
@@ -1034,4 +1034,16 @@ test('only the critic launch is isolated, so only it may trust its folder', asyn
   await realRegistrySwarm({ runner, registry, wave2: [{ id: 'impl', profileId: 'claude', prompt: 'build', isolated: true }] });
   assert.deepEqual(launches.filter((l) => l.critic).map((l) => [l.isolated, l.readOnly]), [[true, true]]);
   assert.ok(launches.filter((l) => !l.critic).every((l) => l.isolated === false));
+});
+
+test('lastResultLine finds the final result of a stream when the live session missed it', () => {
+  const stream = [
+    JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'hi' }] } }),
+    JSON.stringify({ type: 'result', result: 'ok\n[APPROVED]', usage: { input_tokens: 3 } }),
+    '',
+  ].join('\n');
+  assert.equal(parseCriticVerdict(lastResultLine(stream)), 'approved', 'the envelope still yields the verdict');
+  assert.notEqual(lastResultLine(JSON.stringify({ event: 'result', result: { response: 'x' } })), null, 'agy shape');
+  assert.equal(lastResultLine('plain text'), null);
+  assert.equal(lastResultLine(undefined), null);
 });
