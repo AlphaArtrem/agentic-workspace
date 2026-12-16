@@ -9,8 +9,12 @@ export const NUDGE_SKILL = 'aw-workspace-subagent-orchestration';
 export const THRESHOLDS = { researchReads: 12, wideFiles: 6, deepLines: 200 };
 export const SUBAGENT_WRAPUP_THRESHOLD = 80_000;
 export const SUBAGENT_WRAPUP_MAX_CHARS = 200;
+export const SWARM_SKILL = 'aw-workspace-swarm-orchestration';
+export const SWARM_NUDGE = `[aw-skills] Swarms in any app run through \`aw-memory swarm run --plan <file>\` (skill ${SWARM_SKILL}), not the app's native workflow tool: only that shows the run on \`aw-memory board\`, isolates writers and gets a critic. Switch, or say in one line why it cannot do this task.`;
 export const SUBAGENT_WRAPUP_NUDGE = '[aw-skills] Budget reached: stop exploring, write a checkpoint (path:line, done/not done, next step) and report now.';
 
+// Native multi-worker tools. Only names seen in real hook payloads belong here (Claude Code's Workflow).
+const NATIVE_SWARM_TOOLS = new Set(['Workflow']);
 const EDIT_TOOLS = new Set(['Edit', 'MultiEdit', 'Write', 'NotebookEdit']);
 const SEARCH_TOOLS = new Set(['Grep', 'Glob']);
 // Shell commands that only look at code. Agents often research with these instead of Read, so they count too.
@@ -21,7 +25,7 @@ const READ_ONLY_SHELL = /^\s*(cat|head|tail|less|grep|rg|find|ls|wc|tree|sed -n|
 const stripRtk = (command) => String(command ?? '').replace(/^\s*rtk\s+(?:read\b)?/, (prefix) => (/read$/.test(prefix) ? 'cat' : ''));
 
 export function emptyTask() {
-  return { reads: [], edits: [], firstEditSeen: false, readsBeforeFirstEdit: 0, searchesBeforeFirstEdit: 0, lines: 0, skillLoaded: false, nudged: false };
+  return { reads: [], edits: [], firstEditSeen: false, readsBeforeFirstEdit: 0, searchesBeforeFirstEdit: 0, lines: 0, skillLoaded: false, nudged: false, nativeSwarm: false, swarmNudged: false };
 }
 
 // A task is one user prompt in one session.
@@ -186,14 +190,15 @@ export function harnessSessionId(harness, input) {
   return typeof id === 'string' && id.trim() ? id : null;
 }
 
-// Codex and Cursor give a turn / generation id, so a new one starts a fresh task. Copilot gives none:
-// one task per session.
-export function harnessTaskKey(harness, input) {
+// Codex and Cursor give a turn / generation id, so a new one starts a fresh task. Copilot's postToolUse
+// gives none, so the hook counts userPromptSubmitted events per session and passes the count as `prompt`;
+// without one yet, the whole session is one task.
+export function harnessTaskKey(harness, input, prompt = 0) {
   const session = harnessSessionId(harness, input);
   if (session === null) return null;
   if (harness === 'codex') return `${session}::${input.turn_id || 'no-turn'}`;
   if (harness === 'cursor') return `${session}::${input.generation_id || 'no-gen'}`;
-  return `${session}::session`;
+  return prompt > 0 ? `${session}::p${prompt}` : `${session}::session`;
 }
 
 // Newline count + 1 for non-empty text; anything else counts as zero.
@@ -217,7 +222,9 @@ export function updateTask(task, toolCalls) {
   for (const call of Array.isArray(toolCalls) ? toolCalls : []) {
     const name = call?.tool_name;
     const input = call?.tool_input && typeof call.tool_input === 'object' ? call.tool_input : {};
-    if (name === 'Skill') {
+    if (NATIVE_SWARM_TOOLS.has(name)) {
+      next.nativeSwarm = true;
+    } else if (name === 'Skill') {
       if (typeof input.skill === 'string' && input.skill.includes('subagent-orchestration')) next.skillLoaded = true;
     } else if (name === 'Read') {
       // Reads only matter until the first edit; stop storing them afterwards.
@@ -240,7 +247,10 @@ export function updateTask(task, toolCalls) {
 
 // Order matters: research, then wide, then deep. Research is frozen once the first edit lands, so
 // checking it on later batches cannot fire for reads that came after the edit.
+// A native swarm nudge is independent of the research/wide/deep one: it fires once per task even after the
+// orchestration skill is loaded or another nudge was sent.
 export function nudgeFor(task) {
+  if (task.nativeSwarm && !task.swarmNudged) return { signal: 'native_swarm', text: SWARM_NUDGE };
   if (task.skillLoaded || task.nudged) return null;
   let signal = null;
   let reason = null;
@@ -261,6 +271,12 @@ export function nudgeFor(task) {
     signal,
     text: `[aw-skills] This task ${reason}. Load the ${NUDGE_SKILL} skill and follow its fit check, or say in one line why this task does not need it.`,
   };
+}
+
+// Records that a nudge was sent so it is not sent again for the same task.
+export function markNudged(task, nudge) {
+  if (nudge?.signal === 'native_swarm') task.swarmNudged = true;
+  else task.nudged = true;
 }
 
 export function agentIdOf(input) {

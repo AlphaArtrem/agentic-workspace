@@ -168,13 +168,13 @@ const shQuote = (value) => `'${String(value).replaceAll("'", `'"'"'`)}'`;
 const psQuote = (value) => String(value).replaceAll("'", "''");
 const resolveHookPath = (path) => (/^[A-Za-z]:[\\/]/.test(String(path)) ? String(path) : resolve(String(path)));
 
-function unixHarnessCommand(path, runtime, harness) {
-  return `[ -f ${shQuote(path)} ] && [ -x ${shQuote(runtime)} ] || exit 0; ${shQuote(runtime)} ${shQuote(path)} --harness ${harness} || exit 0 # ${NUDGE_MARKER}`;
+function unixHarnessCommand(path, runtime, harness, extra = '') {
+  return `[ -f ${shQuote(path)} ] && [ -x ${shQuote(runtime)} ] || exit 0; ${shQuote(runtime)} ${shQuote(path)} --harness ${harness}${extra} || exit 0 # ${NUDGE_MARKER}`;
 }
 
 // `$input |` forwards the hook's stdin to node (a bare `& node` gets none), as vm-guard-install does.
-function powershellHarnessCommand(path, runtime, harness) {
-  return `if ((Test-Path -LiteralPath '${psQuote(path)}' -PathType Leaf) -and (Test-Path -LiteralPath '${psQuote(runtime)}' -PathType Leaf)) { $input | & '${psQuote(runtime)}' '${psQuote(path)}' --harness ${harness} }; exit 0 # ${NUDGE_MARKER}`;
+function powershellHarnessCommand(path, runtime, harness, extra = '') {
+  return `if ((Test-Path -LiteralPath '${psQuote(path)}' -PathType Leaf) -and (Test-Path -LiteralPath '${psQuote(runtime)}' -PathType Leaf)) { $input | & '${psQuote(runtime)}' '${psQuote(path)}' --harness ${harness}${extra} }; exit 0 # ${NUDGE_MARKER}`;
 }
 
 export function codexNudgeEntry(path = NUDGE_HOOK_PATH, { runtime = stableNodePath() } = {}) {
@@ -205,12 +205,17 @@ export function cursorNudgeEntry(path = NUDGE_HOOK_PATH, { platform = process.pl
   return { matcher: CURSOR_NUDGE_MATCHER, command: unixHarnessCommand(resolved, runtime, 'cursor'), timeout: NUDGE_TIMEOUT_SECONDS };
 }
 
-export function copilotNudgeEntry(path = NUDGE_HOOK_PATH, { runtime = stableNodePath() } = {}) {
+// Copilot sends no turn id, so a second entry on userPromptSubmitted (`--event prompt`) counts prompts and
+// the hook keys each postToolUse task by that count.
+export const COPILOT_PROMPT_EVENT = 'userPromptSubmitted';
+
+export function copilotNudgeEntry(path = NUDGE_HOOK_PATH, { runtime = stableNodePath(), event = 'tool' } = {}) {
   const resolved = resolveHookPath(path);
+  const extra = event === 'prompt' ? ' --event prompt' : '';
   return {
     type: 'command',
-    bash: unixHarnessCommand(resolved, runtime, 'copilot'),
-    powershell: powershellHarnessCommand(resolved, runtime, 'copilot'),
+    bash: unixHarnessCommand(resolved, runtime, 'copilot', extra),
+    powershell: powershellHarnessCommand(resolved, runtime, 'copilot', extra),
     timeoutSec: NUDGE_TIMEOUT_SECONDS,
   };
 }
@@ -227,12 +232,12 @@ function nestedGroups(settings) {
   return groups;
 }
 
-function flatList(settings) {
+function flatList(settings, event = FLAT_NUDGE_EVENT) {
   if (settings.hooks === undefined) return [];
   if (!isPlainObject(settings.hooks)) throw new TypeError('"hooks" is not an object');
-  const list = settings.hooks[FLAT_NUDGE_EVENT];
+  const list = settings.hooks[event];
   if (list === undefined) return [];
-  if (!Array.isArray(list)) throw new TypeError(`"hooks.${FLAT_NUDGE_EVENT}" is not an array`);
+  if (!Array.isArray(list)) throw new TypeError(`"hooks.${event}" is not an array`);
   return list;
 }
 
@@ -281,47 +286,51 @@ export function removeCodexNudgeHook(settings) {
   return next;
 }
 
-export function flatNudgeHookInstalled(settings) {
+export function flatNudgeHookInstalled(settings, event = FLAT_NUDGE_EVENT) {
   try {
-    return isPlainObject(settings) && flatList(settings).some(isOursFlat);
+    return isPlainObject(settings) && flatList(settings, event).some(isOursFlat);
   } catch {
     return false;
   }
 }
 
-function mergeFlatNudge(settings, wanted) {
+function mergeFlatNudge(settings, wanted, event = FLAT_NUDGE_EVENT) {
   if (!isPlainObject(settings)) throw new TypeError('settings is not an object');
   const next = structuredClone(settings);
-  const list = flatList(next);
+  const list = flatList(next, event);
   const at = list.findIndex(isOursFlat);
   if (at >= 0) list[at] = { ...list[at], ...wanted };
   else list.push(wanted);
   next.version ??= 1;
   next.hooks ??= {};
-  next.hooks[FLAT_NUDGE_EVENT] = list;
+  next.hooks[event] = list;
   return next;
 }
 
-export function removeFlatNudgeHook(settings) {
+export function removeFlatNudgeHook(settings, event = FLAT_NUDGE_EVENT) {
   if (!isPlainObject(settings)) return settings;
   const next = structuredClone(settings);
   let list;
   try {
-    list = flatList(next);
+    list = flatList(next, event);
   } catch {
     return next;
   }
   const kept = list.filter((hook) => !isOursFlat(hook));
   if (kept.length === list.length) return next;
-  if (kept.length > 0) next.hooks[FLAT_NUDGE_EVENT] = kept;
-  else delete next.hooks[FLAT_NUDGE_EVENT];
+  if (kept.length > 0) next.hooks[event] = kept;
+  else delete next.hooks[event];
   if (Object.keys(next.hooks).length === 0) delete next.hooks;
   return next;
 }
 
 export const mergeCursorNudgeHook = (settings, entry = cursorNudgeEntry()) => mergeFlatNudge(settings, entry);
-export const mergeCopilotNudgeHook = (settings, entry = copilotNudgeEntry()) => mergeFlatNudge(settings, entry);
+export const mergeCopilotNudgeHook = (settings, entry = copilotNudgeEntry(), promptEntry = copilotNudgeEntry(NUDGE_HOOK_PATH, { event: 'prompt' })) => (
+  mergeFlatNudge(mergeFlatNudge(settings, entry), promptEntry, COPILOT_PROMPT_EVENT)
+);
 export const removeCursorNudgeHook = removeFlatNudgeHook;
-export const removeCopilotNudgeHook = removeFlatNudgeHook;
+export const removeCopilotNudgeHook = (settings) => removeFlatNudgeHook(removeFlatNudgeHook(settings), COPILOT_PROMPT_EVENT);
 export const cursorNudgeHookInstalled = flatNudgeHookInstalled;
-export const copilotNudgeHookInstalled = flatNudgeHookInstalled;
+export const copilotNudgeHookInstalled = (settings) => (
+  flatNudgeHookInstalled(settings) && flatNudgeHookInstalled(settings, COPILOT_PROMPT_EVENT)
+);

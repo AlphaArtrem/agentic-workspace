@@ -504,3 +504,11 @@ test('an agent with an unknown tier fails every per-app build, and a missing tie
   await assert.rejects(buildAntigravityAgents(scratch), /odd\.md:.*unknown model tier/);
   assert.throws(() => parseAgentDefinition('x.md', '---\nname: x\ndescription: d\n---\nb'), /needs a tier/);
 });
+
+test('global instructions route swarms to aw-memory swarm run and fit the cap', async () => {
+  const outputs = await buildGlobalInstructions();
+  for (const path of ['.agents/global/CLAUDE.md', '.agents/global/AGENTS.md']) {
+    assert.match(outputs[path], /Swarms in any app: `aw-memory swarm run`, never a native swarm tool/, path);
+    assert.ok(Buffer.byteLength(outputs[path]) <= 4300, path);
+  }
+});

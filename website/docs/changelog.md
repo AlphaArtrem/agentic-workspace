@@ -24,6 +24,42 @@ Agent files and swarm tasks named Claude models, which mean nothing in Codex, Cu
 ### How to use
 Nothing to do. The next install regenerates every app's agent files with the right model for its tier, and orchestrated work follows the thinner rules on its own. A swarm task that names only a `tier` needs a profile in `~/.aw-memory/worker-profiles.json` that declares `tier`; the built-in profiles declare none, so use `profileId` otherwise.
 
+## 2026-12-16: Memory hooks never run a repository's git fsmonitor
+
+Memory hooks run git in your repo on every turn: the branch lookup, `git status` at session close, and `ls-files`. A repository can set `core.fsmonitor` to any command, and git runs it whenever it refreshes the index. So opening an untrusted repo in an agent app could run that command through a memory hook.
+
+### Fixed
+- mnema now passes `-c core.fsmonitor= -c core.hooksPath=/dev/null` on every git call its hooks make in your repo (mnema PR 39). A test plants a marker-writing fsmonitor and checks it never runs.
+
+### How to use
+Nothing to do. The next install picks it up.
+
+## 2026-12-16: Copilot's routing nudge counts per prompt
+
+Copilot CLI sends no turn id on a tool call, so the routing nudge treated a whole Copilot session as one task. In a long session the counts built up across many prompts and the nudge fired at most once. Codex and Cursor already restart per turn or generation; Copilot now restarts per prompt too.
+
+### Improved
+- The Copilot hook is also installed on `userPromptSubmitted`. That event only bumps a per-session prompt counter (it prints nothing), and each count starts a fresh task. Six edits spread over two prompts no longer nudge, and six in each prompt nudge each time. `aw-skills hooks status --target copilot` reports installed only when both entries are present.
+
+### How to use
+Nothing to do. The next install adds the second Copilot hook entry and keeps your other hooks. Each prompt then gets its own count, so the nudge can appear once per prompt. `AW_SKILLS_NUDGE=off` still turns it off.
+## 2026-12-16: Swarms in any app run through `aw-memory swarm`
+
+A swarm launched with an app's own workflow tool is invisible to `aw-memory board`, has no worktree isolation and gets no critic from another model family. A session that ran swarms through Claude Code's `Workflow` tool showed nothing on the board for exactly that reason.
+
+### Added
+- A rule in the global instructions: swarms (parallel workers) in any app, CLI or MCP client run through `aw-memory swarm run`, never the app's native swarm tool.
+- A routing line in Claude Code: the first time a task calls the native `Workflow` tool, the agent is told to use `aw-memory swarm run` instead, or say in one line why it cannot. It fires once per prompt and is separate from the research, wide and deep line.
+
+### Improved
+- The swarm and subagent orchestration skills now state the routing rule: a single `scout`, `runner` or `implementer` subagent is not a swarm and stays allowed.
+
+### Removed
+- To stay under the 4,300-byte cap on the global instructions, three phrases were shortened: the note to say which of memory or docs is stale, "unexplained shorthand" in the summary style line, and "each with only the facts needed" after the subagent roles.
+
+### How to use
+Nothing to do. The next install picks up the rule. Codex, Cursor, Copilot CLI and Antigravity get the instruction only, because their native swarm tool names have not been confirmed in live hook payloads. `AW_SKILLS_NUDGE=off` silences the Claude Code line.
+
 ## 2026-12-16: The routing nudge works in Codex, Cursor and Copilot
 
 The one-line nudge that points a big task at `aw-workspace-subagent-orchestration` only ran in Claude Code and Antigravity. In Codex, Cursor and Copilot CLI an agent could read 30 files or rewrite 10 without ever being reminded. A live check confirmed that all three apps put text a post-tool hook prints into the model's context, so the same nudge now runs there.

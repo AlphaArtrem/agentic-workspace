@@ -13,6 +13,7 @@ import {
   harnessTaskKey,
   isSystemMessageWakeup,
   normalizeAntigravityToolCall,
+  markNudged,
   normalizeHarnessToolCall,
   nudgeFor,
   readSubagentContextUsage,
@@ -109,7 +110,11 @@ const HARNESS_REPLY = {
 
 // Codex, Cursor and Copilot CLI PostToolUse: one call per tool, nudge at most once per task.
 // Silent on every other path; errors go to hook.log.
-function runHarness(harness, raw) {
+// With `--event prompt` (Copilot userPromptSubmitted) it only bumps the session's prompt counter, so the
+// next postToolUse starts a fresh task; Copilot sends no turn id.
+const PROMPT_COUNTER_KEY = '__prompts';
+
+function runHarness(harness, raw, event) {
   if (process.env.AW_SKILLS_NUDGE === 'off' || !HARNESSES.includes(harness) || !raw.trim()) return;
   const dir = stateDir();
   try {
@@ -119,10 +124,14 @@ function runHarness(harness, raw) {
     mkdirSync(dir, { recursive: true });
     const file = join(dir, `${harness}-${safeName(session)}.json`);
     const state = loadState(file);
-    const key = harnessTaskKey(harness, input);
+    if (event === 'prompt') {
+      saveState(file, state, PROMPT_COUNTER_KEY, { count: (Number(state[PROMPT_COUNTER_KEY]?.count) || 0) + 1 });
+      return;
+    }
+    const key = harnessTaskKey(harness, input, Number(state[PROMPT_COUNTER_KEY]?.count) || 0);
     const task = updateTask({ ...emptyTask(), ...state[key] }, normalizeHarnessToolCall(harness, input));
     const nudge = nudgeFor(task);
-    if (nudge) task.nudged = true;
+    if (nudge) markNudged(task, nudge);
     saveState(file, state, key, task);
     // Print before housekeeping, so a pruning error cannot swallow the nudge.
     if (nudge) process.stdout.write(JSON.stringify(HARNESS_REPLY[harness](nudge.text)));
@@ -141,7 +150,8 @@ async function main() {
   }
   const harnessAt = process.argv.indexOf('--harness');
   if (harnessAt !== -1) {
-    runHarness(process.argv[harnessAt + 1], raw);
+    const eventAt = process.argv.indexOf('--event');
+    runHarness(process.argv[harnessAt + 1], raw, eventAt === -1 ? undefined : process.argv[eventAt + 1]);
     return;
   }
   const isAntigravityFlag = process.argv.includes('--antigravity');
@@ -235,7 +245,7 @@ async function main() {
       const task = { ...emptyTask(), ...state[key] };
       const nudge = nudgeFor(task);
       if (nudge) {
-        task.nudged = true;
+        markNudged(task, nudge);
         saveState(file, state, key, task);
         writeOut(JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: nudge.text } }] }));
       } else {
@@ -264,7 +274,7 @@ async function main() {
     const key = taskKey(input);
     const task = updateTask({ ...emptyTask(), ...state[key] }, input.tool_calls);
     const nudge = nudgeFor(task);
-    if (nudge) task.nudged = true;
+    if (nudge) markNudged(task, nudge);
 
     saveState(file, state, key, task);
 

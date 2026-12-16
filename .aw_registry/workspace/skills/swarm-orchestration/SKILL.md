@@ -9,6 +9,10 @@ description: Use when launching or coordinating a multi-agent swarm on a shared 
 
 Coordinate a peer-to-peer multi-agent swarm on a shared message board so empirical assumptions, math, edge cases, and deployment dependencies are challenged and verified before code lands — turning multi-agent token spend into lower defect risk rather than parallel hub-and-spoke ticket execution.
 
+## Routing Rule
+
+Launch every swarm (several parallel workers that run, write or review together) with `aw-memory swarm run --plan <file>`, in any app, CLI or MCP client. Do not use the app's own swarm, workflow or team tool (Claude Code `Workflow`, Codex `spawn_agent` fan-out, Cursor, Copilot, OpenCode or Antigravity equivalents) for that: only `aw-memory swarm` shows the run on `aw-memory board`, caps workers by hardware, isolates writers in worktrees, gets every Wave-2 commit a critic from another model family, and records verdicts. A single bounded in-app subagent (`scout`, `runner`, `implementer`) is not a swarm and stays allowed. If `aw-memory swarm run` cannot do the job, say why in one line before falling back to a native tool.
+
 ## Workflow
 
 1. **Check fit (peer swarm vs. subagents):** Choose a shared-board swarm when a problem has coupled unknowns, high blast radius, or subtle failure surfaces (latency physics, financial or accounting math, protocol decoding, multi-constraint trade-offs) where peer cross-examination prevents costly mistakes. For settled specs that only need parallel file slices or cheap test runners, use [subagent-orchestration](../subagent-orchestration/SKILL.md) instead. Never run a swarm as a hub-and-spoke ticket queue where isolated builders only talk to the coordinator.
