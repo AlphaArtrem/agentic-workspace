@@ -19,6 +19,7 @@ The swarm board listed workers as a bare table: an id, a status, a profile. You 
 - Plan tasks accept optional `name` and `description`.
 
 ### Improved
+- Prices match the exact model id, never a similarly named older model, and a run with several Claude models is priced per model. Transcript files are opened without following symlinks.
 - Anything unknown says so on the card (no token counts, model not in the price table, limit not exposed by the app) instead of showing a guess.
 
 ### How to use

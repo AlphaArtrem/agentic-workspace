@@ -348,9 +348,16 @@ export async function createBoardServer({
     } catch (error) {
       return sendJson(res, 200, { text: '', size: 0, truncated: false, exists: false });
     }
-    const dir = realpathSync(join(root, '.aw', 'memory', 'cache', 'threads'));
-    if (!real.startsWith(`${dir}/`)) return send(res, 404, 'not found\n');
-    const tail = readTranscriptTail(file, MAX_TAIL_BYTES);
+    // The threads folder must be the real one under the repo (no symlinked .aw or cache), and the transcript
+    // must live inside it; the read then uses the resolved path.
+    let dir;
+    try {
+      dir = realpathSync(join(root, '.aw', 'memory', 'cache', 'threads'));
+    } catch (error) {
+      return send(res, 404, 'not found\n');
+    }
+    if (dir !== join(root, '.aw', 'memory', 'cache', 'threads') || !real.startsWith(`${dir}/`)) return send(res, 404, 'not found\n');
+    const tail = readTranscriptTail(real, MAX_TAIL_BYTES);
     return sendJson(res, 200, tail ? { ...tail, exists: true } : { text: '', size: 0, truncated: false, exists: false });
   }
 

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -69,14 +69,18 @@ test('readTranscriptTail returns the tail, redacts again and refuses symlinks', 
 // ---------------------------------------------------------------- prices + usage
 
 test('price lookup is longest-prefix, unknown models have no price, user file extends the table', () => {
-  assert.equal(priceFor('gpt-5-mini-2026').key, 'gpt-5-mini');
-  assert.equal(priceFor('gpt-5.1').key, 'gpt-5');
+  assert.equal(priceFor('gpt-5-mini').key, 'gpt-5-mini');
+  assert.equal(priceFor('claude-haiku-4-5-20251001').key, 'claude-haiku-4-5');
+  assert.equal(priceFor('claude-opus-4-6'), null, 'a newer sibling is not priced as the older model');
+  assert.equal(priceFor('gpt-5-nano'), null);
+  assert.equal(priceFor('gpt-5.2'), null);
   assert.equal(priceFor('some-new-model'), null);
+  assert.equal(computeCostUsd({ input: 1, cacheRead: 5 }, { input: 1, output: 1 }), null, 'missing cache rate is unknown, not guessed');
   assert.equal(computeCostUsd({ input: 1e6, output: 1e6 }, { input: 3, output: 15 }), 18);
   const file = join(tmp(), 'p.json');
   writeFileSync(file, JSON.stringify({ models: { 'my-model': { input: 2, output: 4 }, bad: { input: -1 } } }));
   const table = loadPriceTable({ AW_MODEL_PRICES_FILE: file });
-  assert.equal(priceFor('my-model-1', table).output, 4);
+  assert.equal(priceFor('my-model', table).output, 4);
   assert.equal(priceFor('bad', table), null);
 });
 
@@ -91,7 +95,9 @@ test('detectBilling follows the env the worker gets', () => {
 
 test('token parsers read claude, codex and agy output; others report nothing', () => {
   const claude = JSON.stringify({ usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 100, cache_creation_input_tokens: 2 }, modelUsage: { 'claude-sonnet-4-5': {} } });
-  assert.deepEqual(parseTokenUsage('claude', claude), { tokens: { input: 10, output: 5, cacheRead: 100, cacheWrite: 2 }, model: 'claude-sonnet-4-5' });
+  const parsed = parseTokenUsage('claude', claude);
+  assert.deepEqual(parsed.tokens, { input: 10, output: 5, cacheRead: 100, cacheWrite: 2 });
+  assert.equal(parsed.model, 'claude-sonnet-4-5');
   const codex = ['{"type":"turn.completed","usage":{"input_tokens":1000,"cached_input_tokens":400,"output_tokens":50}}', 'not json'].join('\n');
   assert.deepEqual(parseTokenUsage('codex', codex).tokens, { input: 600, output: 50, cacheRead: 400, cacheWrite: null });
   assert.equal(parseTokenUsage('agy', JSON.stringify({ usage: { input_tokens: 9, output_tokens: 1, cache_read_tokens: 4 } })).tokens.input, 5);
@@ -112,6 +118,34 @@ test('buildUsage: api cost from table, unavailable when model has no price, subs
   const limits = { windows: [{ group: 'Gemini Models', window: '5h', remainingPct: 99, resetsAt: null }, { group: 'Claude and GPT models', window: '5h', remainingPct: 100, resetsAt: null }] };
   const agy = buildUsage({ profile: { harness: 'agy', family: 'gemini' }, billing: { mode: 'subscription', plan: 'p' }, stdout: '', limitProbe: () => limits });
   assert.deepEqual(agy.limit.windows.map((w) => w.group), ['Gemini Models']);
+});
+
+test('claude with several models is priced per model and the reported model beats the profile alias', () => {
+  const stdout = JSON.stringify({ usage: { input_tokens: 2e6, output_tokens: 0 }, modelUsage: {
+    'claude-sonnet-4-5': { inputTokens: 1e6, outputTokens: 0 }, 'claude-haiku-4-5': { inputTokens: 1e6, outputTokens: 0 } } });
+  const api = { mode: 'api', plan: 'API key' };
+  const multi = buildUsage({ profile: { harness: 'claude', model: 'sonnet', family: 'claude' }, billing: api, stdout, limitProbe: () => null });
+  assert.equal(multi.costUsd, 4);
+  const one = JSON.stringify({ usage: { input_tokens: 1e6, output_tokens: 0 }, modelUsage: { 'claude-sonnet-4-5': { inputTokens: 1e6 } } });
+  assert.equal(buildUsage({ profile: { harness: 'claude', model: 'sonnet', family: 'claude' }, billing: api, stdout: one, limitProbe: () => null }).costUsd, 3);
+  const future = JSON.stringify({ usage: { input_tokens: 1 }, modelUsage: { 'claude-opus-4-6': { inputTokens: 1 } } });
+  assert.match(buildUsage({ profile: { harness: 'claude', family: 'claude' }, billing: api, stdout: future, limitProbe: () => null }).costNote, /no price for claude-opus-4-6/);
+});
+
+test('writer refuses a planted symlink, keeps 0600 on append and marks retries', () => {
+  const dir = tmp();
+  const victim = join(dir, 'victim.txt');
+  writeFileSync(victim, 'KEEP');
+  symlinkSync(victim, join(dir, 'x.log'));
+  assert.throws(() => createTranscriptWriter({ file: join(dir, 'x.log') }));
+  assert.equal(readFileSync(victim, 'utf8'), 'KEEP');
+  const file = join(dir, 'r.log');
+  const first = createTranscriptWriter({ file });
+  first.write('stdout', 'one\n'); first.end();
+  const retry = createTranscriptWriter({ file, append: true });
+  retry.write('stdout', 'two\n'); retry.end();
+  assert.equal(readFileSync(file, 'utf8'), 'one\ntwo\n');
+  assert.equal(statSync(file).mode & 0o777, 0o600);
 });
 
 test('parseAgyLimits reads agy usage --json', () => {

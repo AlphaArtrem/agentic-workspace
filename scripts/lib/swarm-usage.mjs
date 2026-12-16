@@ -48,10 +48,15 @@ function claudeUsage(stdout) {
   const doc = parseJson(stdout);
   if (!doc || typeof doc !== 'object') return null;
   const u = doc.usage ?? {};
-  const models = doc.modelUsage && typeof doc.modelUsage === 'object' ? Object.keys(doc.modelUsage) : [];
+  // modelUsage has one entry per model the run used (a haiku helper next to the main model), so cost is summed per model.
+  const perModel = doc.modelUsage && typeof doc.modelUsage === 'object'
+    ? Object.entries(doc.modelUsage).filter(([, m]) => m && typeof m === 'object').map(([model, m]) => ({
+      model, tokens: { input: num(m.inputTokens), output: num(m.outputTokens), cacheRead: num(m.cacheReadInputTokens), cacheWrite: num(m.cacheCreationInputTokens) },
+    }))
+    : [];
   return {
     tokens: { input: num(u.input_tokens), output: num(u.output_tokens), cacheRead: num(u.cache_read_input_tokens), cacheWrite: num(u.cache_creation_input_tokens) },
-    model: models[0] ?? null,
+    model: perModel.length === 1 ? perModel[0].model : null, perModel,
   };
 }
 
@@ -130,20 +135,29 @@ const modelFamilyGroup = (family) => (family === 'gemini' ? 'gemini' : 'claude a
 export function buildUsage({ profile, billing, stdout, env = process.env, limitProbe = defaultLimitProbe, prices }) {
   const parsed = parseTokenUsage(profile.harness, stdout);
   const tokens = parsed?.tokens ?? null;
-  const model = profile.model ?? parsed?.model ?? null;
+  // The model the run reports beats the profile's (a profile may say `opus`; the run says the full id).
+  const model = parsed?.model ?? profile.model ?? null;
+  const perModel = parsed?.perModel?.length > 1 ? parsed.perModel : null;
   const usage = {
     tokens: tokens ? { ...tokens, total: sum(tokens.input, tokens.output, tokens.cacheRead, tokens.cacheWrite) } : null,
     tokensNote: tokens ? null : `${profile.harness} printed no token counts`,
     costUsd: null, costNote: null, limit: null, limitNote: null,
   };
   if (billing.mode === 'api') {
-    const price = priceFor(model, prices ?? loadPriceTable(env));
+    const table = prices ?? loadPriceTable(env);
+    const relay = billing.plan.includes('relay') ? '; relay billing may differ' : '';
+    const parts = (perModel ?? [{ model, tokens }]).map((p) => ({ model: p.model, price: priceFor(p.model, table), tokens: p.tokens }));
+    const unpriced = parts.find((p) => !p.price);
     if (!tokens) usage.costNote = 'cost unavailable: no token counts reported';
-    else if (!model) usage.costNote = 'cost unavailable: model not reported';
-    else if (!price) usage.costNote = `cost unavailable: no price for ${model} (add it to ~/.aw-memory/model-prices.json)`;
+    else if (!model && !perModel) usage.costNote = 'cost unavailable: model not reported';
+    else if (unpriced) usage.costNote = `cost unavailable: no price for ${unpriced.model ?? 'unknown model'} (add it to ~/.aw-memory/model-prices.json)`;
     else {
-      usage.costUsd = Math.round(computeCostUsd(tokens, price) * 1e6) / 1e6;
-      usage.costNote = `computed from list prices for ${price.key}${billing.plan.includes('relay') ? '; relay billing may differ' : ''}`;
+      const costs = parts.map((p) => computeCostUsd(p.tokens, p.price));
+      if (costs.some((c) => c === null)) usage.costNote = 'cost unavailable: price table lacks a cache rate for this model';
+      else {
+        usage.costUsd = Math.round(costs.reduce((a, b) => a + b, 0) * 1e6) / 1e6;
+        usage.costNote = `computed from list prices for ${parts.map((p) => p.price.key).join(' + ')}${relay}`;
+      }
     }
   } else if (billing.mode === 'subscription') {
     usage.costNote = 'subscription: no per-token cost';

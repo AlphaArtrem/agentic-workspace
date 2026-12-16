@@ -2,7 +2,7 @@
 // thread cache (.aw/memory/cache/threads/<thread>/transcripts/<worker>.log; `*.log` is in .gitignore).
 // Redaction runs BEFORE anything touches disk, and again when the board serves a tail, so a transcript that
 // somehow holds a secret never leaves the machine's cache unmasked.
-import { appendFileSync, closeSync, constants as fsConstants, fstatSync, mkdirSync, openSync, readSync, writeFileSync } from 'node:fs';
+import { closeSync, constants as fsConstants, fstatSync, mkdirSync, openSync, readSync, writeSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 
 export const MAX_TRANSCRIPT_BYTES = 2 * 1024 * 1024;
@@ -56,7 +56,10 @@ export const transcriptPath = (repo, threadId, workerId) => {
 // one never splices into the other. Returns { write(stream, chunk), end(), bytes() }.
 export function createTranscriptWriter({ file, secrets = [], maxBytes = MAX_TRANSCRIPT_BYTES, append = false }) {
   mkdirSync(dirname(file), { recursive: true });
-  if (!append) writeFileSync(file, '', { mode: 0o600 });
+  // One descriptor for the whole run, opened without following a symlink someone planted at the path,
+  // always 0600 (also on a retry that appends).
+  let fd = openSync(file, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_NOFOLLOW | (append ? fsConstants.O_APPEND : fsConstants.O_TRUNC), 0o600);
+  const put = (text) => { if (fd !== null) writeSync(fd, text); };
   const pending = { stdout: '', stderr: '' };
   let written = 0;
   let truncated = false;
@@ -78,11 +81,11 @@ export function createTranscriptWriter({ file, secrets = [], maxBytes = MAX_TRAN
     const out = `${stream === 'stderr' ? '[stderr] ' : ''}${text}\n`;
     const room = maxBytes - written;
     if (Buffer.byteLength(out) > room) {
-      appendFileSync(file, '[transcript truncated: size cap reached]\n');
+      put('[transcript truncated: size cap reached]\n');
       truncated = true;
       return;
     }
-    appendFileSync(file, out);
+    put(out);
     written += Buffer.byteLength(out);
   };
 
@@ -109,7 +112,10 @@ export function createTranscriptWriter({ file, secrets = [], maxBytes = MAX_TRAN
     // Runners that do not stream hand over their captured output here instead.
     writeWhole(stream, text) { if (text) this.write(stream, text.endsWith('\n') ? text : `${text}\n`); },
     streamed: () => sawChunk,
-    end() { drain('stdout', true); drain('stderr', true); },
+    end() {
+      drain('stdout', true); drain('stderr', true);
+      if (fd !== null) { closeSync(fd); fd = null; }
+    },
     bytes: () => written,
   };
 }
