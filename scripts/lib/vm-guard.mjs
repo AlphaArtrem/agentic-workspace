@@ -171,15 +171,17 @@ function splitHeredocs(cmd, platform) {
       let pos = i + 1;
       for (const doc of pending) {
         const lines = [];
-        // An unterminated heredoc runs to the end of the command, as in bash.
+        let closed = false;
         while (pos < cmd.length) {
           const nl = cmd.indexOf('\n', pos);
           const line = cmd.slice(pos, nl === -1 ? cmd.length : nl);
           pos = nl === -1 ? cmd.length : nl + 1;
-          if ((doc.strip ? line.replace(/^\t+/, '') : line) === doc.delim) break;
+          if ((doc.strip ? line.replace(/^\t+/, '') : line) === doc.delim) { closed = true; break; }
           lines.push(line);
         }
-        bodies.push({ body: lines.join('\n'), quoted: doc.quoted });
+        // No closing line means this parse and bash disagree (a `<<` in a comment or $((1<<2)), a
+        // mixed-quote delimiter): the "body" may be commands bash runs, so it is live text.
+        bodies.push({ body: lines.join('\n'), quoted: doc.quoted, closed });
       }
       pending = [];
       i = pos - 1;
@@ -313,6 +315,9 @@ const PROSE_FLAGS = new Set([
   '--idea', '--label',
 ]);
 const MESSAGE_M_COMMANDS = new Set(['git', 'hg', 'svn', 'jj']);
+const MESSAGE_COMMANDS = new Set([...MESSAGE_M_COMMANDS, 'gh', 'glab', 'aw-memory', 'mnema']);
+// Old-style name scan, now run only over live words (never over patterns, prose or data bodies).
+const LIVE_ZONE_HINT_RE = /utmctl|(^|[^a-z_])utm([^a-z_.]|$)|utm\.app|start-vm|vm-ssh/;
 // Memory CLIs take notes as arguments; only these flags name files.
 const MEMORY_CLIS = new Set(['aw-memory', 'mnema']);
 const MEMORY_PATH_FLAGS = new Set(['--evidence', '--file', '--path', '--cwd', '--repo', '--root', '--out', '--output']);
@@ -351,17 +356,22 @@ function interpreterPayloads(words, i) {
 
 // True when the interpreter at words[i] reads its program from stdin: no inline program, and no
 // script argument other than "-" (here-string words are stdin, not arguments).
+// xargs, parallel, source and . always run what stdin gives them. A shell or interpreter reads its
+// program from stdin unless it has an inline program or a script-file argument (a word with a "/" or
+// a script extension; option values like `-o errexit` are not scripts).
+const STDIN_RUNNERS = new Set(['xargs', 'parallel', 'source', '.']);
+const STDIN_NAMES = new Set(['-', '-s', '/dev/stdin', '/dev/fd/0']);
 function readsStdin(words, i) {
   const base = exeName(words[i]);
+  if (STDIN_RUNNERS.has(base)) return true;
   if (!(SHELLS.has(base) && base !== 'eval') && !CODE_INTERPRETERS.test(base)) return false;
   if (interpreterPayloads(words, i).length) return false;
-  const args = [];
   for (let k = i + 1; k < words.length; k += 1) {
     if (words.hereStrings.has(k) || words.redirects.has(k)) continue;
-    if (words[k] === '-s' || words[k] === '-') return true;
-    if (!words[k].startsWith('-')) args.push(words[k]);
+    if (STDIN_NAMES.has(words[k])) return true;
+    if (!words[k].startsWith('-') && /\/|\.(sh|bash|zsh|py|js|mjs|cjs|ts|rb|pl|scpt|applescript)$/i.test(words[k])) return false;
   }
-  return args.length === 0;
+  return true;
 }
 
 // Indexes of words in command position: the first non-assignment word, every later non-flag word
@@ -415,6 +425,7 @@ function parseSearchArgs(name, args) {
     if (!only && a === '--') { only = true; continue; }
     if (!only && a.startsWith('-') && a.length > 1) {
       if (PATTERN_FLAGS.has(a) || /^-[a-zA-Z]+e$/.test(a)) { patternGiven = true; patternIdx.add(i + 1); i += 1; }
+      else if (/^-[a-zA-Z]*e./.test(a) && !a.startsWith('--')) { patternGiven = true; patternIdx.add(i); } // -efoo
       else if (PATTERN_FILE_FLAGS.has(a) || /^-[a-zA-Z]+f$/.test(a)) { patternGiven = true; i += 1; }
       else if (/^--regexp=/.test(a)) { patternGiven = true; patternIdx.add(i); }
       else if (/^--file=/.test(a)) patternGiven = true;
@@ -459,6 +470,7 @@ function nonPathWords(name, words, head) {
     let scripted = false;
     for (let i = head + 1; i < words.length; i += 1) {
       if (words[i] === '-e' || words[i] === '--expression') { add(i + 1); scripted = true; i += 1; }
+      else if (/^(-e.|--expression=)/.test(words[i])) { add(i); scripted = true; }
       else if (words[i] === '-f' || words[i] === '-v' || words[i] === '-F') { if (words[i] === '-f') scripted = true; i += 1; }
     }
     if (!scripted) {
@@ -473,6 +485,9 @@ function nonPathWords(name, words, head) {
       add(i);
     }
   }
+  // Message flags are prose only for tools whose flags are known to take messages; elsewhere a
+  // boolean flag such as `diff --text` must not hide the path after it.
+  if (!MESSAGE_COMMANDS.has(name)) return skip;
   for (let i = head + 1; i < words.length; i += 1) {
     const w = words[i];
     if (PROSE_FLAGS.has(w) || (w === '-m' && MESSAGE_M_COMMANDS.has(name))) add(i + 1);
@@ -528,7 +543,8 @@ function inspectCode(code, osascript, o) {
   for (const lit of stringLiterals(code)) {
     // A multi-word literal may be prose ("tor_vm/shared docs") or a shell string ("cat /Users/x"):
     // its absolute and ~ paths are checked, its bare relative words are not.
-    const prose = /[ \t\n]/.test(lit.trim());
+    // A literal that chains commands (cd, &&, ;, |) is a shell string and gets the full check.
+    const prose = /[ \t\n]/.test(lit.trim()) && !/(^|\s)cd\s|&&|;|\|/.test(lit);
     const why = inspectCommand(lit, { ...o, depth: o.depth + 1, absoluteOnly: prose });
     if (why) return why;
   }
@@ -554,6 +570,10 @@ function inspectCommand(cmd, o) {
 
   const statements = lexShell(text, o.platform);
   const stdinText = [...bodies.map((b) => b.body)];
+  // Live text: every word that is not a pattern, message or echo argument, plus unterminated heredoc
+  // bodies. The old name-and-folder scan runs over it as a backstop for what the parser cannot
+  // model: $(which utmctl), u=utmctl; $u, watch '...', ssh host '...', awk system(...).
+  const live = bodies.filter((b) => !b.closed).map((b) => b.body);
   const stdinReaders = [];
   let killerSeen = false;
   let patchReader = false;
@@ -589,6 +609,23 @@ function inspectCommand(cmd, o) {
     // `git -C dir`, `make -C dir`, `env -C dir`: relative paths after it resolve against dir too.
     const dashC = head === -1 ? -1 : words.indexOf('-C', head + 1);
     const contexts = dashC !== -1 && words[dashC + 1] ? [ctx, { ...ctx, cwd: absolutize(words[dashC + 1], ctx) }] : [ctx];
+    const exe0 = exeName(name);
+    if (['awk', 'gawk', 'mawk', 'nawk'].includes(exe0)) {
+      // awk programs run commands (system, |) and write files (print > "f"): judge their literals.
+      for (const i of notPaths) {
+        const why = inspectCode(words[i], false, { ...o, cwd });
+        if (why) return why;
+      }
+    } else if (['sed', 'gsed'].includes(exe0)) {
+      // sed r/R/w/W commands and the s///w flag name files to read or write.
+      for (const i of notPaths) {
+        for (const m of words[i].matchAll(/(?:^|[;\n{}]|\/[gpiImMe0-9]*)\s*[0-9,$]*\s*[rRwW]\s*([^;\n}]+)/g)) {
+          if (protectedPathReason(m[1].trim(), ctx)) return CMD_PATH_REASON;
+        }
+      }
+    }
+    if (!o.absoluteOnly) words.forEach((w, i) => { if (!notPaths.has(i)) live.push(w); });
+
     for (let i = 0; i < words.length; i += 1) {
       if (notPaths.has(i)) continue;
       for (const cand of wordCandidates(words[i])) {
@@ -619,7 +656,9 @@ function inspectCommand(cmd, o) {
 
   // Text fed to a shell or interpreter on stdin runs: heredocs, here-strings and echo/printf output.
   if (stdinReaders.length) {
-    const shellReader = stdinReaders.some((r) => SHELLS.has(r));
+    // xargs, source and shells take stdin as commands or arguments: it is live text too.
+    if (stdinReaders.some((r) => SHELLS.has(r) || STDIN_RUNNERS.has(r))) live.push(...stdinText);
+    const shellReader = stdinReaders.some((r) => SHELLS.has(r) || r === 'source' || r === '.');
     const codeReader = stdinReaders.find((r) => CODE_INTERPRETERS.test(r));
     for (const t of stdinText) {
       if (o.depth >= 3) return 'the command nests interpreters too deeply to inspect';
@@ -627,6 +666,12 @@ function inspectCommand(cmd, o) {
       const why = (shellReader && inspectCommand(t, inner)) || (codeReader && inspectCode(t, codeReader === 'osascript', inner));
       if (why) return why;
     }
+  }
+
+  for (const t of live) {
+    const lower = normalizeSep(t.toLowerCase());
+    if (ZONE_RE.test(lower)) return CMD_PATH_REASON;
+    if (LIVE_ZONE_HINT_RE.test(lower)) return LIFECYCLE_REASON;
   }
   return null;
 }
@@ -658,17 +703,18 @@ function shellQuote(parts) {
 // Keys whose values are free text (notes, messages, file content, search queries), never paths.
 const PROSE_KEYS = new Set([
   'statement', 'result', 'note', 'notes', 'message', 'text', 'content', 'contents', 'description',
-  'summary', 'title', 'subject', 'body', 'prompt', 'query', 'reason', 'comment', 'idea', 'label',
+  'summary', 'title', 'subject', 'body', 'prompt', 'reason', 'comment', 'idea', 'label',
   'question', 'answer', 'instructions', 'details', 'old_string', 'new_string', 'oldstring', 'newstring',
   'codecontent', 'replacementcontent', 'targetcontent', 'new_source',
 ]);
 
-function walk(value, visit, depth = 0) {
+// `query` is a search phrase only for memory tools; a database tool's query can name a file.
+function walk(value, visit, depth = 0, extraProse = null) {
   if (depth > 6 || value === null || typeof value !== 'object') return;
   for (const [key, child] of Object.entries(value)) {
-    if (PROSE_KEYS.has(key.toLowerCase())) continue;
+    if (PROSE_KEYS.has(key.toLowerCase()) || extraProse?.has(key.toLowerCase())) continue;
     visit(key, child);
-    walk(child, visit, depth + 1);
+    walk(child, visit, depth + 1, extraProse);
   }
 }
 
@@ -783,7 +829,8 @@ function inspectToolCall(toolName, rawInput, o) {
   // fields are resolved, and shell-like fields are inspected as commands.
   const scanned = [];
   if (typeof input === 'string') scanned.push(input);
-  walk({ _: input }, (_key, value) => { if (typeof value === 'string') scanned.push(value); });
+  const memoryTool = /^mcp__(mnema|aw[-_]?memory)__/i.test(name) ? new Set(['query']) : null;
+  walk({ _: input }, (_key, value) => { if (typeof value === 'string') scanned.push(value); }, 0, memoryTool);
   if (scanned.some((v) => ZONE_RE.test(normalizeSep(v.toLowerCase())))) return CMD_PATH_REASON;
   // Any tool: every path-like field is resolved (cwd, "..", symlinks), not just regex-matched.
   const pathHit = inspectFileTool(input, o);

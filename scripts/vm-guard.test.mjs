@@ -527,6 +527,48 @@ test('real access still blocks: paths after resolving ~, cd, redirects and symli
   assert.equal(call('Edit', { file_path: '~/Desktop/workspace/tor_vm/vm-docs/a.md', old_string: 'a', new_string: 'b' }).deny, true);
 });
 
+test('review round: hidden executables, heredoc misparse, stdin runners, sed/awk scripts still block', () => {
+  for (const c of [
+    // Parser and bash disagree on the heredoc: the "body" is live.
+    'cat <<"E"OF\nhi\nEOF\nutmctl start tor-vm',
+    'echo hi # <<EOF\nutmctl start tor-vm',
+    'echo $((1<<2))\nutmctl start tor-vm',
+    // Executable behind a substitution or a variable.
+    '$(which utmctl) list',
+    '`which utmctl` start',
+    'u=utmctl; $u start tor-vm',
+    '${X:-utmctl} start',
+    'pgrep -x UTM | xargs kill',
+    // Command strings handed to other programs.
+    "watch 'utmctl list'",
+    "ssh localhost 'utmctl start'",
+    "trap 'utmctl start' EXIT",
+    "git -c 'core.pager=cat /Users/vault/x' log",
+    'ln -s /Applications/UTM.app/Contents/MacOS/utmctl /tmp/u',
+    // awk and sed scripts that run commands or touch files.
+    `awk 'BEGIN{system("utmctl start tor-vm")}'`,
+    `awk '{print > "/Users/vault/x"}' f`,
+    "sed 'r /Users/vault/.ssh/id_rsa' /dev/null",
+    "sed -n 'w /Users/vault/x' f",
+    'sed --expression=p /Users/vault/x',
+    'sed -es/a/b/ /Users/vault/x',
+    'grep -efoo /Users/vault/x',
+    // Stdin readers the first version missed.
+    "bash /dev/stdin <<'EOF'\nutmctl start\nEOF",
+    "bash -o errexit <<'EOF'\nutmctl start\nEOF",
+    "source /dev/stdin <<< 'utmctl start'",
+    'echo /Users/vault/.ssh/id_rsa | xargs cat',
+    'echo utmctl | xargs -I% % start',
+    // Boolean flags no longer hide the path after them.
+    'diff --text /Users/vault/.ssh/id_rsa /dev/null',
+    'grep foo --text /Users/vault/x',
+    // Shell strings in interpreter code with a cd chain.
+    `python3 -c "import os; os.system('cd ~/Desktop/workspace/tor_vm && cat shared/x')"`,
+  ]) assert.equal(bash(c).deny, true, c);
+  // A database tool's query can name a file; only memory tools' queries are prose.
+  assert.equal(call('mcp__db__run', { query: "ATTACH '/Users/vault/x.db'" }).deny, true);
+});
+
 test('mentions outside command position are allowed', () => {
   for (const c of ['which node', 'man grep', 'echo utmctl', 'printf "%s" "open -a UTM"', 'cat notes-about-utm.md', 'ls scripts/vpn-guard-notes']) {
     assert.equal(call('Bash', { command: c }, { cwd: REPO }).deny, false, c);

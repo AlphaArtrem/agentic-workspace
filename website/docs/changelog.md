@@ -19,7 +19,7 @@ The VM guard scanned the whole text of a command for the VM's tool and folder na
 - Codex no longer gets a stricter whole-input scan. All six apps and the model-split advisor use the same matcher.
 
 ### Improved
-- Everything that can run is still checked: `$(...)` and backticks (also in quoted messages), heredocs, here-strings and echo output fed to a shell or interpreter, and string literals in `python -c`, `node -e` or a Python heredoc.
+- Everything that can run is still checked: `$(...)` and backticks (also in quoted messages), heredocs, here-strings and echo output fed to a shell or interpreter, and string literals in `python -c`, `node -e` or a Python heredoc. A narrow backstop still scans the live words (never patterns, messages or data heredocs) for the VM's tool and folder names, so `$(which …)`, variables, `watch '…'`, `ssh host '…'`, `xargs` input, awk and sed scripts, and heredocs the parser cannot match are still denied.
 
 ### How to use
 Nothing to do. The next install puts the guard back in every app, and real access to the VM, its app and its shared folders is still denied.
