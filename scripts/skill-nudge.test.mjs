@@ -868,3 +868,14 @@ test('hook sends the swarm nudge once with the PostToolBatch shape', async (t) =
   assert.equal(out.hookSpecificOutput.additionalContext, SWARM_NUDGE);
   assert.equal(runHook({ tool_calls: [workflow] }, dir).stdout, '');
 });
+
+test('a batch with a Workflow call and a research crossing sends the swarm line first, the research line next', () => {
+  let task = updateTask(emptyTask(), [workflow, ...reads(1, 12), edit(1)]);
+  const first = nudgeFor(task);
+  assert.equal(first.signal, 'native_swarm');
+  markNudged(task, first);
+  const second = nudgeFor(task);
+  assert.equal(second.signal, 'research');
+  markNudged(task, second);
+  assert.equal(nudgeFor(task), null);
+});
