@@ -1385,7 +1385,13 @@ export async function runDeterministicSliceChecks({ repoDir = process.cwd() } = 
       { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'e1', content: 'ok' }] } },
     ].map((line) => JSON.stringify(line)).join('\n') + '\n', 'utf8');
     await s10Hook('stop', { session_id: 's10-claude-work', transcript_path: s10Transcript });
-    const s10Threads = JSON.parse((await runMnemaProbe(mnemaCli, ['thread', 'list', '--json', '--root', s10Dir], { cwd: s10Dir, homeDir: fakeHome })).stdout).threads;
+    // An unreadable thread list leaves a placeholder id, so S10 reports a failed probe instead of the run throwing.
+    let s10Threads = [];
+    try {
+      s10Threads = JSON.parse((await runMnemaProbe(mnemaCli, ['thread', 'list', '--json', '--root', s10Dir], { cwd: s10Dir, homeDir: fakeHome })).stdout).threads ?? [];
+    } catch (error) {
+      process.stderr.write(`token-ab S10: could not read the thread list: ${error.message}\n`);
+    }
     const s10Resume = `resume ${s10Threads[0]?.id ?? 'thr_missing'}`;
     const claudeCardAfter = await s10Card('s10-claude-after', []);
     const codexCardAfter = await s10Card('s10-codex-after', ['--codex-user']);

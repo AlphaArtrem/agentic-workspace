@@ -12,7 +12,7 @@ Let the user pick one of the project's work threads and continue it in this app,
 ## Workflow
 
 1. If the prompt context already lists "Threads you can resume", show that list. Otherwise run `aw-memory resume` (if `aw-memory` is not on `PATH`, run `"$HOME/.agents/bin/aw-memory" resume`), or call the `mnema_resume` tool when there is no shell.
-2. Show the list as it is: id, name, app, age and the one-line description, newest work first. Ask which one to continue.
+2. Show the list as it is: id, name, app, age and, when present, the one-line description, newest work first. Ask which one to continue.
 3. For a brief of one thread, run `aw-memory resume <id>` (or `mnema_resume` with `id`) and show it.
 4. To continue a thread, the user opens the app they want in the same folder and sends `resume <id>` as the first prompt of a new session. That session joins the thread, gets its recent work and takes its name. A session that has already had a prompt cannot join one.
 
