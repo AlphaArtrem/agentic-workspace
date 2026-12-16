@@ -8,6 +8,16 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-16: Memory hooks never run a repository's git fsmonitor
+
+Memory hooks run git in your repo on every turn: the branch lookup, `git status` at session close, and `ls-files`. A repository can set `core.fsmonitor` to any command, and git runs it whenever it refreshes the index. So opening an untrusted repo in an agent app could run that command through a memory hook.
+
+### Fixed
+- mnema now passes `-c core.fsmonitor= -c core.hooksPath=/dev/null` on every git call its hooks make in your repo (mnema PR 39). A test plants a marker-writing fsmonitor and checks it never runs.
+
+### How to use
+Nothing to do. The next install picks it up.
+
 ## 2026-12-16: Copilot's routing nudge counts per prompt
 
 Copilot CLI sends no turn id on a tool call, so the routing nudge treated a whole Copilot session as one task. In a long session the counts built up across many prompts and the nudge fired at most once. Codex and Cursor already restart per turn or generation; Copilot now restarts per prompt too.
