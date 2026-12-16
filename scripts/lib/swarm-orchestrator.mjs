@@ -34,6 +34,7 @@ import {
 } from './process-supervisor.mjs';
 import { protectedPathReason } from './vm-guard.mjs';
 import { VM_GUARD_APPS, vmGuardStatus } from './vm-guard-install.mjs';
+import { machineHasTorVm } from './vm-guard-host.mjs';
 import { findRtkOnPath, hasExternalRtkHook, rtkHookInstalled } from './rtk-wiring.mjs';
 import { createTranscriptWriter, readableOutput, secretValuesFromEnv, transcriptEventsPath, transcriptPath } from './swarm-transcript.mjs';
 import { createEventLog } from './transcript/event-log.mjs';
@@ -348,11 +349,12 @@ export function defaultRtkWired(app, statusEntry) {
 
 // Fail closed before every spawn. `status` returns vmGuardStatus()-shaped data; `rtk` is
 // { find(), wired(app, statusEntry) } so tests never depend on this machine's hook install.
-export function assertWorkerGuards(harness, { status = () => vmGuardStatus(), rtk } = {}) {
+// The VM guard is required only on a machine that has a tor-vm (`vmHost`); elsewhere it is not installed.
+export function assertWorkerGuards(harness, { status = () => vmGuardStatus(), rtk, vmHost = () => machineHasTorVm() } = {}) {
   const app = HARNESS_TO_GUARD_APP[harness] ?? harness;
   if (!VM_GUARD_APPS.includes(app)) throw new SwarmError('unknown_harness', `unknown harness: ${String(harness)}`);
   const entry = status()?.[app];
-  if (!entry?.installed) throw new SwarmError('vm_guard_missing', `VM guard is not installed for ${app}`);
+  if (vmHost() && !entry?.installed) throw new SwarmError('vm_guard_missing', `VM guard is not installed for ${app}`);
   const find = rtk?.find ?? (() => findRtkOnPath());
   const wired = rtk?.wired ?? defaultRtkWired;
   if (find() && !wired(app, entry)) throw new SwarmError('rtk_missing', `rtk is on PATH but no rtk hook is wired for ${app} in ${entry.path}; run aw-skills hooks install --user --rtk`);

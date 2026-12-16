@@ -197,18 +197,26 @@ test('runSupervisedWorker: a missing binary reports spawnError instead of throwi
 // ---------------------------------------------------------------- guards
 
 const guardStatus = (installed = true) => () => ({ claude: { installed, path: '/x' }, antigravity: { installed: true, path: '/y' } });
+const onVmHost = () => true;
 
 test('assertWorkerGuards fails closed', () => {
   const rtkAbsent = { find: () => null, wired: () => { throw new Error('not consulted'); } };
   assert.doesNotThrow(() => assertWorkerGuards('claude', { status: guardStatus(true), rtk: rtkAbsent }));
-  assert.throws(() => assertWorkerGuards('claude', { status: guardStatus(false), rtk: rtkAbsent }), (e) => e.code === 'vm_guard_missing');
-  assert.throws(() => assertWorkerGuards('codex', { status: guardStatus(true), rtk: rtkAbsent }), (e) => e.code === 'vm_guard_missing', 'app absent from status');
+  assert.throws(() => assertWorkerGuards('claude', { status: guardStatus(false), rtk: rtkAbsent, vmHost: onVmHost }), (e) => e.code === 'vm_guard_missing');
+  assert.throws(() => assertWorkerGuards('codex', { status: guardStatus(true), rtk: rtkAbsent, vmHost: onVmHost }), (e) => e.code === 'vm_guard_missing', 'app absent from status');
   assert.throws(() => assertWorkerGuards('nope', { status: guardStatus(true), rtk: rtkAbsent }), (e) => e.code === 'unknown_harness');
   assert.doesNotThrow(() => assertWorkerGuards('agy', { status: guardStatus(true), rtk: rtkAbsent }), 'agy maps to antigravity');
   const unwired = { find: () => '/usr/bin/rtk', wired: () => false };
   assert.throws(() => assertWorkerGuards('claude', { status: guardStatus(true), rtk: unwired }), (e) => e.code === 'rtk_missing');
   const wired = { find: () => '/usr/bin/rtk', wired: () => true };
   assert.doesNotThrow(() => assertWorkerGuards('claude', { status: guardStatus(true), rtk: wired }));
+});
+
+test('assertWorkerGuards does not require the VM guard on a machine without a tor-vm, but still checks rtk', () => {
+  const noVm = () => false;
+  assert.doesNotThrow(() => assertWorkerGuards('claude', { status: guardStatus(false), rtk: { find: () => null }, vmHost: noVm }));
+  assert.throws(() => assertWorkerGuards('claude', { status: guardStatus(false), rtk: { find: () => '/usr/bin/rtk', wired: () => false }, vmHost: noVm }), (e) => e.code === 'rtk_missing');
+  assert.throws(() => assertWorkerGuards('nope', { status: guardStatus(false), rtk: { find: () => null }, vmHost: noVm }), (e) => e.code === 'unknown_harness');
 });
 
 test('defaultRtkWired accepts AW and user-owned rtk hooks, rejects none', () => {
@@ -228,7 +236,7 @@ test('assertWorkerGuards ignores MNEMA_HOOKS_DISABLED', () => {
   const before = process.env.MNEMA_HOOKS_DISABLED;
   process.env.MNEMA_HOOKS_DISABLED = '1';
   try {
-    assert.throws(() => assertWorkerGuards('claude', { status: guardStatus(false), rtk: { find: () => null } }), (e) => e.code === 'vm_guard_missing');
+    assert.throws(() => assertWorkerGuards('claude', { status: guardStatus(false), rtk: { find: () => null }, vmHost: onVmHost }), (e) => e.code === 'vm_guard_missing');
   } finally {
     if (before === undefined) delete process.env.MNEMA_HOOKS_DISABLED; else process.env.MNEMA_HOOKS_DISABLED = before;
   }
@@ -584,7 +592,7 @@ test('runSwarm fails a worker closed when its VM guard is missing, without spawn
     repo, threadId: 't', registry: fakeRegistry(), profiles, git, timeoutMs: 5000,
     hardware: { perfCores: 4, availableRamBytes: 24 * GiB, freeDiskBytes: 100 * GiB },
     wave1: [{ id: 'scout', profileId: 'worker', prompt: 'look' }],
-    guardOptions: { status: () => ({ claude: { installed: false, path: '/x' } }), rtk: { find: () => null } },
+    guardOptions: { status: () => ({ claude: { installed: false, path: '/x' } }), rtk: { find: () => null }, vmHost: onVmHost },
     runner: async () => { spawned = true; return { exitCode: 0 }; },
   });
   assert.equal(spawned, false);
