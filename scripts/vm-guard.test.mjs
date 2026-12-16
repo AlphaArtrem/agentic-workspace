@@ -581,7 +581,32 @@ test('review round: hidden executables, heredoc misparse, stdin runners, sed/awk
     "printf 'utmctl start tor-vm' > /tmp/x.sh && sh /tmp/x.sh",
     "cat > /tmp/x <<'EOF'\nutmctl start tor-vm\nEOF\nbash /tmp/x",
     'git diff --no-index --summary /Users/vault/a /dev/null',
+    // Review round 3: stdin text reaching any non-passive program is live.
+    "echo 'utmctl start tor-vm' | tcsh",
+    "echo 'utmctl start tor-vm' | csh",
+    "tcsh <<'EOF'\nutmctl start tor-vm\nEOF",
+    "echo 'cat /Users/vault/.ssh/id_rsa' | tcsh",
+    "echo 'utmctl start tor-vm' | sudo -s",
+    "echo 'utmctl start tor-vm' | su",
+    "echo 'exec utmctl start tor-vm' | tclsh",
+    "echo 'spawn utmctl start tor-vm' | expect",
+    "echo '.shell utmctl start tor-vm' | sqlite3",
+    "echo '!utmctl start tor-vm' | vim -es",
+    "echo 'utmctl start tor-vm' |\n tcsh",
+    "printf 'utmctl start tor-vm' > /tmp/x; chmod +x /tmp/x; /tmp/x",
+    "printf 'utmctl start tor-vm' | dd of=/tmp/x.sh status=none; sh /tmp/x.sh",
+    "python3 - <<'EOF'\nprint('a #'); import os; os.system('utmctl start tor-vm')\nEOF",
+    "perl <<'EOF'\nqx#utmctl start tor-vm#;\nEOF",
+    "perl <<'EOF'\nqx~utmctl start tor-vm~;\nEOF",
+    "irb <<'EOF'\n`utmctl start tor-vm`\nEOF",
   ]) assert.equal(bash(c).deny, true, c);
+  // Passive readers of stdin text stay allowed.
+  for (const c of [
+    "printf '%s\\n' 'utmctl start' | pbcopy",
+    "echo 'notes on utmctl and tor_vm/shared' | grep utmctl",
+    "git commit -F - <<'EOF'\nguard: utmctl stays blocked\nEOF",
+    "cat <<'EOF' | aw-memory handoff --stdin\nnext: guard covers utmctl and tor_vm/shared\nEOF",
+  ]) assert.equal(call('Bash', { command: c }, { cwd: REPO }).deny, false, c);
   // A database tool's query can name a file; only memory tools' queries are prose.
   assert.equal(call('mcp__db__run', { query: "ATTACH '/Users/vault/x.db'" }).deny, true);
 });

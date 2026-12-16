@@ -198,7 +198,8 @@ function splitHeredocs(cmd, platform) {
 function lexShell(cmd, platform) {
   const statements = [];
   let words = [];
-  let marks = { redirects: new Set(), hereStrings: new Set() };
+  const fresh = () => ({ redirects: new Set(), hereStrings: new Set(), heredoc: false, writes: false, piped: false });
+  let marks = fresh();
   let cur = '';
   let has = false;
   let quote = null;
@@ -215,9 +216,12 @@ function lexShell(cmd, platform) {
   };
   const endStatement = () => {
     endWord();
-    if (words.length) statements.push(Object.assign(words, marks));
-    words = [];
-    marks = { redirects: new Set(), hereStrings: new Set() };
+    // An empty statement (`a |` then a newline) keeps its marks, so a pending pipe survives.
+    if (words.length) {
+      statements.push(Object.assign(words, marks));
+      words = [];
+      marks = fresh();
+    }
     nextMark = null;
   };
   for (let i = 0; i < cmd.length; i += 1) {
@@ -231,13 +235,20 @@ function lexShell(cmd, platform) {
     }
     if (c === "'" || c === '"') { quote = c; has = true; continue; }
     if (c === '\\' && escapes) { if (i + 1 < cmd.length) { cur += cmd[i + 1]; has = true; i += 1; } continue; }
-    if (';&|()`\n'.includes(c)) { endStatement(); continue; }
+    if (';&|()`\n'.includes(c)) {
+      const pipe = c === '|' && cmd[i + 1] !== '|' && cmd[i - 1] !== '|';
+      endStatement();
+      if (pipe) marks.piped = true;
+      continue;
+    }
     if (c === '<' || c === '>') {
       endWord();
       let n = 1;
       while (cmd[i + n] === c) n += 1;
       i += n - 1;
       nextMark = c === '<' && n >= 3 ? 'hereStrings' : 'redirects';
+      if (c === '<' && n === 2) marks.heredoc = true;
+      if (c === '>') marks.writes = true;
       continue;
     }
     if (c === ' ' || c === '\t' || c === '\r') { endWord(); continue; }
@@ -309,7 +320,29 @@ function stringLiterals(rawCode) {
   return out;
 }
 
-const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'eval', 'cmd', 'pwsh', 'powershell']);
+const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'csh', 'tcsh', 'nu', 'xonsh', 'elvish', 'eval', 'cmd', 'pwsh', 'powershell']);
+// Commands that only read stdin as data. Text fed to anything else (su, sudo -s, tclsh, expect,
+// sqlite3, vim, ./script ...) may run, so it is live text.
+const PASSIVE = new Set([
+  'cat', 'tee', 'pbcopy', 'wc', 'sort', 'uniq', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'rg', 'jq', 'yq',
+  'diff', 'cmp', 'less', 'more', 'cut', 'tr', 'column', 'fold', 'xxd', 'od', 'base64', 'md5', 'md5sum',
+  'shasum', 'sha256sum', 'iconv', 'git', 'gh', 'aw-memory', 'mnema', 'echo', 'printf', 'true', 'false',
+  'cd', 'pushd', 'mkdir', 'ls', 'test', '[', 'chmod', 'touch', 'sleep', 'sed', 'gsed', 'awk', 'gawk', 'nl',
+  'paste', 'rev', 'fmt', 'expand', 'unexpand', 'pr', 'gzip', 'gunzip', 'bzip2', 'xz', 'zstd',
+]);
+// Interpreter code on stdin: live text minus multi-word prose string literals (an edit script's
+// replacement text), so names in code that runs are still caught.
+function codeLiveText(code) {
+  return code.replace(/(['"`])((?:\\.|(?!\1)[^\\\n])*)\1/g, (all, _q, body) =>
+    (/[ \t]/.test(body.trim()) && !/(^|\s)cd\s|&&|;|\|/.test(body) && !startsLikeCommand(body) ? '' : all));
+}
+
+// A literal whose first word is a control tool, a wrapper, open or a shell is a command, not prose.
+function startsLikeCommand(text) {
+  const first = exeName(text.trim().split(/[ \t]/)[0] || '');
+  return BLOCKED_EXES.has(first) || WRAPPERS.has(first) || SHELLS.has(first) || first === 'open'
+    || /^vpn-guard(\.sh)?$/.test(first) || /utm\.app/i.test(text);
+}
 const KILLERS = new Set(['pkill', 'killall', 'kill']);
 // Executables that are UTM or control the VM, matched by basename in command position.
 const BLOCKED_EXES = new Set(['utmctl', 'utm', 'vm-ssh']);
@@ -592,7 +625,9 @@ function inspectCommand(cmd, o) {
   const stdinReaders = [];
   let killerSeen = false;
   let patchReader = false;
-  let scriptRunner = false;
+  let feeding = false; // the previous statement's output carries stdin text
+  let wrote = false;   // an earlier statement wrote a file
+  let stdinLive = null; // 'full' | 'code' when stdin text reaches a non-passive command
 
   let cwd = o.cwd;
   for (const words of statements) {
@@ -618,8 +653,19 @@ function inspectCommand(cmd, o) {
         if (why) return why;
       }
       if (readsStdin(words, p)) stdinReaders.push(exeName(words[p]));
-      else if (SHELLS.has(exe) || CODE_INTERPRETERS.test(exe)) scriptRunner = true;
     }
+    // Does this statement receive stdin text (its own heredoc or here-string, or a pipe from echo,
+    // printf or a heredoc), or run after a file was written? Then judge who receives it.
+    const provides = name === 'echo' || name === 'printf' || words.heredoc || words.hereStrings.size > 0;
+    const consumes = words.heredoc || words.hereStrings.size > 0 || (words.piped && feeding);
+    const exes = positions.map((p) => exeName(words[p]));
+    const passive = exes.every((e) => PASSIVE.has(e));
+    if ((consumes || wrote) && !passive && !(name === 'echo' || name === 'printf')) {
+      const code = exes.some((e) => CODE_INTERPRETERS.test(e)) && !exes.some((e) => SHELLS.has(e) || STDIN_RUNNERS.has(e));
+      stdinLive = stdinLive === 'full' || !code ? 'full' : 'code';
+    }
+    feeding = provides || consumes;
+    if (words.writes || exes.some((e) => e === 'tee' || e === 'dd')) wrote = true;
     for (const i of words.hereStrings) stdinText.push(words[i]);
     if (name === 'echo' || name === 'printf') stdinText.push(words.slice(head + 1).join(' '));
 
@@ -676,7 +722,6 @@ function inspectCommand(cmd, o) {
   // Text fed to a shell or interpreter on stdin runs: heredocs, here-strings and echo/printf output.
   if (stdinReaders.length) {
     // xargs, source and shells take stdin as commands or arguments: it is live text too.
-    if (stdinReaders.some((r) => SHELLS.has(r) || STDIN_RUNNERS.has(r))) live.push(...stdinText);
     const shellReader = stdinReaders.some((r) => SHELLS.has(r) || r === 'source' || r === '.');
     const codeReader = stdinReaders.find((r) => CODE_INTERPRETERS.test(r));
     for (const t of stdinText) {
@@ -689,7 +734,8 @@ function inspectCommand(cmd, o) {
 
   // Write a script, then run it in the same command (`cat > x <<EOF ... ; bash x`): what was written
   // is about to run, so it is live text.
-  if (scriptRunner && /[^<0-9&]>|^>|\btee\b/.test(text)) live.push(...stdinText);
+  if (stdinLive === 'full') live.push(...stdinText);
+  else if (stdinLive === 'code') live.push(...stdinText.map(codeLiveText));
 
   for (const t of live) {
     const lower = normalizeSep(t.toLowerCase());
