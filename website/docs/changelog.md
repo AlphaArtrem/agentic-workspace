@@ -19,6 +19,16 @@ Machines with no virtual machine were blocked from using AW: the guard's hook re
 ### How to use
 Nothing to run once you have updated and re-run the installer: a machine without a VM loses the guard on its own, and the VM's machine keeps it. `AW_VM_GUARD=on` or `off` overrides the detection. If an agent on an affected machine is already blocked, run the installer from a normal terminal.
 
+## 2026-12-17: Headless Cursor sessions can join a thread
+
+`resume <thread id>` did nothing in a headless Cursor run: `cursor-agent -p` never runs the prompt hook that binds the session to the thread, so the run read the thread but kept its own.
+
+### Fixed
+- A headless Cursor session is now named for its first prompt and, when that prompt is `resume <thread id>`, joins that thread: when the run ends, mnema reads the first user message from Cursor's own session transcript, binds the thread, writes the checkpoint to it and renames the chat. A session the prompt hook did see is left alone, and only Cursor reads its prompt this way.
+
+### How to use
+Nothing to do. Send `resume <thread id>` as the first prompt of a Cursor run as before; the join and the new name appear when the run ends, not at its start, and the catch-up is read by the agent through the `resume` skill rather than injected by a hook.
+
 ## 2026-12-16: Plan limits show a pace estimate, and prices can use the LiteLLM file
 
 The limit bars showed only what is left. A bar that is 70% used after three hours is a different situation from one that is 70% used after four and a half, and the board did not say which. Cost for API-key workers also knew only ten models.
