@@ -17,6 +17,7 @@ import {
   vmGuardCommand,
   vmGuardStatus,
 } from './lib/vm-guard-install.mjs';
+import { machineHasTorVm } from './lib/vm-guard-host.mjs';
 
 const CLI = fileURLToPath(new URL('./lib/vm-guard-install.mjs', import.meta.url));
 const NOW = new Date('2026-12-15T10:20:30.000Z');
@@ -58,7 +59,7 @@ function legacyHome(t) {
 }
 
 // env is always explicit so a developer's CODEX_HOME/XDG_CONFIG_HOME can never leave the sandbox.
-const opts = (home, extra = {}) => ({ home, now: NOW, platform: 'darwin', env: {}, ...extra });
+const opts = (home, extra = {}) => ({ home, now: NOW, platform: 'darwin', env: {}, hasVm: true, ...extra });
 const allCommands = (doc) => Object.values(doc.hooks ?? {}).flat().flatMap((g) => g.hooks ?? [g]).map((h) => h.command);
 
 test('install migrates legacy Claude and Codex guards with a full backup', (t) => {
@@ -332,7 +333,7 @@ test('an app whose config dir is missing is skipped; invalid JSON is an error th
 
 test('CLI status and install use the given home and exit 1 on error', (t) => {
   const home = legacyHome(t);
-  const run = (...args) => spawnSync(process.execPath, [CLI, ...args, '--home', home, '--json'], { encoding: 'utf8', timeout: 20_000, killSignal: 'SIGKILL', env: { PATH: process.env.PATH } });
+  const run = (...args) => spawnSync(process.execPath, [CLI, ...args, '--home', home, '--json'], { encoding: 'utf8', timeout: 20_000, killSignal: 'SIGKILL', env: { PATH: process.env.PATH, AW_VM_GUARD: 'on' } });
   const before = run('status');
   assert.equal(before.status, 0);
   assert.equal(JSON.parse(before.stdout).claude.installed, false);
@@ -344,4 +345,44 @@ test('CLI status and install use the given home and exit 1 on error', (t) => {
   const bad = spawnSync(process.execPath, [CLI, 'bogus'], { encoding: 'utf8', timeout: 20_000, killSignal: 'SIGKILL' });
   assert.equal(bad.status, 1);
   assert.match(bad.stderr, /usage/);
+});
+
+test('install on a machine without a VM adds nothing and removes an earlier AW guard, leaving other hooks', (t) => {
+  const home = legacyHome(t);
+  installVmGuard(opts(home));
+  assert.equal(vmGuardStatus(opts(home)).claude.installed, true);
+  const result = installVmGuard(opts(home, { hasVm: false }));
+  assert.match(result.notice, /no tor-vm on this machine/);
+  assert.equal(result.apps.claude.status, 'removed');
+  const status = vmGuardStatus(opts(home));
+  assert.equal(status.claude.installed, false);
+  assert.equal(status.codex.installed, false);
+  const claude = readJson(path.join(home, '.claude', 'settings.json'));
+  assert.ok(allCommands(claude).includes(OTHER_HOOK.command), 'unrelated hooks stay');
+  assert.ok(!allCommands(claude).some((c) => String(c).includes('claude-vm-block.sh')), 'legacy entries are not restored');
+  assert.ok(!allCommands(claude).some((c) => String(c).includes(VM_GUARD_MARKER)));
+});
+
+test('install without a VM on a clean machine writes no guard file', (t) => {
+  const home = sandbox(t);
+  fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
+  const result = installVmGuard(opts(home, { hasVm: false }));
+  assert.equal(result.warnings.length, 0);
+  assert.ok(!fs.existsSync(path.join(home, '.claude', 'settings.json')));
+  assert.equal(vmGuardStatus(opts(home)).claude.installed, false);
+});
+
+test('VM detection follows the footprint and the AW_VM_GUARD override, and install follows detection', (t) => {
+  const home = sandbox(t);
+  fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
+  // Only paths under the sandbox home count, so a real VM on the machine running the tests cannot leak in.
+  const inHome = (p) => p.startsWith(home) && fs.existsSync(p);
+  assert.equal(machineHasTorVm({ home, env: {}, exists: inHome }), false, 'empty home has no VM');
+  assert.equal(machineHasTorVm({ home, env: { AW_VM_GUARD: 'on' } }), true);
+  const project = path.join(home, 'Desktop', 'workspace', ['tor', 'vm'].join('_'));
+  fs.mkdirSync(project, { recursive: true });
+  assert.equal(machineHasTorVm({ home, env: {}, exists: inHome }), true, 'project folder');
+  assert.equal(machineHasTorVm({ home, env: { AW_VM_GUARD: 'off' }, exists: inHome }), false, 'off wins over the footprint');
+  const result = installVmGuard({ home, now: NOW, platform: 'darwin', env: {} });
+  assert.equal(result.apps.claude.status, 'installed');
 });

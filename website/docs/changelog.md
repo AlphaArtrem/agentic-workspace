@@ -8,6 +8,17 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-16: The VM guard installs only on a machine that has the VM
+
+Machines with no virtual machine were blocked from using AW: the guard's hook refuses every call when its script cannot be found, and the guard was registered everywhere, so any machine whose copy of the script was missing or moved stopped working.
+
+### Fixed
+- The installer registers the VM guard only when the machine has the VM (its project folder, UTM's container or the handoff folder exists). Elsewhere it adds nothing and removes any guard an earlier install left, keeping your other hooks.
+- Swarm workers no longer fail with `vm_guard_missing` on a machine without a VM. The rtk check is unchanged.
+
+### How to use
+Nothing to run once you have updated and re-run the installer: a machine without a VM loses the guard on its own, and the VM's machine keeps it. `AW_VM_GUARD=on` or `off` overrides the detection. If an agent on an affected machine is already blocked, run the installer from a normal terminal.
+
 ## 2026-12-16: Plan limits show a pace estimate, and prices can use the LiteLLM file
 
 The limit bars showed only what is left. A bar that is 70% used after three hours is a different situation from one that is 70% used after four and a half, and the board did not say which. Cost for API-key workers also knew only ten models.

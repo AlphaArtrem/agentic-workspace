@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { opencodeUserConfigDir, stableNodePath } from './memory/hook-install.mjs';
 import { addedSettingsPath } from './skill-overrides.mjs';
 import { parseAddedSettingsDoc, recordAddedHook, removeAddedHook } from './health-hook-install.mjs';
+import { machineHasTorVm } from './vm-guard-host.mjs';
 
 export const VM_GUARD_MARKER = 'AW_VM_GUARD';
 export const VM_GUARD_HOOK_PATH = fileURLToPath(new URL('../aw-vm-guard-hook.mjs', import.meta.url));
@@ -483,6 +484,9 @@ function resolveOptions(options) {
     apps: options.apps ?? VM_GUARD_APPS,
     runtime: options.runtime ?? stableNodePath({ platform }),
     env: options.env ?? process.env,
+    // Test seam: whether this machine has a tor-vm (default: detect from the real filesystem).
+    hasVm: options.hasVm,
+    restoreLegacy: options.restoreLegacy ?? true,
   };
 }
 
@@ -511,6 +515,19 @@ function installOpenCode(file, o) {
 
 export function installVmGuard(options = {}) {
   const o = resolveOptions(options);
+  // The guard belongs to the machine that runs the VM. Elsewhere its hook would only ever block
+  // (the script path is baked per machine), so register nothing and remove what an earlier
+  // install left. Legacy per-app guards are not ours to restore or touch here.
+  const hasVm = o.hasVm ?? machineHasTorVm({ home: o.home, env: o.env });
+  if (!hasVm) {
+    const { apps } = uninstallVmGuard({ ...options, restoreLegacy: false, hasVm: true });
+    return {
+      apps,
+      backupDir: null,
+      warnings: [],
+      notice: 'no tor-vm on this machine; aw-vm-guard is not installed (AW_VM_GUARD=on forces it)',
+    };
+  }
   const paths = appPaths(o.home, o.env);
   const summary = {};
   const plans = [];
@@ -575,7 +592,7 @@ export function installVmGuard(options = {}) {
 export function uninstallVmGuard(options = {}) {
   const o = resolveOptions(options);
   const paths = appPaths(o.home, o.env);
-  const manifests = pendingManifests(o.backupRoot);
+  const manifests = o.restoreLegacy ? pendingManifests(o.backupRoot) : [];
   const summary = {};
   const warnings = [];
   for (const app of o.apps) {
@@ -600,7 +617,7 @@ export function uninstallVmGuard(options = {}) {
         const legacy = manifests.flatMap(({ manifest }) => manifest.removed?.[app] ?? []);
         next = restoreLegacyGroups(stripped.settings, legacy);
         restored = legacy.length;
-        if (stripped.removed.length > 0 && restored === 0 && !hasLegacyGroups(next)) {
+        if (o.restoreLegacy && stripped.removed.length > 0 && restored === 0 && !hasLegacyGroups(next)) {
           warnings.push(`${app}: no legacy tor-vm guard backup found; ${app} has no tor-vm guard after uninstall`);
         }
         if (app === 'claude') trackClaude(file, groupSpecs('claude', o.hookPath, o), false);
@@ -677,6 +694,7 @@ function runCli(argv) {
     for (const a of Object.values(apps)) {
       console.log(`aw-vm-guard ${a.app}: ${a.status ?? (a.installed ? 'installed' : 'not installed')}${a.reason || a.detail ? ` (${a.reason ?? a.detail})` : ''}`);
     }
+    if (result.notice) console.log(`aw-vm-guard: ${result.notice}`);
     if (result.backupDir) console.log(`legacy backup: ${result.backupDir}`);
     for (const w of result.warnings ?? []) console.log(`warning: ${w}`);
   }
