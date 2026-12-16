@@ -316,10 +316,10 @@ const harnessKit = {
   },
   copilot: {
     entry: () => copilotNudgeEntry(NUDGE_HOOK_PATH, { runtime }),
-    merge: mergeCopilotNudgeHook,
+    merge: (settings, entry) => mergeCopilotNudgeHook(settings, entry, copilotNudgeEntry(NUDGE_HOOK_PATH, { runtime, event: 'prompt' })),
     remove: removeCopilotNudgeHook,
     installed: copilotNudgeHookInstalled,
-    other: { version: 1, hooks: { postToolUse: [{ type: 'command', bash: 'echo mine' }], sessionStart: [{ type: 'command', bash: 'echo start' }] } },
+    other: { version: 1, hooks: { postToolUse: [{ type: 'command', bash: 'echo mine' }], userPromptSubmitted: [{ type: 'command', bash: 'echo prompt' }], sessionStart: [{ type: 'command', bash: 'echo start' }] } },
     file: ['.copilot', 'hooks', 'aw-hooks.json'],
   },
 };
@@ -403,6 +403,24 @@ test('CLI nudge install does not touch the health hook or other targets', async 
   const doc = JSON.parse(await readFile(file, 'utf8'));
   assert.deepEqual(doc.hooks.sessionStart, harnessKit.cursor.other.hooks.sessionStart);
   assert.equal(doc.hooks.postToolUse.length, 2);
+});
+
+test('copilot: both postToolUse and userPromptSubmitted get our entry; removal cleans both', () => {
+  const doc = mergeCopilotNudgeHook(harnessKit.copilot.other);
+  for (const event of ['postToolUse', 'userPromptSubmitted']) {
+    assert.equal(doc.hooks[event].filter((hook) => isNudgeCommand(hook.bash)).length, 1);
+    assert.equal(doc.hooks[event][0].bash.startsWith('echo'), true);
+  }
+  const prompt = doc.hooks.userPromptSubmitted.find((hook) => isNudgeCommand(hook.bash));
+  assert.ok(prompt.bash.includes('--event prompt') && prompt.powershell.includes('--event prompt'));
+  assert.match(prompt.powershell, /\$input \| & '/);
+  assert.equal(doc.hooks.postToolUse.find((hook) => isNudgeCommand(hook.bash)).bash.includes('--event'), false);
+  // One entry alone is not "installed".
+  const half = structuredClone(doc);
+  delete half.hooks.userPromptSubmitted;
+  assert.equal(copilotNudgeHookInstalled(half), false);
+  assert.equal(copilotNudgeHookInstalled(mergeCopilotNudgeHook(half)), true);
+  assert.deepEqual(removeCopilotNudgeHook(doc), harnessKit.copilot.other);
 });
 
 test('PowerShell nudge commands forward stdin to node', () => {

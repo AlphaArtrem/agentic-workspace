@@ -190,14 +190,15 @@ export function harnessSessionId(harness, input) {
   return typeof id === 'string' && id.trim() ? id : null;
 }
 
-// Codex and Cursor give a turn / generation id, so a new one starts a fresh task. Copilot gives none:
-// one task per session.
-export function harnessTaskKey(harness, input) {
+// Codex and Cursor give a turn / generation id, so a new one starts a fresh task. Copilot's postToolUse
+// gives none, so the hook counts userPromptSubmitted events per session and passes the count as `prompt`;
+// without one yet, the whole session is one task.
+export function harnessTaskKey(harness, input, prompt = 0) {
   const session = harnessSessionId(harness, input);
   if (session === null) return null;
   if (harness === 'codex') return `${session}::${input.turn_id || 'no-turn'}`;
   if (harness === 'cursor') return `${session}::${input.generation_id || 'no-gen'}`;
-  return `${session}::session`;
+  return prompt > 0 ? `${session}::p${prompt}` : `${session}::session`;
 }
 
 // Newline count + 1 for non-empty text; anything else counts as zero.

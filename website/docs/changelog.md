@@ -31,6 +31,36 @@ Every session on a branch used to share one thread, and the session-title sync t
 ### How to use
 Nothing to set up; the next install picks this up. To continue a session in another app, open that app in the same folder and send `resume <thread id>` first (`aw-memory resume` lists the ids). Antigravity keeps its own title, and a session killed before its first end-of-turn checkpoint leaves no thread to resume.
 
+
+## 2026-12-16: Swarms accept your own rtk hook
+
+`aw-memory swarm run` refused every worker with `rtk_missing` when rtk was on `PATH` and the app's hook was one you had added yourself (`rtk init -g`). The installer leaves such a hook alone, but the swarm only accepted the AW-written one, so reinstalling could never fix it. It surfaced when the swarm was started from an app whose `PATH` contains rtk (such as Antigravity) and launched a Claude Code worker.
+
+### Fixed
+- The swarm's rtk check now counts an rtk hook you added as wired, the same rule the installer uses. The error names the settings file and the command to run when no rtk hook exists.
+
+### How to use
+Nothing to do. The next install picks it up and swarms start from any app.
+
+## 2026-12-16: Memory hooks never run a repository's git fsmonitor
+
+Memory hooks run git in your repo on every turn: the branch lookup, `git status` at session close, and `ls-files`. A repository can set `core.fsmonitor` to any command, and git runs it whenever it refreshes the index. So opening an untrusted repo in an agent app could run that command through a memory hook.
+
+### Fixed
+- mnema now passes `-c core.fsmonitor= -c core.hooksPath=/dev/null` on every git call its hooks make in your repo (mnema PR 39). A test plants a marker-writing fsmonitor and checks it never runs.
+
+### How to use
+Nothing to do. The next install picks it up.
+
+## 2026-12-16: Copilot's routing nudge counts per prompt
+
+Copilot CLI sends no turn id on a tool call, so the routing nudge treated a whole Copilot session as one task. In a long session the counts built up across many prompts and the nudge fired at most once. Codex and Cursor already restart per turn or generation; Copilot now restarts per prompt too.
+
+### Improved
+- The Copilot hook is also installed on `userPromptSubmitted`. That event only bumps a per-session prompt counter (it prints nothing), and each count starts a fresh task. Six edits spread over two prompts no longer nudge, and six in each prompt nudge each time. `aw-skills hooks status --target copilot` reports installed only when both entries are present.
+
+### How to use
+Nothing to do. The next install adds the second Copilot hook entry and keeps your other hooks. Each prompt then gets its own count, so the nudge can appear once per prompt. `AW_SKILLS_NUDGE=off` still turns it off.
 ## 2026-12-16: Swarms in any app run through `aw-memory swarm`
 
 A swarm launched with an app's own workflow tool is invisible to `aw-memory board`, has no worktree isolation and gets no critic from another model family. A session that ran swarms through Claude Code's `Workflow` tool showed nothing on the board for exactly that reason.
