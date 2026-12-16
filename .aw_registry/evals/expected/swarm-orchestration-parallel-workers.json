@@ -1,0 +1,14 @@
+{
+  "requiredConcepts": [
+    "aw-memory swarm run --plan",
+    "two or more workers running in parallel",
+    "read-only jobs (summaries, searches) are swarms too",
+    "headless cli processes",
+    "errorcode",
+    "rtk_missing",
+    "single subagent tool"
+  ],
+  "forbiddenConcepts": [
+    "parallel file slices or cheap test runners, use"
+  ]
+}

@@ -52,6 +52,17 @@ The VM guard scanned the whole text of a command for the VM's tool and folder na
 ### How to use
 Nothing to do. The next install puts the guard back in every app, and real access to the VM, its app and its shared folders is still denied.
 
+## 2026-12-16: Swarms launch from OpenCode and Copilot, not only Claude Code
+
+A live test asked six apps for a three-worker swarm. OpenCode and Copilot tried `aw-memory swarm run` first and fell back to native workers (OpenCode three `scout` subagents, Copilot three `claude -p` processes). The cause was not their wording: every swarm worker on the `claude` profile was refused with `rtk_missing` (fixed in the entry below), so no app finished a swarm.
+
+### Improved
+- The swarm skill and the global instructions now say that two or more parallel workers are a swarm however they start (parallel subagent calls, headless `claude -p` / `codex exec` processes, a workflow tool), that read-only jobs count, and what to do when `swarm run` fails: read its `errorCode`, then fall back to one subagent with a one-line reason, never to several shell-started CLIs.
+- The swarm nudge also fires when a task starts two or more headless coding-app runs from the shell (Claude Code, Codex, Cursor, Copilot).
+
+### How to use
+Nothing to do. The next install picks it up. Ask any app for "a swarm of N workers" and it should run `aw-memory swarm run --plan <file>`.
+
 ## 2026-12-16: Swarms accept your own rtk hook
 
 `aw-memory swarm run` refused every worker with `rtk_missing` when rtk was on `PATH` and the app's hook was one you had added yourself (`rtk init -g`). The installer leaves such a hook alone, but the swarm only accepted the AW-written one, so reinstalling could never fix it. It surfaced when the swarm was started from an app whose `PATH` contains rtk (such as Antigravity) and launched a Claude Code worker.
@@ -147,6 +158,29 @@ Nothing changes for you. CI runs the test with the other project memory tests. A
 
 ### How to use
 Run a swarm as before; the board address appears on its output. The board closes itself 30 minutes after the last worker and the last open page are gone. `aw-memory board --status` shows whether one is running.
+## 2026-12-16: Sessions resume by thread, not by branch
+
+Every session on a branch used to share one thread, and the session-title sync then gave all of them the same name (on `main`, "work on main"). A branch can carry unrelated work, so sessions now belong to a thread of their own, and you join a specific one on purpose.
+
+### Added
+- `aw-memory resume` lists the open threads, newest activity first, with each one's id, name, app, age and a one-line description; `aw-memory resume <id>` prints a short brief of that thread's recent work.
+- Sending just `resume` as a prompt gives the same list, in apps whose prompt hook can add context. The `mnema_resume` MCP tool and a new `resume` skill cover clients without a shell or a prompt hook.
+- Sending `resume <thread id>` as the first prompt of a session in any app joins it to that thread. It gets the thread's recent checkpoints (and any unfinished turn) as its catch-up and writes to the same thread from then on.
+- A resumed session takes the thread's name. Claude Code and OpenCode take it from the prompt hook. Copilot CLI, Codex and Cursor get it written into their own session store, only when the session still has the app's auto-name, so a name you set is never changed.
+
+### Improved
+- Each session writes checkpoints to its own thread, named after its first prompt.
+- The S10 cross-app check in `token-ab.mjs` now resumes a thread by id.
+
+### Fixed
+- Sessions on one branch no longer all get the same name. Other sessions keep their own names.
+
+### Removed
+- The "Recent work on this branch" catch-up for every session on a branch. It is now "Recent work on this thread", for a session that resumed one.
+
+### How to use
+Nothing to set up; the next install picks this up. To continue a session in another app, open that app in the same folder and send `resume <thread id>` first (`aw-memory resume` lists the ids). Antigravity keeps its own title, and a session killed before its first end-of-turn checkpoint leaves no thread to resume.
+
 ## 2026-12-16: One session title across apps, and a check that switching apps keeps the prompt cache
 
 When you pick up a branch's work in another app, that session now carries the same name as the work it continues. A new check also proves that switching apps never costs a prompt-cache miss.
