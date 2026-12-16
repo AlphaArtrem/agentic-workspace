@@ -32,7 +32,7 @@ const tmp = (prefix = 'aw-board-') => {
 };
 const makeEnv = () => {
   const base = tmp();
-  return { ...process.env, AW_SWARM_HOME: join(base, 'swarm'), AW_BOARD_FILE: join(base, 'board.json') };
+  return { ...process.env, AW_SWARM_HOME: join(base, 'swarm'), AW_BOARD_FILE: join(base, 'board.json'), AW_WORKER_HEALTH_FILE: join(base, 'health.json') };
 };
 const waitFor = async (fn, ms = 8000) => {
   const end = Date.now() + ms;
@@ -178,7 +178,10 @@ test('snapshot has no secret fields and clips strings', () => {
   const text = JSON.stringify(snapshot);
   assert.doesNotMatch(text, /SECRET/);
   const [worker] = snapshot.repos[0].threads[0].workers;
-  assert.deepEqual(Object.keys(worker).sort(), ['alive', 'branch', 'commitSha', 'exitCode', 'harness', 'id', 'lastActivityAt', 'profileId', 'status', 'wave']);
+  assert.deepEqual(Object.keys(worker).sort(), [
+    'alive', 'billing', 'branch', 'commitSha', 'cooldown', 'description', 'endedAt', 'exitCode', 'family', 'harness', 'id', 'lastActivityAt',
+    'model', 'name', 'profileId', 'reviews', 'role', 'startedAt', 'status', 'transcriptBytes', 'usage', 'wave',
+  ]);
   assert.equal(worker.profileId.length, 200);
   assert.equal(worker.alive, true);
   assert.equal(snapshot.schema, 'aw.swarm-board.v1');
@@ -197,7 +200,7 @@ test('verdicts come from the home store, never from repo state', () => {
   const real = { workerId: 'w1', verdict: 'reject', reviewed_commit_sha: 'abc', workerFamily: 'claude', criticFamily: 'openai', branch: 'SECRET-BRANCH' };
   seedRepo(env, { workers: { w1: { status: 'done' } }, extraState: { verdicts: [forged] }, verdicts: [real] });
   const [thread] = buildSnapshot({ env }).repos[0].threads;
-  assert.deepEqual(thread.verdicts, [{ workerId: 'w1', verdict: 'reject', reviewed_commit_sha: 'abc', workerFamily: 'claude', criticFamily: 'openai' }]);
+  assert.deepEqual(thread.verdicts, [{ workerId: 'w1', verdict: 'reject', reviewed_commit_sha: 'abc', workerFamily: 'claude', criticFamily: 'openai', criticProfileId: null, error: null }]);
 });
 
 test('a repo.json whose root does not hash to its directory is ignored', () => {

@@ -8,29 +8,22 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
-## 2026-12-16: Sessions resume by thread, not by branch
+## 2026-12-16: Swarm board shows each agent's name, transcript and usage
 
-Every session on a branch used to share one thread, and the session-title sync then gave all of them the same name (on `main`, "work on main"). A branch can carry unrelated work, so sessions now belong to a thread of their own, and you join a specific one on purpose.
+The swarm board listed workers as a bare table: an id, a status, a profile. You could not tell what a worker was for, read what it said, or see what it cost. Antigravity's `/swarm board` shows its members, briefs and quota; the AW board now shows the same kind of detail for every app's workers.
 
 ### Added
-- `aw-memory resume` lists the open threads, newest activity first, with each one's id, name, app, age and a one-line description; `aw-memory resume <id>` prints a short brief of that thread's recent work.
-- Sending just `resume` as a prompt gives the same list, in apps whose prompt hook can add context. The `mnema_resume` MCP tool and a new `resume` skill cover clients without a shell or a prompt hook.
-- Sending `resume <thread id>` as the first prompt of a session in any app joins it to that thread. It gets the thread's recent checkpoints (and any unfinished turn) as its catch-up and writes to the same thread from then on.
-- A resumed session takes the thread's name. Claude Code and OpenCode take it from the prompt hook. Copilot CLI, Codex and Cursor get it written into their own session store, only when the session still has the app's auto-name, so a name you set is never changed.
+- Each worker is a card with name, description, role (worker or critic), wave, status, model, profile, app and family, plus the critic verdict (who reviewed which commit) on its card.
+- Live and saved transcripts per worker, kept in the git-ignored thread cache with keys and tokens masked.
+- Usage by billing mode. API-key and relay workers show tokens and a cost computed from a documented price table (`scripts/lib/model-prices.mjs`, extendable in `~/.aw-memory/model-prices.json`). Subscription workers show no cost, the plan limit where the app exposes it (Antigravity) and any cooldown.
+- Plan tasks accept optional `name` and `description`.
 
 ### Improved
-- Each session writes checkpoints to its own thread, named after its first prompt.
-- The S10 cross-app check in `token-ab.mjs` now resumes a thread by id.
-
-### Fixed
-- Sessions on one branch no longer all get the same name. Other sessions keep their own names.
-
-### Removed
-- The "Recent work on this branch" catch-up for every session on a branch. It is now "Recent work on this thread", for a session that resumed one.
+- Prices match the exact model id, never a similarly named older model, and a run with several Claude models is priced per model. Transcript files are opened without following symlinks.
+- Anything unknown says so on the card (no token counts, model not in the price table, limit not exposed by the app) instead of showing a guess.
 
 ### How to use
-Nothing to set up; the next install picks this up. To continue a session in another app, open that app in the same folder and send `resume <thread id>` first (`aw-memory resume` lists the ids). Antigravity keeps its own title, and a session killed before its first end-of-turn checkpoint leaves no thread to resume.
-
+Nothing to install. Add `"name"` and `"description"` to tasks in your plan file, run `aw-memory swarm run --plan <file>`, and open the board address it prints; click Transcript on a card. Claude prints its result only when it finishes, so its transcript fills at the end.
 
 ## 2026-12-16: The VM guard blocks access, not mentions
 
@@ -143,6 +136,29 @@ Nothing changes for you. CI runs the test with the other project memory tests. A
 
 ### How to use
 Run a swarm as before; the board address appears on its output. The board closes itself 30 minutes after the last worker and the last open page are gone. `aw-memory board --status` shows whether one is running.
+## 2026-12-16: Sessions resume by thread, not by branch
+
+Every session on a branch used to share one thread, and the session-title sync then gave all of them the same name (on `main`, "work on main"). A branch can carry unrelated work, so sessions now belong to a thread of their own, and you join a specific one on purpose.
+
+### Added
+- `aw-memory resume` lists the open threads, newest activity first, with each one's id, name, app, age and a one-line description; `aw-memory resume <id>` prints a short brief of that thread's recent work.
+- Sending just `resume` as a prompt gives the same list, in apps whose prompt hook can add context. The `mnema_resume` MCP tool and a new `resume` skill cover clients without a shell or a prompt hook.
+- Sending `resume <thread id>` as the first prompt of a session in any app joins it to that thread. It gets the thread's recent checkpoints (and any unfinished turn) as its catch-up and writes to the same thread from then on.
+- A resumed session takes the thread's name. Claude Code and OpenCode take it from the prompt hook. Copilot CLI, Codex and Cursor get it written into their own session store, only when the session still has the app's auto-name, so a name you set is never changed.
+
+### Improved
+- Each session writes checkpoints to its own thread, named after its first prompt.
+- The S10 cross-app check in `token-ab.mjs` now resumes a thread by id.
+
+### Fixed
+- Sessions on one branch no longer all get the same name. Other sessions keep their own names.
+
+### Removed
+- The "Recent work on this branch" catch-up for every session on a branch. It is now "Recent work on this thread", for a session that resumed one.
+
+### How to use
+Nothing to set up; the next install picks this up. To continue a session in another app, open that app in the same folder and send `resume <thread id>` first (`aw-memory resume` lists the ids). Antigravity keeps its own title, and a session killed before its first end-of-turn checkpoint leaves no thread to resume.
+
 ## 2026-12-16: One session title across apps, and a check that switching apps keeps the prompt cache
 
 When you pick up a branch's work in another app, that session now carries the same name as the work it continues. A new check also proves that switching apps never costs a prompt-cache miss.
