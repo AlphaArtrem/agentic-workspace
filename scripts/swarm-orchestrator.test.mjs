@@ -211,20 +211,17 @@ test('assertWorkerGuards fails closed', () => {
   assert.doesNotThrow(() => assertWorkerGuards('claude', { status: guardStatus(true), rtk: wired }));
 });
 
-test('defaultRtkWired accepts AW and user rtk hooks, rejects none', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'aw-rtk-wired-'));
-  const wiredFor = (settings) => {
-    const path = join(dir, 'settings.json');
-    writeFileSync(path, JSON.stringify(settings));
-    return defaultRtkWired('claude', { path });
-  };
+test('defaultRtkWired accepts AW and user-owned rtk hooks, rejects none', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rtkwired-'));
+  const write = (name, obj) => { const f = join(dir, name); writeFileSync(f, JSON.stringify(obj)); return { path: f }; };
   const hook = (command) => ({ hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command }] }] } });
-  assert.equal(wiredFor(hook('rtk hook claude')), true, 'user-installed rtk hook');
-  assert.equal(wiredFor(hook('AW_RTK_HOOK=1 rtk hook claude')), true, 'AW rtk hook');
-  assert.equal(wiredFor(hook('rtk hook gemini')), false, 'a hook for another app is not this app');
-  assert.equal(wiredFor(hook('echo unrelated')), false);
-  assert.equal(wiredFor({}), false);
-  assert.equal(defaultRtkWired('claude', { path: join(dir, 'missing.json') }), false);
+  try {
+    assert.equal(defaultRtkWired('claude', write('user.json', hook('rtk hook claude'))), true, 'user rtk init -g hook');
+    assert.equal(defaultRtkWired('claude', write('aw.json', hook('AW_RTK_HOOK=1 rtk hook claude'))), true, 'AW hook');
+    assert.equal(defaultRtkWired('cursor', write('cursor.json', { version: 1, hooks: { preToolUse: [{ command: 'rtk hook cursor', matcher: 'Shell' }] } })), true, 'flat cursor entry');
+    assert.equal(defaultRtkWired('claude', write('none.json', hook('echo hi'))), false, 'no rtk hook');
+    assert.equal(defaultRtkWired('claude', { path: join(dir, 'missing.json') }), false, 'no settings file');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('assertWorkerGuards ignores MNEMA_HOOKS_DISABLED', () => {

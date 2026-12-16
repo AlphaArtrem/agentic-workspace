@@ -10,10 +10,7 @@ Notable changes, newest first. Each milestone names the pull request or commits 
 
 ## 2026-12-16: Swarms launch from OpenCode and Copilot, not only Claude Code
 
-A live test asked six apps for a three-worker swarm. OpenCode and Copilot tried `aw-memory swarm run` first and fell back to native workers (OpenCode three `scout` subagents, Copilot three `claude -p` processes). The cause was not their wording: every swarm worker on the `claude` profile was refused with `rtk_missing`, because the check only accepted AW's own rtk hook and ignored a user's `rtk hook claude`, which the installer deliberately leaves in place.
-
-### Fixed
-- `aw-memory swarm run` counts a user-installed `rtk hook <app>` as wired, so workers are no longer refused when rtk was set up by hand.
+A live test asked six apps for a three-worker swarm. OpenCode and Copilot tried `aw-memory swarm run` first and fell back to native workers (OpenCode three `scout` subagents, Copilot three `claude -p` processes). The cause was not their wording: every swarm worker on the `claude` profile was refused with `rtk_missing` (fixed in the entry below), so no app finished a swarm.
 
 ### Improved
 - The swarm skill and the global instructions now say that two or more parallel workers are a swarm however they start (parallel subagent calls, headless `claude -p` / `codex exec` processes, a workflow tool), that read-only jobs count, and what to do when `swarm run` fails: read its `errorCode`, then fall back to one subagent with a one-line reason, never to several shell-started CLIs.
@@ -21,6 +18,16 @@ A live test asked six apps for a three-worker swarm. OpenCode and Copilot tried 
 
 ### How to use
 Nothing to do. The next install picks it up. Ask any app for "a swarm of N workers" and it should run `aw-memory swarm run --plan <file>`.
+
+## 2026-12-16: Swarms accept your own rtk hook
+
+`aw-memory swarm run` refused every worker with `rtk_missing` when rtk was on `PATH` and the app's hook was one you had added yourself (`rtk init -g`). The installer leaves such a hook alone, but the swarm only accepted the AW-written one, so reinstalling could never fix it. It surfaced when the swarm was started from an app whose `PATH` contains rtk (such as Antigravity) and launched a Claude Code worker.
+
+### Fixed
+- The swarm's rtk check now counts an rtk hook you added as wired, the same rule the installer uses. The error names the settings file and the command to run when no rtk hook exists.
+
+### How to use
+Nothing to do. The next install picks it up and swarms start from any app.
 
 ## 2026-12-16: Memory hooks never run a repository's git fsmonitor
 
