@@ -25,6 +25,16 @@ The swarm board listed workers as a bare table: an id, a status, a profile. You 
 ### How to use
 Nothing to install. Add `"name"` and `"description"` to tasks in your plan file, run `aw-memory swarm run --plan <file>`, and open the board address it prints; click Transcript on a card. Claude prints its result only when it finishes, so its transcript fills at the end.
 
+## 2026-12-16: Swarms accept your own rtk hook
+
+`aw-memory swarm run` refused every worker with `rtk_missing` when rtk was on `PATH` and the app's hook was one you had added yourself (`rtk init -g`). The installer leaves such a hook alone, but the swarm only accepted the AW-written one, so reinstalling could never fix it. It surfaced when the swarm was started from an app whose `PATH` contains rtk (such as Antigravity) and launched a Claude Code worker.
+
+### Fixed
+- The swarm's rtk check now counts an rtk hook you added as wired, the same rule the installer uses. The error names the settings file and the command to run when no rtk hook exists.
+
+### How to use
+Nothing to do. The next install picks it up and swarms start from any app.
+
 ## 2026-12-16: Memory hooks never run a repository's git fsmonitor
 
 Memory hooks run git in your repo on every turn: the branch lookup, `git status` at session close, and `ls-files`. A repository can set `core.fsmonitor` to any command, and git runs it whenever it refreshes the index. So opening an untrusted repo in an agent app could run that command through a memory hook.
