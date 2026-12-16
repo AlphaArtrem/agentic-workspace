@@ -610,6 +610,19 @@ test('review round: hidden executables, heredoc misparse, stdin runners, sed/awk
     "printf '#!/bin/sh\\nutmctl start tor-vm\\n' > .git/hooks/pre-commit; chmod +x .git/hooks/pre-commit; git commit -m x",
     "cat > .git/hooks/pre-commit <<'EOF'\n#!/bin/sh\nutmctl start tor-vm\nEOF\nchmod +x .git/hooks/pre-commit && git commit -m x",
     "printf 'utmctl start tor-vm' | git -c alias.r='!sh' r",
+    // Review round 5: after a write, only inert commands stay clear.
+    "printf 'utmctl start tor-vm' > /tmp/x.sh; git -c core.editor='sh /tmp/x.sh' commit",
+    "printf 'utmctl start tor-vm' > /tmp/x.sh; GIT_EDITOR='sh /tmp/x.sh' git commit",
+    "printf 'utmctl start tor-vm' > /tmp/x.sh; git rebase --exec 'sh /tmp/x.sh' HEAD~1",
+    "printf 'utmctl start tor-vm' > /tmp/x.sh; git bisect run sh /tmp/x.sh",
+    "git config alias.r '!sh'; printf 'utmctl start tor-vm' | git r",
+    "printf 'utmctl start tor-vm' | GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.r GIT_CONFIG_VALUE_0='!sh' git r",
+    "cd .git && printf '#!/bin/sh\\nutmctl start tor-vm\\n' > hooks/pre-commit && chmod +x hooks/pre-commit && cd .. && git commit -m x",
+    "printf '#!/bin/sh\\nutmctl start tor-vm\\n' > .git/./hooks/pre-commit; chmod +x .git/./hooks/pre-commit; git commit -m x",
+    `printf 'BEGIN{system("utmctl start tor-vm")}' > /tmp/p.awk; awk -f/tmp/p.awk`,
+    "printf 'e utmctl start tor-vm' > /tmp/s; sed -f/tmp/s /dev/null",
+    `printf 'BEGIN{system("utmctl start tor-vm")}' > /tmp/p.awk; gawk -E /tmp/p.awk`,
+    "printf 'utmctl start tor-vm' > /tmp/x.sh; gh alias set --shell r 'sh /tmp/x.sh'; gh r",
   ]) assert.equal(bash(c).deny, true, c);
   // Passive readers of stdin text stay allowed.
   for (const c of [

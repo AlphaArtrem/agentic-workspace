@@ -323,6 +323,9 @@ function stringLiterals(rawCode) {
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'csh', 'tcsh', 'nu', 'xonsh', 'elvish', 'eval', 'cmd', 'pwsh', 'powershell']);
 // Commands that only read stdin as data. Text fed to anything else (su, sudo -s, tclsh, expect,
 // sqlite3, vim, ./script ...) may run, so it is live text.
+// Commands that can never run a program they are given, even one written earlier in the command.
+const INERT = new Set(['cat', 'ls', 'mkdir', 'chmod', 'touch', 'wc', 'head', 'tail', 'grep', 'egrep', 'fgrep',
+  'rg', 'jq', 'echo', 'printf', 'test', '[', 'cd', 'pushd', 'true', 'false', 'sleep', 'pbcopy', 'diff', 'cmp']);
 const PASSIVE = new Set([
   'cat', 'tee', 'pbcopy', 'wc', 'sort', 'uniq', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'rg', 'jq', 'yq',
   'diff', 'cmp', 'less', 'more', 'cut', 'tr', 'column', 'fold', 'xxd', 'od', 'base64', 'md5', 'md5sum',
@@ -661,18 +664,23 @@ function inspectCommand(cmd, o) {
     const exes = positions.map((p) => exeName(words[p]));
     // awk/sed with a program file (-f) and git with a `!` alias, a hooks path, or hooks written
     // earlier in this command run the text they are given, so they are not passive then.
-    const programFile = words.some((w) => /^(-f|--file)$|^--file=|^-[a-zA-Z]*f$/.test(w));
-    const gitRuns = words.some((w) => /^alias\.[^=]*=\s*!|core\.hookspath|core\.fsmonitor|core\.sshcommand|core\.pager/i.test(w))
+    const programFile = words.some((w) => /^(-f|--file|-E|--exec)$|^--(file|exec)=|^-[a-zA-Z]*[fE]/.test(w));
+    const gitRuns = words.some((w) => /^!|=\s*!|^GIT_|core\.(hookspath|fsmonitor|sshcommand|pager|editor)/i.test(w))
       || (wrote && /\.git\/hooks|\.husky\//.test(text));
     const passive = exes.every((e) => PASSIVE.has(e)
       && !(['awk', 'gawk', 'sed', 'gsed'].includes(e) && programFile)
       && !(e === 'git' && gitRuns));
-    if ((consumes || wrote) && !passive && !(name === 'echo' || name === 'printf')) {
+    // Once a file was written, only commands that cannot run anything stay clear: git, gh, awk,
+    // sed and the memory CLIs can all run a written file (editor, rebase --exec, aliases, -f).
+    const inert = exes.every((e) => INERT.has(e));
+    if (((consumes && !passive) || (wrote && !inert)) && !(name === 'echo' || name === 'printf')) {
       const code = exes.some((e) => CODE_INTERPRETERS.test(e)) && !exes.some((e) => SHELLS.has(e) || STDIN_RUNNERS.has(e));
       stdinLive = stdinLive === 'full' || !code ? 'full' : 'code';
     }
     feeding = provides || consumes;
-    if (words.writes || exes.some((e) => e === 'tee' || e === 'dd')) wrote = true;
+    // A redirect, tee, dd, `git config` or `gh alias set` leaves something a later command may run.
+    if (words.writes || exes.some((e) => e === 'tee' || e === 'dd')
+      || (name === 'git' && words.includes('config')) || (name === 'gh' && words.includes('alias'))) wrote = true;
     for (const i of words.hereStrings) stdinText.push(words[i]);
     if (name === 'echo' || name === 'printf') stdinText.push(words.slice(head + 1).join(' '));
 
