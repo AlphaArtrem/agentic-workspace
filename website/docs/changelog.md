@@ -8,6 +8,16 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-17: The VM guard no longer strips skill-nudge hooks, and denies empty calls
+
+A review of the guard scripts found two defects. On a machine without a VM, the guard installer treated any hook command carrying `--harness <app>` as its own, which AW's skill-nudge hooks also use, so it deleted the Codex, Cursor and Copilot nudge hooks. The guard hook also allowed a payload with no tool name and a shell call with no command.
+
+### Fixed
+- The installer recognises its own entries only by the `AW_VM_GUARD` marker or the `aw-vm-guard-hook.mjs` script name. Repeated no-VM installs leave the nudge hooks in place and still remove a guard.
+- The guard hook denies (fail closed) a payload with no tool name and a shell call with no command string. Other tools, argv-style commands and every app's normal payload shapes still pass.
+
+### How to use
+Nothing to do. The next install picks it up. On a machine without the VM, the skill-nudge hooks now stay in `~/.codex/hooks.json`, `~/.cursor/hooks.json` and the Copilot hooks file after the installer runs.
 ## 2026-12-18: Agents hand work to each other by memory id, and an opt-in cheaper Claude fallback
 
 Long briefs pasted between sessions, agents and apps cost input tokens twice, and every app on a project already reads the same `.aw/memory/`.
