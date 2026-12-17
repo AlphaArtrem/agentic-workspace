@@ -26,9 +26,21 @@ export function clip(value, max) {
   return `${text.slice(0, max)}\n… [${text.length - max} more characters not kept]`;
 }
 
+// Longest a string may be before masking: every field cap plus room for a secret that straddles the cut. Cutting
+// this far first keeps masking fast on huge strings; masking then runs before the final cut to the field cap.
+const MASK_SLACK = 1024;
+const slackFor = (secrets) => Math.max(MASK_SLACK, ...secrets.map((secret) => String(secret).length));
+
+// Mask static secret shapes, then cut: the one-line summaries and notes that adapters cut themselves use this so
+// a key near the cut never keeps a prefix too short for the patterns to recognise.
+export function maskThenClip(value, max, secrets = []) {
+  const text = typeof value === 'string' ? value : value == null ? '' : String(value);
+  return clip(redactSecrets(text.slice(0, max + MASK_SLACK), secrets), max);
+}
+
 // First line only, cut to `max`, for headings and one-line summaries.
 export function oneLine(value, max = 160) {
-  const first = String(value ?? '').trim().split(/\r?\n/)[0] ?? '';
+  const first = redactSecrets(String(value ?? '').trim().split(/\r?\n/)[0]?.slice(0, max + MASK_SLACK) ?? '');
   return first.length <= max ? first : `${first.slice(0, max - 1)}…`;
 }
 
@@ -84,11 +96,12 @@ export function inputSummary(family, input) {
   }
 }
 
-// Unified-style diff text from an old/new pair (apps that only report the edit arguments).
+// Unified-style diff text from an old/new pair (apps that only report the edit arguments). Not clipped here:
+// sanitizeEvent masks secrets first and clips after, so a secret never straddles the cut.
 export function diffFromPair(path, before, after) {
   const minus = String(before ?? '').split('\n').map((line) => `-${line}`);
   const plus = String(after ?? '').split('\n').map((line) => `+${line}`);
-  return { path: String(path ?? ''), patch: clip([...(before === '' || before == null ? [] : minus), ...plus].join('\n'), CAPS.patch) };
+  return { path: String(path ?? ''), patch: [...(before === '' || before == null ? [] : minus), ...plus].join('\n') };
 }
 
 // Hunks of { oldStart, oldLines, newStart, newLines, lines[] } (Claude structuredPatch) as one patch text.
@@ -99,15 +112,15 @@ export function diffFromHunks(path, hunks) {
     out.push(`@@ -${hunk.oldStart ?? 0},${hunk.oldLines ?? 0} +${hunk.newStart ?? 0},${hunk.newLines ?? 0} @@`);
     for (const line of hunk.lines) out.push(String(line));
   }
-  return { path: String(path ?? ''), patch: clip(out.join('\n'), CAPS.patch) };
+  return { path: String(path ?? ''), patch: out.join('\n') };
 }
 
-function maskDeep(value, secrets) {
-  if (typeof value === 'string') return redactSecrets(value, secrets);
-  if (Array.isArray(value)) return value.map((item) => maskDeep(item, secrets));
+function maskDeep(value, secrets, hardMax) {
+  if (typeof value === 'string') return redactSecrets(value.length > hardMax ? value.slice(0, hardMax) : value, secrets);
+  if (Array.isArray(value)) return value.map((item) => maskDeep(item, secrets, hardMax));
   if (value && typeof value === 'object') {
     const out = {};
-    for (const [key, item] of Object.entries(value)) out[key] = maskDeep(item, secrets);
+    for (const [key, item] of Object.entries(value)) out[key] = maskDeep(item, secrets, hardMax);
     return out;
   }
   return value;
@@ -115,14 +128,19 @@ function maskDeep(value, secrets) {
 
 const TEXT_FIELDS = { text: CAPS.text, output: CAPS.output, input: CAPS.input, detail: CAPS.detail, title: CAPS.title };
 
-// Every adapter emits through this: it enforces the kind, caps every long field, masks secrets in every
-// string (including nested ones), and drops anything that is not a known kind.
+// Every adapter emits through this: it enforces the kind, masks secrets in every string (including nested
+// ones), caps every long field, and drops anything that is not a known kind. Masking comes BEFORE clipping:
+// clipping first would leave a prefix of a secret that straddles the cut, which no pattern then recognises.
 export function sanitizeEvent(event, secrets = []) {
   if (!event || typeof event !== 'object' || !KINDS.includes(event.kind)) return null;
-  const out = { ...event };
+  // Room beyond each cap for a secret that straddles it (a known env secret may be longer than the default).
+  const slack = slackFor(secrets);
+  const pre = { ...event };
+  for (const [field, max] of Object.entries(TEXT_FIELDS)) if (typeof pre[field] === 'string' && pre[field].length > max + slack) pre[field] = pre[field].slice(0, max + slack);
+  const out = maskDeep(pre, secrets, CAPS.patch + slack);
   for (const [field, max] of Object.entries(TEXT_FIELDS)) if (typeof out[field] === 'string') out[field] = clip(out[field], max);
   if (Array.isArray(out.diffs)) out.diffs = out.diffs.slice(0, 20).map((diff) => ({ path: String(diff?.path ?? ''), patch: clip(diff?.patch ?? '', CAPS.patch) }));
-  return maskDeep(out, secrets);
+  return out;
 }
 
 // A tool event in the running state; adapters call finishTool() with the same id when the result arrives.

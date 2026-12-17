@@ -8,6 +8,17 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-17: Swarm transcripts no longer leak PEM keys or secrets cut by the size cap
+
+A review found two ways a secret could reach the structured event log that the swarm board's live view reads. The plain-text transcript was not affected by the first.
+
+### Fixed
+- A tool output holding a PEM private key (`-----BEGIN ... PRIVATE KEY-----` through `-----END ... PRIVATE KEY-----`) was shown unmasked in the board's live view. The shared redaction now masks the whole block, and everything after a `BEGIN` line that has no `END` marker.
+- Event fields were cut to their size caps before secrets were masked, so a key straddling the cut kept a readable prefix (for example `sk-` plus 17 characters). Fields, and the `diffs` patches, are now masked first and clipped after. The same holds for the one-line summaries and notes the Claude, Copilot and Agy adapters cut themselves, and masking is bounded so a multi-megabyte line cannot stall the orchestrator. The labelled-secret pattern (`key=…`, `token: …`) no longer backtracks on a very long word made of repeated label words, and a known credential value longer than 1 KiB that straddles a size cap is masked whole.
+
+### How to use
+Nothing to do. The next install picks it up; new worker runs write masked event logs. Event logs already on disk are not rewritten.
+
 ## 2026-12-17: The swarm critic can no longer approve a diff it only partly saw
 
 The critic prompt embeds at most 60,000 characters of the worker's diff, but an `[APPROVED]` still covered the whole commit, so a large generated file could hide a later source change. A critic whose output was cut mid-answer could also be counted as approving from an earlier message.
@@ -29,6 +40,7 @@ A review of the guard scripts found two defects. On a machine without a VM, the 
 
 ### How to use
 Nothing to do. The next install picks it up. On a machine without the VM, the skill-nudge hooks now stay in `~/.codex/hooks.json`, `~/.cursor/hooks.json` and the Copilot hooks file after the installer runs.
+
 ## 2026-12-18: Agents hand work to each other by memory id, and an opt-in cheaper Claude fallback
 
 Long briefs pasted between sessions, agents and apps cost input tokens twice, and every app on a project already reads the same `.aw/memory/`.
@@ -167,6 +179,7 @@ mnema's own MCP tools pages had drifted from the tools its server defines: two t
 
 ### How to use
 Nothing to do. The next install picks it up.
+
 ## 2026-12-16: Swarm transcripts read as text, with the model the run used
 
 A real swarm run showed two gaps on the new worker cards: Claude's transcript was its raw JSON envelope (timings, session ids), and the model read "default" although the run reported one.
@@ -251,6 +264,7 @@ Copilot CLI sends no turn id on a tool call, so the routing nudge treated a whol
 
 ### How to use
 Nothing to do. The next install adds the second Copilot hook entry and keeps your other hooks. Each prompt then gets its own count, so the nudge can appear once per prompt. `AW_SKILLS_NUDGE=off` still turns it off.
+
 ## 2026-12-16: Swarms in any app run through `aw-memory swarm`
 
 A swarm launched with an app's own workflow tool is invisible to `aw-memory board`, has no worktree isolation and gets no critic from another model family. A session that ran swarms through Claude Code's `Workflow` tool showed nothing on the board for exactly that reason.
@@ -292,6 +306,7 @@ A swarm critic that ran on a Cursor profile never returned a verdict: headless `
 
 ### How to use
 Nothing to do. A swarm whose critic resolves to a Cursor profile now gets its verdict.
+
 ## 2026-12-16: Every worktree shares one thread journal, and MCP-only apps can read it
 
 Swarm workers and parallel sessions run in linked git worktrees. A new test proves that their thread notes reach the main checkout's journal, so the next session on the branch, in any app, is caught up from them.
@@ -317,6 +332,7 @@ Nothing changes for you. CI runs the test with the other project memory tests. A
 
 ### How to use
 Run a swarm as before; the board address appears on its output. The board closes itself 30 minutes after the last worker and the last open page are gone. `aw-memory board --status` shows whether one is running.
+
 ## 2026-12-16: `resume <thread id>` now joins the thread in Copilot CLI
 
 A live test in Copilot CLI showed that sending `resume <thread id>` as the first prompt did not join the thread: Copilot reports its start before the prompt, and the resume check took that as "not the first prompt". The session started its own thread and kept the name `resume thr_...`. This is Fixed in the mnema bump.
