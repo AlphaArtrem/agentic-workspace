@@ -126,6 +126,12 @@ test('sanitizeEvent stays fast on a huge run of word characters, and still masks
   const out = sanitizeEvent({ kind: 'tool', id: 't', name: 'Bash', family: 'shell', title: 'x', input: 'y', status: 'ok', output: 'A'.repeat(5 * 1024 * 1024) });
   assert.ok(Date.now() - started < 3000, 'a 5 MB base64-looking line is sanitized within the time budget');
   assert.ok(out.output.length < CAPS.output + 100);
+  for (const word of ['key', 'token_', 'a.auth-']) {
+    const t0 = Date.now();
+    sanitizeEvent({ kind: 'assistant', text: word.repeat(Math.ceil(5 * 1024 * 1024 / word.length)) });
+    sanitizeEvent({ kind: 'tool', id: 't', name: 'Edit', family: 'edit', title: 'x', input: 'y', status: 'ok', diffs: Array.from({ length: 20 }, () => ({ path: '/a', patch: word.repeat(Math.ceil(CAPS.patch / word.length)) })) });
+    assert.ok(Date.now() - t0 < 3000, `a long run of "${word}" is sanitized within the time budget`);
+  }
   const pem = sanitizeEvent({ kind: 'tool', id: 't', name: 'Bash', family: 'shell', title: 'x', input: 'y', status: 'ok', output: `-----BEGIN PRIVATE KEY-----\n${'B'.repeat(CAPS.output * 2)}` });
   assert.equal(pem.output, '[REDACTED]');
 });
@@ -134,4 +140,10 @@ test('one-line summaries mask before they cut, so a key near the cut leaves no p
   const line = `${'x'.repeat(184)} sk-${'A'.repeat(40)}`;
   assert.doesNotMatch(oneLine(line, 200), /sk-/);
   assert.doesNotMatch(oneLine(`a\n${line}`, 200), /sk-/);
+});
+
+test('a known secret longer than the default slack that straddles the cap leaves no visible part', () => {
+  const secret = 'Zq9'.repeat(1000);
+  const out = sanitizeEvent({ kind: 'tool', id: 't', name: 'Bash', family: 'shell', title: 'x', input: 'y', status: 'ok', output: `${'x'.repeat(CAPS.output - 99)} ${secret}` }, [secret]);
+  assert.doesNotMatch(out.output, /Zq9/);
 });

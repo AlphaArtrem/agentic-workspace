@@ -24,8 +24,9 @@ const PATTERNS = [
   /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{16,}/gi,
 ];
 // label = value where the label looks secret and the value contains a letter (so token COUNTS stay visible).
-// The lookbehind starts a match only at the beginning of a word, keeping this linear on long runs of word characters.
-const LABELLED = /(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]*(?:key|token|secret|password|passwd|auth)[A-Za-z0-9_.-]*["']?\s*[:=]\s*["']?)(?=[^\s"',}]*[A-Za-z])[^\s"',}]{6,}/gi;
+// No left prefix is matched (the text before the label word stays as it is anyway) and the right side is bounded
+// (64), which keeps this linear on very long runs of word characters.
+const LABELLED = /((?:key|token|secret|password|passwd|auth)[A-Za-z0-9_.-]{0,64}["']?\s*[:=]\s*["']?)(?=[^\s"',}]*[A-Za-z])[^\s"',}]{6,}/gi;
 const PRIVATE_KEY_BEGIN = /-----BEGIN [A-Z ]*PRIVATE KEY-----/;
 const PRIVATE_KEY_END = /-----END [A-Z ]*PRIVATE KEY-----/;
 // A whole multi-line PEM private key block; with no END marker (cut off) it masks to the end of the text.
