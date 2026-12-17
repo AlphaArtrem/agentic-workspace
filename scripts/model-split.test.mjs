@@ -505,7 +505,7 @@ if (process.env.STUB_MODE === 'hang') {
     assert.equal(res.calls.length, 1);
     assert.ok(res.stdout.includes('Verdict: ship it'));
     assert.deepEqual(JSON.parse(readFileSync(join(sessionsDir, 'sess-corrupt.json'), 'utf8')), {
-      prompts: 1, calls: 1, lastCallPrompt: 1,
+      prompts: 1, calls: 1, lastCallPrompt: 1, fallbackNoted: false,
     });
     assert.ok(!existsSync(staleFile));
     assert.ok(existsSync(freshFile));

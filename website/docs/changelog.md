@@ -8,6 +8,20 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-18: Agents hand work to each other by memory id, and an opt-in cheaper Claude fallback
+
+Long briefs pasted between sessions, agents and apps cost input tokens twice, and every app on a project already reads the same `.aw/memory/`.
+
+### Added
+- A universal rule in `global.md`, for every app, CLI, provider and model: put the brief in memory (`aw-memory thread note <id>`, `handoff`) and send only the id; the receiver runs `aw-memory resume <id>` and answers with a note. The steps, and "never put secrets in a note", are in the `aw-workspace-subagent-orchestration` skill.
+- An opt-in, per-user Claude fallback. With `~/.claude/aw-usage-fallback.json` present, the Sonnet-session hook tells Sonnet to send Sonnet-tier helper work to OpenCode on a high-reasoning model and Haiku-tier work to a low-reasoning one when a plan window is over 70% used and its reset is still far (weekly: 2 or more days; 5-hour: over 1 hour). The installer wraps the status line (restoring it on uninstall) to save the plan limits, since only the status line receives them.
+
+### Improved
+- `global.md` wording was tightened to fit the new line inside the 4,300-byte cap; meaning is unchanged.
+
+### How to use
+Nothing to do for the hand-off rule: the next install carries it. For the fallback, create the config file once (example in the Claude Code guide); the next install wires the status line and the next Sonnet session notes it when limits are tight. With no file, nothing changes.
+
 ## 2026-12-17: A swarm with no usable worker asks you what to do
 
 When `aw-memory swarm run` found no usable worker (`claude` and `codex` signed out or cooling down), apps such as OpenCode fell back to a native subagent on their own and only said so afterwards.

@@ -23,6 +23,10 @@ import {
   packetContext, recentMessagesFromTranscript, recordAdvisorCall, recordPrompt, resolveModel, sanitizeSessionId,
 } from './lib/model-split.mjs';
 import { resolveModel as resolveTierModel } from './lib/model-tiers.mjs';
+import {
+  configPath as fallbackConfigPath, fallbackContext, limitsPath as fallbackLimitsPath, parseConfig as parseFallbackConfig,
+  readJsonOrNull, shouldFallback,
+} from './lib/usage-fallback.mjs';
 import { VM_GUARD_TIMEOUT_SECONDS, vmGuardCommand } from './lib/vm-guard-install.mjs';
 import { installSignalCleanup, killProcessGroup, spawnInProcessGroup, startDeadlineWatchdog } from './lib/process-supervisor.mjs';
 
@@ -248,6 +252,15 @@ function emit(eventName, additionalContext) {
   process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: eventName, additionalContext } }));
 }
 
+// Claude-only, user-local: the fallback note when the local config is on and the saved limits say so, else null.
+function usageFallbackNote() {
+  const config = parseFallbackConfig(readJsonOrNull(process.env.AW_USAGE_CONFIG || fallbackConfigPath(homedir())));
+  if (!config) return null;
+  const limits = readJsonOrNull(process.env.AW_USAGE_LIMITS || fallbackLimitsPath(homedir()));
+  const verdict = shouldFallback({ limits, config });
+  return verdict.active ? fallbackContext({ reasons: verdict.reasons, config }) : null;
+}
+
 async function main() {
   if (process.env.AW_MODEL_SPLIT === 'off' || process.env.AW_MODEL_SPLIT_INNER === '1') return;
   const input = JSON.parse(readFileSync(0, 'utf8'));
@@ -269,8 +282,10 @@ async function main() {
   });
   if (!isSonnet(model)) return;
 
+  const fallbackNote = usageFallbackNote();
   if (input.hook_event_name === 'SessionStart') {
-    if (input.source !== 'resume') emit('SessionStart', SONNET_GUIDE);
+    const parts = [input.source !== 'resume' ? SONNET_GUIDE : null, fallbackNote].filter(Boolean);
+    if (parts.length) emit('SessionStart', parts.join('\n\n'));
     return;
   }
   if (input.hook_event_name !== 'UserPromptSubmit') return;
@@ -279,8 +294,14 @@ async function main() {
 
   const sessionFile = sessionFilePath(input.session_id);
   let sessionState = recordPrompt(readSessionState(sessionFile));
+  // Say the fallback once when it turns on (and once when it turns off), not on every prompt.
+  const fallbackChanged = Boolean(fallbackNote) !== sessionState.fallbackNoted;
+  sessionState = { ...sessionState, fallbackNoted: Boolean(fallbackNote) };
+  const fallbackEmit = fallbackChanged
+    ? (fallbackNote ?? 'Claude usage fallback is OFF: use Claude helpers as usual.') : null;
   if (!isDecisionPrompt(prompt) || !canInvokeAdvisor(sessionState)) {
     writeSessionState(sessionFile, sessionState);
+    if (fallbackEmit) emit('UserPromptSubmit', fallbackEmit);
     return;
   }
   sessionState = recordAdvisorCall(sessionState);
@@ -306,7 +327,9 @@ async function main() {
   } catch (error) {
     logError(`runs.jsonl: ${error.message}`);
   }
-  if (ok) emit('UserPromptSubmit', packetContext(envelope.result));
+  const packet = ok ? packetContext(envelope.result) : null;
+  const combined = [fallbackEmit, packet].filter(Boolean).join('\n\n');
+  if (combined) emit('UserPromptSubmit', combined);
 }
 
 try {

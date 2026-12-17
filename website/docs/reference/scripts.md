@@ -205,6 +205,12 @@ Run by Claude Code (`PostToolBatch`), Antigravity (`PostToolUse` + `PostInvocati
 - **Reads**: the settings file (default `~/.claude/settings.json`); refuses one that is not valid JSON.
 - **Writes**: that file, backed up first and only when it changes, and `aw-model-split.json` next to it, recording that the installer set the model.
 
+- **Usage fallback (opt-in)**: when `~/.claude/aw-usage-fallback.json` exists (next to the settings file), `install` also wraps the `statusLine` command with `statusline-tap.mjs` (the original is kept in that file as `statusLineOriginal`) and `uninstall` restores it. Without that file nothing about the status line changes. See [Cheaper helpers when your Claude limit runs low](../guides/claude-code.md#cheaper-helpers-when-your-claude-limit-runs-low-opt-in-per-user).
+
+### `statusline-tap.mjs`
+
+Run by Claude Code as the status line command when the usage fallback is on. Reads the status line input, saves `rate_limits` (used percentage and reset time of the 5-hour and weekly windows) atomically to `~/.cache/aw-usage/claude-limits.json`, and runs the original status line command with the same input. Never fails the status line. Logic for the decision lives in `scripts/lib/usage-fallback.mjs`.
+
 ### `model-split-hook.mjs`
 
 Run by Claude Code, not by hand: the hook `aw-model-split install --user` adds.
@@ -340,6 +346,12 @@ Run in CI (`validate.yml`). `limit-eta.test.mjs` checks the pace estimate: windo
 
 - **Checks**: every tier resolves to a model in each app's map, Copilot and OpenCode inherit, and an unknown tier or app throws.
 - **When**: after changing `scripts/lib/model-tiers.mjs`. CI runs it.
+
+### `usage-fallback.test.mjs`
+
+`node --test scripts/usage-fallback.test.mjs`
+
+Checks the Claude usage fallback: the threshold and reset-time rule (weekly and 5-hour), that stale, missing or malformed limits mean no fallback, the status line tap, the once-per-change hook note, and the installer's status line wrap and restore.
 
 ### `model-split.test.mjs`
 

@@ -60,6 +60,26 @@ What happens on its own:
 
 To notice it: in a Sonnet session, ask for a review of a change; the answer follows a decision from the advisor. Each advisor run is logged with its time and cost in `~/.cache/aw-model-split/runs.jsonl`.
 
+### Cheaper helpers when your Claude limit runs low (opt-in, per user)
+
+Off unless you create `~/.claude/aw-usage-fallback.json`. When it exists and `enabled` is `true`, the installer puts a small wrapper in front of your status line command (your command still runs and prints as before; it is saved in that file as `statusLineOriginal` and put back on uninstall). The wrapper saves your plan limits, which Claude Code hands only to the status line, to `~/.cache/aw-usage/claude-limits.json`.
+
+The Sonnet-session hook then adds a short note when either window is used past `thresholdPct` (default 70) and the reset is still far: the weekly window with at least `weeklyMinDaysLeft` (default 2) days left, or the 5-hour window with more than `fiveHourMinHoursLeft` (default 1) hours left. The note tells Sonnet to send Sonnet-tier helper work to `opencode run -m <models.high.model>#<variant>` and Haiku-tier helper work to `opencode run -m <models.low.model>#<variant>`, one bounded helper at a time. It is said once when it turns on and once when it turns off.
+
+```json
+{
+  "enabled": true,
+  "models": {
+    "high": { "model": "nano-gpt/TEE/deepseek-v4.1-flash-1214:thinking", "variant": "high" },
+    "low": { "model": "nano-gpt/qwen/qwen4-35b-a3b", "variant": "low" }
+  }
+}
+```
+
+The brief is not pasted into the OpenCode prompt: Sonnet writes it with `aw-memory thread note` and the prompt is `aw-memory resume <thread-id>`, because OpenCode reads the same project memory (see [Hand off by reference](../concepts/architecture.md#hand-off-by-reference)). Fallback never uses `aw-memory swarm`, since OpenCode models cannot be swarm workers. Missing, malformed or older-than-10-minutes limits mean no fallback. Run `opencode models` to check a model id.
+
+To notice it: after a session with the status line active, `~/.cache/aw-usage/claude-limits.json` exists and a tight window makes the next session start with "Claude usage fallback is ON".
+
 To turn it off for a session, start Claude Code with `AW_MODEL_SPLIT=off`. To use Opus by default instead, set `"model"` in `~/.claude/settings.json` (or pick Opus in the desktop app); the hooks then stay silent.
 
 ## Compaction windows
