@@ -8,6 +8,15 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-18: Swarm transcript redaction closes two remaining gaps
+
+### Fixed
+- The short summaries the adapters cut themselves (a tool's one-line command, notes and error text) did not know the worker's environment secrets, so a credential value straddling the cut left a readable prefix (a Bash command with an env secret near character 170 showed most of it). The cut now consults the credential values of every open event log and masks them whole first.
+- The labelled-secret pattern (`key=…`, `token: …`) looked only 64 characters past the label word, so a value after a very long label (for example `prefixtoken` plus 80 characters before `=`) stayed visible. It now looks 128 characters; 5 MB of repeated label words still masks in under a second.
+
+### How to use
+Nothing to do. The next install picks it up; event logs already on disk are not rewritten.
+
 ## 2026-12-17: Swarm transcripts no longer leak PEM keys or secrets cut by the size cap
 
 A review found two ways a secret could reach the structured event log that the swarm board's live view reads. The plain-text transcript was not affected by the first.
