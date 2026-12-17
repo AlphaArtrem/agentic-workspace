@@ -19,6 +19,17 @@ The critic prompt embeds at most 60,000 characters of the worker's diff, but an 
 ### How to use
 Nothing to run. If `check-merge` says `diff_truncated`, the worker's commit is too large for one review: keep each worker's task small, or split it across workers so every commit stays under the cap, and generated or lock files do not belong in a reviewed commit.
 
+## 2026-12-17: The VM guard no longer strips skill-nudge hooks, and denies empty calls
+
+A review of the guard scripts found two defects. On a machine without a VM, the guard installer treated any hook command carrying `--harness <app>` as its own, which AW's skill-nudge hooks also use, so it deleted the Codex, Cursor and Copilot nudge hooks. The guard hook also allowed a payload with no tool name and a shell call with no command.
+
+### Fixed
+- The installer recognises its own entries only by the `AW_VM_GUARD` marker or the `aw-vm-guard-hook.mjs` script name. Repeated no-VM installs leave the nudge hooks in place and still remove a guard.
+- The guard hook denies (fail closed) a payload with no tool name and a shell call with no command string. Other tools, argv-style commands and every app's normal payload shapes still pass.
+
+### How to use
+Nothing to do. The next install picks it up. On a machine without the VM, the skill-nudge hooks now stay in `~/.codex/hooks.json`, `~/.cursor/hooks.json` and the Copilot hooks file after the installer runs.
+
 ## 2026-12-17: A swarm with no usable worker asks you what to do
 
 When `aw-memory swarm run` found no usable worker (`claude` and `codex` signed out or cooling down), apps such as OpenCode fell back to a native subagent on their own and only said so afterwards.

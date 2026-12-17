@@ -32,6 +32,16 @@ function readStdin() {
   });
 }
 
+const SHELL_TOOL_NAMES = new Set(['bash', 'shell', 'run_command', 'run_shell_command', 'exec_command', 'local_shell', 'terminal']);
+const COMMAND_KEYS = ['command', 'cmd', 'commandline', 'script'];
+// A command is a non-empty string, or a non-empty array (Codex passes argv), at any command key.
+const hasCommand = (input) => {
+  if (typeof input === 'string') return input.trim() !== '';
+  if (input === null || typeof input !== 'object') return false;
+  return Object.entries(input).some(([k, v]) => COMMAND_KEYS.includes(k.toLowerCase())
+    && ((typeof v === 'string' && v.trim() !== '') || (Array.isArray(v) && v.length > 0)));
+};
+
 const asObject = (v) => {
   if (typeof v !== 'string') return v ?? {};
   try { return JSON.parse(v); } catch { return v; }
@@ -45,7 +55,7 @@ function normalize(harness, p) {
       if (p.tool_name) return { toolName: p.tool_name, toolInput: p.tool_input ?? {}, cwd };
       if (typeof p.command === 'string') return { toolName: 'Shell', toolInput: { command: p.command }, cwd };
       if (typeof p.file_path === 'string') return { toolName: 'Read', toolInput: { file_path: p.file_path }, cwd };
-      return { toolName: p.hook_event_name || 'unknown', toolInput: p, cwd };
+      return { toolName: p.hook_event_name, toolInput: p, cwd };
     case 'copilot':
       if (p.toolName) return { toolName: p.toolName, toolInput: asObject(p.toolArgs), cwd };
       return { toolName: p.tool_name, toolInput: asObject(p.tool_input), cwd };
@@ -104,7 +114,12 @@ async function main() {
     if (payload === null || typeof payload !== 'object') throw new Error('payload is not an object');
     const { checkToolCall } = await import('./lib/vm-guard.mjs');
     // Every harness gets the same matcher: what the call does, never what its text mentions.
-    const verdict = checkToolCall(normalize(harness, payload));
+    const call = normalize(harness, payload);
+    // A call with no tool name, or a shell call with no command, cannot be judged: fail closed
+    // instead of letting an empty or renamed payload through.
+    if (typeof call.toolName !== 'string' || !call.toolName.trim()) throw new Error('no tool name');
+    if (SHELL_TOOL_NAMES.has(call.toolName.toLowerCase()) && !hasCommand(call.toolInput)) throw new Error('shell call without a command');
+    const verdict = checkToolCall(call);
     if (verdict.deny) emitDeny(harness, verdict.reason);
     else if (harness === 'cursor') process.stdout.write('{"permission":"allow"}\n');
   } catch {
