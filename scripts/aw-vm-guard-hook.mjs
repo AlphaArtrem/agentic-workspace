@@ -32,16 +32,6 @@ function readStdin() {
   });
 }
 
-const SHELL_TOOL_NAMES = new Set(['bash', 'shell', 'run_command', 'run_shell_command', 'exec_command', 'local_shell', 'terminal']);
-const COMMAND_KEYS = ['command', 'cmd', 'commandline', 'script'];
-// A command is a non-empty string, or a non-empty array (Codex passes argv), at any command key.
-const hasCommand = (input) => {
-  if (typeof input === 'string') return input.trim() !== '';
-  if (input === null || typeof input !== 'object') return false;
-  return Object.entries(input).some(([k, v]) => COMMAND_KEYS.includes(k.toLowerCase())
-    && ((typeof v === 'string' && v.trim() !== '') || (Array.isArray(v) && v.length > 0)));
-};
-
 const asObject = (v) => {
   if (typeof v !== 'string') return v ?? {};
   try { return JSON.parse(v); } catch { return v; }
@@ -115,10 +105,9 @@ async function main() {
     const { checkToolCall } = await import('./lib/vm-guard.mjs');
     // Every harness gets the same matcher: what the call does, never what its text mentions.
     const call = normalize(harness, payload);
-    // A call with no tool name, or a shell call with no command, cannot be judged: fail closed
-    // instead of letting an empty or renamed payload through.
+    // A call with no tool name cannot be judged: fail closed. A shell-like call with no command
+    // is denied inside checkToolCall, which owns the single shell-tool list.
     if (typeof call.toolName !== 'string' || !call.toolName.trim()) throw new Error('no tool name');
-    if (SHELL_TOOL_NAMES.has(call.toolName.toLowerCase()) && !hasCommand(call.toolInput)) throw new Error('shell call without a command');
     const verdict = checkToolCall(call);
     if (verdict.deny) emitDeny(harness, verdict.reason);
     else if (harness === 'cursor') process.stdout.write('{"permission":"allow"}\n');

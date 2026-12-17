@@ -22,8 +22,10 @@ const SUSPICIOUS_RE = /tor[_-]?vm|utm|vault|handoff/i;
 const PATH_REASON = 'the path is a VM file or shared folder';
 const CMD_PATH_REASON = 'the command names a VM file or shared folder';
 
-const SHELL_TOOLS = new Set([
-  'bash', 'shell', 'run_command', 'run_shell_command', 'exec_command', 'local_shell', 'terminal',
+// The one list of shell-like tool names (lowercase). The hook imports it; it keeps no list of its own.
+export const SHELL_TOOLS = new Set([
+  'bash', 'shell', 'powershell', 'run_command', 'run_shell_command', 'exec_command', 'local_shell',
+  'terminal', 'run_in_terminal',
 ]);
 const FILE_TOOLS = new Set([
   'read', 'edit', 'write', 'multiedit', 'notebookedit', 'grep', 'glob', 'read_file', 'view_file',
@@ -39,7 +41,7 @@ const PATH_KEYS = new Set([
   'targetdirectory', 'cwd', 'workdir', 'include', 'files', 'filename', 'file', 'uri', 'old_path',
   'new_path', 'source', 'destination',
 ]);
-const COMMAND_KEYS = new Set(['command', 'cmd', 'commandline', 'script']);
+export const COMMAND_KEYS = new Set(['command', 'cmd', 'commandline', 'script']);
 const CWD_KEYS = new Set(['cwd', 'workdir', 'working_directory', 'workingdirectory']);
 
 const block = (why) =>
@@ -845,6 +847,17 @@ function parseInput(toolInput) {
   return toolInput;
 }
 
+// A command is a non-empty string, or a non-empty array (Codex passes argv), at any command key,
+// nested too (Codex local_shell wraps it as { action: { command: [...] } }).
+export function hasShellCommand(input) {
+  const usable = (v) => (typeof v === 'string' && v.trim() !== '') || (Array.isArray(v) && v.length > 0);
+  if (typeof input === 'string') return input.trim() !== '';
+  if (Array.isArray(input)) return input.length > 0;
+  let found = false;
+  walk({ _: input }, (key, value) => { if (COMMAND_KEYS.has(key.toLowerCase()) && usable(value)) found = true; });
+  return found;
+}
+
 function inspectShellTool(input, o) {
   const commands = [];
   let cwd = o.cwd;
@@ -927,6 +940,8 @@ function inspectToolCall(toolName, rawInput, o) {
     return COMPUTER_USE_RE.test(serial) ? 'computer use would reach UTM or the VM' : null;
   }
   if (SHELL_TOOLS.has(lname)) {
+    // A shell-like tool with no recognisable command cannot be judged: fail closed.
+    if (!hasShellCommand(input)) return failClosed();
     return inspectShellTool(input, o);
   }
   if (FILE_TOOLS.has(lname)) {
