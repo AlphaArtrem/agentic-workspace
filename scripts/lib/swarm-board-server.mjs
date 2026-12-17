@@ -148,6 +148,8 @@ export function sanitizeVerdict(raw) {
     criticFamily: clip(raw.criticFamily),
     criticProfileId: clip(raw.criticProfileId),
     error: clip(raw.error),
+    diffTruncated: raw.diffTruncated === true,
+    diffChars: intOrNull(raw.diffChars),
   };
 }
 

@@ -8,6 +8,17 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-17: The swarm critic can no longer approve a diff it only partly saw
+
+The critic prompt embeds at most 60,000 characters of the worker's diff, but an `[APPROVED]` still covered the whole commit, so a large generated file could hide a later source change. A critic whose output was cut mid-answer could also be counted as approving from an earlier message.
+
+### Fixed
+- A verdict on a diff over the 60,000-character cap records `diffTruncated` and `diffChars`, and `aw-memory swarm check-merge` refuses it with `diff_truncated`, even when the critic wrote `[APPROVED]`. `check-merge` measures the commit's diff itself, so verdicts saved before this fix are refused too, and the board shows the flag.
+- A critic whose output hit the capture limit now scores no verdict (`critic_output_truncated`) instead of approving from an earlier message.
+
+### How to use
+Nothing to run. If `check-merge` says `diff_truncated`, the worker's commit is too large for one review: keep each worker's task small, or split it across workers so every commit stays under the cap, and generated or lock files do not belong in a reviewed commit.
+
 ## 2026-12-17: The VM guard no longer strips skill-nudge hooks, and denies empty calls
 
 A review of the guard scripts found two defects. On a machine without a VM, the guard installer treated any hook command carrying `--harness <app>` as its own, which AW's skill-nudge hooks also use, so it deleted the Codex, Cursor and Copilot nudge hooks. The guard hook also allowed a payload with no tool name and a shell call with no command.
