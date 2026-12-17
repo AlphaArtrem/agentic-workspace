@@ -206,7 +206,7 @@ test('verdicts come from the home store, never from repo state', () => {
   const real = { workerId: 'w1', verdict: 'reject', reviewed_commit_sha: 'abc', workerFamily: 'claude', criticFamily: 'openai', branch: 'SECRET-BRANCH' };
   seedRepo(env, { workers: { w1: { status: 'done' } }, extraState: { verdicts: [forged] }, verdicts: [real] });
   const [thread] = buildSnapshot({ env }).repos[0].threads;
-  assert.deepEqual(thread.verdicts, [{ workerId: 'w1', verdict: 'reject', reviewed_commit_sha: 'abc', workerFamily: 'claude', criticFamily: 'openai', criticProfileId: null, error: null }]);
+  assert.deepEqual(thread.verdicts, [{ workerId: 'w1', verdict: 'reject', reviewed_commit_sha: 'abc', workerFamily: 'claude', criticFamily: 'openai', criticProfileId: null, error: null, diffTruncated: false, diffChars: null }]);
 });
 
 test('a repo.json whose root does not hash to its directory is ignored', () => {

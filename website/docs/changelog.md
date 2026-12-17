@@ -19,6 +19,45 @@ A review found two ways a secret could reach the structured event log that the s
 ### How to use
 Nothing to do. The next install picks it up; new worker runs write masked event logs. Event logs already on disk are not rewritten.
 
+## 2026-12-17: The swarm critic can no longer approve a diff it only partly saw
+
+The critic prompt embeds at most 60,000 characters of the worker's diff, but an `[APPROVED]` still covered the whole commit, so a large generated file could hide a later source change. A critic whose output was cut mid-answer could also be counted as approving from an earlier message.
+
+### Fixed
+- A verdict on a diff over the 60,000-character cap records `diffTruncated` and `diffChars`, and `aw-memory swarm check-merge` refuses it with `diff_truncated`, even when the critic wrote `[APPROVED]`. `check-merge` measures the commit's diff itself, so verdicts saved before this fix are refused too, and the board shows the flag.
+- A critic whose output hit the capture limit now scores no verdict (`critic_output_truncated`) instead of approving from an earlier message.
+
+### How to use
+Nothing to run. If `check-merge` says `diff_truncated`, the worker's commit is too large for one review: keep each worker's task small, or split it across workers so every commit stays under the cap, and generated or lock files do not belong in a reviewed commit.
+
+## 2026-12-17: The VM guard no longer strips skill-nudge hooks, and denies empty calls
+
+A review of the guard scripts found two defects. On a machine without a VM, the guard installer treated any hook command carrying `--harness <app>` as its own, which AW's skill-nudge hooks also use, so it deleted the Codex, Cursor and Copilot nudge hooks. The guard hook also allowed a payload with no tool name and a shell call with no command.
+
+### Fixed
+- The installer recognises its own entries only by the `AW_VM_GUARD` marker or the `aw-vm-guard-hook.mjs` script name. Repeated no-VM installs leave the nudge hooks in place and still remove a guard.
+- The guard hook denies (fail closed) a payload with no tool name and a shell call with no command string. Other tools, argv-style commands and every app's normal payload shapes still pass.
+
+### How to use
+Nothing to do. The next install picks it up. On a machine without the VM, the skill-nudge hooks now stay in `~/.codex/hooks.json`, `~/.cursor/hooks.json` and the Copilot hooks file after the installer runs.
+
+## 2026-12-18: Agents hand work to each other by memory id, and an opt-in cheaper Claude fallback
+
+Long briefs pasted between sessions, agents and apps cost input tokens twice, and every app on a project already reads the same `.aw/memory/`.
+
+### Added
+- A universal rule in `global.md`, for every app, CLI, provider and model: put the brief in memory (`aw-memory thread note <id>`, `handoff`) and send only the id; the receiver runs `aw-memory resume <id>` and answers with a note. The steps, and "never put secrets in a note", are in the `aw-workspace-subagent-orchestration` skill.
+- An opt-in, per-user Claude fallback. With `~/.claude/aw-usage-fallback.json` present, the Sonnet-session hook tells Sonnet to send Sonnet-tier helper work to OpenCode on a high-reasoning model and Haiku-tier work to a low-reasoning one when a plan window is over 70% used and its reset is still far (weekly: 2 or more days; 5-hour: over 1 hour). The installer wraps the status line (restoring it on uninstall) to save the plan limits, since only the status line receives them.
+
+### Fixed
+- (Found in review before merge.) Turning the fallback off (`enabled: false`) and running the installer takes the status line wrapper out and restores your command; idle sessions no longer flip the fallback note off and on when the saved limits are older than 10 minutes.
+
+### Improved
+- `global.md` Answer Shape and Skills wording was tightened to fit the new "Hand off by id" line inside the 4,300-byte cap; the rules are unchanged.
+
+### How to use
+Nothing to do for the hand-off rule: the next install carries it. For the fallback, create the config file once (example in the Claude Code guide); the next install wires the status line and the next Sonnet session notes it when limits are tight. With no file, nothing changes.
+
 ## 2026-12-17: A swarm with no usable worker asks you what to do
 
 When `aw-memory swarm run` found no usable worker (`claude` and `codex` signed out or cooling down), apps such as OpenCode fell back to a native subagent on their own and only said so afterwards.
@@ -140,6 +179,7 @@ mnema's own MCP tools pages had drifted from the tools its server defines: two t
 
 ### How to use
 Nothing to do. The next install picks it up.
+
 ## 2026-12-16: Swarm transcripts read as text, with the model the run used
 
 A real swarm run showed two gaps on the new worker cards: Claude's transcript was its raw JSON envelope (timings, session ids), and the model read "default" although the run reported one.
@@ -224,6 +264,7 @@ Copilot CLI sends no turn id on a tool call, so the routing nudge treated a whol
 
 ### How to use
 Nothing to do. The next install adds the second Copilot hook entry and keeps your other hooks. Each prompt then gets its own count, so the nudge can appear once per prompt. `AW_SKILLS_NUDGE=off` still turns it off.
+
 ## 2026-12-16: Swarms in any app run through `aw-memory swarm`
 
 A swarm launched with an app's own workflow tool is invisible to `aw-memory board`, has no worktree isolation and gets no critic from another model family. A session that ran swarms through Claude Code's `Workflow` tool showed nothing on the board for exactly that reason.
@@ -265,6 +306,7 @@ A swarm critic that ran on a Cursor profile never returned a verdict: headless `
 
 ### How to use
 Nothing to do. A swarm whose critic resolves to a Cursor profile now gets its verdict.
+
 ## 2026-12-16: Every worktree shares one thread journal, and MCP-only apps can read it
 
 Swarm workers and parallel sessions run in linked git worktrees. A new test proves that their thread notes reach the main checkout's journal, so the next session on the branch, in any app, is caught up from them.
@@ -290,6 +332,7 @@ Nothing changes for you. CI runs the test with the other project memory tests. A
 
 ### How to use
 Run a swarm as before; the board address appears on its output. The board closes itself 30 minutes after the last worker and the last open page are gone. `aw-memory board --status` shows whether one is running.
+
 ## 2026-12-16: `resume <thread id>` now joins the thread in Copilot CLI
 
 A live test in Copilot CLI showed that sending `resume <thread id>` as the first prompt did not join the thread: Copilot reports its start before the prompt, and the resume check took that as "not the first prompt". The session started its own thread and kept the name `resume thr_...`. This is Fixed in the mnema bump.

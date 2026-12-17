@@ -28,7 +28,7 @@ function normalizeSessionState(state) {
   const prompts = Number.isInteger(s.prompts) && s.prompts >= 0 ? s.prompts : 0;
   const calls = Number.isInteger(s.calls) && s.calls >= 0 ? s.calls : 0;
   const lastCallPrompt = Number.isInteger(s.lastCallPrompt) && s.lastCallPrompt >= 0 ? s.lastCallPrompt : null;
-  return { prompts, calls, lastCallPrompt };
+  return { prompts, calls, lastCallPrompt, fallbackNoted: s.fallbackNoted === true };
 }
 
 export function recordPrompt(state = {}) {

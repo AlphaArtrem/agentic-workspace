@@ -8,6 +8,10 @@ sidebar_position: 2
 
 Everything an agent reads is generated from a small set of canonical sources. You edit the sources; scripts produce the rest.
 
+## Hand off by reference
+
+Sessions, agents, apps and models on one project share `.aw/memory/`, so work moves between them by id, not by pasted text: the sender writes the brief with `aw-memory thread note <id>` (or `handoff`, `record`) and sends `aw-memory resume <id>`; the receiver answers with a `thread note` and a one-line reply. This is a universal rule in `global.md` (one line, under the 4,300-byte cap) with the steps in the `aw-workspace-subagent-orchestration` skill. Secrets never go into notes.
+
 ## The flow
 
 ```mermaid

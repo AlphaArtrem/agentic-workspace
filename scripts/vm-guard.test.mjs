@@ -264,6 +264,25 @@ test('every harness judges a call the same way: content is never a target', () =
   assert.equal(runHook('antigravity', JSON.stringify({ tool_name: 'write_to_file', tool_input: { TargetFile: '/tmp/ok.md', CodeContent: 'tor_vm/shared' } })).stdout, '');
 });
 
+test('hook fails closed on a payload with no tool name or a shell call with no command', () => {
+  const bad = ['{}', '{"tool_name":"Bash","tool_input":{}}', '{"tool_name":"Bash"}', '{"tool_name":"Bash","tool_input":{"command":""}}', '{"tool_name":""}'];
+  for (const harness of ['claude', 'codex']) {
+    for (const p of bad) {
+      const r = runHook(harness, p);
+      assert.equal(r.status, 2, `${harness}: ${p}`);
+      assert.match(r.stderr, /could not inspect the call/);
+    }
+  }
+  for (const [harness, p] of [['cursor', '{}'], ['copilot', '{}'], ['opencode', '{}'], ['antigravity', '{}'], ['opencode', '{"tool":"Bash","args":{}}']]) {
+    const out = JSON.parse(runHook(harness, p).stdout);
+    assert.ok(out.permission === 'deny' || out.permissionDecision === 'deny' || out.decision === 'deny', `${harness}: ${p}`);
+  }
+  // Legitimate calls still pass: other tools without a command, argv-style commands, Cursor payload shapes.
+  assert.equal(runHook('claude', JSON.stringify({ tool_name: 'Read', tool_input: { file_path: '/tmp/ok.md' }, cwd: CWD })).status, 0);
+  assert.equal(runHook('codex', JSON.stringify({ tool_name: 'Bash', tool_input: { command: ['git', 'status'] }, cwd: CWD })).status, 0);
+  assert.equal(JSON.parse(runHook('cursor', JSON.stringify({ command: 'git status', cwd: CWD })).stdout).permission, 'allow');
+});
+
 test('hook fails closed on unparsable stdin', () => {
   const r = runHook('claude', '{not json');
   assert.equal(r.status, 2);

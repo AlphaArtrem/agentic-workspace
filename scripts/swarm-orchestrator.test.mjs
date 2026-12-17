@@ -469,6 +469,8 @@ test('checkMergeAllowed: success and every rejection reason', () => {
   assert.equal(check({ ...verdict, verdict: 'changes' }).reason, 'not_approved');
   assert.equal(check({ ...verdict, verdict: 'none' }).reason, 'not_approved');
   assert.equal(check(undefined).reason, 'not_approved');
+  assert.equal(check({ ...verdict, diffTruncated: true, diffChars: MAX_CRITIC_DIFF_CHARS + 1 }).reason, 'diff_truncated');
+  assert.equal(check({ ...verdict, verdict: 'changes', diffTruncated: true }).reason, 'not_approved');
   assert.equal(check(verdict, 'unknown').reason, 'unknown_family');
   assert.equal(check({ ...verdict, criticFamily: 'unknown' }).reason, 'unknown_family');
   assert.equal(check({ ...verdict, criticFamily: undefined }).reason, 'unknown_family');
@@ -1163,4 +1165,76 @@ test('lastResultLine finds the final result of a stream when the live session mi
   assert.notEqual(lastResultLine(JSON.stringify({ event: 'result', result: { response: 'x' } })), null, 'agy shape');
   assert.equal(lastResultLine('plain text'), null);
   assert.equal(lastResultLine(undefined), null);
+});
+
+const approvingCritic = (writeWork, criticReply) => async ({ launch }) => {
+  if (JSON.stringify(launch).includes('independent reviewer')) return criticReply;
+  writeWork(launch.cwd);
+  return { exitCode: 0, stdout: 'ok', stderr: '' };
+};
+
+test('an approved critic verdict on a diff over the cap is recorded as truncated and refused by check-merge', async () => {
+  const big = 'g'.repeat(MAX_CRITIC_DIFF_CHARS + 100);
+  const runner = approvingCritic((cwd) => writeFileSync(join(cwd, 'generated.txt'), `${big}\n`), { exitCode: 0, stderr: '', stdout: JSON.stringify({ result: '[APPROVED]' }) });
+  const { repo, result } = await realRegistrySwarm({ runner });
+  const [verdict] = result.verdicts;
+  assert.equal(verdict.verdict, 'approved');
+  assert.equal(verdict.diffTruncated, true);
+  assert.ok(verdict.diffChars > MAX_CRITIC_DIFF_CHARS);
+  assert.equal(checkMergeAllowed({ repo, verdict, workerFamily: verdict.workerFamily, git }).reason, 'diff_truncated');
+});
+
+test('check-merge re-measures the diff: an approved verdict stored without the flag over a 70K commit is refused', () => {
+  const { repo, wt, baseSha, verdict } = reviewedBranch();
+  writeFileSync(join(wt.path, 'big.txt'), `${'z'.repeat(70_000)}\n`);
+  mustGit(wt.path, 'add', '.');
+  mustGit(wt.path, 'commit', '-q', '-m', 'big');
+  const sha = mustGit(wt.path, 'rev-parse', 'HEAD');
+  const old = { ...verdict, baseSha, reviewed_commit_sha: sha };
+  assert.equal('diffTruncated' in old, false);
+  assert.equal(checkMergeAllowed({ repo, verdict: old, workerFamily: 'claude', git }).reason, 'diff_truncated');
+});
+
+test('check-merge: a diff of exactly the cap is allowed and GIT_CONFIG_* in the environment does not change the measure', () => {
+  const { repo, wt, baseSha, verdict } = reviewedBranch();
+  const lengthFor = (n) => {
+    writeFileSync(join(wt.path, 'edge.txt'), 'x'.repeat(n));
+    mustGit(wt.path, 'add', '.');
+    mustGit(wt.path, 'commit', '-q', '-m', `edge ${n}`);
+    return mustGit(wt.path, 'rev-parse', 'HEAD');
+  };
+  const diffLen = (sha) => git(['diff', '--no-ext-diff', `${baseSha}..${sha}`], { cwd: repo }).stdout.length;
+  const sha0 = lengthFor(1);
+  const overhead = diffLen(sha0) - 1;
+  const exact = lengthFor(MAX_CRITIC_DIFF_CHARS - overhead);
+  assert.equal(diffLen(exact), MAX_CRITIC_DIFF_CHARS);
+  const v = { ...verdict, reviewed_commit_sha: exact };
+  assert.deepEqual(checkMergeAllowed({ repo, verdict: v, workerFamily: 'claude', git }), { ok: true });
+  const saved = { ...process.env };
+  process.env.GIT_CONFIG_COUNT = '1';
+  process.env.GIT_CONFIG_KEY_0 = 'diff.noprefix';
+  process.env.GIT_CONFIG_VALUE_0 = 'true';
+  try {
+    assert.deepEqual(checkMergeAllowed({ repo, verdict: v, workerFamily: 'claude', git }), { ok: true });
+  } finally {
+    for (const k of ['GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0']) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+  }
+});
+
+test('an approved critic verdict on a diff under the cap carries no truncation flag and can merge', async () => {
+  const runner = approvingCritic((cwd) => writeFileSync(join(cwd, 'small.txt'), 'x\n'), { exitCode: 0, stderr: '', stdout: JSON.stringify({ result: '[APPROVED]' }) });
+  const { repo, result } = await realRegistrySwarm({ runner });
+  const [verdict] = result.verdicts;
+  assert.equal(verdict.verdict, 'approved');
+  assert.equal('diffTruncated' in verdict, false);
+  assert.equal(checkMergeAllowed({ repo, verdict, workerFamily: verdict.workerFamily, git }).ok, true);
+});
+
+test('a critic whose output was cut at the capture cap never approves, even if an earlier message said [APPROVED]', async () => {
+  const cut = [JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'early\n[APPROVED]' } }), '{"type":"item.comp'].join('\n');
+  const runner = approvingCritic((cwd) => writeFileSync(join(cwd, 'small.txt'), 'x\n'), { exitCode: 0, stderr: '', stdout: cut, truncated: true });
+  const { result } = await realRegistrySwarm({ runner });
+  const [verdict] = result.verdicts;
+  assert.equal(verdict.verdict, 'none');
+  assert.equal(verdict.error, 'critic_output_truncated');
 });
