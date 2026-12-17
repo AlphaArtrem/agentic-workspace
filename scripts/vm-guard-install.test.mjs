@@ -18,6 +18,9 @@ import {
   vmGuardStatus,
 } from './lib/vm-guard-install.mjs';
 import { machineHasTorVm } from './lib/vm-guard-host.mjs';
+import {
+  NUDGE_MARKER, mergeCodexNudgeHook, mergeCopilotNudgeHook, mergeCursorNudgeHook,
+} from './lib/skill-nudge-install.mjs';
 
 const CLI = fileURLToPath(new URL('./lib/vm-guard-install.mjs', import.meta.url));
 const NOW = new Date('2026-12-15T10:20:30.000Z');
@@ -385,4 +388,31 @@ test('VM detection follows the footprint and the AW_VM_GUARD override, and insta
   assert.equal(machineHasTorVm({ home, env: { AW_VM_GUARD: 'off' }, exists: inHome }), false, 'off wins over the footprint');
   const result = installVmGuard({ home, now: NOW, platform: 'darwin', env: {} });
   assert.equal(result.apps.claude.status, 'installed');
+});
+
+test('no-VM installs leave AW skill-nudge hooks (same --harness flag) intact and still remove a guard', (t) => {
+  const home = sandbox(t);
+  const files = {
+    codex: path.join(home, '.codex', 'hooks.json'),
+    cursor: path.join(home, '.cursor', 'hooks.json'),
+    copilot: path.join(home, '.copilot', 'hooks', 'aw-hooks.json'),
+  };
+  write(files.codex, mergeCodexNudgeHook({ hooks: {} }));
+  write(files.cursor, mergeCursorNudgeHook({}));
+  write(files.copilot, mergeCopilotNudgeHook({}));
+  // A guard installed earlier (VM present) sits next to the nudge entries in each file.
+  installVmGuard(opts(home, { apps: ['codex', 'cursor', 'copilot'] }));
+  const count = (file, text) => fs.readFileSync(file, 'utf8').split(text).length - 1;
+  for (const file of Object.values(files)) {
+    assert.ok(count(file, NUDGE_MARKER) >= 1, 'nudge present before');
+    assert.ok(count(file, VM_GUARD_MARKER) >= 1, 'guard present before');
+  }
+  const nudges = Object.fromEntries(Object.entries(files).map(([app, file]) => [app, count(file, NUDGE_MARKER)]));
+  for (let run = 0; run < 2; run += 1) {
+    installVmGuard(opts(home, { hasVm: false, apps: ['codex', 'cursor', 'copilot'] }));
+    for (const [app, file] of Object.entries(files)) {
+      assert.equal(count(file, NUDGE_MARKER), nudges[app], `${app} nudge survives no-VM install #${run + 1}`);
+      assert.equal(count(file, VM_GUARD_MARKER), 0, `${app} guard removed`);
+    }
+  }
 });
