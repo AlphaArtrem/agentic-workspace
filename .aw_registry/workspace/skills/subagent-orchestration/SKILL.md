@@ -87,5 +87,5 @@ Commit once per passing round (when asked to commit) and capture durable lessons
 - Never spawn a subagent when the work fits comfortably under ~40K tokens.
 - A subagent report is a claim; inspect its diff and rerun checks before building on it.
 - A `runner` never relaxes pass criteria, edits code, or sees hidden ground truth; stop it after two failed retries.
-- Scratch copies only for experiments: strip secrets, restrict tools, cap spend, and guard destructive paths (`"${DIR:?}/x"`).
-- After a restart, reconcile surviving agents and disk state against the plan's resume point before relaunching.
+- Scratch copies only for experiments: strip secrets, restrict tools, cap spend, guard destructive paths (`"${DIR:?}/x"`).
+- After a restart, reconcile live agents and disk state with the plan's resume point.
