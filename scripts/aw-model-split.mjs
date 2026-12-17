@@ -6,7 +6,7 @@
 import { copyFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { FALLBACK_CONFIG_NAME, unwrapStatusLine, wrapStatusLine } from './lib/usage-fallback.mjs';
+import { FALLBACK_CONFIG_NAME, parseConfig as parseFallbackConfig, unwrapStatusLine, wrapStatusLine } from './lib/usage-fallback.mjs';
 import { MODEL_SET_BY_AW, mergeModelSplit, modelSplitCommand, modelSplitStatus, removeModelSplit } from './lib/model-split.mjs';
 
 const USAGE = 'Usage: aw-model-split install|uninstall|status --user [--settings <path>] [--dry-run] [--json]';
@@ -86,8 +86,9 @@ async function main(argv) {
   const fallbackPath = join(dirname(path), FALLBACK_CONFIG_NAME);
   const fallbackConfig = await readJsonObject(fallbackPath);
   const hasFallback = Object.keys(fallbackConfig).length > 0;
-  const wrapped = !hasFallback ? { settings: merged, config: fallbackConfig }
-    : install ? wrapStatusLine(merged, fallbackConfig) : unwrapStatusLine(merged, fallbackConfig);
+  // Wrap only for an enabled config on install; in every other case (uninstall, disabled, emptied) take the tap back out.
+  const wanted = install && hasFallback && parseFallbackConfig(fallbackConfig) !== null;
+  const wrapped = wanted ? wrapStatusLine(merged, fallbackConfig) : unwrapStatusLine(merged, fallbackConfig);
   const next = wrapped.settings;
   const fallbackChanged = JSON.stringify(wrapped.config) !== JSON.stringify(fallbackConfig);
   let wantedState = {};

@@ -51,6 +51,8 @@ function window(limits, key) {
   return { used: w.used_percentage, resetsAt: w.resets_at };
 }
 
+export const limitsFresh = (limits, now = Date.now()) => isObject(limits) && Number.isFinite(limits.writtenAt) && now - limits.writtenAt <= LIMITS_STALE_MS;
+
 // Fallback is active when a window is used past the threshold and its reset is still far away:
 // weekly: >= weeklyMinDaysLeft days left; 5-hour: > fiveHourMinHoursLeft hours left. `now` is epoch ms.
 export function shouldFallback({ limits, config, now = Date.now() } = {}) {
@@ -108,6 +110,8 @@ export function wrapStatusLine(settings, rawConfig, command = tapCommand()) {
 
 export function unwrapStatusLine(settings, rawConfig) {
   if (!isTap(settings)) return { settings, config: rawConfig };
+  // No remembered original (config file deleted or emptied): keep the tap rather than guess; it prints nothing harmful.
+  if (typeof rawConfig?.statusLineOriginal !== 'string') return { settings, config: rawConfig };
   const original = typeof rawConfig?.statusLineOriginal === 'string' ? rawConfig.statusLineOriginal : '';
   const { statusLine, ...rest } = settings;
   const restored = original ? { ...rest, statusLine: { ...statusLine, command: original } } : rest;

@@ -76,7 +76,7 @@ The Sonnet-session hook then adds a short note when either window is used past `
 }
 ```
 
-The brief is not pasted into the OpenCode prompt: Sonnet writes it with `aw-memory thread note` and the prompt is `aw-memory resume <thread-id>`, because OpenCode reads the same project memory (see [Hand off by reference](../concepts/architecture.md#hand-off-by-reference)). Fallback never uses `aw-memory swarm`, since OpenCode models cannot be swarm workers. Missing, malformed or older-than-10-minutes limits mean no fallback. Run `opencode models` to check a model id.
+The brief is not pasted into the OpenCode prompt: Sonnet writes it with `aw-memory thread note` and the prompt is `aw-memory resume <thread-id>`, because OpenCode reads the same project memory (see [Hand off by reference](../concepts/architecture.md#hand-off-by-reference)). Fallback never uses `aw-memory swarm`, since OpenCode models cannot be swarm workers. Missing or malformed limits mean no fallback; limits older than 10 minutes (an idle session) leave the last note standing instead of flipping it. Setting `enabled` to `false` and running the installer takes the wrapper out again and restores your status line. Run `opencode models` to check a model id.
 
 To notice it: after a session with the status line active, `~/.cache/aw-usage/claude-limits.json` exists and a tight window makes the next session start with "Claude usage fallback is ON".
 

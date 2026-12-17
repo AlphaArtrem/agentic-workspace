@@ -16,6 +16,9 @@ Long briefs pasted between sessions, agents and apps cost input tokens twice, an
 - A universal rule in `global.md`, for every app, CLI, provider and model: put the brief in memory (`aw-memory thread note <id>`, `handoff`) and send only the id; the receiver runs `aw-memory resume <id>` and answers with a note. The steps, and "never put secrets in a note", are in the `aw-workspace-subagent-orchestration` skill.
 - An opt-in, per-user Claude fallback. With `~/.claude/aw-usage-fallback.json` present, the Sonnet-session hook tells Sonnet to send Sonnet-tier helper work to OpenCode on a high-reasoning model and Haiku-tier work to a low-reasoning one when a plan window is over 70% used and its reset is still far (weekly: 2 or more days; 5-hour: over 1 hour). The installer wraps the status line (restoring it on uninstall) to save the plan limits, since only the status line receives them.
 
+### Fixed
+- (Found in review before merge.) Turning the fallback off (`enabled: false`) and running the installer takes the status line wrapper out and restores your command; idle sessions no longer flip the fallback note off and on when the saved limits are older than 10 minutes.
+
 ### Improved
 - `global.md` wording was tightened to fit the new line inside the 4,300-byte cap; meaning is unchanged.
 

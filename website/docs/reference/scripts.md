@@ -209,7 +209,7 @@ Run by Claude Code (`PostToolBatch`), Antigravity (`PostToolUse` + `PostInvocati
 
 ### `statusline-tap.mjs`
 
-Run by Claude Code as the status line command when the usage fallback is on. Reads the status line input, saves `rate_limits` (used percentage and reset time of the 5-hour and weekly windows) atomically to `~/.cache/aw-usage/claude-limits.json`, and runs the original status line command with the same input. Never fails the status line. Logic for the decision lives in `scripts/lib/usage-fallback.mjs`.
+Run by Claude Code as the status line command when the usage fallback is on. Reads the status line input, saves `rate_limits` (used percentage and reset time of the 5-hour and weekly windows) atomically to `~/.cache/aw-usage/claude-limits.json`, and runs the original status line command with the same input. Never fails the status line. The decision logic (thresholds, freshness, wrap and restore) lives in `scripts/lib/usage-fallback.mjs`.
 
 ### `model-split-hook.mjs`
 

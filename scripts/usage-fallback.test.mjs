@@ -134,6 +134,8 @@ describe('hook', () => {
   test('a prompt says it once, not on every prompt', () => {
     const first = runHook({ hook_event_name: 'UserPromptSubmit', prompt: 'hello there' }, { cfg: RAW, lim: hot() });
     assert.match(ctx(first), /usage fallback is ON/);
+    const stale = runHook({ hook_event_name: 'UserPromptSubmit', prompt: 'after idle' }, { home: first.home, lim: { ...hot(), writtenAt: Date.now() - 3_600_000 } });
+    assert.equal(stale.stdout, ''); // stale limits: no OFF flap
     const second = runHook({ hook_event_name: 'UserPromptSubmit', prompt: 'and again' }, { home: first.home });
     assert.equal(second.stdout, ''); // same state, already said
   });
@@ -156,6 +158,13 @@ describe('status line wrap', () => {
     assert.equal(unwrapStatusLine(wrapped.settings, wrapped.config).settings.statusLine, undefined);
     const off = wrapStatusLine({ a: 1 }, { ...RAW, enabled: false });
     assert.deepEqual(off.settings, { a: 1 });
+  });
+  test('disabled or emptied config takes the tap out and keeps the original command', () => {
+    const wrapped = wrapStatusLine({ statusLine: { type: 'command', command: 'echo hi' } }, RAW);
+    const off = unwrapStatusLine(wrapped.settings, { ...wrapped.config, enabled: false });
+    assert.equal(off.settings.statusLine.command, 'echo hi');
+    // config file gone: the original is unknown, so the tap stays instead of dropping the user's command
+    assert.deepEqual(unwrapStatusLine(wrapped.settings, {}).settings, wrapped.settings);
   });
   test('installer CLI wraps only when the local config exists', () => {
     const dir = temp();
