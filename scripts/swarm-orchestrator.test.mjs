@@ -1221,6 +1221,37 @@ test('check-merge: a diff of exactly the cap is allowed and GIT_CONFIG_* in the 
   }
 });
 
+test('check-merge: a diff just over the cap is refused even when GIT_CONFIG_* (diff.noprefix) would shrink it under the cap', () => {
+  const { repo, wt, baseSha, verdict } = reviewedBranch();
+  // Many one-line files: diff.noprefix drops "a/" and "b/" (6 chars per file), so ~450 files move the length by ~2.7K.
+  const FILES = 450;
+  for (let i = 0; i < FILES; i++) writeFileSync(join(wt.path, `f${String(i).padStart(3, '0')}.txt`), 'x\n');
+  mustGit(wt.path, 'add', '.');
+  mustGit(wt.path, 'commit', '-q', '-m', 'many');
+  const diffLen = (sha, ...config) => git([...config, 'diff', '--no-ext-diff', `${baseSha}..${sha}`], { cwd: repo }).stdout.length;
+  const base = mustGit(wt.path, 'rev-parse', 'HEAD');
+  const overhead = diffLen(base);
+  assert.ok(overhead < MAX_CRITIC_DIFF_CHARS, `${FILES} files alone stay under the cap (${overhead})`);
+  // Pad one file so the plain diff is exactly cap + 1 chars.
+  writeFileSync(join(wt.path, 'f000.txt'), `${'x'.repeat(MAX_CRITIC_DIFF_CHARS + 1 - overhead + 1)}\n`);
+  mustGit(wt.path, 'add', '.');
+  mustGit(wt.path, 'commit', '-q', '-m', 'pad');
+  const sha = mustGit(wt.path, 'rev-parse', 'HEAD');
+  assert.equal(diffLen(sha), MAX_CRITIC_DIFF_CHARS + 1, 'plain diff is just over the cap');
+  assert.ok(diffLen(sha, '-c', 'diff.noprefix=true') <= MAX_CRITIC_DIFF_CHARS, 'with noprefix the same diff fits under the cap');
+  const v = { ...verdict, reviewed_commit_sha: sha };
+  assert.equal(checkMergeAllowed({ repo, verdict: v, workerFamily: 'claude', git }).reason, 'diff_truncated');
+  const saved = { ...process.env };
+  process.env.GIT_CONFIG_COUNT = '1';
+  process.env.GIT_CONFIG_KEY_0 = 'diff.noprefix';
+  process.env.GIT_CONFIG_VALUE_0 = 'true';
+  try {
+    assert.equal(checkMergeAllowed({ repo, verdict: v, workerFamily: 'claude', git }).reason, 'diff_truncated');
+  } finally {
+    for (const k of ['GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0']) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+  }
+});
+
 test('an approved critic verdict on a diff under the cap carries no truncation flag and can merge', async () => {
   const runner = approvingCritic((cwd) => writeFileSync(join(cwd, 'small.txt'), 'x\n'), { exitCode: 0, stderr: '', stdout: JSON.stringify({ result: '[APPROVED]' }) });
   const { repo, result } = await realRegistrySwarm({ runner });
