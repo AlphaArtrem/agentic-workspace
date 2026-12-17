@@ -8,12 +8,12 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
-## 2026-12-16: A swarm with no usable worker asks you what to do
+## 2026-12-17: A swarm with no usable worker asks you what to do
 
 When `aw-memory swarm run` found no usable worker (`claude` and `codex` signed out or cooling down), apps such as OpenCode fell back to a native subagent on their own and only said so afterwards.
 
 ### Improved
-- The swarm skill now tells the agent to ask first, in the app's question tool, and offer: sign in to `claude` or `codex`, add a worker profile for another model or relay in `~/.aw-memory/worker-profiles.json`, or run it with the single subagent tool. A headless run with nobody to ask still falls back to one subagent with a one-line reason.
+- The swarm skill now tells the agent to ask first, in the app's question tool, and offer: sign in to `claude` or `codex`, add a worker profile for another model or relay in `~/.aw-memory/worker-profiles.json` and name it by `profileId` in the plan (a relay can be a worker but never the critic), or run it with the single subagent tool. A headless run with nobody to ask still falls back to one subagent with a one-line reason.
 - The skill states that OpenCode-hosted models cannot be swarm workers or critics yet (their read-only mode is unverified); an `anthropic-relay` (harness `claude`) or `openai-local` (harness `codex`) profile works.
 
 ### How to use
