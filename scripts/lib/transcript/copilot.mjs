@@ -3,7 +3,7 @@
 // `tool.execution_start` and `tool.execution_complete` (paired by `toolCallId`; parallel calls may complete out
 // of order), and every model call writes a `session.usage_record`. Copilot keeps no plan limits locally, so no
 // limits event is ever emitted. Layout verified against copilot 1.0.127 (see scripts/test-fixtures/transcripts/copilot).
-import { diffFromPair, finishTool, startTool } from './events.mjs';
+import { maskThenClip, diffFromPair, finishTool, startTool } from './events.mjs';
 
 const isObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const NO_RESULT = 'No result was recorded before the run ended.';
@@ -150,7 +150,7 @@ export function createCopilotAdapter(emit) {
   const subagentNote = (event, verb, level) => {
     const data = event.data;
     const name = data.agentDisplayName ?? data.agentName ?? 'agent';
-    emit({ kind: 'note', ts: event.timestamp, ...(level ? { level } : {}), text: `Subagent ${name} ${verb}${data.error ? `: ${String(data.error?.message ?? data.error).slice(0, 160)}` : ''}` });
+    emit({ kind: 'note', ts: event.timestamp, ...(level ? { level } : {}), text: `Subagent ${name} ${verb}${data.error ? `: ${maskThenClip(data.error?.message ?? data.error, 160)}` : ''}` });
   };
 
   return {

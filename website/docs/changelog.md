@@ -14,7 +14,7 @@ A review found two ways a secret could reach the structured event log that the s
 
 ### Fixed
 - A tool output holding a PEM private key (`-----BEGIN ... PRIVATE KEY-----` through `-----END ... PRIVATE KEY-----`) was shown unmasked in the board's live view. The shared redaction now masks the whole block, and everything after a `BEGIN` line that has no `END` marker.
-- Event fields were cut to their size caps before secrets were masked, so a key straddling the cut kept a readable prefix (for example `sk-` plus 17 characters). Fields, and the `diffs` patches, are now masked first and clipped after.
+- Event fields were cut to their size caps before secrets were masked, so a key straddling the cut kept a readable prefix (for example `sk-` plus 17 characters). Fields, and the `diffs` patches, are now masked first and clipped after. The same holds for the one-line summaries and notes the Claude, Copilot and Agy adapters cut themselves, and masking is bounded so a multi-megabyte line cannot stall the orchestrator.
 
 ### How to use
 Nothing to do. The next install picks it up; new worker runs write masked event logs. Event logs already on disk are not rewritten.

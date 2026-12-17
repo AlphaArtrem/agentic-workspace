@@ -26,9 +26,21 @@ export function clip(value, max) {
   return `${text.slice(0, max)}\n… [${text.length - max} more characters not kept]`;
 }
 
+// Longest a string may be before masking: every field cap plus room for a secret that straddles the cut. Cutting
+// this far first keeps masking fast on huge strings; masking then runs before the final cut to the field cap.
+const MASK_SLACK = 1024;
+const HARD_MAX = CAPS.patch + MASK_SLACK;
+
+// Mask static secret shapes, then cut: the one-line summaries and notes that adapters cut themselves use this so
+// a key near the cut never keeps a prefix too short for the patterns to recognise.
+export function maskThenClip(value, max, secrets = []) {
+  const text = typeof value === 'string' ? value : value == null ? '' : String(value);
+  return clip(redactSecrets(text.slice(0, max + MASK_SLACK), secrets), max);
+}
+
 // First line only, cut to `max`, for headings and one-line summaries.
 export function oneLine(value, max = 160) {
-  const first = String(value ?? '').trim().split(/\r?\n/)[0] ?? '';
+  const first = redactSecrets(String(value ?? '').trim().split(/\r?\n/)[0]?.slice(0, max + MASK_SLACK) ?? '');
   return first.length <= max ? first : `${first.slice(0, max - 1)}…`;
 }
 
@@ -104,7 +116,7 @@ export function diffFromHunks(path, hunks) {
 }
 
 function maskDeep(value, secrets) {
-  if (typeof value === 'string') return redactSecrets(value, secrets);
+  if (typeof value === 'string') return redactSecrets(value.length > HARD_MAX ? value.slice(0, HARD_MAX) : value, secrets);
   if (Array.isArray(value)) return value.map((item) => maskDeep(item, secrets));
   if (value && typeof value === 'object') {
     const out = {};
@@ -121,7 +133,9 @@ const TEXT_FIELDS = { text: CAPS.text, output: CAPS.output, input: CAPS.input, d
 // clipping first would leave a prefix of a secret that straddles the cut, which no pattern then recognises.
 export function sanitizeEvent(event, secrets = []) {
   if (!event || typeof event !== 'object' || !KINDS.includes(event.kind)) return null;
-  const out = maskDeep({ ...event }, secrets);
+  const pre = { ...event };
+  for (const [field, max] of Object.entries(TEXT_FIELDS)) if (typeof pre[field] === 'string' && pre[field].length > max + MASK_SLACK) pre[field] = pre[field].slice(0, max + MASK_SLACK);
+  const out = maskDeep(pre, secrets);
   for (const [field, max] of Object.entries(TEXT_FIELDS)) if (typeof out[field] === 'string') out[field] = clip(out[field], max);
   if (Array.isArray(out.diffs)) out.diffs = out.diffs.slice(0, 20).map((diff) => ({ path: String(diff?.path ?? ''), patch: clip(diff?.patch ?? '', CAPS.patch) }));
   return out;

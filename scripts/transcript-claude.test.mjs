@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createClaudeAdapter, toolResultText } from './lib/transcript/claude.mjs';
-import { CAPS, diffFromHunks, diffFromPair, sanitizeEvent } from './lib/transcript/events.mjs';
+import { CAPS, diffFromHunks, diffFromPair, oneLine, sanitizeEvent } from './lib/transcript/events.mjs';
 
 const FIXTURE = fileURLToPath(new URL('./test-fixtures/transcripts/claude/headless-stream.jsonl', import.meta.url));
 const run = (lines) => {
@@ -119,4 +119,19 @@ test('sanitizeEvent masks before it clips, so a secret at the cut leaves no pref
   const patch = `${'+x\n'.repeat(Math.floor(CAPS.patch / 3) - 8)}+ ${key}`;
   const viaHunks = sanitizeEvent({ kind: 'tool', id: 't', name: 'Edit', family: 'edit', title: 'x', input: 'y', status: 'ok', diffs: [diffFromHunks('/a', [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: [patch] }]), diffFromPair('/b', '', `${'y'.repeat(CAPS.patch - 5)} ${key}`)] });
   for (const diff of viaHunks.diffs) assert.doesNotMatch(diff.patch, /sk-A/);
+});
+
+test('sanitizeEvent stays fast on a huge run of word characters, and still masks an unterminated PEM', () => {
+  const started = Date.now();
+  const out = sanitizeEvent({ kind: 'tool', id: 't', name: 'Bash', family: 'shell', title: 'x', input: 'y', status: 'ok', output: 'A'.repeat(5 * 1024 * 1024) });
+  assert.ok(Date.now() - started < 3000, 'a 5 MB base64-looking line is sanitized within the time budget');
+  assert.ok(out.output.length < CAPS.output + 100);
+  const pem = sanitizeEvent({ kind: 'tool', id: 't', name: 'Bash', family: 'shell', title: 'x', input: 'y', status: 'ok', output: `-----BEGIN PRIVATE KEY-----\n${'B'.repeat(CAPS.output * 2)}` });
+  assert.equal(pem.output, '[REDACTED]');
+});
+
+test('one-line summaries mask before they cut, so a key near the cut leaves no prefix', () => {
+  const line = `${'x'.repeat(184)} sk-${'A'.repeat(40)}`;
+  assert.doesNotMatch(oneLine(line, 200), /sk-/);
+  assert.doesNotMatch(oneLine(`a\n${line}`, 200), /sk-/);
 });

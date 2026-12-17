@@ -2,7 +2,7 @@
 // worker runs. Each API message arrives as several `assistant` events (one per content block); tool results
 // arrive later as `user` events carrying `tool_result` blocks keyed by `tool_use_id`. Plan limits come from
 // `rate_limit_event`. Layout verified against claude 2.1.323 (see scripts/test-fixtures/transcripts/claude).
-import { CAPS, diffFromHunks, diffFromPair, finishTool, startTool } from './events.mjs';
+import { CAPS, maskThenClip, diffFromHunks, diffFromPair, finishTool, startTool } from './events.mjs';
 
 const isObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const WINDOW_LABELS = { five_hour: '5-hour window', seven_day: 'Weekly window' };
@@ -137,7 +137,7 @@ export function createClaudeAdapter(emit) {
           } else if (event.subtype === 'api_error') {
             emit({ kind: 'error', text: String(event.error?.message ?? event.error ?? 'API error'), ts: event.timestamp });
           } else if (event.subtype === 'permission_denied') {
-            emit({ kind: 'note', level: 'warn', text: `Not allowed: ${event.tool_name ?? 'tool'} (${String(event.message ?? event.decision_reason ?? 'needs approval').slice(0, 160)})` });
+            emit({ kind: 'note', level: 'warn', text: `Not allowed: ${event.tool_name ?? 'tool'} (${maskThenClip(event.message ?? event.decision_reason ?? 'needs approval', 160)})` });
           }
           return true;
         case 'assistant': onAssistant(event); return true;
@@ -171,6 +171,6 @@ export function createClaudeAdapter(emit) {
 
 function detailFor(block) {
   const input = block.input;
-  if (block.name === 'Bash' && isObject(input) && typeof input.command === 'string' && input.command.includes('\n')) return input.command.slice(0, CAPS.detail);
+  if (block.name === 'Bash' && isObject(input) && typeof input.command === 'string' && input.command.includes('\n')) return maskThenClip(input.command, CAPS.detail);
   return undefined;
 }

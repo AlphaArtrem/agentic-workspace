@@ -3,7 +3,7 @@
 //   SYSTEM_MESSAGE, ERROR_MESSAGE, CHECKPOINT (context compaction; ignored).
 // Tool calls carry no id: the result of call i of a planner step N is the GENERIC step N + 1 + i, so calls are
 // matched to results by step order (with a first-in-first-out fallback when the indexes do not line up).
-import { clip, finishTool, oneLine, startTool } from './events.mjs';
+import { maskThenClip, finishTool, oneLine, startTool } from './events.mjs';
 
 const isObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
@@ -99,7 +99,7 @@ export function createAgyAdapter(emit) {
         case 'PLANNER_RESPONSE': onPlanner(line, ts); break;
         case 'GENERIC': onResult(line, ts); break;
         case 'SYSTEM_MESSAGE': if (line.content) emit({ kind: 'note', text: oneLine(line.content, 200), level: 'info', ts }); break;
-        case 'ERROR_MESSAGE': emit({ kind: 'error', text: clip(line.error ?? line.content ?? 'Error', 2000), ts }); break;
+        case 'ERROR_MESSAGE': emit({ kind: 'error', text: maskThenClip(line.error ?? line.content ?? 'Error', 2000), ts }); break;
         default: break; // CHECKPOINT and unknown types
       }
     },
