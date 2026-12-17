@@ -20,7 +20,7 @@ Long briefs pasted between sessions, agents and apps cost input tokens twice, an
 - (Found in review before merge.) Turning the fallback off (`enabled: false`) and running the installer takes the status line wrapper out and restores your command; idle sessions no longer flip the fallback note off and on when the saved limits are older than 10 minutes.
 
 ### Improved
-- `global.md` wording was tightened to fit the new line inside the 4,300-byte cap; meaning is unchanged.
+- `global.md` Answer Shape and Skills wording was tightened to fit the new "Hand off by id" line inside the 4,300-byte cap; the rules are unchanged.
 
 ### How to use
 Nothing to do for the hand-off rule: the next install carries it. For the fallback, create the config file once (example in the Claude Code guide); the next install wires the status line and the next Sonnet session notes it when limits are tight. With no file, nothing changes.
