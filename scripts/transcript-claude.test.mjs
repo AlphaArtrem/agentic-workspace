@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createClaudeAdapter, toolResultText } from './lib/transcript/claude.mjs';
-import { sanitizeEvent } from './lib/transcript/events.mjs';
+import { CAPS, diffFromHunks, diffFromPair, sanitizeEvent } from './lib/transcript/events.mjs';
 
 const FIXTURE = fileURLToPath(new URL('./test-fixtures/transcripts/claude/headless-stream.jsonl', import.meta.url));
 const run = (lines) => {
@@ -98,4 +98,25 @@ test('a hook-driven restart: feedback is hidden and the same model is not announ
   const init = { type: 'system', subtype: 'init', model: 'm1' };
   const events = run([init, { type: 'user', message: { content: 'Stop hook feedback: update the docs' } }, init, { type: 'system', subtype: 'init', model: 'm2' }]);
   assert.deepEqual(events.map((e) => e.text), ['Started on m1', 'Started on m2']);
+});
+
+test('sanitizeEvent masks a PEM private key block, also when its END marker is missing', () => {
+  const body = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCFAKEFAKEFAKE';
+  const tool = (output) => ({ kind: 'tool', id: 't', name: 'Bash', family: 'shell', title: 'x', input: 'cat k', status: 'ok', output });
+  const whole = sanitizeEvent(tool(`a\n-----BEGIN RSA PRIVATE KEY-----\n${body}\n${body}\n-----END RSA PRIVATE KEY-----\nb`));
+  assert.equal(whole.output, 'a\n[REDACTED]\nb');
+  const cut = sanitizeEvent(tool(`a\n-----BEGIN PRIVATE KEY-----\n${body}`));
+  assert.doesNotMatch(cut.output, /MIIEv|BEGIN/);
+  assert.equal(cut.output, 'a\n[REDACTED]');
+});
+
+test('sanitizeEvent masks before it clips, so a secret at the cut leaves no prefix', () => {
+  const key = `sk-${'A'.repeat(40)}`;
+  const out = sanitizeEvent({ kind: 'tool', id: 't', name: 'Bash', family: 'shell', title: 'x', input: 'y', status: 'ok', output: `${'x'.repeat(CAPS.output - 20)} ${key}tail` });
+  assert.doesNotMatch(out.output, /sk-A/);
+  const text = sanitizeEvent({ kind: 'assistant', text: `${'x'.repeat(CAPS.text - 5)} ${key}` });
+  assert.doesNotMatch(text.text, /sk-/);
+  const patch = `${'+x\n'.repeat(Math.floor(CAPS.patch / 3) - 8)}+ ${key}`;
+  const viaHunks = sanitizeEvent({ kind: 'tool', id: 't', name: 'Edit', family: 'edit', title: 'x', input: 'y', status: 'ok', diffs: [diffFromHunks('/a', [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: [patch] }]), diffFromPair('/b', '', `${'y'.repeat(CAPS.patch - 5)} ${key}`)] });
+  for (const diff of viaHunks.diffs) assert.doesNotMatch(diff.patch, /sk-A/);
 });

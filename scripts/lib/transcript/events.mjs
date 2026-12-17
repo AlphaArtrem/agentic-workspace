@@ -84,11 +84,12 @@ export function inputSummary(family, input) {
   }
 }
 
-// Unified-style diff text from an old/new pair (apps that only report the edit arguments).
+// Unified-style diff text from an old/new pair (apps that only report the edit arguments). Not clipped here:
+// sanitizeEvent masks secrets first and clips after, so a secret never straddles the cut.
 export function diffFromPair(path, before, after) {
   const minus = String(before ?? '').split('\n').map((line) => `-${line}`);
   const plus = String(after ?? '').split('\n').map((line) => `+${line}`);
-  return { path: String(path ?? ''), patch: clip([...(before === '' || before == null ? [] : minus), ...plus].join('\n'), CAPS.patch) };
+  return { path: String(path ?? ''), patch: [...(before === '' || before == null ? [] : minus), ...plus].join('\n') };
 }
 
 // Hunks of { oldStart, oldLines, newStart, newLines, lines[] } (Claude structuredPatch) as one patch text.
@@ -99,7 +100,7 @@ export function diffFromHunks(path, hunks) {
     out.push(`@@ -${hunk.oldStart ?? 0},${hunk.oldLines ?? 0} +${hunk.newStart ?? 0},${hunk.newLines ?? 0} @@`);
     for (const line of hunk.lines) out.push(String(line));
   }
-  return { path: String(path ?? ''), patch: clip(out.join('\n'), CAPS.patch) };
+  return { path: String(path ?? ''), patch: out.join('\n') };
 }
 
 function maskDeep(value, secrets) {
@@ -115,14 +116,15 @@ function maskDeep(value, secrets) {
 
 const TEXT_FIELDS = { text: CAPS.text, output: CAPS.output, input: CAPS.input, detail: CAPS.detail, title: CAPS.title };
 
-// Every adapter emits through this: it enforces the kind, caps every long field, masks secrets in every
-// string (including nested ones), and drops anything that is not a known kind.
+// Every adapter emits through this: it enforces the kind, masks secrets in every string (including nested
+// ones), caps every long field, and drops anything that is not a known kind. Masking comes BEFORE clipping:
+// clipping first would leave a prefix of a secret that straddles the cut, which no pattern then recognises.
 export function sanitizeEvent(event, secrets = []) {
   if (!event || typeof event !== 'object' || !KINDS.includes(event.kind)) return null;
-  const out = { ...event };
+  const out = maskDeep({ ...event }, secrets);
   for (const [field, max] of Object.entries(TEXT_FIELDS)) if (typeof out[field] === 'string') out[field] = clip(out[field], max);
   if (Array.isArray(out.diffs)) out.diffs = out.diffs.slice(0, 20).map((diff) => ({ path: String(diff?.path ?? ''), patch: clip(diff?.patch ?? '', CAPS.patch) }));
-  return maskDeep(out, secrets);
+  return out;
 }
 
 // A tool event in the running state; adapters call finishTool() with the same id when the result arrives.

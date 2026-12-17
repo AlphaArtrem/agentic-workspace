@@ -11,6 +11,7 @@ import { readSwarmState, registerRepoForBoard, runSwarm, writeSwarmState, SWARM_
 import {
   MAX_TRANSCRIPT_BYTES, createTranscriptWriter, readTranscriptTail, readableOutput, redactSecrets, transcriptPath,
 } from './lib/swarm-transcript.mjs';
+import { createEventLog } from './lib/transcript/event-log.mjs';
 import { transcriptEventsPath } from './lib/swarm-transcript.mjs';
 import { buildUsage, detectBilling, parseAgyLimits, parseTokenUsage } from './lib/swarm-usage.mjs';
 import { defaultGit } from './lib/swarm-orchestrator.mjs';
@@ -174,17 +175,20 @@ test('validatePlan keeps optional name and description and rejects bad ones', ()
 
 const guardOk = { status: () => ({ claude: { installed: true, path: '/x' } }), rtk: { find: () => null } };
 
-async function runFakeSwarm({ apiKey }) {
+async function runFakeSwarm({ apiKey, stream = false }) {
   const repo = tmp('aw-dash-repo-');
   git(['init', '-q', '-b', 'main'], { cwd: repo });
   writeFileSync(join(repo, 'a.txt'), '1\n');
   git(['add', '.'], { cwd: repo });
   git(['commit', '-q', '-m', 'i'], { cwd: repo });
   const profile = { id: 'worker', family: 'claude', harness: 'claude', kind: 'native', model: 'claude-sonnet-4-5', healthKey: 'claude', fallbackProfileIds: [] };
+  // A real stream-json `assistant` event first (the structured log only records events with a `type`), then the
+  // final envelope; both carry a fake secret that must not reach either log.
+  const assistantEvent = JSON.stringify({ type: 'assistant', uuid: 'u1', message: { id: 'm1', model: 'claude-sonnet-4-5', content: [{ type: 'text', text: `thinking aloud ${FAKE_KEY}` }] } });
   const envelope = JSON.stringify({ result: `done ${FAKE_KEY}`, usage: { input_tokens: 1e6, output_tokens: 0 }, modelUsage: { 'claude-sonnet-4-5': { inputTokens: 1e6 } } });
   const registry = {
     selectProfile: ({ profiles }, id) => ({ profile: profiles.get(id), skipped: [] }),
-    buildWorkerLaunch: (p, { cwd }) => ({ bin: process.execPath, args: ['-e', `process.stdout.write(${JSON.stringify(`${envelope}\n`)})`], cwd, stdin: null }),
+    buildWorkerLaunch: (p, { cwd }) => ({ bin: process.execPath, args: ['-e', `process.stdout.write(${JSON.stringify(`${stream ? `${assistantEvent}\n` : ''}${envelope}\n`)})`], cwd, stdin: null }),
     resolveLaunchEnv: (_p, env) => ({ ok: true, env: { ...env, ...(apiKey ? { ANTHROPIC_API_KEY: apiKey } : {}) } }),
     recordProfileFailure: () => null, recordProfileSuccess() {}, pickCriticProfile: () => null, modelFamily: () => 'unknown',
   };
@@ -305,7 +309,7 @@ test('a spawn failure lands in the transcript as stderr', async () => {
 // ---------------------------------------------------------------- live transcript
 
 test('a run writes a normalised, redacted events log that /api/events serves from an offset', async () => {
-  const { repo, env } = await runFakeSwarm({ apiKey: 'test-key-value-0123456789' });
+  const { repo, env } = await runFakeSwarm({ apiKey: 'test-key-value-0123456789', stream: true });
   const file = transcriptEventsPath(repo, 't', 'scout');
   assert.equal(statSync(file).mode & 0o777, 0o600);
   const lines = readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
@@ -313,6 +317,9 @@ test('a run writes a normalised, redacted events log that /api/events serves fro
   assert.equal(lines[0].brief, true);
   assert.equal(lines.at(-1).kind, 'status');
   assert.doesNotMatch(readFileSync(file, 'utf8'), /sk-ant-api03/);
+  const said = lines.find((l) => l.kind === 'assistant');
+  assert.ok(said, 'the worker\'s assistant stream event reached the structured log');
+  assert.match(said.text, /thinking aloud \[REDACTED\]/, 'its secret is masked in the structured log');
   const [r] = buildSnapshot({ env }).repos;
   const server = await createBoardServer({ env, pollMs: 60_000 });
   servers.push(server);
@@ -330,6 +337,23 @@ test('a run writes a normalised, redacted events log that /api/events serves fro
   writeFileSync(outside, '{"kind":"note","text":"TOP-SECRET"}\n');
   symlinkSync(outside, transcriptEventsPath(repo, 't', 'evil'));
   assert.equal((await get(`/api/events?repo=${r.repoId}&thread=t&worker=evil`)).status, 404);
+});
+
+test('a PEM private key in a tool output is masked in the structured log the board serves', async () => {
+  const { repo, env } = await runFakeSwarm({ apiKey: null });
+  const body = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7FAKEFAKEFAKE';
+  const pem = `-----BEGIN PRIVATE KEY-----\n${body}\nsecondline${body}\n-----END PRIVATE KEY-----`;
+  const log = createEventLog({ file: transcriptEventsPath(repo, 't', 'pem'), secrets: [] });
+  log.emit({ kind: 'tool', id: 'x', name: 'Bash', family: 'shell', title: 'Run command', input: 'cat key', status: 'ok', output: `before\n${pem}\nafter` });
+  log.emit({ kind: 'tool', id: 'y', name: 'Bash', family: 'shell', title: 'Run command', input: 'cat key', status: 'ok', output: `cut\n-----BEGIN RSA PRIVATE KEY-----\n${body}` });
+  log.end();
+  const [r] = buildSnapshot({ env }).repos;
+  const server = await createBoardServer({ env, pollMs: 60_000 });
+  servers.push(server);
+  const res = await fetch(`${server.url}/api/events?repo=${r.repoId}&thread=t&worker=pem&offset=0`, { headers: { cookie: `aw_board=${server.token}` } });
+  const text = JSON.stringify(await res.json());
+  assert.doesNotMatch(text, /MIIEv|FAKEFAKE|secondline|BEGIN [A-Z ]*PRIVATE KEY/);
+  assert.match(text, /before\\n\[REDACTED\]\\nafter/, 'text around the block is kept');
 });
 
 test('only the named assets are served, behind the cookie, and scripts must come from the page origin', async () => {

@@ -27,6 +27,8 @@ const PATTERNS = [
 const LABELLED = /([A-Za-z0-9_.-]*(?:key|token|secret|password|passwd|auth)[A-Za-z0-9_.-]*["']?\s*[:=]\s*["']?)(?=[^\s"',}]*[A-Za-z])[^\s"',}]{6,}/gi;
 const PRIVATE_KEY_BEGIN = /-----BEGIN [A-Z ]*PRIVATE KEY-----/;
 const PRIVATE_KEY_END = /-----END [A-Z ]*PRIVATE KEY-----/;
+// A whole multi-line PEM private key block; with no END marker (cut off) it masks to the end of the text.
+const PRIVATE_KEY_BLOCK = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
 
 // Values of credential-looking variables in the worker's environment, to be masked wherever they appear.
 export function secretValuesFromEnv(env = {}) {
@@ -38,6 +40,7 @@ export function secretValuesFromEnv(env = {}) {
 export function redactSecrets(text, secrets = []) {
   let out = String(text);
   for (const secret of secrets) if (secret && out.includes(secret)) out = out.split(secret).join(MASK);
+  out = out.replace(PRIVATE_KEY_BLOCK, MASK);
   for (const pattern of PATTERNS) out = out.replace(pattern, MASK);
   return out.replace(LABELLED, `$1${MASK}`);
 }

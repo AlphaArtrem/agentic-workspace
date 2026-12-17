@@ -6,7 +6,10 @@
     "headless cli processes",
     "errorcode",
     "rtk_missing",
-    "single subagent tool"
+    "single subagent tool",
+    "ask the user before falling back",
+    "no_profile_available",
+    "worker-profiles.json"
   ],
   "forbiddenConcepts": [
     "parallel file slices or cheap test runners, use"
