@@ -22,6 +22,7 @@ import {
   ADVISOR_SYSTEM, SONNET_GUIDE, advisorEnv, advisorSettings, buildBrief, canInvokeAdvisor, isDecisionPrompt, isInteractive, isSonnet,
   packetContext, recentMessagesFromTranscript, recordAdvisorCall, recordPrompt, resolveModel, sanitizeSessionId,
 } from './lib/model-split.mjs';
+import { resolveModel as resolveTierModel } from './lib/model-tiers.mjs';
 import { VM_GUARD_TIMEOUT_SECONDS, vmGuardCommand } from './lib/vm-guard-install.mjs';
 import { installSignalCleanup, killProcessGroup, spawnInProcessGroup, startDeadlineWatchdog } from './lib/process-supervisor.mjs';
 
@@ -187,7 +188,7 @@ function runAdvisor(brief, cwd) {
   const userSettings = userSettingsOrNull();
   const args = [
     // No prompt argument: `claude -p` reads the brief from stdin, so a huge prompt never hits argv limits.
-    '-p', '--model', 'opus', '--output-format', 'json', '--strict-mcp-config',
+    '-p', '--model', resolveTierModel('claude', 'deep'), '--output-format', 'json', '--strict-mcp-config',
     '--no-session-persistence', '--disable-slash-commands',
     // No setting sources: the user's own hooks stay out; the VM guard comes in through --settings.
     '--setting-sources', '', '--settings', advisorSettings({

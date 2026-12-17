@@ -1,7 +1,7 @@
 ---
 name: runner
 description: Runs tests, builds, linters or scripts and reports only what failed. Use instead of running noisy commands in the main session.
-model: haiku
+tier: fast
 effort: low
 maxTurns: 20
 tools: Bash, Read, Grep

@@ -1,6 +1,7 @@
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveModel } from './lib/model-tiers.mjs';
 import { fromRepoRoot } from './lib/paths.mjs';
 import { loadRegistry } from './lib/registry.mjs';
 import { compileCompactRules, compileRulesDigest, loadRuleManifest } from './lib/rules.mjs';
@@ -25,22 +26,6 @@ const cursorAgentsDir = fromRepoRoot('.agents', 'cursor-agents');
 const opencodeAgentsDir = fromRepoRoot('.agents', 'opencode-agents');
 const copilotInstructionsDir = fromRepoRoot('.agents', 'copilot-instructions');
 const codexAgentsDir = fromRepoRoot('.agents', 'codex-agents');
-// Claude model tier -> the Codex model with the same workflow role, checked
-// against Codex's bundled model catalog (codex debug models --bundled), 2026-12-15.
-// Each tier gets its own model so a cheaper role never runs on the advisor's model.
-// An agent naming a tier missing here fails the sync instead of guessing.
-export const CODEX_MODEL_BY_CLAUDE_MODEL = Object.freeze({
-  fable: 'gpt-6.3-astra',
-  opus: 'gpt-6.2-sol',
-  sonnet: 'gpt-6.1-sol',
-  haiku: 'gpt-6-luna',
-});
-export const ANTIGRAVITY_MODEL_BY_CLAUDE_MODEL = Object.freeze({
-  fable: 'pro',
-  opus: 'pro',
-  sonnet: 'inherit',
-  haiku: 'flash',
-});
 export const CLAUDE_TO_ANTIGRAVITY_TOOLS = Object.freeze({
   Read: Object.freeze(['read_file']),
   Grep: Object.freeze(['read_file']),
@@ -67,8 +52,6 @@ export const CLAUDE_TO_COPILOT_TOOLS = Object.freeze({
   WebFetch: 'web',
 });
 const COPILOT_WRITE_TOOLS = new Set(['edit', 'execute']);
-// Cursor subagents take `inherit` (the session model) or `fast`; only the cheapest tier asks for fast.
-const CURSOR_MODEL_BY_CLAUDE_MODEL = Object.freeze({ fable: 'inherit', opus: 'inherit', sonnet: 'inherit', haiku: 'fast' });
 // Per-domain text that AW4's PreToolUse hooks inject once per session. Sized so no
 // MUST rule is cut (largest domain, QA, is ~600 characters); the sync fails above it.
 export const MAX_COMPACT_RULE_CHARS = 700;
@@ -264,13 +247,17 @@ export async function buildGlobalInstructions() {
   return outputs;
 }
 
-// Canonical subagent definitions, mirrored verbatim so the installer can link
-// each file into ~/.claude/agents without touching the user's other agents.
+// Canonical subagent definitions, mirrored so the installer can link each file
+// into ~/.claude/agents without touching the user's other agents. The only change
+// is `tier: X` becoming Claude's native `model: <alias>`.
 export async function buildClaudeAgents(sourceDir = agentsSourceDir) {
   const names = (await readdir(sourceDir)).filter((name) => name.endsWith('.md')).sort();
   const outputs = {};
   for (const name of names) {
-    outputs[`.agents/claude-agents/${name}`] = await readFile(resolve(sourceDir, name), 'utf8');
+    const text = await readFile(resolve(sourceDir, name), 'utf8');
+    const { fields } = parseAgentDefinition(name, text);
+    const model = modelFor(name, 'claude', fields.tier);
+    outputs[`.agents/claude-agents/${name}`] = text.replace(/^tier:.*$/m, `model: ${model}`);
   }
   return outputs;
 }
@@ -292,7 +279,7 @@ export function parseAgentDefinition(name, text) {
     if (/^[>|][-+]?$/.test(value)) throw new Error(`${name}: ${field[1]} uses a multi-line YAML value; keep it on one line`);
     fields[field[1]] = value;
   }
-  for (const required of ['name', 'description', 'model']) {
+  for (const required of ['name', 'description', 'tier']) {
     if (!fields[required]) throw new Error(`${name}: frontmatter needs a ${required}`);
   }
   return { fields, body: match[2].trim() };
@@ -300,6 +287,14 @@ export function parseAgentDefinition(name, text) {
 
 // JSON string escapes are valid TOML basic-string escapes, except that TOML
 // also forbids a raw DEL character.
+// resolveModel with the agent file named in the error, so a bad tier fails the sync clearly.
+function modelFor(name, app, tier) {
+  try {
+    return resolveModel(app, tier);
+  } catch (error) {
+    throw new Error(`${name}: ${error.message}`);
+  }
+}
 const tomlString = (value) => JSON.stringify(value).replace(/\u007f/g, '\\u007F');
 const CODEX_SANDBOXES = new Set(['read-only', 'workspace-write']);
 
@@ -333,8 +328,7 @@ export async function buildCodexAgents() {
   const outputs = {};
   for (const name of names) {
     const { fields, body } = parseAgentDefinition(name, await readFile(resolve(agentsSourceDir, name), 'utf8'));
-    const model = CODEX_MODEL_BY_CLAUDE_MODEL[fields.model];
-    if (!model) throw new Error(`${name}: no Codex model for Claude model "${fields.model}"; add it to CODEX_MODEL_BY_CLAUDE_MODEL`);
+    const model = modelFor(name, 'codex', fields.tier);
     if (fields.effort && !CODEX_EFFORTS.has(fields.effort)) throw new Error(`${name}: effort "${fields.effort}" has no Codex equivalent`);
     if (body.includes("'''")) throw new Error(`${name}: the body cannot contain ''' (it ends a TOML literal string)`);
     // In Codex the sandbox is the main guard.
@@ -361,12 +355,7 @@ export async function buildAntigravityAgents(sourceDir = agentsSourceDir) {
   const outputs = {};
   for (const name of names) {
     const { fields, body } = parseAgentDefinition(name, await readFile(resolve(sourceDir, name), 'utf8'));
-    const model = Object.hasOwn(ANTIGRAVITY_MODEL_BY_CLAUDE_MODEL, fields.model)
-      ? ANTIGRAVITY_MODEL_BY_CLAUDE_MODEL[fields.model]
-      : null;
-    if (!model) {
-      throw new Error(`${name}: no Antigravity model for Claude model "${fields.model}"; add it to ANTIGRAVITY_MODEL_BY_CLAUDE_MODEL`);
-    }
+    const model = modelFor(name, 'antigravity', fields.tier);
     const rawTools = (fields.tools ?? '').split(',').map((tool) => tool.trim()).filter(Boolean);
     if (rawTools.length === 0) {
       throw new Error(`${name}: frontmatter needs tools`);
@@ -429,8 +418,7 @@ export async function buildCopilotAgents(sourceDir = agentsSourceDir) {
 export async function buildCursorAgents(sourceDir = agentsSourceDir) {
   const outputs = {};
   for (const { name, fields, body } of await readAgents(sourceDir)) {
-    const model = Object.hasOwn(CURSOR_MODEL_BY_CLAUDE_MODEL, fields.model) ? CURSOR_MODEL_BY_CLAUDE_MODEL[fields.model] : null;
-    if (!model) throw new Error(`${name}: no Cursor model for Claude model "${fields.model}"; add it to CURSOR_MODEL_BY_CLAUDE_MODEL`);
+    const model = modelFor(name, 'cursor', fields.tier);
     outputs[`.agents/cursor-agents/${name}`] = [
       '---',
       `name: ${fields.name}`,

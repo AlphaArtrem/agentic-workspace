@@ -1,7 +1,7 @@
 ---
 name: advisor
-description: Opus advisor for hard judgement when the main session runs on a smaller model: design choices with several workable options, ambiguous requirements, stuck debugging, and reviewing a diff or patch before merge. Send it a brief; it returns a decision packet.
-model: opus
+description: Deep-tier advisor for hard judgement when the main session runs on a standard-tier model: design choices with several workable options, ambiguous requirements, stuck debugging, and reviewing a diff or patch before merge. Send it a brief; it returns a decision packet.
+tier: deep
 maxTurns: 50
 tools: Read, Grep, Glob, Bash
 codexSandbox: read-only

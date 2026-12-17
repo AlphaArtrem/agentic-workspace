@@ -262,3 +262,12 @@ test('aw-memory swarm --help is routed to the swarm CLI, not Mnema', () => {
   assert.match(result.stdout, /Usage: aw-memory swarm <command>/);
   assert.match(result.stdout, /check-merge --thread/);
 });
+
+test('validatePlan: a task gives a tier or a profileId; profileId wins; bad tier rejected', () => {
+  const plan = validatePlan({ threadId: 't1', wave1: [
+    { id: 'a', prompt: 'p', tier: 'deep' }, { id: 'b', prompt: 'p', tier: 'fast', profileId: 'claude' },
+  ] });
+  assert.deepEqual(plan.wave1, [{ id: 'a', prompt: 'p', tier: 'deep' }, { id: 'b', prompt: 'p', profileId: 'claude', tier: 'fast' }]);
+  assert.throws(() => validatePlan({ threadId: 't1', wave1: [{ id: 'a', prompt: 'p', tier: 'huge' }] }), /tier must be one of/);
+  assert.throws(() => validatePlan({ threadId: 't1', wave1: [{ id: 'a', prompt: 'p' }] }), /profileId/);
+});

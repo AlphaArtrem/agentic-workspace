@@ -14,6 +14,7 @@
 // (checked 2026-12-16), so there is nothing real to strip. resolveLaunchEnv
 // still deletes a few defensive names so a future switch cannot leak into a
 // worker, and never adds MNEMA_HOOKS_DISABLED.
+import { TIERS } from './model-tiers.mjs';
 import { chmodSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -25,6 +26,7 @@ import {
 export const WORKER_PROFILE_SCHEMA = 'aw.worker-profile.v1';
 export const HARNESSES = Object.freeze(['claude', 'codex', 'agy', 'cursor', 'copilot', 'opencode']);
 export const MODEL_FAMILIES = Object.freeze(['claude', 'openai', 'gemini', 'local', 'unknown']);
+export { TIERS };
 const KINDS = Object.freeze(['native', 'anthropic-relay', 'openai-local']);
 
 const ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
@@ -160,6 +162,7 @@ export function validateProfile(raw) {
   const model = raw.model ?? null;
   if (model !== null && (typeof model !== 'string' || !MODEL_PATTERN.test(model))) errors.push('model must be null or a plain model name');
   if (raw.family !== undefined && !MODEL_FAMILIES.includes(raw.family)) errors.push(`family must be one of ${MODEL_FAMILIES.join(', ')}`);
+  if (raw.tier !== undefined && !TIERS.includes(raw.tier)) errors.push(`tier must be one of ${TIERS.join(', ')}`);
   const fallbacks = checkFallbacks(raw.fallbackProfileIds, id, errors);
   const extra = KINDS.includes(kind) ? checkKindFields(kind, raw, errors) : {};
   if (errors.length > 0) return { ok: false, errors };
@@ -170,6 +173,7 @@ export function validateProfile(raw) {
     harness: raw.harness,
     model,
     family: raw.family ?? modelFamily(model, raw.harness),
+    ...(raw.tier !== undefined ? { tier: raw.tier } : {}),
     ...extra,
     ...(SANDBOXED_WRITER_HARNESSES.has(raw.harness) ? { sandboxedWriter: true } : {}),
     ...(SANDBOXED_READER_HARNESSES.has(raw.harness) ? { sandboxedReader: true } : {}),
@@ -431,9 +435,13 @@ function evaluateProfile(profile, { health, now, excludeFamily, requireReadOnlyH
 const READ_ONLY_HARNESSES = new Set(HARNESSES.filter((harness) => harness !== 'opencode'));
 
 // The preferred profile, else its fallbacks depth-first in listed order, each
-// id visited once. { profile|null, skipped: [{ id, reason, until? }] }.
-export function selectProfile(registry, preferredId, { health = emptyHealth(), now = new Date(), excludeFamily, requireReadOnlyHarness = false, requireSandboxedWriter = false, requireSandboxedReader = false } = {}) {
+// id visited once. { profile|null, skipped: [{ id, reason, until? }], reason? }.
+// With no preferredId and a `tier`, the candidates are the profiles of that tier (registry order),
+// and only profiles of that tier are ever returned; none at all -> reason 'no_profile_for_tier'.
+export function selectProfile(registry, preferredId, { health = emptyHealth(), now = new Date(), excludeFamily, requireReadOnlyHarness = false, requireSandboxedWriter = false, requireSandboxedReader = false, tier } = {}) {
   if (excludeFamily !== undefined && !MODEL_FAMILIES.includes(excludeFamily)) throw new Error(`unknown_family_name: ${String(excludeFamily)}`);
+  const byTier = (preferredId === undefined || preferredId === null || preferredId === '') && tier !== undefined;
+  if (byTier && !TIERS.includes(tier)) throw new Error(`unknown_tier_name: ${String(tier)}`);
   const skipped = [];
   const seen = new Set();
   const rules = { health, now, excludeFamily, requireReadOnlyHarness, requireSandboxedWriter, requireSandboxedReader };
@@ -445,6 +453,10 @@ export function selectProfile(registry, preferredId, { health = emptyHealth(), n
       skipped.push({ id, reason: 'missing' });
       return null;
     }
+    if (byTier && profile.tier !== tier) {
+      skipped.push({ id, reason: 'other_tier' });
+      return null;
+    }
     const problem = evaluateProfile(profile, rules);
     if (!problem) return profile;
     skipped.push({ id, ...problem });
@@ -454,7 +466,14 @@ export function selectProfile(registry, preferredId, { health = emptyHealth(), n
     }
     return null;
   };
-  return { profile: visit(preferredId), skipped };
+  if (!byTier) return { profile: visit(preferredId), skipped };
+  const candidates = [...registry.profiles.values()].filter((profile) => profile.tier === tier);
+  if (candidates.length === 0) return { profile: null, skipped, reason: 'no_profile_for_tier' };
+  for (const candidate of candidates) {
+    const found = visit(candidate.id);
+    if (found) return { profile: found, skipped };
+  }
+  return { profile: null, skipped };
 }
 
 const CRITIC_MATRIX = Object.freeze({
@@ -465,15 +484,15 @@ const CRITIC_MATRIX = Object.freeze({
   unknown: ['claude', 'codex'],
 });
 
-// A reviewer from a different, known family than the worker; null when none is available.
+// A reviewer from a different, known family than the worker (deep tier first); null when none is available.
 export function pickCriticProfile(registry, workerFamily, { health = emptyHealth(), now = new Date() } = {}) {
   const candidates = CRITIC_MATRIX[workerFamily] ?? CRITIC_MATRIX.unknown;
-  for (const id of candidates) {
-    const profile = registry.profiles.get(id);
-    if (!profile || profile.family === 'unknown' || profile.family === workerFamily) continue;
-    if (providerAvailability(health, profile.healthKey, now).available) return profile;
-  }
-  return null;
+  const usable = candidates
+    .map((id) => registry.profiles.get(id))
+    .filter((profile) => profile && profile.family !== 'unknown' && profile.family !== workerFamily
+      && providerAvailability(health, profile.healthKey, now).available);
+  // Prefer a deep-tier reviewer; the different-family rule above applies to both passes.
+  return usable.find((profile) => profile.tier === 'deep') ?? usable[0] ?? null;
 }
 
 // ---------------------------------------------------------------------------

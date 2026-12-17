@@ -8,6 +8,22 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-16: Agents and swarm workers pick a model tier, and orchestration stays thin
+
+Agent files and swarm tasks named Claude models, which mean nothing in Codex, Cursor or Antigravity, and the orchestration guidance let the orchestrator carry long briefs and replies. Both now work from three capability tiers, `deep`, `standard` and `fast`, so each app picks its own model and the orchestrator stays small.
+
+### Added
+- `scripts/lib/model-tiers.mjs` maps each tier to a model per app (Claude, Codex, Antigravity, Cursor; Copilot and OpenCode inherit) in one place, with `model-tiers.test.mjs`.
+- Swarm profiles and plan tasks accept `tier`. A task that names a tier gets the first available profile of that tier; `profileId` wins when both are given.
+
+### Improved
+- Agent sources use `tier:` instead of a model name; the sync turns it into each app's model. The model-split advisor runs on the deep tier.
+- The swarm critic prefers a deep-tier profile and is still from a different model family than the worker.
+- The orchestration skills describe a thin standard-tier orchestrator: briefs of about 150 words, replies of at most 60 words, results recorded with `aw-memory attempt --thread <plan>`, a 300k-token ceiling for subagents followed by a checkpoint and a continuation, and only the orchestrator and advisor compact. Guidance names tiers, not models.
+
+### How to use
+Nothing to do. The next install regenerates every app's agent files with the right model for its tier, and orchestrated work follows the thinner rules on its own. A swarm task that names only a `tier` needs a profile in `~/.aw-memory/worker-profiles.json` that declares `tier`; the built-in profiles declare none, so use `profileId` otherwise.
+
 ## 2026-12-16: The VM guard installs only on a machine that has the VM
 
 Machines with no virtual machine were blocked from using AW: the guard's hook refuses every call when its script cannot be found, and the guard was registered everywhere, so any machine whose copy of the script was missing or moved stopped working.

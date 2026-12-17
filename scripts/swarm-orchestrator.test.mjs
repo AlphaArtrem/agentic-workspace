@@ -1044,6 +1044,29 @@ test('only the critic launch is isolated, so only it may trust its folder', asyn
   assert.ok(launches.filter((l) => !l.critic).every((l) => l.isolated === false));
 });
 
+test('runWave: a tier task selects by tier; no profile of the tier reports no_profile_for_tier', async () => {
+  const profiles = { profiles: new Map([['p1', mkProfile('p1', 'claude')]]) };
+  const healthFile = join(tmp(), 'health.json');
+  const calls = [];
+  const registry = {
+    ...fakeRegistry(),
+    selectProfile(reg, preferred, opts) {
+      calls.push([preferred, opts.tier]);
+      if (opts.tier === 'fast') return { profile: null, skipped: [], reason: 'no_profile_for_tier' };
+      return { profile: reg.profiles.get('p1'), skipped: [] };
+    },
+  };
+  const execute = async () => ({ exitCode: 0, stdout: '', stderr: '' });
+  const [ok, none, both] = await runWave({
+    tasks: [{ id: 'a', tier: 'deep', prompt: 'x' }, { id: 'b', tier: 'fast', prompt: 'x' }, { id: 'c', tier: 'fast', profileId: 'p1', prompt: 'x' }],
+    maxWorkers: 1, registry, profiles, execute, healthFile,
+  });
+  assert.equal(ok.status, 'done');
+  assert.equal(none.error, 'no_profile_for_tier');
+  assert.equal(both.status, 'done');
+  assert.deepEqual(calls, [[undefined, 'deep'], [undefined, 'fast'], ['p1', undefined]]);
+});
+
 test('lastResultLine finds the final result of a stream when the live session missed it', () => {
   const stream = [
     JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'hi' }] } }),
