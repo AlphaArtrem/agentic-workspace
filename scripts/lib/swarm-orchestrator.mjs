@@ -508,6 +508,8 @@ export function buildCriticPrompt({ workerId, branch, baseSha, reviewedCommitSha
 export function checkMergeAllowed({ repo, verdict, workerFamily, mainRef = 'HEAD', git = defaultGit }) {
   const root = resolve(repo);
   if (verdict?.verdict !== 'approved') return { ok: false, reason: 'not_approved' };
+  // The critic saw only the first MAX_CRITIC_DIFF_CHARS of the diff, so its approval does not cover the commit.
+  if (verdict.diffTruncated) return { ok: false, reason: 'diff_truncated' };
   const unknown = (f) => !f || f === 'unknown';
   if (unknown(workerFamily) || unknown(verdict.criticFamily)) return { ok: false, reason: 'unknown_family' };
   if (workerFamily === verdict.criticFamily) return { ok: false, reason: 'same_family' };
@@ -872,6 +874,7 @@ async function reviewWorker({ item, profiles, registry, health, now, git, baseSh
   const diffText = diffResult.stdout;
   const base = {
     workerId: task.id, branch: task.worktree.branch, baseSha, reviewed_commit_sha: commit.sha, workerFamily,
+    ...(diffText.length > MAX_CRITIC_DIFF_CHARS ? { diffTruncated: true, diffChars: diffText.length } : {}),
   };
   if (!critic) return { ...base, verdict: 'none', error: 'no_critic_available' };
   // The critic CLI must not load instruction or settings files the worker committed, so it runs in an
@@ -888,9 +891,13 @@ async function reviewWorker({ item, profiles, registry, health, now, git, baseSh
     rmSync(scratch, { recursive: true, force: true });
   }
   const finalProfile = profiles.profiles.get(run.profileId) ?? critic;
+  // A critic whose output hit the capture cap may have been cut before its final answer: an earlier
+  // message ending in [APPROVED] must not count.
+  const outputCut = run.status === 'done' && run.result?.truncated === true;
   return {
     ...base, criticProfileId: run.profileId ?? critic.id, criticFamily: finalProfile.family ?? null,
-    verdict: run.status === 'done' ? parseCriticVerdict(run.result?.stdout) : 'none',
+    verdict: run.status === 'done' && !outputCut ? parseCriticVerdict(run.result?.stdout) : 'none',
+    ...(outputCut ? { error: 'critic_output_truncated' } : {}),
     ...(run.status === 'done' ? {} : { error: run.error ?? 'critic_failed' }),
   };
 }
