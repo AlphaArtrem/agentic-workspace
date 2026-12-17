@@ -1,6 +1,6 @@
 ---
 name: workspace:swarm-orchestration
-description: Use when launching or coordinating a multi-agent swarm on a shared board: measure ground truth before committing constants, debate every design with a red-team critic, and isolate worktrees.
+description: Use whenever asked to run a swarm or 2+ parallel workers, subagents or agents in any app: launch them with `aw-memory swarm run --plan <file>`, not native fan-out.
 ---
 
 # Swarm Orchestration
@@ -11,11 +11,13 @@ Coordinate a peer-to-peer multi-agent swarm on a shared message board so empiric
 
 ## Routing Rule
 
-Launch every swarm (several parallel workers that run, write or review together) with `aw-memory swarm run --plan <file>`, in any app, CLI or MCP client. Do not use the app's own swarm, workflow or team tool (Claude Code `Workflow`, Codex `spawn_agent` fan-out, Cursor, Copilot, OpenCode or Antigravity equivalents) for that: only `aw-memory swarm` shows the run on `aw-memory board`, caps workers by hardware, isolates writers in worktrees, gets every Wave-2 commit a critic from another model family, and records verdicts. A single bounded in-app subagent (`scout`, `runner`, `implementer`) is not a swarm and stays allowed. If `aw-memory swarm run` cannot do the job, say why in one line before falling back to a native tool.
+Launch every swarm with `aw-memory swarm run --plan <file>`, in any app, CLI or MCP client. **Two or more workers running in parallel for one task are a swarm**, however they are started: several parallel subagent calls (`scout`, `subagent`, `task`, `spawn_agent`), several headless CLI processes (`claude -p`, `codex exec`, `copilot -p`, `opencode run`, `cursor-agent -p`, `agy -p`), or the app's own swarm, workflow or team tool (Claude Code `Workflow`). Do not start them natively: only `aw-memory swarm` shows the run on `aw-memory board`, caps workers by hardware, isolates writers in worktrees, gets every Wave-2 commit a critic from another model family, and records verdicts. Read-only jobs (summaries, searches) are swarms too. Only one bounded helper at a time (`scout`, `runner`, `implementer`) is not a swarm and stays allowed.
+
+If `aw-memory swarm run` fails, read its `errorCode` and fix what the message names (`aw-memory swarm profiles` shows cooldowns and logins; `rtk_missing` means `rtk` is on PATH but the app's hooks are not wired). If it still cannot run the job, say why in one line, then fall back to the app's own single subagent tool, never to several headless CLI processes started from the shell.
 
 ## Workflow
 
-1. **Check fit (peer swarm vs. subagents):** Choose a shared-board swarm when a problem has coupled unknowns, high blast radius, or subtle failure surfaces (latency physics, financial or accounting math, protocol decoding, multi-constraint trade-offs) where peer cross-examination prevents costly mistakes. For settled specs that only need parallel file slices or cheap test runners, use [subagent-orchestration](../subagent-orchestration/SKILL.md) instead. Never run a swarm as a hub-and-spoke ticket queue where isolated builders only talk to the coordinator.
+1. **Check fit (what the swarm adds):** Every parallel run goes through `aw-memory swarm run`. Add Wave 2 builders and a critic when a problem has coupled unknowns, high blast radius, or subtle failure surfaces (latency physics, financial or accounting math, protocol decoding, multi-constraint trade-offs) where peer cross-examination prevents costly mistakes; plain read-only fan-out needs only Wave 1. For one helper at a time (a single file slice or test runner), use [subagent-orchestration](../subagent-orchestration/SKILL.md) instead. Never run a swarm as a hub-and-spoke ticket queue where isolated builders only talk to the coordinator.
 2. **Wave 1 — Measure ground truth before committing constants:** Never put guessed constants, latency penalties, fee heuristics, or unverified data schemas into worker briefs. Launch read-only empirical investigators (`workspace: "inherit"`) first to query primary logs, telemetry, or fixtures and post reproducible distributions (`n`, window, percentiles, edge cases, exact commands) to the shared board.
 3. **Wave 2 — Spawn isolated builders plus a mandatory `red-team-critic`:**
    - Give each parallel writer its own isolated worktree (`workspace: "share"` or `"branch"`) and disjoint file ownership.

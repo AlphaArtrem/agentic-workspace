@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { cleanupActiveProcessGroups } from './lib/process-supervisor.mjs';
 import * as realRegistry from './lib/worker-registry.mjs';
 import {
-  MAX_CRITIC_DIFF_CHARS, addsGitlink, assertWorkerGuards, boundedPool, capDiff, checkMergeAllowed, computeConcurrency, defaultGit, parseCriticVerdict,
+  MAX_CRITIC_DIFF_CHARS, addsGitlink, assertWorkerGuards, defaultRtkWired, boundedPool, capDiff, checkMergeAllowed, computeConcurrency, defaultGit, lastResultLine, parseCriticVerdict,
   parseMemAvailable, parseVmStat, prepareWorktree, pruneSwarm, readHardware, readSwarmState, recordCriticVerdict,
   readVerdicts, writeVerdicts, runSupervisedWorker, runSwarm, runWave, swarmStatePath, updateWorkerState, validateId, validateTaskId, verdictsPath,
   scopedKeyEnv, writeSwarmState,
@@ -197,12 +197,13 @@ test('runSupervisedWorker: a missing binary reports spawnError instead of throwi
 // ---------------------------------------------------------------- guards
 
 const guardStatus = (installed = true) => () => ({ claude: { installed, path: '/x' }, antigravity: { installed: true, path: '/y' } });
+const onVmHost = () => true;
 
 test('assertWorkerGuards fails closed', () => {
   const rtkAbsent = { find: () => null, wired: () => { throw new Error('not consulted'); } };
   assert.doesNotThrow(() => assertWorkerGuards('claude', { status: guardStatus(true), rtk: rtkAbsent }));
-  assert.throws(() => assertWorkerGuards('claude', { status: guardStatus(false), rtk: rtkAbsent }), (e) => e.code === 'vm_guard_missing');
-  assert.throws(() => assertWorkerGuards('codex', { status: guardStatus(true), rtk: rtkAbsent }), (e) => e.code === 'vm_guard_missing', 'app absent from status');
+  assert.throws(() => assertWorkerGuards('claude', { status: guardStatus(false), rtk: rtkAbsent, vmHost: onVmHost }), (e) => e.code === 'vm_guard_missing');
+  assert.throws(() => assertWorkerGuards('codex', { status: guardStatus(true), rtk: rtkAbsent, vmHost: onVmHost }), (e) => e.code === 'vm_guard_missing', 'app absent from status');
   assert.throws(() => assertWorkerGuards('nope', { status: guardStatus(true), rtk: rtkAbsent }), (e) => e.code === 'unknown_harness');
   assert.doesNotThrow(() => assertWorkerGuards('agy', { status: guardStatus(true), rtk: rtkAbsent }), 'agy maps to antigravity');
   const unwired = { find: () => '/usr/bin/rtk', wired: () => false };
@@ -211,11 +212,31 @@ test('assertWorkerGuards fails closed', () => {
   assert.doesNotThrow(() => assertWorkerGuards('claude', { status: guardStatus(true), rtk: wired }));
 });
 
+test('assertWorkerGuards does not require the VM guard on a machine without a tor-vm, but still checks rtk', () => {
+  const noVm = () => false;
+  assert.doesNotThrow(() => assertWorkerGuards('claude', { status: guardStatus(false), rtk: { find: () => null }, vmHost: noVm }));
+  assert.throws(() => assertWorkerGuards('claude', { status: guardStatus(false), rtk: { find: () => '/usr/bin/rtk', wired: () => false }, vmHost: noVm }), (e) => e.code === 'rtk_missing');
+  assert.throws(() => assertWorkerGuards('nope', { status: guardStatus(false), rtk: { find: () => null }, vmHost: noVm }), (e) => e.code === 'unknown_harness');
+});
+
+test('defaultRtkWired accepts AW and user-owned rtk hooks, rejects none', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rtkwired-'));
+  const write = (name, obj) => { const f = join(dir, name); writeFileSync(f, JSON.stringify(obj)); return { path: f }; };
+  const hook = (command) => ({ hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command }] }] } });
+  try {
+    assert.equal(defaultRtkWired('claude', write('user.json', hook('rtk hook claude'))), true, 'user rtk init -g hook');
+    assert.equal(defaultRtkWired('claude', write('aw.json', hook('AW_RTK_HOOK=1 rtk hook claude'))), true, 'AW hook');
+    assert.equal(defaultRtkWired('cursor', write('cursor.json', { version: 1, hooks: { preToolUse: [{ command: 'rtk hook cursor', matcher: 'Shell' }] } })), true, 'flat cursor entry');
+    assert.equal(defaultRtkWired('claude', write('none.json', hook('echo hi'))), false, 'no rtk hook');
+    assert.equal(defaultRtkWired('claude', { path: join(dir, 'missing.json') }), false, 'no settings file');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('assertWorkerGuards ignores MNEMA_HOOKS_DISABLED', () => {
   const before = process.env.MNEMA_HOOKS_DISABLED;
   process.env.MNEMA_HOOKS_DISABLED = '1';
   try {
-    assert.throws(() => assertWorkerGuards('claude', { status: guardStatus(false), rtk: { find: () => null } }), (e) => e.code === 'vm_guard_missing');
+    assert.throws(() => assertWorkerGuards('claude', { status: guardStatus(false), rtk: { find: () => null }, vmHost: onVmHost }), (e) => e.code === 'vm_guard_missing');
   } finally {
     if (before === undefined) delete process.env.MNEMA_HOOKS_DISABLED; else process.env.MNEMA_HOOKS_DISABLED = before;
   }
@@ -571,7 +592,7 @@ test('runSwarm fails a worker closed when its VM guard is missing, without spawn
     repo, threadId: 't', registry: fakeRegistry(), profiles, git, timeoutMs: 5000,
     hardware: { perfCores: 4, availableRamBytes: 24 * GiB, freeDiskBytes: 100 * GiB },
     wave1: [{ id: 'scout', profileId: 'worker', prompt: 'look' }],
-    guardOptions: { status: () => ({ claude: { installed: false, path: '/x' } }), rtk: { find: () => null } },
+    guardOptions: { status: () => ({ claude: { installed: false, path: '/x' } }), rtk: { find: () => null }, vmHost: onVmHost },
     runner: async () => { spawned = true; return { exitCode: 0 }; },
   });
   assert.equal(spawned, false);
@@ -1044,4 +1065,16 @@ test('runWave: a tier task selects by tier; no profile of the tier reports no_pr
   assert.equal(none.error, 'no_profile_for_tier');
   assert.equal(both.status, 'done');
   assert.deepEqual(calls, [[undefined, 'deep'], [undefined, 'fast'], ['p1', undefined]]);
+});
+
+test('lastResultLine finds the final result of a stream when the live session missed it', () => {
+  const stream = [
+    JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'hi' }] } }),
+    JSON.stringify({ type: 'result', result: 'ok\n[APPROVED]', usage: { input_tokens: 3 } }),
+    '',
+  ].join('\n');
+  assert.equal(parseCriticVerdict(lastResultLine(stream)), 'approved', 'the envelope still yields the verdict');
+  assert.notEqual(lastResultLine(JSON.stringify({ event: 'result', result: { response: 'x' } })), null, 'agy shape');
+  assert.equal(lastResultLine('plain text'), null);
+  assert.equal(lastResultLine(undefined), null);
 });

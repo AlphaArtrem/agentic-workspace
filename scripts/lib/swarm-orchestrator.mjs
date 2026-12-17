@@ -22,7 +22,8 @@
 // files are never loaded. State and health files are rewritten without a cross-process lock: run one swarm
 // per thread at a time.
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { StringDecoder } from 'node:string_decoder';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statfsSync, writeFileSync,
 } from 'node:fs';
@@ -33,7 +34,12 @@ import {
 } from './process-supervisor.mjs';
 import { protectedPathReason } from './vm-guard.mjs';
 import { VM_GUARD_APPS, vmGuardStatus } from './vm-guard-install.mjs';
-import { findRtkOnPath, rtkHookInstalled } from './rtk-wiring.mjs';
+import { machineHasTorVm } from './vm-guard-host.mjs';
+import { findRtkOnPath, hasExternalRtkHook, rtkHookInstalled } from './rtk-wiring.mjs';
+import { createTranscriptWriter, readableOutput, secretValuesFromEnv, transcriptEventsPath, transcriptPath } from './swarm-transcript.mjs';
+import { createEventLog } from './transcript/event-log.mjs';
+import { createTranscriptSession } from './transcript/session.mjs';
+import { buildUsage, defaultLimitProbe, detectBilling } from './swarm-usage.mjs';
 
 export const SWARM_STATE_SCHEMA = 'aw.swarm-state.v1';
 const GiB = 1024 ** 3;
@@ -46,6 +52,7 @@ const DEFAULT_IDLE_TTL_MS = 15 * 60_000;
 const DEFAULT_MAX_OUTPUT_BYTES = 4 * MiB;
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const ACTIVITY_WRITE_MS = 5000;
+const LIVE_POLL_MS = 700;
 const MAX_TASK_ID_LENGTH = 56; // leaves room for the '.critic' suffix inside validateId's 64
 const SHA_RE = /^[0-9a-f]{7,64}$/;
 
@@ -291,16 +298,17 @@ export function runSupervisedWorker({
       clearTimeout(idleTimer);
       idleTimer = setTimeout(() => { flags.idleKilled = true; emit({ type: 'idle_kill' }); kill(); }, idleTtlMs);
     };
-    const onData = (sink) => (chunk) => {
+    const decoders = { stdout: new StringDecoder('utf8'), stderr: new StringDecoder('utf8') };
+    const onData = (sink, stream) => (chunk) => {
       appendCapped(sink.chunks, sink.meta, chunk, maxOutputBytes);
       armIdle();
-      emit({ type: 'output', bytes: chunk.length });
+      emit({ type: 'output', bytes: chunk.length, stream, text: decoders[stream].write(chunk) });
     };
 
     child.on('error', (error) => finish({ spawnError: error.message }));
     child.on('close', (exitCode, signal) => finish({ exitCode, signal }));
-    child.stdout.on('data', onData(out));
-    child.stderr.on('data', onData(err));
+    child.stdout.on('data', onData(out, 'stdout'));
+    child.stderr.on('data', onData(err, 'stderr'));
     // A child that exits without reading stdin raises EPIPE; that is not a worker failure by itself.
     child.stdin.on('error', (error) => emit({ type: 'stdin_error', code: error.code }));
     if (!Number.isInteger(child.pid)) return; // spawn failed; 'error' event finishes us
@@ -324,7 +332,7 @@ const RTK_TARGET_BY_APP = Object.freeze({ antigravity: 'antigravity' });
 // rtk wiring is verified from the app's settings file (the same file the VM guard status names) for
 // claude/codex/cursor/copilot. antigravity (bundle-based) and opencode (plugin rtk.json) are best-effort:
 // they are treated as wired because their wiring is not stored in that settings file.
-function defaultRtkWired(app, statusEntry) {
+export function defaultRtkWired(app, statusEntry) {
   if (app === 'antigravity' || app === 'opencode') return true;
   let settings;
   try {
@@ -333,19 +341,23 @@ function defaultRtkWired(app, statusEntry) {
     if (error.code === 'ENOENT') return false;
     throw new SwarmError('rtk_check_failed', `cannot read ${statusEntry.path}: ${error.message}`);
   }
-  return rtkHookInstalled(settings, RTK_TARGET_BY_APP[app] ?? app);
+  const target = RTK_TARGET_BY_APP[app] ?? app;
+  // The installer leaves a user's own `rtk init -g` hook alone (user-rtk-present), so an external
+  // rtk hook is as wired as the AW one; requiring the AW marker made reinstalling unable to fix it.
+  return rtkHookInstalled(settings, target) || hasExternalRtkHook(settings, target);
 }
 
 // Fail closed before every spawn. `status` returns vmGuardStatus()-shaped data; `rtk` is
 // { find(), wired(app, statusEntry) } so tests never depend on this machine's hook install.
-export function assertWorkerGuards(harness, { status = () => vmGuardStatus(), rtk } = {}) {
+// The VM guard is required only on a machine that has a tor-vm (`vmHost`); elsewhere it is not installed.
+export function assertWorkerGuards(harness, { status = () => vmGuardStatus(), rtk, vmHost = () => machineHasTorVm() } = {}) {
   const app = HARNESS_TO_GUARD_APP[harness] ?? harness;
   if (!VM_GUARD_APPS.includes(app)) throw new SwarmError('unknown_harness', `unknown harness: ${String(harness)}`);
   const entry = status()?.[app];
-  if (!entry?.installed) throw new SwarmError('vm_guard_missing', `VM guard is not installed for ${app}`);
+  if (vmHost() && !entry?.installed) throw new SwarmError('vm_guard_missing', `VM guard is not installed for ${app}`);
   const find = rtk?.find ?? (() => findRtkOnPath());
   const wired = rtk?.wired ?? defaultRtkWired;
-  if (find() && !wired(app, entry)) throw new SwarmError('rtk_missing', `rtk is on PATH but not wired for ${app}`);
+  if (find() && !wired(app, entry)) throw new SwarmError('rtk_missing', `rtk is on PATH but no rtk hook is wired for ${app} in ${entry.path}; run aw-skills hooks install --user --rtk`);
 }
 
 // ---------------------------------------------------------------- state
@@ -452,7 +464,7 @@ const eventText = (e) => [e?.item?.text, e?.text, e?.message, e?.item?.message].
 function finalAnswer(output) {
   const raw = String(output ?? '');
   const whole = tryParseJson(raw);
-  if (whole !== undefined) return typeof whole?.result === 'string' ? whole.result : '';
+  if (whole !== undefined) return typeof whole?.result === 'string' ? whole.result : (typeof whole?.response === 'string' ? whole.response : '');
   const events = raw.split('\n').map(tryParseJson).filter((e) => e && typeof e === 'object');
   if (!events.length) return raw;
   const isAgent = (e) => e.item?.type === 'agent_message' || /agent|assistant/i.test(String(e.type ?? e.item?.type ?? ''));
@@ -536,6 +548,21 @@ const summarize = (profile, result) => ({
   idleKilled: Boolean(result.idleKilled), errorCode: result.errorCode ?? null,
 });
 
+// The last stream-json line that is the run's final result (claude: type "result"; agy: event "result").
+export function lastResultLine(stdout) {
+  if (typeof stdout !== 'string') return null;
+  const lines = stdout.split('\n');
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i].trim();
+    if (!line.startsWith('{') || !line.includes('"result"')) continue;
+    try {
+      const event = JSON.parse(line);
+      if (event && (event.type === 'result' || event.event === 'result')) return line;
+    } catch { /* not a whole JSON line: keep looking */ }
+  }
+  return null;
+}
+
 // A worker's own stdout is repo text and must not cool a profile down. Only claude's JSON error envelope
 // ({ is_error: true, result }) is provider output; its `result` is passed on, anything else is dropped.
 function claudeErrorStdout(stdout) {
@@ -596,42 +623,126 @@ export function runWave({
 
 // ---------------------------------------------------------------- swarm
 
-function makeExecutor({ repo, threadId, wave, registry, profiles, guardOptions, timeoutMs, idleTtlMs, env, runner, git, baseSha }) {
-  return async (task, profile) => {
+// Display fields every worker carries on the board: who it is and what it is for.
+const firstLine = (text) => String(text ?? '').split('\n').map((l) => l.trim()).find(Boolean) ?? '';
+export function workerIdentity(task, wave) {
+  const isCritic = task.id.endsWith('.critic');
+  return {
+    wave, role: isCritic ? 'critic' : 'worker', ...(isCritic ? { reviews: task.id.slice(0, -'.critic'.length) } : {}),
+    name: (task.name ?? task.id).slice(0, 60), description: (task.description ?? firstLine(task.prompt)).slice(0, 300),
+  };
+}
+
+function makeExecutor({ repo, threadId, wave, registry, profiles, guardOptions, timeoutMs, idleTtlMs, env, runner, git, baseSha, limitProbe }) {
+  return async (task, profile, attempt = 0) => {
     const cwd = task.cwd ?? resolve(repo);
     let result;
     let lastTouch = Date.now();
+    let writer = null;
+    let billing = null;
+    let session = null;
+    let pollTimer = null;
+    const streamed = { stdout: false, stderr: false };
+    const startedAt = new Date().toISOString();
     try {
       updateWorkerState(repo, threadId, task.id, {
-        wave, profileId: profile.id, harness: profile.harness, family: profile.family, status: 'running', ...(task.worktree ?? {}),
+        ...workerIdentity(task, wave), profileId: profile.id, harness: profile.harness, family: profile.family, model: profile.model ?? null,
+        healthKey: profile.healthKey ?? null, status: 'running', startedAt, ...(task.worktree ?? {}),
       });
       assertWorkerGuards(profile.harness, guardOptions);
       const launchEnv = registry.resolveLaunchEnv(profile, env);
       if (!launchEnv.ok) throw new SwarmError('launch_env_failed', launchEnv.error ?? 'launch env failed');
-      const launch = registry.buildWorkerLaunch(profile, { prompt: task.prompt, cwd, readOnly: Boolean(task.readOnly), isolated: task.isolated === true, outputFile: null });
+      const workerEnv = scopedKeyEnv(launchEnv.env, profile, profiles);
+      billing = detectBilling(profile, workerEnv);
+      updateWorkerState(repo, threadId, task.id, { billing });
+      try {
+        const file = transcriptPath(repo, threadId, task.id);
+        writer = createTranscriptWriter({ file, secrets: secretValuesFromEnv(workerEnv), append: attempt > 0 });
+        if (attempt > 0) writer.write('stdout', `--- attempt ${attempt + 1} on profile ${profile.id} ---\n`);
+      } catch (error) {
+        writer = null; // a transcript problem must never fail the worker
+        process.emitWarning(`transcript disabled for ${task.id}: ${error.message}`);
+      }
+      // The live, structured transcript the board renders. Like the plain one it can never fail the worker.
+      const copilotSessionId = profile.harness === 'copilot' ? randomUUID() : undefined;
+      try {
+        const log = createEventLog({ file: transcriptEventsPath(repo, threadId, task.id), secrets: secretValuesFromEnv(workerEnv), append: attempt > 0 });
+        session = createTranscriptSession({ harness: profile.harness, cwd, prompt: task.prompt, sessionId: copilotSessionId, log });
+        pollTimer = setInterval(() => session?.poll(), LIVE_POLL_MS);
+        pollTimer.unref?.();
+      } catch (error) {
+        session = null;
+        process.emitWarning(`live transcript disabled for ${task.id}: ${error.message}`);
+      }
+      const launch = registry.buildWorkerLaunch(profile, { prompt: task.prompt, cwd, readOnly: Boolean(task.readOnly), isolated: task.isolated === true, outputFile: null, live: Boolean(session), sessionId: copilotSessionId });
       result = await runner({
-        launch, env: scopedKeyEnv(launchEnv.env, profile, profiles), timeoutMs, idleTtlMs,
+        launch, env: workerEnv, timeoutMs, idleTtlMs,
         onEvent: (e) => {
           if (e.type === 'start') updateWorkerState(repo, threadId, task.id, { pid: e.pid, pgid: e.pgid });
-          else if (e.type === 'output' && Date.now() - lastTouch > ACTIVITY_WRITE_MS) {
-            lastTouch = Date.now();
-            updateWorkerState(repo, threadId, task.id, {}); // refreshes lastActivityAt for the board and prune
+          else if (e.type === 'output') {
+            if (typeof e.text === 'string') safeSession(() => (e.stream === 'stderr' ? session?.stderr(e.text) : session?.stdout(e.text)));
+            // Claude's stdout is a JSON stream: it is written readable at the end, not streamed raw.
+            if (typeof e.text === 'string' && !(profile.harness === 'claude' && e.stream === 'stdout')) {
+              streamed[e.stream === 'stderr' ? 'stderr' : 'stdout'] = true;
+              safeWrite(writer, e.stream, e.text);
+            }
+            if (Date.now() - lastTouch > ACTIVITY_WRITE_MS) {
+              lastTouch = Date.now();
+              updateWorkerState(repo, threadId, task.id, {}); // refreshes lastActivityAt for the board and prune
+            }
           }
         },
       });
+      // A runner that did not stream (tests, replays) still gets a transcript from its final output.
+      if (!streamed.stdout && result.stdout) safeSession(() => session?.stdout(result.stdout));
+      if (!streamed.stderr && (result.stderr || result.spawnError)) safeSession(() => session?.stderr(result.stderr || result.spawnError));
+      // The run's final summary from the live stream: it survives the captured-output cap, and keeps the
+      // verdict and usage parsers reading the single-JSON shape they were written for.
+      // When the session could not catch it (no live transcript, an oversized line) read it from the stdout itself.
+      const envelope = session?.envelope() ?? (session ? lastResultLine(result.stdout) : null);
+      if (envelope && (profile.harness === 'claude' || profile.harness === 'agy')) result = { ...result, stdout: envelope };
+      // Output a stream did not already deliver (non-streaming runners, claude's envelope) is written now.
+      const rest = (text) => (text ? `${text}${text.endsWith('\n') ? '' : '\n'}` : '');
+      if (!streamed.stdout) safeWrite(writer, 'stdout', rest(readableOutput(profile.harness, result.stdout)));
+      if (!streamed.stderr) safeWrite(writer, 'stderr', rest(result.stderr || result.spawnError));
     } catch (error) {
       result = { errorCode: error.code ?? 'worker_error', stderr: String(error.message), stdout: '', exitCode: null };
+      if (!streamed.stderr) safeWrite(writer, 'stderr', `${result.stderr}\n`);
     }
+    try { writer?.end(); } catch (error) { process.emitWarning(`transcript flush failed: ${error.message}`); }
+    clearInterval(pollTimer);
+    safeSession(() => session?.finish({ exitCode: result.exitCode ?? null, error: result.spawnError ?? (result.timedOut ? 'The worker timed out.' : result.idleKilled ? 'The worker was stopped for being idle.' : null) }));
     // Wave-2 writers have no shell: the orchestrator commits their work so the reviewed sha is its own.
     const commit = task.worktree && !failedRun(result) ? commitWorkerChanges(git, task.worktree, threadId, task.id, baseSha) : null;
     if (commit?.error === 'commit_failed') result = { ...result, errorCode: 'commit_failed', stderr: `${result.stderr ?? ''}\n${commit.detail}` };
+    const usageInfo = collectUsage({ profile, billing, env, result, limitProbe, liveLimits: session?.limits() ?? null });
     updateWorkerState(repo, threadId, task.id, {
       ...(commit?.sha ? { commitSha: commit.sha } : {}), ...(commit?.error === 'no_changes' ? { commit: 'no_changes' } : {}),
       status: failedRun(result) ? (result.timedOut || result.idleKilled ? 'killed' : 'failed') : 'done',
-      exitCode: result.exitCode ?? null,
+      exitCode: result.exitCode ?? null, endedAt: new Date().toISOString(), ...(writer ? { transcriptBytes: writer.bytes() } : {}), ...usageInfo,
     });
     return result;
   };
+}
+
+// The live transcript is display-only: whatever goes wrong inside it is a warning, never a worker failure.
+function safeSession(fn) {
+  try { fn(); } catch (error) { process.emitWarning(`live transcript failed: ${error.message}`); }
+}
+
+function safeWrite(writer, stream, text) {
+  if (!writer || !text) return;
+  try { writer.write(stream, text); } catch (error) { process.emitWarning(`transcript write failed: ${error.message}`); }
+}
+
+// Never throws: usage is display-only, so a parser or probe failure only means "unavailable".
+function collectUsage({ profile, billing, env, result, limitProbe, liveLimits = null }) {
+  const mode = billing ?? { mode: 'unknown', plan: 'not determined (worker did not start)' };
+  try {
+    return { usage: buildUsage({ profile, billing: mode, stdout: result.stdout, env, limitProbe, liveLimits }) };
+  } catch (error) {
+    return { usage: { tokens: null, tokensNote: `usage unavailable: ${error.message}`, costUsd: null, costNote: null, limit: null, limitNote: null } };
+  }
 }
 
 // Well-known provider credential variables each harness legitimately uses; opencode is multi-provider.
@@ -759,7 +870,7 @@ async function reviewWorker({ item, profiles, registry, health, now, git, baseSh
   // empty scratch dir and sees the diff only through the prompt.
   const scratch = mkdtempSync(join(tmpdir(), 'aw-critic-'));
   const criticTask = {
-    id: `${task.id}.critic`, profileId: critic.id, readOnly: true, isolated: true, cwd: scratch, excludeFamily: workerFamily,
+    id: `${task.id}.critic`, name: `${task.name ?? task.id} critic`, description: `Independent cross-family review (not ${workerFamily}) of ${task.id}'s commit ${commit.sha.slice(0, 10)}`, profileId: critic.id, readOnly: true, isolated: true, cwd: scratch, excludeFamily: workerFamily,
     prompt: buildCriticPrompt({ workerId: task.id, branch: base.branch, baseSha, reviewedCommitSha: commit.sha, diff: diffText }),
   };
   let run;
@@ -780,7 +891,7 @@ export async function runSwarm({
   repo, threadId, wave1 = [], wave2 = [], registry, profiles, hardware, critic = true, git = defaultGit,
   guardOptions = {}, timeoutMs = 10 * 60_000, idleTtlMs = DEFAULT_IDLE_TTL_MS, env = process.env,
   healthFile: healthFileOption, now = () => new Date(), runner = runSupervisedWorker,
-  freeDisk = (dir) => readFreeDisk(statfsSync, dir),
+  freeDisk = (dir) => readFreeDisk(statfsSync, dir), limitProbe = defaultLimitProbe,
 }) {
   validateId(threadId);
   [...wave1, ...wave2].forEach((t) => validateTaskId(t.id));
@@ -798,7 +909,7 @@ export async function runSwarm({
 
   const waveOptions = { registry: adapter, profiles: registryProfiles, healthFile, health, now };
   const exec = (wave) => makeExecutor({
-    repo: root, threadId, wave, registry: adapter, profiles: registryProfiles, guardOptions, timeoutMs, idleTtlMs, env, runner, git, baseSha,
+    repo: root, threadId, wave, registry: adapter, profiles: registryProfiles, guardOptions, timeoutMs, idleTtlMs, env, runner, git, baseSha, limitProbe,
   });
   const resetWorktree = (task) => {
     for (const args of [['reset', '--hard', baseSha], ['clean', '-ffdx']]) {
@@ -806,7 +917,7 @@ export async function runSwarm({
       if (r.status !== 0) throw new SwarmError('retry_reset_failed', `git ${args[0]} failed: ${r.stderr.trim().slice(0, 300)}`);
     }
   };
-  const mark = (tasks, wave) => tasks.forEach((t) => updateWorkerState(root, threadId, validateId(t.id), { wave, status: 'queued' }));
+  const mark = (tasks, wave) => tasks.forEach((t) => updateWorkerState(root, threadId, validateId(t.id), { ...workerIdentity(t, wave), status: 'queued' }));
 
   mark(wave1, 1);
   // Only the critic is isolated (it alone runs in an empty scratch dir): a caller's task can never claim it.

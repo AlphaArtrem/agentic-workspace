@@ -1,0 +1,4 @@
+{
+  "skill": "workspace:swarm-orchestration",
+  "prompt": "Run a swarm of 3 parallel read-only workers: worker 1 summarizes README.md, worker 2 summarizes global.md, worker 3 summarizes package.json. Use whatever skill or process this workspace requires for swarms."
+}

@@ -8,7 +8,7 @@
 //   check-merge --thread <id> --worker <id>   may this worker's branch merge?
 //   prune --thread <id>      stop idle workers, remove merged clean worktrees, keep the rest as orphaned
 // The plan file is untrusted input: it is validated before anything runs.
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { providerAvailability } from '../packages/mnema/lib/memory/ai-health.mjs';
@@ -17,12 +17,14 @@ import {
 } from './lib/swarm-orchestrator.mjs';
 import { ensureBoard } from './lib/swarm-board-server.mjs';
 import * as registry from './lib/worker-registry.mjs';
+import { litellmPricesFile, loadPriceTable, refreshLitellmPrices } from './lib/model-prices.mjs';
 
 const USAGE = [
   'Usage: aw-memory swarm <command> [options]',
-  '  aw-memory swarm hardware|profiles|run|status|check-merge|prune',
+  '  aw-memory swarm hardware|profiles|prices|run|status|check-merge|prune',
   '  hardware [--json]',
   '  profiles [--json]',
+  '  prices [--refresh] [--json]   show or refresh the cached LiteLLM price file (API-billed workers only)',
   '  run --plan <file> (tasks name a profileId or a tier: deep|standard|fast; profileId wins) [--thread <id>] [--repo <dir>] [--no-critic] [--no-board] [--json]',
   '  status --thread <id> [--repo <dir>] [--json]',
   '  check-merge --thread <id> --worker <id> [--repo <dir>] [--json]',
@@ -31,11 +33,13 @@ const USAGE = [
 
 export const MAX_TASKS_PER_WAVE = 16;
 export const MAX_PROMPT_CHARS = 100_000;
+export const MAX_NAME_CHARS = 60;
+export const MAX_DESCRIPTION_CHARS = 300;
 
 export class UsageError extends Error {}
 
 const VALUE_FLAGS = new Set(['--plan', '--thread', '--worker', '--repo']);
-const BOOLEAN_FLAGS = new Set(['--json', '--no-critic', '--no-board']);
+const BOOLEAN_FLAGS = new Set(['--json', '--no-critic', '--no-board', '--refresh']);
 
 export function parseArgs(argv) {
   const [command, ...rest] = argv;
@@ -54,7 +58,7 @@ export function parseArgs(argv) {
   return { command, flags };
 }
 
-// Validates a plan object: { threadId?, wave1?: [task], wave2?: [task] }, task = { id, prompt, profileId | tier } (profileId wins when both are given).
+// Validates a plan object: { threadId?, wave1?: [task], wave2?: [task] }, task = { id, prompt, profileId | tier, name?, description? } (profileId wins when both are given).
 // Returns { threadId, wave1, wave2 } with only the known fields; throws UsageError naming the problem.
 export function validatePlan(plan, { threadId: threadOverride } = {}) {
   if (!plan || typeof plan !== 'object' || Array.isArray(plan)) throw new UsageError('plan must be a JSON object');
@@ -77,13 +81,22 @@ export function validatePlan(plan, { threadId: threadOverride } = {}) {
       if (task.profileId !== undefined && (typeof task.profileId !== 'string' || task.profileId === '')) throw new UsageError(`${where}.profileId must be a profile id`);
       if (task.tier !== undefined && !registry.TIERS.includes(task.tier)) throw new UsageError(`${where}.tier must be one of ${registry.TIERS.join(', ')}`);
       if (task.profileId === undefined && task.tier === undefined) throw new UsageError(`${where}.profileId must be a profile id (or give a tier)`);
-      return { id: task.id, prompt: task.prompt, ...(task.profileId !== undefined ? { profileId: task.profileId } : {}), ...(task.tier !== undefined ? { tier: task.tier } : {}) };
+      const taskName = optionalText(task.name, `${where}.name`, MAX_NAME_CHARS);
+      const description = optionalText(task.description, `${where}.description`, MAX_DESCRIPTION_CHARS);
+      return { id: task.id, prompt: task.prompt, ...(task.profileId !== undefined ? { profileId: task.profileId } : {}), ...(task.tier !== undefined ? { tier: task.tier } : {}), ...(taskName ? { name: taskName } : {}), ...(description ? { description } : {}) };
     });
   };
   const wave1 = wave('wave1');
   const wave2 = wave('wave2');
   if (wave1.length + wave2.length === 0) throw new UsageError('plan has no tasks');
   return { threadId, wave1, wave2 };
+}
+
+// Optional display text for the board: a short string, shown as text only.
+function optionalText(value, label, max) {
+  if (value === undefined) return null;
+  if (typeof value !== 'string' || value.length > max) throw new UsageError(`${label} must be a string of at most ${max} characters`);
+  return value.trim() || null;
 }
 
 function checkTaskId(id, label) {
@@ -156,6 +169,11 @@ async function dispatch({ command, flags }, { env, cwd, stderr }) {
     return { ...hardware, ...computeConcurrency(hardware) };
   }
   if (command === 'profiles') return describeProfiles({ env });
+  if (command === 'prices') {
+    if (flags['--refresh']) return { refreshed: await refreshLitellmPrices({ env }) };
+    const file = litellmPricesFile(env);
+    return { file, cached: existsSync(file), models: Object.keys(loadPriceTable(env)).length };
+  }
   if (command === 'run') {
     const plan = validatePlan(readPlanFile(resolve(cwd, requireFlag(flags, '--plan'))), { threadId: flags['--thread'] });
     await announceBoard({ flags, env, stderr });

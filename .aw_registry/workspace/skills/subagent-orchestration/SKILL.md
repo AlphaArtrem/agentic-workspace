@@ -33,11 +33,11 @@ The orchestrator is thin and standard-tier: it sends ~150-word briefs, relays re
 
 ### 2. Pick the Shape and Plan (Orchestrator)
 
-- **Research first:** launch parallel `scout` agents with one question each; fold findings into the plan before building.
-- **Wide:** parallel `implementer` agents on disjoint file sets.
+- **Research first:** launch `scout` agents with one question each (two or more in parallel run as a swarm, see below); fold findings into the plan before building.
+- **Wide:** `implementer` agents on disjoint file sets (two or more in parallel run as a swarm, see below).
 - **Deep:** one `implementer` or the orchestrator builds in stages; planning, gates, review, and test loops provide the leverage.
 
-Several parallel workers that should be isolated, critic-reviewed or visible on `aw-memory board` are a swarm: run them with `aw-memory swarm run` (see [swarm-orchestration](../swarm-orchestration/SKILL.md)), never the app's native swarm or workflow tool. Plain `scout`, `runner` and `implementer` subagents stay as described here.
+Two or more workers running in parallel for one task, even read-only ones, are a swarm: run them with `aw-memory swarm run --plan <file>` (see [swarm-orchestration](../swarm-orchestration/SKILL.md)), never several parallel subagent calls, headless CLI processes or the app's native swarm or workflow tool. This skill covers one `scout`, `runner` or `implementer` at a time. The "Research first" and "Wide" shapes above run as a swarm when they have two or more parallel workers.
 
 Read the affected code first, then write one plan file in a shared gitignored scratch path inside the workspace (never a conversation-private artifact directory subagents cannot read). Include findings, slices, disjoint file owners, interface contracts (function names, return shapes, errors), and a resume point.
 
@@ -85,8 +85,6 @@ Commit once per passing round (when asked to commit) and capture durable lessons
 
 - Two agents never edit the same file; parallel runs require disjoint paths.
 - Never spawn a subagent when the work fits comfortably under ~40K tokens.
-- Keep every subagent within its named read budget and under `300K` tokens; checkpoint to memory rather than compacting.
-- Never name concrete models or vendors; use tiers.
 - A subagent report is a claim; inspect its diff and rerun checks before building on it.
 - A `runner` never relaxes pass criteria, edits code, or sees hidden ground truth; stop it after two failed retries.
 - Scratch copies only for experiments: strip secrets, restrict tools, cap spend, and guard destructive paths (`"${DIR:?}/x"`).

@@ -266,8 +266,10 @@ function modelArgs(flag, profile) {
   return profile.model ? [flag, profile.model] : [];
 }
 
-function claudeLaunch(profile, { readOnly }) {
-  const args = ['-p', '--output-format', 'json', ...modelArgs('--model', profile)];
+// `live` asks for the streaming output the board's live transcript reads (claude: stream-json lines as
+// they happen; agy: stream-json). Without it the output is the single JSON envelope other callers parse.
+function claudeLaunch(profile, { readOnly, live }) {
+  const args = ['-p', '--output-format', live ? 'stream-json' : 'json', ...(live ? ['--verbose'] : []), ...modelArgs('--model', profile)];
   // No Bash in any mode: a user or repo allow rule must not give a worker a shell.
   args.push(...(readOnly
     ? ['--tools', 'Read,Grep,Glob', '--permission-mode', 'plan']
@@ -290,12 +292,14 @@ function codexLaunch(profile, { cwd, readOnly, outputFile }) {
 }
 
 const ARGV_BUILDERS = Object.freeze({
-  agy: (profile, { readOnly }, prompt) => ['-p', prompt, '--output-format', 'json', ...modelArgs('--model', profile), '--mode', readOnly ? 'plan' : 'accept-edits'],
+  agy: (profile, { readOnly, live }, prompt) => ['-p', prompt, '--output-format', live ? 'stream-json' : 'json', ...modelArgs('--model', profile), '--mode', readOnly ? 'plan' : 'accept-edits'],
   // A read-only cursor-agent in a new folder stops at its Workspace Trust prompt (exit 1). Only an isolated
   // run (the critic's empty scratch dir, nothing to trust) passes --trust; writers already pass --force.
   cursor: (profile, { cwd, readOnly, isolated }, prompt) => ['-p', prompt, '--output-format', 'json', '--workspace', cwd, ...modelArgs('--model', profile),
     ...(readOnly ? ['--mode', 'plan', ...(isolated ? ['--trust'] : [])] : ['--force'])],
-  copilot: (profile, { cwd, readOnly }, prompt) => ['-p', prompt, '--output-format', 'json', '-C', cwd, ...modelArgs('--model', profile), '--no-ask-user',
+  // A pre-assigned session id tells the board which events.jsonl under ~/.copilot/session-state is this worker's.
+  copilot: (profile, { cwd, readOnly, sessionId }, prompt) => ['-p', prompt, '--output-format', 'json', '-C', cwd, ...modelArgs('--model', profile), '--no-ask-user',
+    ...(sessionId ? ['--session-id', sessionId] : []),
     ...(readOnly ? ['--deny-tool', 'write', '--deny-tool', 'shell'] : ['--allow-all-tools'])],
   // UNVERIFIED: opencode `--agent plan` for read-only. `--` keeps a prompt starting with a dash positional.
   opencode: (profile, { readOnly }, prompt) => ['run', '--format', 'json', ...modelArgs('-m', profile), ...(readOnly ? ['--agent', 'plan'] : ['--auto']), '--', prompt],
@@ -303,10 +307,10 @@ const ARGV_BUILDERS = Object.freeze({
 
 // { bin, args, stdin, cwd }. Never passes flags that skip user settings or hooks
 // (claude --bare/--setting-sources/--restricted, codex --ignore-user-config/--ignore-rules).
-export function buildWorkerLaunch(profile, { prompt, cwd, readOnly = true, isolated = false, outputFile } = {}) {
+export function buildWorkerLaunch(profile, { prompt, cwd, readOnly = true, isolated = false, outputFile, live = false, sessionId } = {}) {
   if (typeof prompt !== 'string' || prompt === '') throw new Error('prompt_required');
   if (typeof cwd !== 'string' || cwd === '') throw new Error('cwd_required');
-  const options = { cwd, readOnly: readOnly !== false, isolated: isolated === true, outputFile };
+  const options = { cwd, readOnly: readOnly !== false, isolated: isolated === true, outputFile, live: live === true, sessionId };
   const bin = BINARIES[profile.harness];
   if (!bin) throw new Error(`unknown_harness: ${profile.harness}`);
   if (profile.harness === 'claude') return { bin, ...withStdin(claudeLaunch(profile, options), prompt), cwd };

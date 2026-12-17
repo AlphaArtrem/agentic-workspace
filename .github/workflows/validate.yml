@@ -81,7 +81,7 @@ jobs:
         run: node --test scripts/vm-guard.test.mjs scripts/vm-guard-install.test.mjs scripts/process-supervisor.test.mjs
 
       - name: Run swarm worker registry and orchestrator tests
-        run: node --test scripts/worker-registry.test.mjs scripts/swarm-orchestrator.test.mjs scripts/aw-swarm.test.mjs scripts/swarm-board.test.mjs scripts/model-tiers.test.mjs
+        run: node --test scripts/worker-registry.test.mjs scripts/swarm-orchestrator.test.mjs scripts/aw-swarm.test.mjs scripts/swarm-board.test.mjs scripts/swarm-dashboard.test.mjs scripts/transcript-claude.test.mjs scripts/transcript-codex.test.mjs scripts/transcript-copilot.test.mjs scripts/transcript-opencode.test.mjs scripts/transcript-cursor.test.mjs scripts/transcript-agy.test.mjs scripts/transcript-session.test.mjs scripts/transcript-render.test.mjs scripts/limit-eta.test.mjs scripts/model-prices.test.mjs scripts/model-tiers.test.mjs
 
       - name: Run AW MCP overlay tests
         run: node --test scripts/aw-mcp-overlay.test.mjs

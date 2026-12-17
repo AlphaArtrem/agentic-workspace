@@ -83,9 +83,20 @@ export function rewriteSkillLinks(contents, canonicalSkillPath, skillMirrorMap) 
 // `name:` line inside a fenced example.
 export function rewriteSkillName(contents, slug) {
   return contents.replace(/^(---\r?\n)([\s\S]*?)(\r?\n---)/, (fullMatch, open, body, close) => {
-    const rewritten = body.replace(/^name:.*$/m, `name: ${slug}`);
+    const rewritten = body
+      .replace(/^name:.*$/m, `name: ${slug}`)
+      .replace(/^description:[ \t]*(.*)$/m, (line, value) => `description: ${yamlSafeScalar(value)}`);
     return `${open}${rewritten}${close}`;
   });
+}
+
+// Strict YAML readers (Copilot CLI) reject a plain scalar that holds `: ` or ` #`, and skip the whole
+// skill, so the mirror quotes such descriptions. Canonical files stay plain; quoted values are kept.
+function yamlSafeScalar(value) {
+  const trimmed = value.trim();
+  const alreadyQuoted = /^"(?:[^"\\]|\\.)*"$|^'(?:[^']|'')*'$/.test(trimmed);
+  if (alreadyQuoted || !/(:\s| #|:$)|^[\[\]{}&*!|>'"%@`#?,-]/.test(trimmed)) return value;
+  return JSON.stringify(trimmed);
 }
 
 // Single source of truth for mirrored skill contents. Both the writer and the

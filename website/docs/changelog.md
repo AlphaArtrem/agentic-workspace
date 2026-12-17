@@ -24,6 +24,153 @@ Agent files and swarm tasks named Claude models, which mean nothing in Codex, Cu
 ### How to use
 Nothing to do. The next install regenerates every app's agent files with the right model for its tier, and orchestrated work follows the thinner rules on its own. A swarm task that names only a `tier` needs a profile in `~/.aw-memory/worker-profiles.json` that declares `tier`; the built-in profiles declare none, so use `profileId` otherwise.
 
+## 2026-12-16: The VM guard installs only on a machine that has the VM
+
+Machines with no virtual machine were blocked from using AW: the guard's hook refuses every call when its script cannot be found, and the guard was registered everywhere, so any machine whose copy of the script was missing or moved stopped working.
+
+### Fixed
+- The installer registers the VM guard only when the machine has the VM (its project folder, UTM's container or the handoff folder exists). Elsewhere it adds nothing and removes any guard an earlier install left, keeping your other hooks.
+- Swarm workers no longer fail with `vm_guard_missing` on a machine without a VM. The rtk check is unchanged.
+
+### How to use
+Nothing to run once you have updated and re-run the installer: a machine without a VM loses the guard on its own, and the VM's machine keeps it. `AW_VM_GUARD=on` or `off` overrides the detection. If an agent on an affected machine is already blocked, run the installer from a normal terminal.
+
+## 2026-12-17: Headless Cursor sessions can join a thread
+
+`resume <thread id>` did nothing in a headless Cursor run: `cursor-agent -p` never runs the prompt hook that binds the session to the thread, so the run read the thread but kept its own.
+
+### Fixed
+- A headless Cursor session is now named for its first prompt and, when that prompt is `resume <thread id>`, joins that thread: when the run ends, mnema reads the first user message from Cursor's own session transcript, binds the thread, writes the checkpoint to it and renames the chat. A session the prompt hook did see is left alone, and only Cursor reads its prompt this way.
+
+### How to use
+Nothing to do. Send `resume <thread id>` as the first prompt of a Cursor run as before; the join and the new name appear when the run ends, not at its start, and the catch-up is read by the agent through the `resume` skill rather than injected by a hook.
+
+## 2026-12-16: Plan limits show a pace estimate, and prices can use the LiteLLM file
+
+The limit bars showed only what is left. A bar that is 70% used after three hours is a different situation from one that is 70% used after four and a half, and the board did not say which. Cost for API-key workers also knew only ten models.
+
+### Added
+- Each plan-limit bar says "at this pace, runs out in 77 min (before it resets)" or "at this pace, lasts until it resets", from the percent used and how far into the window it is. It says nothing when the window has just started or its length is unknown.
+- `aw-memory swarm prices` shows the cached price file; `--refresh` downloads the public LiteLLM price file, keeps chat models and stores it with mode `0600`. Models it lists now get a cost for API-key workers.
+
+### Improved
+- Price priority is the cached LiteLLM copy, then the built-in table, then your `model-prices.json`. With no copy, nothing changes.
+
+### How to use
+The pace line appears on its own for Claude and Codex limits (Antigravity's window labels were not checked, so its bars may show none). Prices are optional: run `aw-memory swarm prices --refresh` once if an API-key worker shows "cost unavailable". Nothing downloads on its own. ccusage is not used: it is not installed here, and installing it would be a download of its own, so it stays out until you ask for it.
+
+## 2026-12-16: Live, readable transcripts for every app on the swarm board
+
+The board's transcript was plain text, and for Claude it only appeared when the worker finished. Each app keeps its own session somewhere else (a stream, a JSONL file, a SQLite database), so the board could not show what a worker was doing, or its plan limit, as it happened.
+
+### Added
+- Live transcripts for Claude, Codex, Copilot, OpenCode, Cursor and Antigravity workers. Each app's own session is read while it runs (Claude's stream, Codex's and Copilot's session files, and OpenCode's and Cursor's databases opened read-only) and written, masked, as one common event format.
+- A redesigned board: threads on the left, a wave stepper, summary tiles, a card per member, and a transcript that reads like the apps' own: messages in Markdown, tool calls that fold open to their output, coloured diffs, code blocks with a copy button, a toggle that hides tool calls, and a live cursor while a worker runs.
+- Plan limits where the app reports them: Claude's rate-limit event and Codex's session file now show 5-hour and weekly windows next to Antigravity's.
+
+### Improved
+- Claude's transcript no longer waits for the worker to finish. Verdicts and usage are still read from its final result.
+- Each number in the side panel says where it came from; a number an app does not report says so.
+- The board's scripts now load from the board itself, and its security policy no longer allows inline scripts.
+
+### Fixed
+- Antigravity critic verdicts were read from the wrong field of its JSON output and never counted.
+- If the live transcript cannot start or misses a run's final line, the critic verdict and token usage are still read from the streamed output instead of being lost.
+
+### Removed
+- The "does not expose plan limits" wording: it is now "reported no plan limit in this run" or "keeps no plan limit on this machine".
+
+### How to use
+Nothing to do. The next `aw-memory swarm run` writes the live transcript, and the board shows it. Copilot, OpenCode and Cursor keep no plan limit on this machine, so the board says that instead. Cost for API-key workers is unchanged; pricing for the other apps is not part of this change.
+
+## 2026-12-16: Copilot CLI can load the swarm and orchestration skills
+
+Copilot CLI never loaded `aw-workspace-swarm-orchestration`: it parses skill frontmatter as strict YAML and skips any skill whose plain `description:` holds `: `. Its log listed 23 AW skills skipped for that reason, including both orchestration skills, so a swarm request reached Copilot with no skill at all.
+
+### Fixed
+- The generated skill mirror (`.agents/skills`, which `~/.copilot/skills` points at) now double-quotes a description that a strict YAML reader would reject. Canonical skill files are unchanged, and a test fails if any mirrored description is left unsafe.
+
+### How to use
+Nothing to do. The next install regenerates the mirror, and Copilot loads the 23 skills it skipped before.
+
+
+## 2026-12-16: mnema's tool docs are checked against its tools
+
+mnema's own MCP tools pages had drifted from the tools its server defines: two tools were never documented, and two pages claimed to be generated by a script mnema does not have.
+
+### Improved
+- mnema now has a test that fails when a memory MCP tool has no docs section or no row in its MCP index, when the stated count is wrong, or when a Read/Write label disagrees with the tool. When it first ran, it caught `mnema_resume` undocumented, and that is now fixed.
+
+### Fixed
+- [Project memory MCP](./project-memory/project-memory-mcp.md) said the server has 18 memory tools; it has 19 since `mnema_resume`.
+
+### How to use
+Nothing to do. The next install picks it up.
+## 2026-12-16: Swarm transcripts read as text, with the model the run used
+
+A real swarm run showed two gaps on the new worker cards: Claude's transcript was its raw JSON envelope (timings, session ids), and the model read "default" although the run reported one.
+
+### Fixed
+- A Claude worker's transcript now holds what it said (its `result`, or `[error] ...`); token counts and cost stay in the usage fields.
+- The card shows the model the run reported when the profile names none.
+
+### How to use
+Nothing to do. The next `aw-memory swarm run` records it.
+
+## 2026-12-16: Swarm board shows each agent's name, transcript and usage
+
+The swarm board listed workers as a bare table: an id, a status, a profile. You could not tell what a worker was for, read what it said, or see what it cost. Antigravity's `/swarm board` shows its members, briefs and quota; the AW board now shows the same kind of detail for every app's workers.
+
+### Added
+- Each worker is a card with name, description, role (worker or critic), wave, status, model, profile, app and family, plus the critic verdict (who reviewed which commit) on its card.
+- Live and saved transcripts per worker, kept in the git-ignored thread cache with keys and tokens masked.
+- Usage by billing mode. API-key and relay workers show tokens and a cost computed from a documented price table (`scripts/lib/model-prices.mjs`, extendable in `~/.aw-memory/model-prices.json`). Subscription workers show no cost, the plan limit where the app exposes it (Antigravity) and any cooldown.
+- Plan tasks accept optional `name` and `description`.
+
+### Improved
+- Prices match the exact model id, never a similarly named older model, and a run with several Claude models is priced per model. Transcript files are opened without following symlinks.
+- Anything unknown says so on the card (no token counts, model not in the price table, limit not exposed by the app) instead of showing a guess.
+
+### How to use
+Nothing to install. Add `"name"` and `"description"` to tasks in your plan file, run `aw-memory swarm run --plan <file>`, and open the board address it prints; click Transcript on a card. Claude prints its result only when it finishes, so its transcript fills at the end.
+
+## 2026-12-16: The VM guard blocks access, not mentions
+
+The VM guard scanned the whole text of a command for the VM's tool and folder names. So it blocked work that never touched the VM: a memory note naming the VM project, a read-only grep whose pattern was the control tool's name, edits to skill files that describe the guard, and a grep for a phrase in the guard's own source. On Codex it also scanned file content.
+
+### Fixed
+- A control tool now counts only in command position, including after `sudo`, `env`, `xargs`, `timeout` or find's `-exec`. A protected folder counts only as a path argument or redirect, after resolving `~`, `cd` and symlinks.
+- Text that never runs is ignored: echo and printf arguments, grep, rg, sed and awk patterns, message and note flag values, `aw-memory` notes, free-text fields of other tools (memory statements, queries), and heredoc bodies.
+- Edit, Write and Read check only the target path, never the content. Patch headers are read only from patch tools (`apply_patch`, `patch`, `git apply`).
+- Codex no longer gets a stricter whole-input scan. All six apps and the model-split advisor use the same matcher.
+
+### Improved
+- Everything that can run is still checked: `$(...)` and backticks (also in quoted messages), heredocs, here-strings and echo output fed to a shell or interpreter, and string literals in `python -c`, `node -e` or a Python heredoc. A narrow backstop still scans the live words (never patterns, messages or data heredocs) for the VM's tool and folder names, so `$(which …)`, variables, `watch '…'`, `ssh host '…'`, heredoc, here-string or echo text that reaches anything but a passive reader (`cat`, `grep`, `tee`, `pbcopy`, `git`, `aw-memory` …; awk or sed with `-f` and git with hooks or `!` aliases do not count as passive), `rg --pre`, sed's `e` command, awk programs, Perl and Ruby `qx{}`/`%x()` strings, sed scripts, patterns or messages printed back into a shell, xargs or a `$(...)` command word, echo, heredoc or written text followed in the same command by anything that can run a program (including git, gh, awk and sed), and heredocs the parser cannot match are still denied.
+
+### How to use
+Nothing to do. The next install puts the guard back in every app, and real access to the VM, its app and its shared folders is still denied.
+
+## 2026-12-16: Swarms launch from OpenCode and Copilot, not only Claude Code
+
+A live test asked six apps for a three-worker swarm. OpenCode and Copilot tried `aw-memory swarm run` first and fell back to native workers (OpenCode three `scout` subagents, Copilot three `claude -p` processes). The cause was not their wording: every swarm worker on the `claude` profile was refused with `rtk_missing` (fixed in the entry below), so no app finished a swarm.
+
+### Improved
+- The swarm skill and the global instructions now say that two or more parallel workers are a swarm however they start (parallel subagent calls, headless `claude -p` / `codex exec` processes, a workflow tool), that read-only jobs count, and what to do when `swarm run` fails: read its `errorCode`, then fall back to one subagent with a one-line reason, never to several shell-started CLIs.
+- The swarm nudge also fires when a task starts two or more headless coding-app runs from the shell (Claude Code, Codex, Cursor, Copilot).
+
+### How to use
+Nothing to do. The next install picks it up. Ask any app for "a swarm of N workers" and it should run `aw-memory swarm run --plan <file>`.
+
+## 2026-12-16: Swarms accept your own rtk hook
+
+`aw-memory swarm run` refused every worker with `rtk_missing` when rtk was on `PATH` and the app's hook was one you had added yourself (`rtk init -g`). The installer leaves such a hook alone, but the swarm only accepted the AW-written one, so reinstalling could never fix it. It surfaced when the swarm was started from an app whose `PATH` contains rtk (such as Antigravity) and launched a Claude Code worker.
+
+### Fixed
+- The swarm's rtk check now counts an rtk hook you added as wired, the same rule the installer uses. The error names the settings file and the command to run when no rtk hook exists.
+
+### How to use
+Nothing to do. The next install picks it up and swarms start from any app.
+
 ## 2026-12-16: Memory hooks never run a repository's git fsmonitor
 
 Memory hooks run git in your repo on every turn: the branch lookup, `git status` at session close, and `ls-files`. A repository can set `core.fsmonitor` to any command, and git runs it whenever it refreshes the index. So opening an untrusted repo in an agent app could run that command through a memory hook.
@@ -109,6 +256,42 @@ Nothing changes for you. CI runs the test with the other project memory tests. A
 
 ### How to use
 Run a swarm as before; the board address appears on its output. The board closes itself 30 minutes after the last worker and the last open page are gone. `aw-memory board --status` shows whether one is running.
+## 2026-12-16: `resume <thread id>` now joins the thread in Copilot CLI
+
+A live test in Copilot CLI showed that sending `resume <thread id>` as the first prompt did not join the thread: Copilot reports its start before the prompt, and the resume check took that as "not the first prompt". The session started its own thread and kept the name `resume thr_...`. This is Fixed in the mnema bump.
+
+### Fixed
+
+- A session whose first prompt is `resume <thread id>` joins that thread in Copilot CLI, writes its checkpoints there, and is renamed to the thread's name.
+- A one-prompt session, such as a headless run, is renamed at the end of its turn, when its own session store exists.
+
+### How to use
+
+Nothing to do: the next install picks this up. In Cursor's headless mode no prompt hook runs, so a resume there still needs an interactive session.
+
+## 2026-12-16: Sessions resume by thread, not by branch
+
+Every session on a branch used to share one thread, and the session-title sync then gave all of them the same name (on `main`, "work on main"). A branch can carry unrelated work, so sessions now belong to a thread of their own, and you join a specific one on purpose.
+
+### Added
+- `aw-memory resume` lists the open threads, newest activity first, with each one's id, name, app, age and a one-line description; `aw-memory resume <id>` prints a short brief of that thread's recent work.
+- Sending just `resume` as a prompt gives the same list, in apps whose prompt hook can add context. The `mnema_resume` MCP tool and a new `resume` skill cover clients without a shell or a prompt hook.
+- Sending `resume <thread id>` as the first prompt of a session in any app joins it to that thread. It gets the thread's recent checkpoints (and any unfinished turn) as its catch-up and writes to the same thread from then on.
+- A resumed session takes the thread's name. Claude Code and OpenCode take it from the prompt hook. Copilot CLI, Codex and Cursor get it written into their own session store, only when the session still has the app's auto-name, so a name you set is never changed.
+
+### Improved
+- Each session writes checkpoints to its own thread, named after its first prompt.
+- The S10 cross-app check in `token-ab.mjs` now resumes a thread by id.
+
+### Fixed
+- Sessions on one branch no longer all get the same name. Other sessions keep their own names.
+
+### Removed
+- The "Recent work on this branch" catch-up for every session on a branch. It is now "Recent work on this thread", for a session that resumed one.
+
+### How to use
+Nothing to set up; the next install picks this up. To continue a session in another app, open that app in the same folder and send `resume <thread id>` first (`aw-memory resume` lists the ids). Antigravity keeps its own title, and a session killed before its first end-of-turn checkpoint leaves no thread to resume.
+
 ## 2026-12-16: One session title across apps, and a check that switching apps keeps the prompt cache
 
 When you pick up a branch's work in another app, that session now carries the same name as the work it continues. A new check also proves that switching apps never costs a prompt-cache miss.

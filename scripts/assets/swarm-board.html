@@ -4,157 +4,24 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AW swarm board</title>
-<style>
-:root {
-  color-scheme: light dark;
-  --color-bg: #f6f7f9;
-  --color-surface: #ffffff;
-  --color-text: #14171c;
-  --color-muted: #566070;
-  --color-border: #d3d8e0;
-  --color-focus: #1d5fd1;
-  --color-ok: #14693a;
-  --color-warn: #8a5a00;
-  --color-bad: #a3261f;
-  --color-info: #1d5fd1;
-  --space-1: 0.25rem;
-  --space-2: 0.5rem;
-  --space-3: 1rem;
-  --space-4: 1.5rem;
-  --radius: 0.5rem;
-  --font-body: 1rem;
-  --font-small: 0.8125rem;
-  --font-title: 1.5rem;
-  --font-heading: 1.125rem;
-  --font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --color-bg: #0f1216;
-    --color-surface: #171b21;
-    --color-text: #e8ebf0;
-    --color-muted: #9aa5b5;
-    --color-border: #2c333d;
-    --color-focus: #6ea2ff;
-    --color-ok: #5fd08a;
-    --color-warn: #e6b34d;
-    --color-bad: #ff8a80;
-    --color-info: #6ea2ff;
-  }
-}
-* { box-sizing: border-box; }
-body { margin: 0; padding: var(--space-4); background: var(--color-bg); color: var(--color-text); font: var(--font-body)/1.4 var(--font-family); }
-h1 { font-size: var(--font-title); margin: 0 0 var(--space-2); }
-h2 { font-size: var(--font-heading); margin: var(--space-4) 0 var(--space-2); }
-h3 { font-size: var(--font-body); margin: var(--space-3) 0 var(--space-1); }
-.muted { color: var(--color-muted); font-size: var(--font-small); }
-.card { background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius); padding: var(--space-3); margin-bottom: var(--space-3); overflow-x: auto; }
-table { border-collapse: collapse; width: 100%; font-size: var(--font-small); }
-caption { text-align: left; font-weight: 600; padding-bottom: var(--space-1); }
-th, td { text-align: left; padding: var(--space-1) var(--space-2); border-bottom: 1px solid var(--color-border); white-space: nowrap; }
-th { color: var(--color-muted); font-weight: 600; }
-.mono { font-family: var(--font-mono); }
-.badge { display: inline-block; padding: 0 var(--space-2); border-radius: var(--radius); border: 1px solid currentColor; font-size: var(--font-small); }
-.s-running, .s-queued { color: var(--color-info); }
-.s-done, .v-approve, .v-approved, .v-pass { color: var(--color-ok); }
-.s-failed, .s-killed, .v-reject, .v-rejected, .v-fail { color: var(--color-bad); }
-.s-other { color: var(--color-warn); }
-a:focus-visible, button:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
-</style>
+<link rel="stylesheet" href="/assets/board.css">
 </head>
 <body>
-<header>
-  <h1>AW swarm board</h1>
-  <p id="status" class="muted" role="status" aria-live="polite">Connecting...</p>
-</header>
-<main id="repos" tabindex="-1"></main>
-<script>
-"use strict";
-// All data is rendered with textContent only; nothing from the snapshot is ever parsed as HTML.
-const statusEl = document.getElementById("status");
-const reposEl = document.getElementById("repos");
-
-function el(tag, text, className) {
-  const node = document.createElement(tag);
-  if (text !== undefined && text !== null) node.textContent = String(text);
-  if (className) node.className = className;
-  return node;
-}
-
-function badge(text, prefix) {
-  const value = text === null || text === undefined ? "unknown" : String(text);
-  const known = /^[a-z_-]{1,20}$/.test(value) ? value : "other";
-  const cls = prefix + known;
-  return el("span", value, "badge " + (["s-running","s-queued","s-done","s-failed","s-killed","v-approve","v-approved","v-pass","v-reject","v-rejected","v-fail"].includes(cls) ? cls : "s-other"));
-}
-
-function cell(row, content) {
-  const td = el("td");
-  if (content instanceof Node) td.appendChild(content);
-  else td.textContent = content === null || content === undefined ? "-" : String(content);
-  row.appendChild(td);
-}
-
-function table(caption, headers, rows) {
-  const t = el("table");
-  t.appendChild(el("caption", caption));
-  const head = el("tr");
-  headers.forEach((h) => { const th = el("th", h); th.scope = "col"; head.appendChild(th); });
-  const thead = el("thead"); thead.appendChild(head); t.appendChild(thead);
-  const body = el("tbody");
-  rows.forEach((cells) => { const tr = el("tr"); cells.forEach((c) => cell(tr, c)); body.appendChild(tr); });
-  t.appendChild(body);
-  return t;
-}
-
-function shortSha(sha) { return sha ? String(sha).slice(0, 10) : null; }
-
-function renderThread(thread) {
-  const card = el("section", null, "card");
-  card.appendChild(el("h3", "Thread " + thread.threadId));
-  card.appendChild(el("p", "base " + (shortSha(thread.baseSha) || "-") + ", updated " + (thread.updatedAt || "-"), "muted"));
-  const workers = thread.workers.map((w) => [
-    w.id, w.wave, badge(w.status, "s-"), w.profileId, w.harness, w.branch, shortSha(w.commitSha),
-    w.exitCode, w.lastActivityAt, w.alive ? "yes" : "no",
-  ]);
-  card.appendChild(table("Workers", ["Worker", "Wave", "Status", "Profile", "Harness", "Branch", "Commit", "Exit", "Last activity", "Alive"], workers));
-  if (thread.verdicts.length) {
-    const verdicts = thread.verdicts.map((v) => [v.workerId, badge(v.verdict, "v-"), shortSha(v.reviewed_commit_sha), v.workerFamily, v.criticFamily]);
-    card.appendChild(table("Critic verdicts", ["Worker", "Verdict", "Reviewed commit", "Worker family", "Critic family"], verdicts));
-  }
-  return card;
-}
-
-function render(snapshot) {
-  const repos = Array.isArray(snapshot.repos) ? snapshot.repos : [];
-  reposEl.replaceChildren();
-  if (!repos.length) reposEl.appendChild(el("p", "No swarm runs registered yet. Start one with aw-memory swarm run.", "muted"));
-  repos.forEach((repo) => {
-    const section = el("section");
-    section.appendChild(el("h2", repo.name));
-    section.appendChild(el("p", repo.root, "muted mono"));
-    if (!repo.threads.length) section.appendChild(el("p", "No threads.", "muted"));
-    repo.threads.forEach((thread) => section.appendChild(renderThread(thread)));
-    reposEl.appendChild(section);
-  });
-  const workers = repos.flatMap((r) => r.threads).flatMap((t) => t.workers);
-  const live = workers.filter((w) => w.alive).length;
-  statusEl.textContent = "Live. " + live + " running of " + workers.length + " workers. Updated " + snapshot.generatedAt + ".";
-}
-
-function connect() {
-  const source = new EventSource("/events");
-  source.onmessage = (event) => {
-    try {
-      render(JSON.parse(event.data));
-    } catch (error) {
-      statusEl.textContent = "Could not read an update: " + error.message;
-    }
-  };
-  source.onerror = () => { statusEl.textContent = "Disconnected. Retrying..."; };
-}
-connect();
-</script>
+<div class="app">
+  <aside class="rail" aria-label="Swarm threads">
+    <div class="brand">AW swarm board</div>
+    <p id="status" class="muted" role="status" aria-live="polite">Connecting…</p>
+    <nav id="threads"></nav>
+    <section class="legend" aria-label="What the numbers mean">
+      <h2>Reading the numbers</h2>
+      <p><span class="pill sub">plan</span> a subscription login: no per-token cost, the plan limit is shown where the app reports it.</p>
+      <p><span class="pill api">api</span> an API key: tokens and cost from list prices.</p>
+      <p class="muted">Each number names where it came from. “Not reported” means the app does not say.</p>
+    </section>
+  </aside>
+  <main id="main" tabindex="-1"><p class="empty">Waiting for a swarm run. Start one with <code>aw-memory swarm run</code>.</p></main>
+</div>
+<noscript>The board needs JavaScript.</noscript>
+<script type="module" src="/assets/board.js"></script>
 </body>
 </html>

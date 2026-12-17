@@ -21,7 +21,7 @@ import {
   loadRegistry,
   loadRegistrySchema,
 } from './lib/registry.mjs';
-import { buildMirrorContents, buildReferenceMirrorMap, buildSkillMirrorMap } from './lib/mirror.mjs';
+import { buildMirrorContents, buildReferenceMirrorMap, buildSkillMirrorMap, rewriteSkillName } from './lib/mirror.mjs';
 import { compileRulesDigest, loadRuleManifest } from './lib/rules.mjs';
 import { loadNeutralityPatterns } from './lib/neutrality.mjs';
 import { buildDocsCatalog, websiteDir } from './lib/docs-catalog.mjs';
@@ -802,4 +802,26 @@ test('subagent-orchestration skill stays within character budget and mirrors bri
     join(root, '.agents', 'skills', 'aw-workspace-subagent-orchestration', 'references', 'brief-template.md'),
   );
   assert.equal(Buffer.compare(canonicalTemplate, mirroredTemplate), 0);
+});
+
+// Copilot CLI parses skill frontmatter as strict YAML and skips a skill whose plain description holds ": ".
+test('mirrored skill descriptions are YAML-safe scalars', async () => {
+  const rewritten = rewriteSkillName('---\nname: workspace:x\ndescription: Use when asked: do "it" # now\n---\nbody', 'aw-x');
+  assert.match(rewritten, /^description: "Use when asked: do \\"it\\" # now"$/m);
+  assert.ok(rewriteSkillName('---\nname: a:b\ndescription: plain words, no colon\n---\n', 'aw-b').includes('description: plain words, no colon\n'));
+  assert.match(rewriteSkillName('---\nname: a:b\ndescription: "already: quoted"\n---\n', 'aw-b'), /description: "already: quoted"\n/);
+
+  for (const risky of ['ends with:', '? q', '"a" and "b"', '# hash first']) {
+    const quoted = rewriteSkillName(`---\nname: a:b\ndescription: ${risky}\n---\n`, 'aw-b');
+    assert.match(quoted, /^description: "/m, risky);
+  }
+
+  const unsafe = [];
+  for (const file of await collectSkillFiles(generatedSkillsDir)) {
+    if (!file.endsWith('SKILL.md')) continue;
+    const frontmatter = (await readFile(file, 'utf8')).match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] ?? '';
+    const value = frontmatter.match(/^description:[ \t]*(.*)$/m)?.[1] ?? '';
+    if (!/^(['"]).*\1$/.test(value) && /(:\s| #)/.test(value)) unsafe.push(relative(generatedSkillsDir, file));
+  }
+  assert.deepEqual(unsafe, []);
 });

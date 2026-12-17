@@ -217,7 +217,9 @@ aw-memory attempt --thread speed     # one thread, every attempt; --all for ever
 
 ## Work Threads
 
-A work thread is a running journal of one piece of work that any of the six apps, and any swarm worker, can add to. The hooks write to it on their own: at the end of each turn that changed files, ran commands or left a command failing, every app adds a checkpoint (the last prompt with secrets removed, up to 20 changed files, the last 5 commands, up to 3 still failing) to the thread for the current git branch. The next session on that branch, in any app, gets a short "Recent work on this branch" catch-up (at most 2,500 characters, from up to 3 other sessions in the last 7 days) with its first prompt. A session on the branch that never finished its turn in the last day (still running in another app, or closed or crashed mid-turn) is listed too, with its last prompt. Turn the catch-up off with `context.catchup: false` in the memory policy; checkpoints are still written.
+A work thread is a running journal of one piece of work that any of the six apps, and any swarm worker, can add to. The hooks write to it on their own: at the end of each turn that changed files, ran commands or left a command failing, every app adds a checkpoint (the last prompt with secrets removed, up to 20 changed files, the last 5 commands, up to 3 still failing) to the session's own thread, named after its first prompt. Threads belong to one piece of work, not to a git branch: two sessions on the same branch keep separate threads and share nothing.
+
+To continue a specific session in another app, open that app in the same folder and send `resume <thread id>` as its first prompt (`aw-memory resume` lists the open threads with each one's id, name, app, age and a one-line description, newest work first, and `aw-memory resume <id>` prints a brief to read first; in an app whose prompt hook can add context you can send just `resume` to get the same list, and the `mnema_resume` MCP tool and the `resume` skill cover clients without a shell). `resume <id>` must be the first prompt of a session, and it joins the thread through the app's prompt hook; a headless Cursor run fires no prompt hook, so it joins when the run ends instead, from the first user message in its transcript. That session joins the thread: it gets a short "Recent work on this thread" catch-up (at most 2,500 characters, from up to 3 other sessions in the last 7 days, plus any session on the thread that never finished its turn in the last day), writes its checkpoints to the same thread from then on, and takes the thread's name. Claude Code and OpenCode take the name from the prompt hook; Copilot CLI, Codex and Cursor get it written into their own session store, only when the session still has the app's auto-name. Antigravity keeps its own title. A session killed before its first end-of-turn checkpoint leaves no thread to resume. Turn the catch-up off with `context.catchup: false`, and the renaming with `context.title_sync: false`; checkpoints are still written.
 
 ```bash
 aw-memory thread new --title "Cut cold-start time"          # prints the thread id (thr_...)
@@ -225,6 +227,8 @@ aw-memory thread note thr_01JF... --text "lazy-load the parser; p50 -38 ms"
 aw-memory thread note thr_01JF... --text "worker 2: index done" --worker w2
 aw-memory thread show thr_01JF... --limit 20                 # newest 200 events by default
 aw-memory thread list                                        # open threads; --all adds closed ones
+aw-memory resume                                             # open threads, newest activity first, with the line to send
+aw-memory resume thr_01JF...                                 # a brief of that thread's recent work
 ```
 
 - **Local and disposable.** Threads live in the memory cache (`cache/threads/`), not in the ledger: losing them costs history, never memory records. Save what should last with `record` or `attempt`.
