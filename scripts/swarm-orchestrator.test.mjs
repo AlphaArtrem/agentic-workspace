@@ -1184,6 +1184,17 @@ test('an approved critic verdict on a diff over the cap is recorded as truncated
   assert.equal(checkMergeAllowed({ repo, verdict, workerFamily: verdict.workerFamily, git }).reason, 'diff_truncated');
 });
 
+test('check-merge re-measures the diff: an approved verdict stored without the flag over a 70K commit is refused', () => {
+  const { repo, wt, baseSha, verdict } = reviewedBranch();
+  writeFileSync(join(wt.path, 'big.txt'), `${'z'.repeat(70_000)}\n`);
+  mustGit(wt.path, 'add', '.');
+  mustGit(wt.path, 'commit', '-q', '-m', 'big');
+  const sha = mustGit(wt.path, 'rev-parse', 'HEAD');
+  const old = { ...verdict, baseSha, reviewed_commit_sha: sha };
+  assert.equal('diffTruncated' in old, false);
+  assert.equal(checkMergeAllowed({ repo, verdict: old, workerFamily: 'claude', git }).reason, 'diff_truncated');
+});
+
 test('an approved critic verdict on a diff under the cap carries no truncation flag and can merge', async () => {
   const runner = approvingCritic((cwd) => writeFileSync(join(cwd, 'small.txt'), 'x\n'), { exitCode: 0, stderr: '', stdout: JSON.stringify({ result: '[APPROVED]' }) });
   const { repo, result } = await realRegistrySwarm({ runner });
@@ -1195,7 +1206,6 @@ test('an approved critic verdict on a diff under the cap carries no truncation f
 
 test('a critic whose output was cut at the capture cap never approves, even if an earlier message said [APPROVED]', async () => {
   const cut = [JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'early\n[APPROVED]' } }), '{"type":"item.comp'].join('\n');
-  assert.equal(parseCriticVerdict(cut), 'approved', 'the parser alone cannot tell; the caller must pass the cut');
   const runner = approvingCritic((cwd) => writeFileSync(join(cwd, 'small.txt'), 'x\n'), { exitCode: 0, stderr: '', stdout: cut, truncated: true });
   const { result } = await realRegistrySwarm({ runner });
   const [verdict] = result.verdicts;

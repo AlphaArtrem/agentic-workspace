@@ -508,8 +508,6 @@ export function buildCriticPrompt({ workerId, branch, baseSha, reviewedCommitSha
 export function checkMergeAllowed({ repo, verdict, workerFamily, mainRef = 'HEAD', git = defaultGit }) {
   const root = resolve(repo);
   if (verdict?.verdict !== 'approved') return { ok: false, reason: 'not_approved' };
-  // The critic saw only the first MAX_CRITIC_DIFF_CHARS of the diff, so its approval does not cover the commit.
-  if (verdict.diffTruncated) return { ok: false, reason: 'diff_truncated' };
   const unknown = (f) => !f || f === 'unknown';
   if (unknown(workerFamily) || unknown(verdict.criticFamily)) return { ok: false, reason: 'unknown_family' };
   if (workerFamily === verdict.criticFamily) return { ok: false, reason: 'same_family' };
@@ -517,6 +515,11 @@ export function checkMergeAllowed({ repo, verdict, workerFamily, mainRef = 'HEAD
   if (typeof sha !== 'string' || !SHA_RE.test(sha)) return { ok: false, reason: 'sha_mismatch' };
   const tip = git(['rev-parse', '--verify', `${verdict.branch}^{commit}`], { cwd: root });
   if (tip.status !== 0 || tip.stdout.trim() !== sha) return { ok: false, reason: 'sha_mismatch' };
+  // The critic saw only the first MAX_CRITIC_DIFF_CHARS of the diff, so its approval does not cover a larger
+  // commit. Measured again here (same diff flags as the critic's) so verdicts stored without the flag are
+  // refused too; the stored flag is kept for display.
+  const diff = git(['diff', '--no-ext-diff', '--no-textconv', `${verdict.baseSha}..${sha}`], { cwd: root });
+  if (verdict.diffTruncated || diff.status !== 0 || diff.stdout.length > MAX_CRITIC_DIFF_CHARS) return { ok: false, reason: 'diff_truncated' };
   // The critic reviewed the change against verdict.baseSha: if the main ref is no longer that commit, the
   // change must be re-reviewed (a still-matching merge-base is not enough, main may carry new commits).
   const main = git(['rev-parse', '--verify', `${mainRef}^{commit}`], { cwd: root });
@@ -891,7 +894,7 @@ async function reviewWorker({ item, profiles, registry, health, now, git, baseSh
     rmSync(scratch, { recursive: true, force: true });
   }
   const finalProfile = profiles.profiles.get(run.profileId) ?? critic;
-  // A critic whose output hit the capture cap may have been cut before its final answer: an earlier
+  // `truncated` is stdout OR stderr hitting the cap; either way the final answer may be missing. A critic whose output hit the capture cap may have been cut before its final answer: an earlier
   // message ending in [APPROVED] must not count.
   const outputCut = run.status === 'done' && run.result?.truncated === true;
   return {

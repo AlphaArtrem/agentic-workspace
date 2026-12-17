@@ -13,7 +13,7 @@ Notable changes, newest first. Each milestone names the pull request or commits 
 The critic prompt embeds at most 60,000 characters of the worker's diff, but an `[APPROVED]` still covered the whole commit, so a large generated file could hide a later source change. A critic whose output was cut mid-answer could also be counted as approving from an earlier message.
 
 ### Fixed
-- A verdict on a diff over the 60,000-character cap records `diffTruncated` and `diffChars`, and `aw-memory swarm check-merge` refuses it with `diff_truncated`, even when the critic wrote `[APPROVED]`.
+- A verdict on a diff over the 60,000-character cap records `diffTruncated` and `diffChars`, and `aw-memory swarm check-merge` refuses it with `diff_truncated`, even when the critic wrote `[APPROVED]`. `check-merge` measures the commit's diff itself, so verdicts saved before this fix are refused too, and the board shows the flag.
 - A critic whose output hit the capture limit now scores no verdict (`critic_output_truncated`) instead of approving from an earlier message.
 
 ### How to use
