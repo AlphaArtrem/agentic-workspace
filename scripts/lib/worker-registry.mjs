@@ -38,6 +38,10 @@ const MAX_FALLBACKS = 8;
 const MAX_USER_PROFILES = 64;
 const MAX_ARGV_PROMPT_CHARS = 100_000;
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+// Harnesses that route to whichever model they pick (copilot `auto`, cursor, opencode providers): with no
+// explicit model the family is unknowable, so a profile there is never a cross-family reviewer.
+const ROUTER_HARNESSES = new Set(['cursor', 'copilot', 'opencode']);
+const isAutoModel = (model) => model === null || /^auto$/i.test(model);
 const HARNESS_FAMILY = Object.freeze({ claude: 'claude', codex: 'openai', agy: 'gemini' });
 // Names that would disable a guard if one ever read them. Defensive only.
 const GUARD_DISABLE_VARS = Object.freeze(['AW_VM_GUARD_DISABLED', 'AW_VM_GUARD_OFF', 'AW_RTK_DISABLED', 'AW_RTK_OFF', 'RTK_DISABLED']);
@@ -172,7 +176,8 @@ export function validateProfile(raw) {
     kind,
     harness: raw.harness,
     model,
-    family: raw.family ?? modelFamily(model, raw.harness),
+    // A declared family is ignored on a router with no explicit model: it could route to the writer's family.
+    family: ROUTER_HARNESSES.has(raw.harness) && isAutoModel(model) ? 'unknown' : (raw.family ?? modelFamily(model, raw.harness)),
     ...(raw.tier !== undefined ? { tier: raw.tier } : {}),
     ...extra,
     ...(SANDBOXED_WRITER_HARNESSES.has(raw.harness) ? { sandboxedWriter: true } : {}),

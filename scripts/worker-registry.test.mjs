@@ -55,6 +55,19 @@ test('validateProfile accepts a relay and derives healthKey and family', () => {
   assert.deepEqual(result.profile.fallbackProfileIds, ['codex']);
 });
 
+test('validateProfile: a router harness without an explicit model is family unknown, whatever is declared', () => {
+  for (const [harness, model] of [['copilot', null], ['copilot', 'auto'], ['cursor', 'AUTO'], ['opencode', null]]) {
+    const result = validateProfile({ id: 'r', harness, ...(model ? { model } : {}), family: 'local' });
+    assert.equal(result.ok, true, result.errors.join());
+    assert.equal(result.profile.family, 'unknown', `${harness}/${model}`);
+  }
+  const explicit = validateProfile({ id: 'r', harness: 'copilot', model: 'claude-sonnet-4.5', family: 'claude' });
+  assert.equal(explicit.profile.family, 'claude', 'an explicit model keeps its family');
+  assert.equal(validateProfile({ id: 'r', harness: 'agy', family: 'gemini' }).profile.family, 'gemini', 'non-router harness unchanged');
+  const registry = { profiles: new Map([['r', validateProfile({ id: 'r', harness: 'copilot', model: 'auto', family: 'local' }).profile]]) };
+  assert.equal(selectProfile(registry, 'r', { excludeFamily: 'openai' }).profile, null, 'never a cross-family reviewer');
+});
+
 test('validateProfile accepts openai-local on loopback with a local healthKey', () => {
   const result = validateProfile({ id: 'mlx', kind: 'openai-local', harness: 'codex', model: 'qwen3-coder', baseUrl: 'http://127.0.0.1:8080/v1' });
   assert.equal(result.ok, true, result.errors.join());

@@ -357,6 +357,52 @@ test('runWave uses the fallback up front for an already cooled profile and fails
   assert.equal(dead.error, 'no_profile_available');
 });
 
+// Registry whose selection reads ONLY the health passed in, and whose failures record a live cooldown.
+const keyed = (profile) => ({ ...profile, healthKey: profile.id });
+function healthOnlyRegistry(live) {
+  return {
+    selectProfile({ profiles }, preferred, { health }) {
+      for (const id of [preferred, ...(profiles.get(preferred)?.fallbackProfileIds ?? [])]) {
+        if (profiles.has(id) && !health.providers[id]) return { profile: profiles.get(id), skipped: [] };
+      }
+      return { profile: null, skipped: [] };
+    },
+    recordProfileFailure(_file, profile) {
+      const entry = { state: 'unavailable', class: 'quota' };
+      live.providers[profile.id] = entry;
+      return entry;
+    },
+    recordProfileSuccess() {},
+  };
+}
+
+test('runWave with a health snapshot: a sibling failure does not starve the next task, and a task still fails over', async () => {
+  const profiles = { profiles: new Map([['p1', keyed(mkProfile('p1', 'claude', ['p2']))], ['p2', keyed(mkProfile('p2', 'openai'))]]) };
+  const run = async (healthOf) => {
+    const live = { version: 1, providers: {} };
+    const used = [];
+    const execute = async (task, profile) => { used.push(`${task.id}:${profile.id}`); return { exitCode: profile.id === 'p1' && task.id === 'a' ? 1 : 0, stdout: '', stderr: '' }; };
+    const tasks = ['a', 'b'].map((id) => ({ id, profileId: 'p1', prompt: 'x' }));
+    // Pool of one reproduces "a failed before b selected"; b has no fallback so a cooled p1 starves it.
+    const lone = { profiles: new Map([['p1', keyed(mkProfile('p1', 'claude'))], ['p2', keyed(mkProfile('p2', 'openai', []))]]) };
+    const results = await runWave({ tasks, maxWorkers: 1, registry: healthOnlyRegistry(live), profiles: lone, execute, healthFile: 'h', health: healthOf(live) });
+    return { results, used, live };
+  };
+  const liveRun = await run((live) => () => live);
+  assert.equal(liveRun.results[1].error, 'no_profile_available', 'live health: the sibling is starved (the old behaviour)');
+  const snapshot = { version: 1, providers: {} };
+  const snapRun = await run(() => () => snapshot);
+  assert.equal(snapRun.results[1].status, 'done', 'snapshot: the sibling still runs on the shared profile');
+  assert.ok(snapRun.live.providers.p1, 'the cooldown is still recorded for later runs');
+  // Own cooldown is overlaid, so failover inside one task still works against a frozen snapshot.
+  const failoverLive = { version: 1, providers: {} };
+  const used = [];
+  const execute = async (_t, profile) => { used.push(profile.id); return { exitCode: profile.id === 'p1' ? 1 : 0, stdout: '', stderr: '' }; };
+  const [fo] = await runWave({ tasks: [{ id: 'a', profileId: 'p1', prompt: 'x' }], maxWorkers: 1, registry: healthOnlyRegistry(failoverLive), profiles, execute, healthFile: 'h', health: () => ({ version: 1, providers: {} }) });
+  assert.deepEqual(used, ['p1', 'p2']);
+  assert.equal(fo.status, 'done');
+});
+
 test('runWave rejects a task id that is not a safe id', () => {
   assert.throws(() => runWave({ tasks: [{ id: '../x', profileId: 'p' }], maxWorkers: 1, registry: fakeRegistry(), profiles: { profiles: new Map() }, execute: async () => ({}) }), (e) => e.code === 'invalid_id');
 });
@@ -378,6 +424,20 @@ test('parseCriticVerdict reads only the final answer and only a last-line marker
   assert.equal(parseCriticVerdict('reply [APPROVED] inline is not a verdict line'), 'none');
   assert.equal(parseCriticVerdict('[APPROVED]\n[CHANGES]'), 'changes', 'last line wins');
   assert.equal(parseCriticVerdict('[APPROVED]\nmore text'), 'none');
+  // copilot --output-format json, shape captured from `copilot -p ... --output-format json --model auto` (copilot 1.0.128).
+  const cp = (type, data) => ev({ type, data, id: 'x', timestamp: 't', parentId: null });
+  const copilotStream = (text) => [
+    cp('session.start', { selectedModel: 'auto' }),
+    cp('user.message', { content: 'review...\n[APPROVED]' }),
+    cp('assistant.message_delta', { messageId: 'm', deltaContent: '[APPROVED]' }),
+    cp('assistant.message', { messageId: 'm', model: 'mai-code-2-flash', content: text, toolRequests: [], phase: 'final_answer' }),
+    cp('assistant.turn_end', { turnId: '0' }),
+  ].join('\n');
+  assert.equal(parseCriticVerdict(copilotStream('ok\n[APPROVED]')), 'approved', 'copilot assistant.message data.content');
+  assert.equal(parseCriticVerdict(copilotStream('no\n[CHANGES]')), 'changes');
+  assert.equal(parseCriticVerdict(copilotStream('[APPROVED]\nbut wait')), 'none', 'copilot: not on the last line');
+  assert.equal(parseCriticVerdict([copilotStream('[APPROVED]'), cp('assistant.message', { content: 'x\n[CHANGES]', phase: 'final_answer' })].join('\n')), 'changes', 'copilot: the last assistant.message wins');
+  assert.equal(parseCriticVerdict([cp('user.message', { content: 'x\n[APPROVED]' })].join('\n')), 'none', 'a prompt echo is not an answer');
   assert.equal(parseCriticVerdict(''), 'none');
   assert.equal(parseCriticVerdict(undefined), 'none');
 });
@@ -711,7 +771,7 @@ test('validateTaskId caps length at 56 and rejects the .critic suffix; runSwarm 
 });
 
 // Real registry, fake runner. The worker only edits files; the orchestrator must commit and review them.
-async function realRegistrySwarm({ runner, wave2Profile = 'claude', extraEnv = {}, profiles, registry = realRegistry, wave2 = null }) {
+async function realRegistrySwarm({ runner, wave2Profile = 'claude', extraEnv = {}, profiles, registry = realRegistry, wave2 = null, hardware = bigHardware }) {
   const { repo } = makeRepo();
   const dir = tmp('aw-swarm-fix-');
   const home = join(dir, 'home');
@@ -719,13 +779,39 @@ async function realRegistrySwarm({ runner, wave2Profile = 'claude', extraEnv = {
     ...process.env, AW_SWARM_HOME: home, AW_WORKER_HEALTH_FILE: join(dir, 'health.json'), AW_WORKER_PROFILES: join(dir, 'none.json'), ...extraEnv,
   };
   const result = await runSwarm({
-    repo, threadId: 't', registry, git, env, runner, hardware: bigHardware, profiles,
+    repo, threadId: 't', registry, git, env, runner, hardware, profiles,
     wave2: wave2 ?? [{ id: 'impl', profileId: wave2Profile, prompt: 'build' }],
     guardOptions: { status: () => Object.fromEntries(['claude', 'codex', 'antigravity'].map((a) => [a, { installed: true, path: '/x' }])), rtk: { find: () => null } },
     freeDisk: () => 100 * GiB, timeoutMs: 20_000,
   });
   return { repo, env, home, result };
 }
+
+test('a critic that hits a quota limit does not starve the next worker\'s critic in the same swarm', async () => {
+  let criticCalls = 0;
+  const runner = async ({ launch }) => {
+    if (JSON.stringify(launch).includes('independent reviewer')) {
+      criticCalls += 1;
+      return criticCalls === 1
+        ? { exitCode: 1, stdout: '', stderr: '429 rate limit exceeded: quota reached, try again later' }
+        : { exitCode: 0, stderr: '', stdout: JSON.stringify({ result: 'fine\n[APPROVED]' }) };
+    }
+    writeFileSync(join(launch.cwd, `${launch.cwd.split('/').at(-1)}.txt`), 'x\n');
+    return { exitCode: 0, stdout: 'ok', stderr: '' };
+  };
+  // One worker at a time, so the first critic has failed (and cooled codex) before the second selects; no fallback critic exists.
+  const profiles = new Map([
+    ['claude', { ...realRegistry.NATIVE_PROFILES.claude, fallbackProfileIds: [] }],
+    ['codex', { ...realRegistry.NATIVE_PROFILES.codex, fallbackProfileIds: [] }],
+  ]);
+  const { result } = await realRegistrySwarm({
+    runner, profiles, hardware: { perfCores: 2, availableRamBytes: 24 * GiB, freeDiskBytes: 100 * GiB },
+    wave2: ['one', 'two'].map((id) => ({ id, profileId: 'claude', prompt: 'build' })),
+  });
+  assert.deepEqual(result.verdicts.map((v) => v.workerId), ['one', 'two']);
+  assert.equal(result.verdicts[0].verdict, 'none');
+  assert.equal(result.verdicts[1].verdict, 'approved', JSON.stringify(result.verdicts[1]));
+});
 
 test('the orchestrator commits a wave-2 worker\'s edits; verdicts land in the home store and gate check-merge', async () => {
   const launches = [];
