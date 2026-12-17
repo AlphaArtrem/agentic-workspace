@@ -110,12 +110,10 @@ function powershellCommand(harness, path, { notice = false, runtime }) {
   return `if (-not (${present})) ${notice ? 'exit 0' : deny}; ${run}; ${check} # ${VM_GUARD_MARKER}`;
 }
 
+// Ownership is the guard's own marker or script name only. The `--harness <app>` flag is shared
+// with AW's skill-nudge hooks, so matching it would strip their entries on a no-VM install.
 export function isVmGuardCommand(command) {
-  return typeof command === 'string' && (
-    command.includes(VM_GUARD_MARKER)
-    || command.includes('aw-vm-guard-hook.mjs')
-    || /\s--harness (claude|codex|cursor|copilot|opencode|antigravity)\b/.test(command)
-  );
+  return typeof command === 'string' && (command.includes(VM_GUARD_MARKER) || command.includes('aw-vm-guard-hook.mjs'));
 }
 const isOurHook = (h) => isVmGuardCommand(h?.command) || isVmGuardCommand(h?.bash) || isVmGuardCommand(h?.powershell);
 export const isLegacyVmGuardCommand = (c) => typeof c === 'string' && (c.includes('claude-vm-block.sh') || c.includes('codex-vm-block.sh') || c.includes('CODEX_VM_BLOCK'));
