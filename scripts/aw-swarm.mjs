@@ -201,7 +201,14 @@ function summaryLine(command, result) {
   return JSON.stringify(result, null, 2);
 }
 
-// Returns the exit code: 0 done, 1 refused or failed, 2 usage error.
+// `run` exit rule: 0 only when every task finished `done`. Any failed, killed or refused task (including a
+// wave 2 the concurrency check refused) makes it 1, so automation never reads a partly or fully failed run as success.
+export function runExitCode(result) {
+  const outcomes = [...(result?.wave1 ?? []), ...(result?.wave2 ?? [])];
+  return outcomes.some((outcome) => outcome?.status !== 'done') || result?.wave2Refused ? 1 : 0;
+}
+
+// Returns the exit code: 0 done, 1 refused or failed (run: any task not done), 2 usage error.
 export async function main(argv, { env = process.env, cwd = process.cwd(), stdout = process.stdout, stderr = process.stderr } = {}) {
   let parsed;
   try {
@@ -213,6 +220,7 @@ export async function main(argv, { env = process.env, cwd = process.cwd(), stdou
     const result = await dispatch(parsed, { env, cwd, stderr });
     stdout.write(`${parsed.flags['--json'] ? JSON.stringify(result, null, 2) : summaryLine(parsed.command, result)}\n`);
     if (parsed.command === 'check-merge' && !result.ok) return 1;
+    if (parsed.command === 'run') return runExitCode(result);
     return 0;
   } catch (error) {
     if (error instanceof UsageError) {

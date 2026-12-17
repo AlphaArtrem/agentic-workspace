@@ -8,6 +8,18 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-18: A failed swarm run now exits non-zero, and two hook counters match their guidance
+
+A review of PRs 79-94 found three defects that no pull request covered.
+
+### Fixed
+- `aw-memory swarm run` exited `0` even when every task failed, so scripts and CI read a dead run as success. It now exits `1` unless every task ended `done`, which includes a partial failure and a wave 2 refused by the concurrency check. `--json` output is unchanged.
+- The routing nudge counted `claude -p "x" && claude -p "y"` (and `||` and pipe chains) as two headless launches and told the agent to use a swarm. A command line now counts a launch once; `;`, a background `&` and a new line still start another, so `a & b & wait` still counts two.
+- The subagent wrap-up reminder fired at `80,000` tokens, while the subagent-orchestration skill and its brief template tell subagents to checkpoint at about `300K`. The hook now reminds at `300,000`, the number the skill states, so the two no longer disagree.
+
+### How to use
+Nothing to do. The next install picks it up. A caller that ran `aw-memory swarm run` and ignored the exit code now sees `1` on a failed run; check `--json` for which task failed.
+
 ## 2026-12-17: Swarm transcripts no longer leak PEM keys or secrets cut by the size cap
 
 A review found two ways a secret could reach the structured event log that the swarm board's live view reads. The plain-text transcript was not affected by the first.

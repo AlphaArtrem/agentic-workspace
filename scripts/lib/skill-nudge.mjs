@@ -7,7 +7,7 @@ import { basename, dirname, extname, join } from 'node:path';
 
 export const NUDGE_SKILL = 'aw-workspace-subagent-orchestration';
 export const THRESHOLDS = { researchReads: 12, wideFiles: 6, deepLines: 200 };
-export const SUBAGENT_WRAPUP_THRESHOLD = 80_000;
+export const SUBAGENT_WRAPUP_THRESHOLD = 300_000;
 export const SUBAGENT_WRAPUP_MAX_CHARS = 200;
 export const SWARM_SKILL = 'aw-workspace-swarm-orchestration';
 export const SWARM_NUDGE = `[aw-skills] Swarms in any app run through \`aw-memory swarm run --plan <file>\` (skill ${SWARM_SKILL}), not the app's native workflow tool, parallel subagents or several headless CLI runs: only that shows the run on \`aw-memory board\`, isolates writers and gets a critic. Switch, or say in one line why it cannot do this task.`;
@@ -21,7 +21,11 @@ const LAUNCH_PREFIX = '(?:(?:\\w+=\\S*|env|nohup|do|xargs(?:\\s+-\\S+(?:\\s+\\d+
 const HEADLESS_LAUNCH = new RegExp(`^${LAUNCH_PREFIX}(?:(?:claude|copilot|cursor-agent|agy)\\s(?:(?!--\\s).)*?(?:-p|--print|--prompt)\\b|codex\\s(?:-\\S+\\s+\\S+\\s+)*exec\\b|opencode\\s+run\\b)`);
 const HEADLESS_LAUNCHES_FOR_SWARM = 2;
 export function countHeadlessLaunches(command) {
-  return stripRtk(command).split(/[;&|\n]+/).filter((segment) => HEADLESS_LAUNCH.test(segment.trim())).length;
+  // `&&` and `||` join steps of one command line and `|` pipes them; only `;`, a lone `&` (background, not `2>&1` or `&>`) and a newline
+  // start another command. Splitting on every operator char counted `a && b` as two workers.
+  return stripRtk(command).split(/;|\n|(?<![&|>])&(?![&>])/).reduce((count, command) => (
+    count + (command.split(/&&|\|\|?/).some((segment) => HEADLESS_LAUNCH.test(segment.trim())) ? 1 : 0)
+  ), 0);
 }
 const EDIT_TOOLS = new Set(['Edit', 'MultiEdit', 'Write', 'NotebookEdit']);
 const SEARCH_TOOLS = new Set(['Grep', 'Glob']);

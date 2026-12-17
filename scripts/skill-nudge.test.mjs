@@ -407,7 +407,7 @@ test('Antigravity subagent conversations starting with <SYSTEM_MESSAGE> are neve
   assert.equal(kPlain, kMeta);
 });
 
-// ---- Subagent 80K wrap-up nudge (S8) ----
+// ---- Subagent 300K wrap-up nudge (S8) ----
 
 function claudeSidechainJsonl(tokens, { isSidechain = true } = {}) {
   const input = Math.floor(tokens / 2);
@@ -426,7 +426,7 @@ function claudeSidechainJsonl(tokens, { isSidechain = true } = {}) {
 }
 
 test('subagent wrap-up constants, keys, and pure helpers match the contract', () => {
-  assert.equal(SUBAGENT_WRAPUP_THRESHOLD, 80_000);
+  assert.equal(SUBAGENT_WRAPUP_THRESHOLD, 300_000);
   assert.equal(SUBAGENT_WRAPUP_MAX_CHARS, 200);
   assert.equal(SUBAGENT_WRAPUP_NUDGE.length <= SUBAGENT_WRAPUP_MAX_CHARS, true);
   assert.equal(
@@ -443,9 +443,9 @@ test('subagent wrap-up constants, keys, and pure helpers match the contract', ()
   assert.equal(subagentKey({ agent_id: 'a1' }), 'no-session::subagent::a1');
   assert.equal(subagentKey({ session_id: 's1' }), null);
 
-  assert.equal(subagentWrapupNudgeFor({}, 79_999), null);
+  assert.equal(subagentWrapupNudgeFor({}, 299_999), null);
   assert.equal(subagentWrapupNudgeFor({}, Number.NaN), null);
-  assert.deepEqual(subagentWrapupNudgeFor({}, 80_000), { signal: 'subagent_wrapup', text: SUBAGENT_WRAPUP_NUDGE });
+  assert.deepEqual(subagentWrapupNudgeFor({}, 300_000), { signal: 'subagent_wrapup', text: SUBAGENT_WRAPUP_NUDGE });
   assert.equal(subagentWrapupNudgeFor({ wrapupNudged: true }, 120_000), null);
 });
 
@@ -469,7 +469,7 @@ test('resolveSubagentTranscriptPath and readSubagentContextUsage handle sibling 
   );
 
   const directAgentFile = join(subDir, 'a2.jsonl');
-  await writeFile(directAgentFile, claudeSidechainJsonl(81_000, { isSidechain: true }));
+  await writeFile(directAgentFile, claudeSidechainJsonl(301_000, { isSidechain: true }));
   assert.equal(
     resolveSubagentTranscriptPath({ agent_id: 'a2', transcriptPath: parentTranscript }),
     directAgentFile,
@@ -483,10 +483,10 @@ test('resolveSubagentTranscriptPath and readSubagentContextUsage handle sibling 
   assert.equal(missing, null);
 });
 
-test('Claude subagent below 80K (79,999 tokens) is silent and writes no state file', async (t) => {
+test('Claude subagent below 300K (299,999 tokens) is silent and writes no state file', async (t) => {
   const dir = await sandbox(t);
   const transcript = join(dir, 'sub-under.jsonl');
-  await writeFile(transcript, claudeSidechainJsonl(79_999, { isSidechain: true }));
+  await writeFile(transcript, claudeSidechainJsonl(299_999, { isSidechain: true }));
 
   const res = runHook(
     { agent_id: 'a-under', transcript_path: transcript, tool_calls: [1, 2, 3, 4, 5, 6].map((n) => edit(n)) },
@@ -497,14 +497,14 @@ test('Claude subagent below 80K (79,999 tokens) is silent and writes no state fi
   assert.equal((await readdir(dir)).filter((f) => f.endsWith('.json')).length, 0);
 });
 
-test('Claude subagent at >= 80K emits one-time <=200-char wrap-up nudge, isolates by agent_id, and leaves main session untouched', async (t) => {
+test('Claude subagent at >= 300K emits one-time <=200-char wrap-up nudge, isolates by agent_id, and leaves main session untouched', async (t) => {
   const dir = await sandbox(t);
   const subA = join(dir, 'sub-a.jsonl');
   const subB = join(dir, 'sub-b.jsonl');
   const mainTranscript = join(dir, 'main.jsonl');
-  await writeFile(subA, claudeSidechainJsonl(80_000, { isSidechain: true }));
-  await writeFile(subB, claudeSidechainJsonl(95_000, { isSidechain: true }));
-  await writeFile(mainTranscript, claudeSidechainJsonl(120_000, { isSidechain: false }));
+  await writeFile(subA, claudeSidechainJsonl(300_000, { isSidechain: true }));
+  await writeFile(subB, claudeSidechainJsonl(305_000, { isSidechain: true }));
+  await writeFile(mainTranscript, claudeSidechainJsonl(350_000, { isSidechain: false }));
 
   const firstA = runHook({ session_id: 's1', agent_id: 'a1', transcript_path: subA, tool_calls: [read(1)] }, dir);
   assert.equal(firstA.status, 0);
@@ -523,7 +523,7 @@ test('Claude subagent at >= 80K emits one-time <=200-char wrap-up nudge, isolate
   assert.equal(firstB.status, 0);
   assert.equal(JSON.parse(firstB.stdout).hookSpecificOutput.additionalContext, SUBAGENT_WRAPUP_NUDGE);
 
-  // Main session without agent_id is completely unaffected even with >= 80K transcript.
+  // Main session without agent_id is completely unaffected even with >= 300K transcript.
   const mainRes = runHook({ session_id: 's1', transcript_path: mainTranscript, tool_calls: [read(1)] }, dir);
   assert.equal(mainRes.status, 0);
   assert.equal(mainRes.stdout, '');
@@ -535,15 +535,15 @@ test('subagent wrap-up fails open on missing/directory/corrupt transcript, empty
   await mkdir(subDir);
   const corrupt = join(dir, 'corrupt.jsonl');
   await writeFile(corrupt, '{broken json\nnot-json\n');
-  const valid80k = join(dir, 'valid80k.jsonl');
-  await writeFile(valid80k, claudeSidechainJsonl(85_000, { isSidechain: true }));
+  const valid300k = join(dir, 'valid300k.jsonl');
+  await writeFile(valid300k, claudeSidechainJsonl(305_000, { isSidechain: true }));
 
   for (const input of [
     { agent_id: 'a1', transcript_path: join(dir, 'missing.jsonl'), tool_calls: [read(1)] },
     { agent_id: 'a1', transcript_path: subDir, tool_calls: [read(1)] },
     { agent_id: 'a1', transcript_path: corrupt, tool_calls: [read(1)] },
-    { agent_id: '   ', transcript_path: valid80k, tool_calls: [read(1)] },
-    { transcript_path: valid80k, tool_calls: [read(1)] },
+    { agent_id: '   ', transcript_path: valid300k, tool_calls: [read(1)] },
+    { transcript_path: valid300k, tool_calls: [read(1)] },
   ]) {
     const res = runHook(input, dir);
     assert.equal(res.status, 0);
@@ -553,24 +553,24 @@ test('subagent wrap-up fails open on missing/directory/corrupt transcript, empty
   // Unwritable AW_SKILLS_STATE_DIR (points to a file): must exit 0 and emit nothing (no repeat-spam).
   const fileAsStateDir = join(dir, 'state-file');
   await writeFile(fileAsStateDir, 'not a dir');
-  const claudeUnwritable = runHook({ agent_id: 'a1', transcript_path: valid80k, tool_calls: [read(1)] }, fileAsStateDir);
+  const claudeUnwritable = runHook({ agent_id: 'a1', transcript_path: valid300k, tool_calls: [read(1)] }, fileAsStateDir);
   assert.equal(claudeUnwritable.status, 0);
   assert.equal(claudeUnwritable.stdout, '');
 
   const agUnwritable = runAntigravityHook(
-    { agent_id: 'a1', hookEventName: 'PostInvocation', transcriptPath: valid80k },
+    { agent_id: 'a1', hookEventName: 'PostInvocation', transcriptPath: valid300k },
     fileAsStateDir,
   );
   assert.equal(agUnwritable.status, 0);
   assert.deepEqual(JSON.parse(agUnwritable.stdout), {});
 });
 
-test('Antigravity PostInvocation with agent_id and PLANNER_RESPONSE >= 80K emits injectSteps once, {} on repeat and PostToolUse', async (t) => {
+test('Antigravity PostInvocation with agent_id and PLANNER_RESPONSE >= 300K emits injectSteps once, {} on repeat and PostToolUse', async (t) => {
   const dir = await sandbox(t);
   const agTranscript = join(dir, 'ag-sub.jsonl');
   await writeFile(
     agTranscript,
-    `${JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: 50_000, cache_read_tokens: 30_000 })}\n`,
+    `${JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: 200_000, cache_read_tokens: 100_000 })}\n`,
   );
 
   const postTool = runAntigravityHook(
@@ -606,7 +606,7 @@ test('Antigravity PostInvocation with agent_id and PLANNER_RESPONSE >= 80K emits
 test('parent Claude transcript (isSidechain: false, no subagent sibling) does not trigger wrap-up nudge for subagent', async (t) => {
   const dir = await sandbox(t);
   const mainTranscript = join(dir, 'main.jsonl');
-  await writeFile(mainTranscript, claudeSidechainJsonl(120_000, { isSidechain: false }));
+  await writeFile(mainTranscript, claudeSidechainJsonl(350_000, { isSidechain: false }));
 
   const res = runHook({ session_id: 's1', agent_id: 'a3', transcript_path: mainTranscript, tool_calls: [read(1)] }, dir);
   assert.equal(res.status, 0);
@@ -617,7 +617,7 @@ test('parent Claude transcript (isSidechain: false, no subagent sibling) does no
 test('Claude PostToolBatch mentioning conversationId/hookEventName in tool_calls is still handled as Claude', async (t) => {
   const dir = await sandbox(t);
   const subTranscript = join(dir, 'sub-claude.jsonl');
-  await writeFile(subTranscript, claudeSidechainJsonl(85_000, { isSidechain: true }));
+  await writeFile(subTranscript, claudeSidechainJsonl(305_000, { isSidechain: true }));
 
   const res = runHook(
     {
@@ -904,6 +904,24 @@ test('common launch forms count: env prefix, loops, xargs, absolute path, long f
   for (const command of ['claude mcp add s -- npx -p pkg', 'claude --help', 'git commit -m "claude -p x"']) {
     assert.equal(countHeadlessLaunches(command), 0, command);
   }
+});
+
+test('a headless launch counts once per command, not once per && / || / pipe fragment', () => {
+  const launch = 'claude -p "x"';
+  assert.equal(countHeadlessLaunches(launch), 1);
+  assert.equal(countHeadlessLaunches(`${launch} && ${launch}`), 1);
+  assert.equal(countHeadlessLaunches(`${launch} || ${launch}`), 1);
+  assert.equal(countHeadlessLaunches(`cd repo && ${launch} && echo done`), 1);
+  assert.equal(countHeadlessLaunches(`${launch} | tee out.txt`), 1);
+  assert.equal(countHeadlessLaunches(`${launch} 2>&1 | ${launch}`), 1);
+  // Real separate launches: `;`, a background `&` and a newline each start another command.
+  assert.equal(countHeadlessLaunches(`${launch}; codex exec "y"`), 2);
+  assert.equal(countHeadlessLaunches(`${launch} & claude -p "y" & wait`), 2);
+  assert.equal(countHeadlessLaunches(`${launch}\ncodex exec "y"`), 2);
+  assert.equal(countHeadlessLaunches(`${launch} && echo a; ${launch} && echo b`), 2);
+  const oneChain = updateTask(emptyTask(), [bash(`${launch} && ${launch}`)]);
+  assert.equal(oneChain.headlessLaunches, 1);
+  assert.equal(nudgeFor(oneChain), null);
 });
 
 test('commands that only mention headless CLIs do not count as launches', () => {
