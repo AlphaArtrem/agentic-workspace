@@ -46,6 +46,8 @@ If skills are missing, check the link with `ls -l ~/.claude/skills`; if it point
 
 ## Sonnet runs the session, Opus advises
 
+In the workspace these are the standard and deep tiers: the advisor hook and the `advisor` subagent use the deep tier, and the session default is the standard tier, both named once in `scripts/lib/model-tiers.mjs`.
+
 The installer sets the workspace up so that Sonnet runs your main session and Opus is used only where its judgement pays off. In a blind test against an all-Opus session (35 sessions each, the same 28 scripted turns, two judge passes), this setup scored within 0.2 points of Opus on a 5-point scale for both quick questions and hard turns. It fixed every planted bug and found every planted flaw Opus found, at 65% of Opus's cost.
 
 What happens on its own:

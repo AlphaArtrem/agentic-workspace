@@ -534,3 +534,45 @@ test('selectProfile requireSandboxedReader keeps only claude and codex style har
   const local = validateProfile({ id: 'loc', kind: 'openai-local', harness: 'codex', model: 'm', baseUrl: 'http://127.0.0.1:1234/v1' });
   assert.equal(local.profile.sandboxedReader, true);
 });
+
+// ---- tiers
+
+test('validateProfile: optional tier, invalid value rejected', () => {
+  assert.equal(validateProfile(relayRaw()).profile.tier, undefined);
+  assert.equal(validateProfile(relayRaw({ tier: 'deep' })).profile.tier, 'deep');
+  const bad = validateProfile(relayRaw({ tier: 'huge' }));
+  assert.equal(bad.ok, false);
+  assert.match(bad.errors.join(), /tier must be one of deep, standard, fast/);
+});
+
+test('selectProfile by tier: healthy profile of that tier, never another tier', () => {
+  const registry = registryWith(
+    { id: 'claude', kind: 'native', harness: 'claude', tier: 'standard', fallbackProfileIds: ['codex'] },
+    { id: 'codex', kind: 'native', harness: 'codex', tier: 'deep' },
+    { id: 'agy', kind: 'native', harness: 'agy', tier: 'deep' },
+  );
+  assert.equal(selectProfile(registry, undefined, { tier: 'standard', now: NOW }).profile.id, 'claude');
+  assert.equal(selectProfile(registry, undefined, { tier: 'deep', now: NOW }).profile.id, 'codex');
+  assert.equal(selectProfile(registry, undefined, { tier: 'deep', health: coolDown('codex'), now: NOW }).profile.id, 'agy');
+  // the only standard profile is cooling down: its deep fallback must not be used silently
+  const cooled = selectProfile(registry, undefined, { tier: 'standard', health: coolDown('claude'), now: NOW });
+  assert.equal(cooled.profile, null);
+  assert.notEqual(cooled.reason, 'no_profile_for_tier');
+  const none = selectProfile(registry, undefined, { tier: 'fast', now: NOW });
+  assert.equal(none.profile, null);
+  assert.equal(none.reason, 'no_profile_for_tier');
+  // profileId wins over tier
+  assert.equal(selectProfile(registry, 'claude', { tier: 'deep', now: NOW }).profile.id, 'claude');
+});
+
+test('pickCriticProfile prefers a cross-family deep profile, else any healthy cross-family', () => {
+  const base = { id: 'claude', kind: 'native', harness: 'claude' };
+  const registry = registryWith(base, { id: 'codex', kind: 'native', harness: 'codex' }, { id: 'agy', kind: 'native', harness: 'agy', tier: 'deep' });
+  assert.equal(pickCriticProfile(registry, 'claude', { now: NOW }).id, 'agy');
+  assert.equal(pickCriticProfile(registry, 'claude', { health: coolDown('agy'), now: NOW }).id, 'codex');
+  // a deep profile of the worker's own family is never chosen
+  const own = registryWith({ ...base, tier: 'deep' }, { id: 'codex', kind: 'native', harness: 'codex' });
+  assert.equal(pickCriticProfile(own, 'claude', { now: NOW }).id, 'codex');
+  // no deep profile at all: unchanged
+  assert.equal(pickCriticProfile(registryWith(base, { id: 'codex', kind: 'native', harness: 'codex' }), 'claude', { now: NOW }).id, 'codex');
+});
