@@ -516,9 +516,10 @@ export function checkMergeAllowed({ repo, verdict, workerFamily, mainRef = 'HEAD
   const tip = git(['rev-parse', '--verify', `${verdict.branch}^{commit}`], { cwd: root });
   if (tip.status !== 0 || tip.stdout.trim() !== sha) return { ok: false, reason: 'sha_mismatch' };
   // The critic saw only the first MAX_CRITIC_DIFF_CHARS of the diff, so its approval does not cover a larger
-  // commit. Measured again here (same diff flags as the critic's) so verdicts stored without the flag are
+  // commit. Measured again here with the critic's diff flags, neutral config and cleaned environment (so
+  // GIT_CONFIG_* or a system diff setting cannot change the length) and verdicts stored without the flag are
   // refused too; the stored flag is kept for display.
-  const diff = git(['diff', '--no-ext-diff', '--no-textconv', `${verdict.baseSha}..${sha}`], { cwd: root });
+  const diff = git([...GIT_NEUTRAL_CONFIG, 'diff', '--no-ext-diff', '--no-textconv', `${verdict.baseSha}..${sha}`], { cwd: root, env: cleanGitEnv() });
   if (verdict.diffTruncated || diff.status !== 0 || diff.stdout.length > MAX_CRITIC_DIFF_CHARS) return { ok: false, reason: 'diff_truncated' };
   // The critic reviewed the change against verdict.baseSha: if the main ref is no longer that commit, the
   // change must be re-reviewed (a still-matching merge-base is not enough, main may carry new commits).
@@ -894,8 +895,8 @@ async function reviewWorker({ item, profiles, registry, health, now, git, baseSh
     rmSync(scratch, { recursive: true, force: true });
   }
   const finalProfile = profiles.profiles.get(run.profileId) ?? critic;
-  // `truncated` is stdout OR stderr hitting the cap; either way the final answer may be missing. A critic whose output hit the capture cap may have been cut before its final answer: an earlier
-  // message ending in [APPROVED] must not count.
+  // `truncated` is stdout OR stderr hitting the capture cap; either way the final answer may have been cut
+  // off, and an earlier message ending in [APPROVED] must not count.
   const outputCut = run.status === 'done' && run.result?.truncated === true;
   return {
     ...base, criticProfileId: run.profileId ?? critic.id, criticFamily: finalProfile.family ?? null,

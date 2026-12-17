@@ -1195,6 +1195,32 @@ test('check-merge re-measures the diff: an approved verdict stored without the f
   assert.equal(checkMergeAllowed({ repo, verdict: old, workerFamily: 'claude', git }).reason, 'diff_truncated');
 });
 
+test('check-merge: a diff of exactly the cap is allowed and GIT_CONFIG_* in the environment does not change the measure', () => {
+  const { repo, wt, baseSha, verdict } = reviewedBranch();
+  const lengthFor = (n) => {
+    writeFileSync(join(wt.path, 'edge.txt'), 'x'.repeat(n));
+    mustGit(wt.path, 'add', '.');
+    mustGit(wt.path, 'commit', '-q', '-m', `edge ${n}`);
+    return mustGit(wt.path, 'rev-parse', 'HEAD');
+  };
+  const diffLen = (sha) => git(['diff', '--no-ext-diff', `${baseSha}..${sha}`], { cwd: repo }).stdout.length;
+  const sha0 = lengthFor(1);
+  const overhead = diffLen(sha0) - 1;
+  const exact = lengthFor(MAX_CRITIC_DIFF_CHARS - overhead);
+  assert.equal(diffLen(exact), MAX_CRITIC_DIFF_CHARS);
+  const v = { ...verdict, reviewed_commit_sha: exact };
+  assert.deepEqual(checkMergeAllowed({ repo, verdict: v, workerFamily: 'claude', git }), { ok: true });
+  const saved = { ...process.env };
+  process.env.GIT_CONFIG_COUNT = '1';
+  process.env.GIT_CONFIG_KEY_0 = 'diff.noprefix';
+  process.env.GIT_CONFIG_VALUE_0 = 'true';
+  try {
+    assert.deepEqual(checkMergeAllowed({ repo, verdict: v, workerFamily: 'claude', git }), { ok: true });
+  } finally {
+    for (const k of ['GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0']) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+  }
+});
+
 test('an approved critic verdict on a diff under the cap carries no truncation flag and can merge', async () => {
   const runner = approvingCritic((cwd) => writeFileSync(join(cwd, 'small.txt'), 'x\n'), { exitCode: 0, stderr: '', stdout: JSON.stringify({ result: '[APPROVED]' }) });
   const { repo, result } = await realRegistrySwarm({ runner });
