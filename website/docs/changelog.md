@@ -18,6 +18,22 @@ A review of the guard scripts found two defects. On a machine without a VM, the 
 
 ### How to use
 Nothing to do. The next install picks it up. On a machine without the VM, the skill-nudge hooks now stay in `~/.codex/hooks.json`, `~/.cursor/hooks.json` and the Copilot hooks file after the installer runs.
+## 2026-12-18: Agents hand work to each other by memory id, and an opt-in cheaper Claude fallback
+
+Long briefs pasted between sessions, agents and apps cost input tokens twice, and every app on a project already reads the same `.aw/memory/`.
+
+### Added
+- A universal rule in `global.md`, for every app, CLI, provider and model: put the brief in memory (`aw-memory thread note <id>`, `handoff`) and send only the id; the receiver runs `aw-memory resume <id>` and answers with a note. The steps, and "never put secrets in a note", are in the `aw-workspace-subagent-orchestration` skill.
+- An opt-in, per-user Claude fallback. With `~/.claude/aw-usage-fallback.json` present, the Sonnet-session hook tells Sonnet to send Sonnet-tier helper work to OpenCode on a high-reasoning model and Haiku-tier work to a low-reasoning one when a plan window is over 70% used and its reset is still far (weekly: 2 or more days; 5-hour: over 1 hour). The installer wraps the status line (restoring it on uninstall) to save the plan limits, since only the status line receives them.
+
+### Fixed
+- (Found in review before merge.) Turning the fallback off (`enabled: false`) and running the installer takes the status line wrapper out and restores your command; idle sessions no longer flip the fallback note off and on when the saved limits are older than 10 minutes.
+
+### Improved
+- `global.md` Answer Shape and Skills wording was tightened to fit the new "Hand off by id" line inside the 4,300-byte cap; the rules are unchanged.
+
+### How to use
+Nothing to do for the hand-off rule: the next install carries it. For the fallback, create the config file once (example in the Claude Code guide); the next install wires the status line and the next Sonnet session notes it when limits are tight. With no file, nothing changes.
 
 ## 2026-12-17: A swarm with no usable worker asks you what to do
 
