@@ -8,6 +8,17 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-18: The VM guard treats PowerShell and run_in_terminal as shell tools and denies a shell call with no command
+
+A review of the guard hook found that it kept its own list of shell tools, separate from the guard library, and that a shell-like tool it did not know was not checked as a shell at all.
+
+### Fixed
+- `scripts/aw-vm-guard-hook.mjs` and `scripts/lib/vm-guard.mjs` now share one list of shell-like tool names and command keys. `powershell` and `run_in_terminal` (Copilot) are on it, so their commands are inspected like `Bash`. Tool names match without regard to case, `_` or `-`, so Copilot's camelCase `runInTerminal` is the same tool as `run_in_terminal`.
+- A shell-like tool call that carries no recognisable command (empty, missing, or under an unexpected key) is denied instead of allowed. Commands nested as Codex `local_shell` sends them, and argv arrays, still count as commands. New tests cover payloads from all six supported apps to confirm none is wrongly denied.
+
+### How to use
+Nothing to do. The next install picks it up.
+
 ## 2026-12-18: A failed swarm run now exits non-zero, and two hook counters match their guidance
 
 A review of PRs 79-94 found three defects that no pull request covered.
