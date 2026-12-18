@@ -847,6 +847,11 @@ function parseInput(toolInput) {
   return toolInput;
 }
 
+// Names compare without case, "_" or "-", so camelCase (Copilot's runInTerminal) and snake_case match.
+const shellKey = (name) => String(name).toLowerCase().replace(/[_-]/g, '');
+const SHELL_KEYS = new Set([...SHELL_TOOLS].map(shellKey));
+export const isShellTool = (name) => SHELL_KEYS.has(shellKey(name));
+
 // A command is a non-empty string, or a non-empty array (Codex passes argv), at any command key,
 // nested too (Codex local_shell wraps it as { action: { command: [...] } }).
 export function hasShellCommand(input) {
@@ -939,7 +944,7 @@ function inspectToolCall(toolName, rawInput, o) {
     const serial = JSON.stringify(input ?? {}).toLowerCase();
     return COMPUTER_USE_RE.test(serial) ? 'computer use would reach UTM or the VM' : null;
   }
-  if (SHELL_TOOLS.has(lname)) {
+  if (isShellTool(name)) {
     // A shell-like tool with no recognisable command cannot be judged: fail closed.
     if (!hasShellCommand(input)) return failClosed();
     return inspectShellTool(input, o);

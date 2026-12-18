@@ -75,6 +75,17 @@ test('no legitimate payload from the six supported apps is wrongly denied', () =
   }
 });
 
+test('camelCase and snake_case shell tool names are the same tool', () => {
+  for (const name of ['runInTerminal', 'RunInTerminal', 'run-in-terminal', 'localShell', 'execCommand', 'runShellCommand']) {
+    assert.equal(call(name, {}).deny, true, name);
+    assert.equal(call(name, { command: 'git status' }).deny, false, name);
+    assert.equal(call(name, { command: 'cat /Users/vault/x' }).deny, true, name);
+  }
+  assert.equal(isDenied(runHook('copilot', { toolName: 'runInTerminal', toolArgs: '{}' })), true);
+  assert.equal(isDenied(runHook('copilot', { toolName: 'runInTerminal', toolArgs: '{"command":"git status"}' })), false);
+  assert.equal(isDenied(runHook('copilot', { toolName: 'runInTerminal', toolArgs: '{"command":"cat /Users/vault/x"}' })), true);
+});
+
 test('the hook denies shell-like tools that carry no command', () => {
   assert.equal(runHook('codex', { tool_name: 'exec_command', tool_input: {} }).status, 2);
   assert.equal(runHook('claude', { tool_name: 'PowerShell', tool_input: {} }).status, 2);
