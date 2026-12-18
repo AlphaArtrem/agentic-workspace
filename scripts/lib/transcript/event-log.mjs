@@ -4,7 +4,7 @@
 // without following symlinks. Secrets are masked before a line is written.
 import { closeSync, constants as fsConstants, fstatSync, mkdirSync, openSync, readSync, writeSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { sanitizeEvent } from './events.mjs';
+import { registerSecrets, sanitizeEvent } from './events.mjs';
 
 export const MAX_LOG_BYTES = 8 * 1024 * 1024;
 const RESERVE = 400;
@@ -18,6 +18,7 @@ export function createEventLog({ file, secrets = [], maxBytes = MAX_LOG_BYTES, a
   let seq = 0;
   let capped = false;
   let closed = false;
+  const unregister = registerSecrets(secrets);
   // Ordinary events stop RESERVE bytes early so the closing note always fits and the file never exceeds maxBytes.
   const writeLine = (event, limit = maxBytes - RESERVE) => {
     const line = `${JSON.stringify(event)}\n`;
@@ -45,6 +46,7 @@ export function createEventLog({ file, secrets = [], maxBytes = MAX_LOG_BYTES, a
     end() {
       if (closed) return;
       closed = true;
+      unregister();
       closeSync(fd);
     },
   };

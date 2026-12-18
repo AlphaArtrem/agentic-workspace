@@ -15,6 +15,8 @@
 // still deletes a few defensive names so a future switch cannot leak into a
 // worker, and never adds MNEMA_HOOKS_DISABLED.
 import { TIERS } from './model-tiers.mjs';
+import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -70,12 +72,23 @@ const DEFAULT_FALLBACKS = Object.freeze({
   opencode: ['claude', 'codex'],
 });
 
-// Harnesses that confine a writer to its cwd: claude (acceptEdits, no Bash) and codex (-s workspace-write).
-// Wave-2 writers are limited to these because verdicts live outside the repo only against confined writers.
-const SANDBOXED_WRITER_HARNESSES = new Set(['claude', 'codex']);
-// Harnesses with a real read-only sandbox (claude --tools Read,Grep,Glob; codex -s read-only). The others
-// only take a read-only flag, so they must not run in the main repo.
-const SANDBOXED_READER_HARNESSES = new Set(['claude', 'codex']);
+// What a profile may be trusted with. Each is a boolean on the profile; the defaults below come from the
+// harness and a user profile may change them (see capabilityFields).
+// - readOnly: may run a read-only task (a Wave 1 reviewer or the critic).
+// - sandboxedReader: its read-only mode is a real sandbox, so it may read in the main repo (Wave 1).
+// - sandboxedWriter: confines a writer to its cwd. Wave-2 writers are limited to these because verdicts
+//   live outside the repo only against confined writers (claude acceptEdits with no Bash; codex workspace-write).
+export const CAPABILITIES = Object.freeze(['readOnly', 'sandboxedReader', 'sandboxedWriter']);
+const CONFINING_HARNESSES = new Set(['claude', 'codex']);
+const HARNESS_CAPABILITIES = (harness) => ({
+  readOnly: harness !== 'opencode', // the others take a read-only flag; opencode's is enforced only when asked for
+  sandboxedReader: CONFINING_HARNESSES.has(harness),
+  sandboxedWriter: CONFINING_HARNESSES.has(harness),
+});
+// Capabilities beyond the defaults that the launch command itself enforces (and the swarm verifies before
+// use), so a profile may declare them without attesting. Anything else raised above its default is only
+// the user's word and needs `attest`.
+const LAUNCH_ENFORCED = Object.freeze({ opencode: ['readOnly', 'sandboxedReader'] });
 
 export const NATIVE_PROFILES = Object.freeze(Object.fromEntries(HARNESSES.map((harness) => [harness, Object.freeze({
   id: harness,
@@ -84,8 +97,7 @@ export const NATIVE_PROFILES = Object.freeze(Object.fromEntries(HARNESSES.map((h
   model: null,
   family: modelFamily(null, harness),
   healthKey: harness,
-  ...(SANDBOXED_WRITER_HARNESSES.has(harness) ? { sandboxedWriter: true } : {}),
-  ...(SANDBOXED_READER_HARNESSES.has(harness) ? { sandboxedReader: true } : {}),
+  ...HARNESS_CAPABILITIES(harness),
   fallbackProfileIds: Object.freeze([...DEFAULT_FALLBACKS[harness]]),
 })])));
 
@@ -150,6 +162,37 @@ function checkKindFields(kind, raw, errors) {
   return out;
 }
 
+// Resolves the three capability booleans: harness default, overridden by the profile. Lowering is always
+// allowed. Raising one above its default needs launch enforcement (LAUNCH_ENFORCED) or an explicit
+// `attest: { <capability>: true }`, which says "I vouch for this" and is shown as attested by `swarm profiles`.
+function capabilityFields(raw, errors) {
+  const defaults = HARNESS_CAPABILITIES(raw.harness);
+  const out = {};
+  const attestRaw = raw.attest;
+  if (attestRaw !== undefined && !isPlainObject(attestRaw)) errors.push('attest must be an object of capability booleans');
+  const attest = isPlainObject(attestRaw) ? attestRaw : {};
+  for (const key of Object.keys(attest)) {
+    if (!CAPABILITIES.includes(key)) errors.push(`attest.${key} is not a capability (${CAPABILITIES.join(', ')})`);
+    else if (typeof attest[key] !== 'boolean') errors.push(`attest.${key} must be true or false`);
+  }
+  for (const key of CAPABILITIES) {
+    if (raw[key] !== undefined && typeof raw[key] !== 'boolean') errors.push(`${key} must be true or false`);
+    // Dropping readOnly also drops the sandboxed-reader default, which cannot exist without it.
+    out[key] = typeof raw[key] === 'boolean' ? raw[key] : defaults[key] && !(key === 'sandboxedReader' && out.readOnly === false);
+    const raised = out[key] && !defaults[key];
+    const enforced = (LAUNCH_ENFORCED[raw.harness] ?? []).includes(key);
+    if (raised && !enforced && attest[key] !== true) {
+      errors.push(`${key} on harness ${raw.harness} cannot be enforced by the launch: set attest.${key} to true to declare it yourself`);
+    }
+    if (attest[key] === true && !raised) errors.push(`attest.${key} is only for a capability raised above the ${raw.harness} default`);
+  }
+  if (out.sandboxedReader && !out.readOnly) errors.push('sandboxedReader requires readOnly');
+  if (raw.critic !== undefined && typeof raw.critic !== 'boolean') errors.push('critic must be true or false');
+  if (raw.critic === true && !out.readOnly) errors.push('critic requires readOnly');
+  const attested = CAPABILITIES.filter((key) => attest[key] === true);
+  return { ...out, ...(raw.critic === true ? { critic: true } : {}), ...(attested.length ? { attest: Object.fromEntries(attested.map((key) => [key, true])) } : {}) };
+}
+
 // Returns { ok, profile?, errors[] }. Never throws.
 export function validateProfile(raw) {
   if (!isPlainObject(raw)) return { ok: false, errors: ['profile must be an object'] };
@@ -169,6 +212,7 @@ export function validateProfile(raw) {
   if (raw.tier !== undefined && !TIERS.includes(raw.tier)) errors.push(`tier must be one of ${TIERS.join(', ')}`);
   const fallbacks = checkFallbacks(raw.fallbackProfileIds, id, errors);
   const extra = KINDS.includes(kind) ? checkKindFields(kind, raw, errors) : {};
+  const capabilities = HARNESSES.includes(raw.harness) ? capabilityFields(raw, errors) : {};
   if (errors.length > 0) return { ok: false, errors };
 
   const profile = {
@@ -180,8 +224,7 @@ export function validateProfile(raw) {
     family: ROUTER_HARNESSES.has(raw.harness) && isAutoModel(model) ? 'unknown' : (raw.family ?? modelFamily(model, raw.harness)),
     ...(raw.tier !== undefined ? { tier: raw.tier } : {}),
     ...extra,
-    ...(SANDBOXED_WRITER_HARNESSES.has(raw.harness) ? { sandboxedWriter: true } : {}),
-    ...(SANDBOXED_READER_HARNESSES.has(raw.harness) ? { sandboxedReader: true } : {}),
+    ...capabilities,
     healthKey: kind === 'native' ? id : `${kind === 'anthropic-relay' ? 'relay' : 'local'}:${baseUrlId(extra.baseUrl)}`,
     fallbackProfileIds: [...(fallbacks ?? (kind === 'native' ? DEFAULT_FALLBACKS[raw.harness]?.filter((item) => item !== id) ?? [] : []))],
   };
@@ -306,8 +349,11 @@ const ARGV_BUILDERS = Object.freeze({
   copilot: (profile, { cwd, readOnly, sessionId }, prompt) => ['-p', prompt, '--output-format', 'json', '-C', cwd, ...modelArgs('--model', profile), '--no-ask-user',
     ...(sessionId ? ['--session-id', sessionId] : []),
     ...(readOnly ? ['--deny-tool', 'write', '--deny-tool', 'shell'] : ['--allow-all-tools'])],
-  // UNVERIFIED: opencode `--agent plan` for read-only. `--` keeps a prompt starting with a dash positional.
-  opencode: (profile, { readOnly }, prompt) => ['run', '--format', 'json', ...modelArgs('-m', profile), ...(readOnly ? ['--agent', 'plan'] : ['--auto']), '--', prompt],
+  // Read-only: a private server (--standalone, so the inline config below is honoured) and the deny-by-default
+  // agent from opencodeReadOnly(); never --auto. opencode's own `plan` agent is NOT read-only (it allows shell).
+  // `--` keeps a prompt starting with a dash positional.
+  opencode: (profile, { readOnly }, prompt) => ['run', ...(readOnly ? ['--standalone'] : []), '--format', 'json', ...modelArgs('-m', profile),
+    ...(readOnly ? ['--agent', opencodeReadOnly().agent] : ['--auto']), '--', prompt],
 });
 
 // { bin, args, stdin, cwd }. Never passes flags that skip user settings or hooks
@@ -323,7 +369,89 @@ export function buildWorkerLaunch(profile, { prompt, cwd, readOnly = true, isola
   if (prompt.length > MAX_ARGV_PROMPT_CHARS) throw new Error('prompt_too_long');
   // A prompt that starts with '-' could parse as a flag when it is the value of -p.
   const argvPrompt = profile.harness !== 'opencode' && prompt.trimStart().startsWith('-') ? `Task: ${prompt}` : prompt;
-  return { bin, args: ARGV_BUILDERS[profile.harness](profile, options, argvPrompt), stdin: null, cwd };
+  const launch = { bin, args: ARGV_BUILDERS[profile.harness](profile, options, argvPrompt), stdin: null, cwd };
+  // Extra environment the launch needs (the runner merges it over the worker's environment).
+  if (profile.harness === 'opencode' && options.readOnly) launch.env = { OPENCODE_CONFIG_CONTENT: opencodeReadOnly().content };
+  return launch;
+}
+
+// ---------------------------------------------------------------------------
+// opencode read-only enforcement
+//
+// A deny-by-default agent injected through OPENCODE_CONFIG_CONTENT: everything is denied except reading
+// (read, glob, grep, list), `.env` files stay unreadable and nothing outside the workspace is touched.
+// The agent name carries a hash of its definition, so a user or project agent cannot shadow it by name.
+// Verified, not trusted: verifyOpencodeReadOnly asks opencode for the agent's effective permissions in the
+// launch's own cwd and environment (user, project and .opencode config all merge into it) before any read-only run.
+const OPENCODE_READ_ACTIONS = new Set(['read', 'glob', 'grep', 'list']);
+let opencodeReadOnlyCache = null;
+
+export function opencodeReadOnly() {
+  if (opencodeReadOnlyCache) return opencodeReadOnlyCache;
+  const permission = {
+    '*': 'deny',
+    read: { '*': 'allow', '*.env': 'deny', '*.env.*': 'deny', '*.env.example': 'allow' },
+    glob: 'allow', grep: 'allow', list: 'allow', external_directory: 'deny',
+  };
+  const agent = { mode: 'primary', description: 'AW read-only worker', permission };
+  const hash = createHash('sha256').update(JSON.stringify(agent)).digest('hex').slice(0, 8);
+  const name = `aw-readonly-${hash}`;
+  opencodeReadOnlyCache = Object.freeze({ agent: name, content: JSON.stringify({ agent: { [name]: agent } }) });
+  return opencodeReadOnlyCache;
+}
+
+// Pure check of `opencode debug agents` JSON. Rules are ordered and the last match wins, so everything
+// after the last `*` deny must itself be a deny or a read-type allow, and `.env` reads must be denied last.
+export function checkOpencodeReadOnlyAgents(agents, agentId) {
+  const agent = Array.isArray(agents) ? agents.find((item) => item?.id === agentId) : null;
+  if (!agent || !Array.isArray(agent.permissions)) return { ok: false, reason: `agent ${agentId} not found in opencode's agent list` };
+  const rules = agent.permissions;
+  let last = -1;
+  rules.forEach((rule, index) => { if (rule?.action === '*' && rule?.resource === '*' && rule?.effect === 'deny') last = index; });
+  if (last < 0) return { ok: false, reason: 'agent has no final deny-everything rule' };
+  const after = rules.slice(last + 1);
+  const loose = after.find((rule) => rule?.effect !== 'deny' && !OPENCODE_READ_ACTIONS.has(rule?.action));
+  if (loose) return { ok: false, reason: `agent permits ${String(loose.effect)} on "${String(loose.action)}"` };
+  // `.env` secrets: the last rule touching each .env pattern must deny.
+  for (const pattern of ['*.env', '*.env.*']) {
+    const touching = rules.filter((rule) => rule?.action === 'read' && rule?.resource === pattern);
+    const readAll = rules.map((rule, index) => (rule?.action === 'read' && rule?.resource === '*' && rule?.effect !== 'deny' ? index : -1)).filter((i) => i >= 0).at(-1) ?? -1;
+    const lastIndex = rules.lastIndexOf(touching.at(-1));
+    if (touching.length === 0 || touching.at(-1).effect !== 'deny' || lastIndex < readAll) return { ok: false, reason: `agent can read ${pattern} files` };
+  }
+  return { ok: true };
+}
+
+const opencodeVerdicts = new Map();
+
+// Runs `opencode debug agents --standalone` with the launch's cwd and environment and checks the agent. Fails
+// closed (ok:false with a reason) on a missing binary, a timeout or unparsable output. Cached per cwd and
+// OPENCODE_*/HOME environment for the life of the process.
+export function verifyOpencodeReadOnly({ cwd, env = process.env, run = spawnSync } = {}) {
+  const { agent, content } = opencodeReadOnly();
+  const runEnv = { ...env, OPENCODE_CONFIG_CONTENT: content };
+  const keyParts = Object.entries(runEnv).filter(([name]) => name.startsWith('OPENCODE_') || name === 'HOME' || name === 'XDG_CONFIG_HOME').sort();
+  const key = createHash('sha256').update(JSON.stringify([cwd, keyParts])).digest('hex');
+  if (opencodeVerdicts.has(key)) return opencodeVerdicts.get(key);
+  const result = run(BINARIES.opencode, ['debug', 'agents', '--standalone'], { cwd, env: runEnv, encoding: 'utf8', timeout: 30_000, maxBuffer: 16 * 1024 * 1024 });
+  let verdict;
+  if (result.error || result.status !== 0) {
+    verdict = { ok: false, reason: `opencode agent check failed: ${result.error ? result.error.code ?? 'error' : `exit ${result.status}`}` };
+  } else {
+    try {
+      verdict = checkOpencodeReadOnlyAgents(JSON.parse(result.stdout), agent);
+    } catch {
+      verdict = { ok: false, reason: 'opencode agent check returned unparsable output' };
+    }
+  }
+  opencodeVerdicts.set(key, verdict);
+  return verdict;
+}
+
+// For the swarm: { ok, reason? } for one profile in one task's cwd. Only opencode needs a launch-side check.
+export function verifyReadOnly(profile, { cwd, env, run } = {}) {
+  if (profile.harness !== 'opencode') return { ok: true };
+  return verifyOpencodeReadOnly({ cwd, env, run });
 }
 
 function withStdin({ args }, prompt) {
@@ -423,33 +551,35 @@ export function recordProfileSuccess(file, profile, now = new Date()) {
 // ---------------------------------------------------------------------------
 // Selection
 
-function evaluateProfile(profile, { health, now, excludeFamily, requireReadOnlyHarness, requireSandboxedWriter, requireSandboxedReader }) {
+function evaluateProfile(profile, { health, now, excludeFamily, requireReadOnlyHarness, requireSandboxedWriter, requireSandboxedReader, verifyReadOnly }) {
   if (excludeFamily !== undefined) {
     if (profile.family === 'unknown') return { reason: 'unknown_family' };
     if (profile.family === excludeFamily) return { reason: 'same_family' };
   }
-  if (requireReadOnlyHarness && !READ_ONLY_HARNESSES.has(profile.harness)) return { reason: 'no_read_only' };
+  if (requireReadOnlyHarness && profile.readOnly !== true) return { reason: 'no_read_only' };
   if (requireSandboxedWriter && profile.sandboxedWriter !== true) return { reason: 'unsandboxed_writer' };
   if (requireSandboxedReader && profile.sandboxedReader !== true) return { reason: 'unsandboxed_reader' };
+  // opencode's read-only is enforced by the launch, so it is verified first; no verifier means refused.
+  if (requireReadOnlyHarness && profile.harness === 'opencode') {
+    const checked = verifyReadOnly ? verifyReadOnly(profile) : { ok: false, reason: 'no read-only check available' };
+    if (!checked.ok) return { reason: 'read_only_not_enforced', detail: checked.reason };
+  }
   const availability = providerAvailability(health, profile.healthKey, now);
   if (!availability.available) return { reason: 'unavailable', until: availability.until };
   return null;
 }
 
-// opencode's read-only mode is unverified, so it does not qualify.
-const READ_ONLY_HARNESSES = new Set(HARNESSES.filter((harness) => harness !== 'opencode'));
-
 // The preferred profile, else its fallbacks depth-first in listed order, each
 // id visited once. { profile|null, skipped: [{ id, reason, until? }], reason? }.
 // With no preferredId and a `tier`, the candidates are the profiles of that tier (registry order),
 // and only profiles of that tier are ever returned; none at all -> reason 'no_profile_for_tier'.
-export function selectProfile(registry, preferredId, { health = emptyHealth(), now = new Date(), excludeFamily, requireReadOnlyHarness = false, requireSandboxedWriter = false, requireSandboxedReader = false, tier } = {}) {
+export function selectProfile(registry, preferredId, { health = emptyHealth(), now = new Date(), excludeFamily, requireReadOnlyHarness = false, requireSandboxedWriter = false, requireSandboxedReader = false, tier, verifyReadOnly } = {}) {
   if (excludeFamily !== undefined && !MODEL_FAMILIES.includes(excludeFamily)) throw new Error(`unknown_family_name: ${String(excludeFamily)}`);
   const byTier = (preferredId === undefined || preferredId === null || preferredId === '') && tier !== undefined;
   if (byTier && !TIERS.includes(tier)) throw new Error(`unknown_tier_name: ${String(tier)}`);
   const skipped = [];
   const seen = new Set();
-  const rules = { health, now, excludeFamily, requireReadOnlyHarness, requireSandboxedWriter, requireSandboxedReader };
+  const rules = { health, now, excludeFamily, requireReadOnlyHarness, requireSandboxedWriter, requireSandboxedReader, verifyReadOnly };
   const visit = (id) => {
     if (seen.has(id)) return null;
     seen.add(id);
@@ -494,7 +624,8 @@ export function pickCriticProfile(registry, workerFamily, { health = emptyHealth
   const candidates = CRITIC_MATRIX[workerFamily] ?? CRITIC_MATRIX.unknown;
   const usable = candidates
     .map((id) => registry.profiles.get(id))
-    .filter((profile) => profile && profile.family !== 'unknown' && profile.family !== workerFamily
+    .concat([...registry.profiles.values()].filter((profile) => profile.critic === true && !candidates.includes(profile.id)))
+    .filter((profile) => profile && profile.readOnly === true && profile.family !== 'unknown' && profile.family !== workerFamily
       && providerAvailability(health, profile.healthKey, now).available);
   // Prefer a deep-tier reviewer; the different-family rule above applies to both passes.
   return usable.find((profile) => profile.tier === 'deep') ?? usable[0] ?? null;

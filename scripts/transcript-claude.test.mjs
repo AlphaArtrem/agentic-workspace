@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createClaudeAdapter, toolResultText } from './lib/transcript/claude.mjs';
-import { CAPS, diffFromHunks, diffFromPair, oneLine, sanitizeEvent } from './lib/transcript/events.mjs';
+import { createEventLog, readEventsFrom } from './lib/transcript/event-log.mjs';
+import { redactSecrets } from './lib/swarm-transcript.mjs';
+import { startTool, CAPS, diffFromHunks, diffFromPair, oneLine, sanitizeEvent } from './lib/transcript/events.mjs';
 
 const FIXTURE = fileURLToPath(new URL('./test-fixtures/transcripts/claude/headless-stream.jsonl', import.meta.url));
 const run = (lines) => {
@@ -146,4 +150,53 @@ test('a known secret longer than the default slack that straddles the cap leaves
   const secret = 'Zq9'.repeat(1000);
   const out = sanitizeEvent({ kind: 'tool', id: 't', name: 'Bash', family: 'shell', title: 'x', input: 'y', status: 'ok', output: `${'x'.repeat(CAPS.output - 99)} ${secret}` }, [secret]);
   assert.doesNotMatch(out.output, /Zq9/);
+});
+
+test('an env secret straddling a one-line cut is masked whole, not left as a prefix', () => {
+  const secret = 'envSECRET99999999999999';
+  const dir = mkdtempSync(join(tmpdir(), 'aw-clip-'));
+  const file = join(dir, 'e.events.log');
+  const log = createEventLog({ file, secrets: [secret] });
+  try {
+    for (const at of [170, 185, 195]) {
+      const command = `${'x'.repeat(at)} ${secret} tail`;
+      const adapter = createClaudeAdapter((event) => log.emit(event));
+      adapter.feed(JSON.stringify(assistant(`u${at}`, { content: [{ type: 'tool_use', id: `t${at}`, name: 'Bash', input: { command } }] })));
+      log.emit({ kind: 'note', text: `${oneLine(`${'y'.repeat(at - 20)} ${secret}`, 160)}` });
+    }
+  } finally {
+    log.end();
+  }
+  const text = JSON.stringify(readEventsFrom(file).events);
+  rmSync(dir, { recursive: true, force: true });
+  assert.doesNotMatch(text, /envSEC|SECRET9/);
+  assert.match(text, /REDACTED/);
+});
+
+test('a label with up to 128 characters before the key word still masks the value', () => {
+  const x = (n) => 'x'.repeat(n);
+  assert.equal(redactSecrets(`prefixtoken${x(80)}=secretvalue1`), `prefixtoken${x(80)}=[REDACTED]`);
+  assert.equal(redactSecrets(`key${x(128)}=secretvalue1`), `key${x(128)}=[REDACTED]`);
+  assert.equal(redactSecrets(`key${x(129)}=secretvalue1`), `key${x(129)}=secretvalue1`, 'past the bound the text is left alone');
+});
+
+test('redaction stays linear on 5 MB of repeated label words', () => {
+  const timed = (fn) => { const started = performance.now(); fn(); return performance.now() - started; };
+  for (const unit of ['key', 'token_', 'a.auth-', 'secret:']) {
+    const text = unit.repeat(Math.ceil(5_000_000 / unit.length));
+    // Measured at 0.2-0.8 s locally; 2 s leaves margin for a slow CI runner while still catching quadratic time.
+    assert.ok(timed(() => redactSecrets(text)) < 2000, `redactSecrets ${unit}`);
+    assert.ok(timed(() => sanitizeEvent({ kind: 'assistant', text })) < 2000, `sanitizeEvent ${unit}`);
+  }
+});
+
+test('an unknown tool name straddling the title cut keeps no prefix of an env secret', () => {
+  const secret = 'envSECRET99999999999999';
+  const dir = mkdtempSync(join(tmpdir(), 'aw-title-'));
+  const file = join(dir, 'e.events.log');
+  const log = createEventLog({ file, secrets: [secret] });
+  try { log.emit(startTool({ id: 't', name: `${'x'.repeat(110)} ${secret}`, input: {} })); } finally { log.end(); }
+  const text = JSON.stringify(readEventsFrom(file).events);
+  rmSync(dir, { recursive: true, force: true });
+  assert.doesNotMatch(text, /envSEC|SECRET9/);
 });

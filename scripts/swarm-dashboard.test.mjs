@@ -12,6 +12,7 @@ import {
   MAX_TRANSCRIPT_BYTES, createTranscriptWriter, readTranscriptTail, readableOutput, redactSecrets, transcriptPath,
 } from './lib/swarm-transcript.mjs';
 import { createEventLog } from './lib/transcript/event-log.mjs';
+import { openSecretCount } from './lib/transcript/events.mjs';
 import { transcriptEventsPath } from './lib/swarm-transcript.mjs';
 import { buildUsage, detectBilling, parseAgyLimits, parseTokenUsage } from './lib/swarm-usage.mjs';
 import { defaultGit } from './lib/swarm-orchestrator.mjs';
@@ -202,6 +203,12 @@ async function runFakeSwarm({ apiKey, stream = false }) {
   });
   return { repo, env };
 }
+
+test('a finished worker releases its event log: its env secrets leave the masking registry', async () => {
+  const before = openSecretCount();
+  await runFakeSwarm({ apiKey: 'test-key-value-0123456789' });
+  assert.equal(openSecretCount(), before);
+});
 
 test('runSwarm records identity, billing, usage and a redacted transcript per worker', async () => {
   const { repo } = await runFakeSwarm({ apiKey: 'test-key-value-0123456789' });
