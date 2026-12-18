@@ -8,6 +8,15 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-18: Swarm transcript redaction closes two remaining gaps
+
+### Fixed
+- The short summaries the adapters cut themselves (a tool's one-line command, notes and error text) did not know the worker's environment secrets, so a credential value straddling the cut left a readable prefix (a Bash command with an env secret near character 170 showed most of it). The cut now consults the credential values of every open event log and masks them whole first. The same holds for an unknown tool's name used as the card title, and a finished worker's event log is now closed, which releases those credential values and the open file.
+- The labelled-secret pattern (`key=…`, `token: …`) looked only 64 characters past the label word, so a value after a very long label (for example `prefixtoken` plus 80 characters before `=`) stayed visible. It now looks 128 characters; 5 MB of repeated label words still masks in under a second.
+
+### How to use
+Nothing to do. The next install picks it up; event logs already on disk are not rewritten.
+
 ## 2026-12-18: The VM guard treats PowerShell and run_in_terminal as shell tools and denies a shell call with no command
 
 A review of the guard hook found that it kept its own list of shell tools, separate from the guard library, and that a shell-like tool it did not know was not checked as a shell at all.

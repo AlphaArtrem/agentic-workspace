@@ -31,16 +31,30 @@ export function clip(value, max) {
 const MASK_SLACK = 1024;
 const slackFor = (secrets) => Math.max(MASK_SLACK, ...secrets.map((secret) => String(secret).length));
 
-// Mask static secret shapes, then cut: the one-line summaries and notes that adapters cut themselves use this so
-// a key near the cut never keeps a prefix too short for the patterns to recognise.
+// Secrets of every open event log in this process. Adapters cut short summaries (oneLine, maskThenClip) before the
+// event reaches sanitizeEvent and have no secrets of their own, so the cut consults this set: an env secret that
+// straddles the cut is masked whole first. Masking more than one log needs is harmless.
+const ambientSecrets = new Map();
+export function registerSecrets(secrets = []) {
+  const token = Symbol('secrets');
+  ambientSecrets.set(token, secrets.filter(Boolean));
+  return () => { ambientSecrets.delete(token); };
+}
+export const openSecretCount = () => ambientSecrets.size;
+const allSecrets = (secrets) => [...secrets, ...[...ambientSecrets.values()].flat()];
+
+// Mask secrets and static secret shapes, then cut: the one-line summaries and notes that adapters cut themselves
+// use this so a key near the cut never keeps a prefix too short for the patterns to recognise.
 export function maskThenClip(value, max, secrets = []) {
   const text = typeof value === 'string' ? value : value == null ? '' : String(value);
-  return clip(redactSecrets(text.slice(0, max + MASK_SLACK), secrets), max);
+  const all = allSecrets(secrets);
+  return clip(redactSecrets(text.slice(0, max + slackFor(all)), all), max);
 }
 
 // First line only, cut to `max`, for headings and one-line summaries.
-export function oneLine(value, max = 160) {
-  const first = redactSecrets(String(value ?? '').trim().split(/\r?\n/)[0]?.slice(0, max + MASK_SLACK) ?? '');
+export function oneLine(value, max = 160, secrets = []) {
+  const all = allSecrets(secrets);
+  const first = redactSecrets(String(value ?? '').trim().split(/\r?\n/)[0]?.slice(0, max + slackFor(all)) ?? '', all);
   return first.length <= max ? first : `${first.slice(0, max - 1)}…`;
 }
 
@@ -152,7 +166,7 @@ export function startTool({ id, name, input, detail, ts, parent, mcp }) {
   const family = mcpName ? 'mcp' : toolFamily(name);
   return {
     kind: 'tool', id: String(id), name: String(name ?? ''), family, ts: ts ?? null,
-    title: mcpName ? `${mcpName.server} · ${mcpName.tool}` : family === 'other' && name ? String(name).slice(0, CAPS.title) : familyTitle(family),
+    title: mcpName ? `${mcpName.server} · ${mcpName.tool}` : family === 'other' && name ? oneLine(name, CAPS.title) : familyTitle(family),
     input: inputSummary(family, input), ...(detail ? { detail } : {}),
     status: 'running', ...(mcpName ? { mcp: mcpName } : {}), ...(parent ? { parent } : {}),
   };

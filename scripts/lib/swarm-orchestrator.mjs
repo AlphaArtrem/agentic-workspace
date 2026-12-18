@@ -656,6 +656,7 @@ function makeExecutor({ repo, threadId, wave, registry, profiles, guardOptions, 
     let writer = null;
     let billing = null;
     let session = null;
+    let log = null;
     let pollTimer = null;
     const streamed = { stdout: false, stderr: false };
     const startedAt = new Date().toISOString();
@@ -681,7 +682,7 @@ function makeExecutor({ repo, threadId, wave, registry, profiles, guardOptions, 
       // The live, structured transcript the board renders. Like the plain one it can never fail the worker.
       const copilotSessionId = profile.harness === 'copilot' ? randomUUID() : undefined;
       try {
-        const log = createEventLog({ file: transcriptEventsPath(repo, threadId, task.id), secrets: secretValuesFromEnv(workerEnv), append: attempt > 0 });
+        log = createEventLog({ file: transcriptEventsPath(repo, threadId, task.id), secrets: secretValuesFromEnv(workerEnv), append: attempt > 0 });
         session = createTranscriptSession({ harness: profile.harness, cwd, prompt: task.prompt, sessionId: copilotSessionId, log });
         pollTimer = setInterval(() => session?.poll(), LIVE_POLL_MS);
         pollTimer.unref?.();
@@ -727,6 +728,8 @@ function makeExecutor({ repo, threadId, wave, registry, profiles, guardOptions, 
     try { writer?.end(); } catch (error) { process.emitWarning(`transcript flush failed: ${error.message}`); }
     clearInterval(pollTimer);
     safeSession(() => session?.finish({ exitCode: result.exitCode ?? null, error: result.spawnError ?? (result.timedOut ? 'The worker timed out.' : result.idleKilled ? 'The worker was stopped for being idle.' : null) }));
+    // The log holds the worker's secrets for masking and an open file; release both once the run is over.
+    try { log?.end(); } catch (error) { process.emitWarning(`event log close failed: ${error.message}`); }
     // Wave-2 writers have no shell: the orchestrator commits their work so the reviewed sha is its own.
     const commit = task.worktree && !failedRun(result) ? commitWorkerChanges(git, task.worktree, threadId, task.id, baseSha) : null;
     if (commit?.error === 'commit_failed') result = { ...result, errorCode: 'commit_failed', stderr: `${result.stderr ?? ''}\n${commit.detail}` };
