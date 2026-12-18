@@ -281,6 +281,9 @@ test('runExitCode: 0 only when every task is done; any failed, killed or refused
   assert.equal(runExitCode({ wave1: [done('a')], wave2: [done('b'), failed('c')] }), 1, 'partial failure');
   assert.equal(runExitCode({ wave1: [done('a')], wave2: [{ id: 'b', status: 'killed' }] }), 1, 'killed');
   assert.equal(runExitCode({ wave1: [done('a')], wave2: [], wave2Refused: ['ram'] }), 1, 'refused wave 2');
+  const violation = { id: 'r', status: 'failed', error: 'read_only_violation', changedPaths: ['x'] };
+  assert.equal(runExitCode({ wave1: [violation], wave2: [] }), 1, 'read_only_violation');
+  assert.equal(runExitCode({ wave1: [done('a'), violation], wave2: [done('b')] }), 1, 'read_only_violation among done');
 });
 
 test('run exits 1 when every task failed and keeps the --json output unchanged', async (t) => {
@@ -294,4 +297,34 @@ test('run exits 1 when every task failed and keeps the --json output unchanged',
   assert.ok(result, `no JSON on stdout; stderr: ${err}`);
   assert.equal(result.wave1[0].status, 'failed');
   assert.equal(code, 1);
+});
+
+test('profiles shows tier, family and capabilities, with where each capability comes from', async (t) => {
+  const dir = tempDir(t);
+  const file = join(dir, 'profiles.json');
+  writeFileSync(file, JSON.stringify({
+    version: 1,
+    profiles: [
+      { id: 'oc-ro', harness: 'opencode', model: 'nano-gpt/deepseek/deepseek-v4.1-flash-1214:thinking', family: 'local', tier: 'fast', readOnly: true, sandboxedReader: true, critic: true },
+      { id: 'oc-w', harness: 'opencode', sandboxedWriter: true, attest: { sandboxedWriter: true } },
+    ],
+  }));
+  const env = { AW_WORKER_PROFILES: file, AW_WORKER_HEALTH_FILE: join(dir, 'health.json') };
+  const { code, out } = await run(['profiles', '--json'], { env, cwd: dir });
+  assert.equal(code, 0);
+  const { profiles, errors } = JSON.parse(out);
+  assert.deepEqual(errors, []);
+  const byId = Object.fromEntries(profiles.map((p) => [p.id, p]));
+  assert.equal(byId['oc-ro'].tier, 'fast');
+  assert.deepEqual(byId['oc-ro'].capabilities, { readOnly: 'enforced', sandboxedReader: 'enforced', sandboxedWriter: false, critic: true });
+  assert.equal(byId['oc-w'].capabilities.sandboxedWriter, 'attested');
+  assert.match(byId['oc-w'].warning, /outside its worktree/);
+  assert.equal(byId['oc-ro'].warning, undefined);
+  assert.deepEqual(byId.claude.capabilities, { readOnly: 'default', sandboxedReader: 'default', sandboxedWriter: 'default' });
+  assert.deepEqual(byId.opencode.capabilities, { readOnly: false, sandboxedReader: false, sandboxedWriter: false });
+  assert.equal(byId.claude.tier, null);
+  const human = await run(['profiles'], { env, cwd: dir });
+  assert.match(human.out, /oc-ro \[opencode\/local\/fast\] readOnly\(enforced\),sandboxedReader\(enforced\),critic /);
+  assert.match(human.out, /oc-w \[.*WARNING: attested opencode writer/);
+  assert.match(human.out, /opencode \[opencode\/unknown\/no tier\] no capabilities /);
 });

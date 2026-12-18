@@ -20,6 +20,23 @@ A review of PRs 79-94 found three defects that no pull request covered.
 ### How to use
 Nothing to do. The next install picks it up. A caller that ran `aw-memory swarm run` and ignored the exit code now sees `1` on a failed run; check `--json` for which task failed.
 
+## 2026-12-18: Swarm worker capabilities are configurable per profile, so opencode can review
+
+`opencode` was refused for every read-only swarm job because the allowed harnesses were hard-coded. A worker profile can now declare what it may do, with the launch enforcing it where that is possible.
+
+### Added
+- Profile fields `readOnly`, `sandboxedReader` and `sandboxedWriter` (booleans), `attest` for a capability only you can vouch for, and `critic` to allow a profile as the critic. Defaults come from the harness and are unchanged: with no configuration `opencode` is still refused and `claude` and `codex` keep what they had.
+- opencode read-only profiles run through a deny-by-default agent (read, glob, grep and list only, `.env` files unreadable), never `--auto`. Before use the swarm checks opencode's effective permissions for that agent in the task's folder; if it cannot prove them the profile is skipped with `read_only_not_enforced`.
+- After the Wave 1 read-only jobs the swarm compares the checkout with how it was and fails the finished tasks with `read_only_violation` and the changed paths if anything changed.
+- `aw-memory swarm profiles` shows each profile's family, tier and capabilities, marked `default`, `enforced` or `attested`, and warns for an attested opencode writer, which runs with `--auto` and can write outside its worktree.
+- The read-only wave check also covers git-ignored files, symlink targets and the repository's hooks and config, and fails the tasks when the checkout cannot be read before the wave.
+
+### Fixed
+- opencode's `plan` agent, previously used for read-only runs, allows shell commands, so it was not read-only. It is no longer used.
+
+### How to use
+Nothing to do for existing setups. To use opencode as a reviewer, add a profile with `"harness": "opencode"` and `"readOnly": true`; the reference page has a worked example. `sandboxedWriter` on opencode needs `attest` because its edit permission cannot be limited to a worktree.
+
 ## 2026-12-17: Swarm transcripts no longer leak PEM keys or secrets cut by the size cap
 
 A review found two ways a secret could reach the structured event log that the swarm board's live view reads. The plain-text transcript was not affected by the first.

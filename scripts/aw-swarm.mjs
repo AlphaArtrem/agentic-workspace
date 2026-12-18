@@ -134,6 +134,17 @@ function readPlanFile(path) {
   }
 }
 
+// Each capability as 'default' (the harness's own), 'enforced' (the launch enforces it and the swarm verifies
+// that before use) or 'attested' (the profile's author vouches for it); an absent key is not granted.
+function describeCapabilities(profile) {
+  const out = {};
+  for (const key of registry.CAPABILITIES) {
+    if (profile[key] !== true) { out[key] = false; continue; }
+    out[key] = profile.attest?.[key] ? 'attested' : (profile.harness === 'opencode' ? 'enforced' : 'default');
+  }
+  return { ...out, ...(profile.critic ? { critic: true } : {}) };
+}
+
 // Profiles as shown to a person: never a key, never a full relay URL (base_url_id only).
 export function describeProfiles({ env, now = new Date() } = {}) {
   const { profiles, errors } = registry.loadRegistry({ env });
@@ -142,6 +153,8 @@ export function describeProfiles({ env, now = new Date() } = {}) {
     const status = providerAvailability(health, profile.healthKey, now);
     return {
       id: profile.id, kind: profile.kind, harness: profile.harness, model: profile.model ?? null, family: profile.family,
+      tier: profile.tier ?? null, capabilities: describeCapabilities(profile),
+      ...(profile.harness === 'opencode' && profile.sandboxedWriter ? { warning: 'attested opencode writer runs with --auto: it can write outside its worktree, including the verdict store' } : {}),
       ...(profile.baseUrl ? { base_url_id: profile.healthKey.split(':').slice(1).join(':') } : {}),
       ...(profile.apiKeyEnv ? { apiKeyEnv: profile.apiKeyEnv } : {}),
       fallbackProfileIds: profile.fallbackProfileIds,
@@ -194,9 +207,14 @@ async function dispatch({ command, flags }, { env, cwd, stderr }) {
   throw new UsageError(command ? `unknown command: ${command}` : 'a command is required');
 }
 
+function capabilityText(capabilities) {
+  const granted = Object.entries(capabilities).filter(([, value]) => value).map(([key, value]) => (value === true ? key : `${key}(${value})`));
+  return granted.length ? granted.join(',') : 'no capabilities';
+}
+
 function summaryLine(command, result) {
   if (command === 'hardware') return `workers ${result.maxWorkers} (cpu ${result.cpuCap}, ram ${result.ramCap}), disk ${result.diskOk ? 'ok' : 'below 5 GiB'}`;
-  if (command === 'profiles') return result.profiles.map((p) => `${p.id} [${p.harness}/${p.family}] ${p.available ? 'available' : `cooling down until ${p.until} (${p.class})`}`).join('\n');
+  if (command === 'profiles') return result.profiles.map((p) => `${p.id} [${p.harness}/${p.family}/${p.tier ?? 'no tier'}] ${capabilityText(p.capabilities)}${p.warning ? ` WARNING: ${p.warning}` : ''} ${p.available ? 'available' : `cooling down until ${p.until} (${p.class})`}`).join('\n');
   if (command === 'check-merge') return result.ok ? 'merge allowed' : `merge refused: ${result.reason}`;
   return JSON.stringify(result, null, 2);
 }
