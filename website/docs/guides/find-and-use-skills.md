@@ -51,7 +51,7 @@ Skills marked **Experimental** work, but their workflow may still change.
 - **Give it the concrete task.** "Find where invoice dates are formatted" gets a better result than "look at dates".
 - **Prefer a narrow skill.** The workspace instructions ask agents to prefer narrow, relevant skills over broad ones; do the same. A security review of a diff is `aw-review-security-review`, not a general code review.
 - **Chain along phases.** A typical change goes discovery (`aw-workspace-codebase-discovery`), then planning (`aw-workspace-implementation-planning`), then build skills for the stack, then review (`aw-workspace-code-review` or a `aw-review-` lens), then ship (`aw-workspace-release-readiness`). [Your first session](../getting-started/first-session.md) walks through the first steps.
-- **Keep small tasks local; brief larger slices.** For work under ~40K tokens (`<= 5` files, `< 200` lines), avoid spawning subagents; for larger or research-heavy work, `aw-workspace-subagent-orchestration` pairs a compact workflow with a copy-pasteable `references/brief-template.md` (read budgets, 80K ceiling, parallel tool calls, `<= 250`-word reports, and `aw-memory handoff --check`).
+- **Keep small tasks local; brief larger slices.** For work under ~40K tokens (`<= 5` files, `< 200` lines), avoid spawning subagents; for larger or research-heavy work, `aw-workspace-subagent-orchestration` pairs a compact workflow with a copy-pasteable `references/brief-template.md` (read budgets, 300K ceiling, parallel tool calls, `<= 250`-word reports, and `aw-memory handoff --check`).
 - **Check the output against the skill.** Each skill ends with an Output section. If the agent skipped a part, ask for it.
 
 ## Skills listed by name only
