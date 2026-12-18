@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { MAX_PROMPT_CHARS, MAX_TASKS_PER_WAVE, UsageError, main, parseArgs, validatePlan } from './aw-swarm.mjs';
+import { MAX_PROMPT_CHARS, MAX_TASKS_PER_WAVE, UsageError, main, parseArgs, runExitCode, validatePlan } from './aw-swarm.mjs';
 import { SWARM_STATE_SCHEMA, writeSwarmState, writeVerdicts } from './lib/swarm-orchestrator.mjs';
 
 const SCRIPTS = fileURLToPath(new URL('.', import.meta.url));
@@ -270,6 +270,33 @@ test('validatePlan: a task gives a tier or a profileId; profileId wins; bad tier
   assert.deepEqual(plan.wave1, [{ id: 'a', prompt: 'p', tier: 'deep' }, { id: 'b', prompt: 'p', profileId: 'claude', tier: 'fast' }]);
   assert.throws(() => validatePlan({ threadId: 't1', wave1: [{ id: 'a', prompt: 'p', tier: 'huge' }] }), /tier must be one of/);
   assert.throws(() => validatePlan({ threadId: 't1', wave1: [{ id: 'a', prompt: 'p' }] }), /profileId/);
+});
+
+test('runExitCode: 0 only when every task is done; any failed, killed or refused task exits 1', () => {
+  const done = (id) => ({ id, status: 'done' });
+  const failed = (id) => ({ id, status: 'failed', error: 'no_profile_available' });
+  assert.equal(runExitCode({ wave1: [done('a')], wave2: [done('b'), done('c')] }), 0, 'all done');
+  assert.equal(runExitCode({ wave1: [], wave2: [done('b')] }), 0, 'single wave');
+  assert.equal(runExitCode({ wave1: [failed('a')], wave2: [failed('b')] }), 1, 'all failed');
+  assert.equal(runExitCode({ wave1: [done('a')], wave2: [done('b'), failed('c')] }), 1, 'partial failure');
+  assert.equal(runExitCode({ wave1: [done('a')], wave2: [{ id: 'b', status: 'killed' }] }), 1, 'killed');
+  assert.equal(runExitCode({ wave1: [done('a')], wave2: [], wave2Refused: ['ram'] }), 1, 'refused wave 2');
+  const violation = { id: 'r', status: 'failed', error: 'read_only_violation', changedPaths: ['x'] };
+  assert.equal(runExitCode({ wave1: [violation], wave2: [] }), 1, 'read_only_violation');
+  assert.equal(runExitCode({ wave1: [done('a'), violation], wave2: [done('b')] }), 1, 'read_only_violation among done');
+});
+
+test('run exits 1 when every task failed and keeps the --json output unchanged', async (t) => {
+  const dir = tempRepo(t);
+  const commit = spawnSync('git', ['-c', 'user.email=t@example.com', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: dir });
+  assert.equal(commit.status, 0, 'git commit');
+  writeFileSync(join(dir, 'plan.json'), JSON.stringify({ threadId: 'allfail', wave1: [task('a', { profileId: 'no-such-profile', readOnly: true })] }));
+  const env = { AW_WORKER_PROFILES: join(dir, 'none.json'), AW_WORKER_HEALTH_FILE: join(dir, 'health.json'), AW_SWARM_BOARD: 'off', AW_MEMORY_HOME: join(dir, 'home') };
+  const { code, out, err } = await run(['run', '--plan', 'plan.json', '--json', '--no-board', '--no-critic'], { env, cwd: dir });
+  const result = JSON.parse(out || 'null');
+  assert.ok(result, `no JSON on stdout; stderr: ${err}`);
+  assert.equal(result.wave1[0].status, 'failed');
+  assert.equal(code, 1);
 });
 
 test('profiles shows tier, family and capabilities, with where each capability comes from', async (t) => {

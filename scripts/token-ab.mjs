@@ -1317,13 +1317,13 @@ export async function runDeterministicSliceChecks({ repoDir = process.cwd() } = 
     const skillChars = skillContent.length;
     const s7Passed = skillChars > 0 && skillChars <= 8001;
 
-    // --- S8: subagent wrap-up nudge 79K == 0c, 81K > 0c & <= 200c ---
+    // --- S8: subagent wrap-up nudge 299K == 0c, 301K > 0c & <= 200c ---
     const s8Dir = join(tmpRoot, 's8-state');
     await mkdir(s8Dir, { recursive: true });
-    const sub79Path = join(tmpRoot, 'sub-79k.jsonl');
-    const sub81Path = join(tmpRoot, 'sub-81k.jsonl');
-    await writeFile(sub79Path, `${JSON.stringify({ type: 'assistant', isSidechain: true, message: { usage: { input_tokens: 79000 } } })}\n`, 'utf8');
-    await writeFile(sub81Path, `${JSON.stringify({ type: 'assistant', isSidechain: true, message: { usage: { input_tokens: 81000 } } })}\n`, 'utf8');
+    const sub299Path = join(tmpRoot, 'sub-79k.jsonl');
+    const sub301Path = join(tmpRoot, 'sub-81k.jsonl');
+    await writeFile(sub299Path, `${JSON.stringify({ type: 'assistant', isSidechain: true, message: { usage: { input_tokens: 299000 } } })}\n`, 'utf8');
+    await writeFile(sub301Path, `${JSON.stringify({ type: 'assistant', isSidechain: true, message: { usage: { input_tokens: 301000 } } })}\n`, 'utf8');
 
     const s8Hook = join(repoDir, 'scripts', 'skill-nudge-hook.mjs');
     const s8Env = { ...process.env, ...isolatedHomeEnv, AW_SKILLS_STATE_DIR: s8Dir, AW_SKILLS_NUDGE: 'on' };
@@ -1344,9 +1344,9 @@ export async function runDeterministicSliceChecks({ repoDir = process.cwd() } = 
       }),
     });
 
-    const res79 = await runNudge('agent-79k', sub79Path);
-    const res81 = await runNudge('agent-81k', sub81Path);
-    const res81Repeat = await runNudge('agent-81k', sub81Path);
+    const res79 = await runNudge('agent-79k', sub299Path);
+    const res81 = await runNudge('agent-81k', sub301Path);
+    const res81Repeat = await runNudge('agent-81k', sub301Path);
 
     const belowThresholdChars = extractAdditionalContext(res79.stdout).length;
     const aboveThresholdChars = extractAdditionalContext(res81.stdout).length;
@@ -1603,7 +1603,7 @@ export function compareReports({ baseline = null, abReport = null, sliceChecks }
       findings.push({
         code: 'S8_SUBAGENT_WRAPUP_REGRESSION',
         area: 's8_subagent_wrapup_threshold',
-        message: 'Subagent 80K wrap-up threshold or 200c cap / dedup invariant failed.',
+        message: 'Subagent 300K wrap-up threshold or 200c cap / dedup invariant failed.',
         actual: {
           belowThresholdChars: s8?.belowThresholdChars,
           aboveThresholdChars: s8?.aboveThresholdChars,

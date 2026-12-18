@@ -8,6 +8,18 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-18: A failed swarm run now exits non-zero, and two hook counters match their guidance
+
+A review of PRs 79-94 found three defects that no pull request covered.
+
+### Fixed
+- `aw-memory swarm run` exited `0` even when every task failed, so scripts and CI read a dead run as success. It now exits `1` unless every task ended `done`, which includes a partial failure and a wave 2 refused by the concurrency check. `--json` output is unchanged.
+- The routing nudge split a command line on every operator character, so `2>&1` was read as a background `&` and could count one launch twice. Redirects are no longer separators; each fragment that is itself a headless launch still counts once (`cd x && claude -p y` is one, `claude -p a && claude -p b` is two). Operators inside quotes or heredocs still split, as before.
+- The subagent wrap-up reminder fired at `80,000` tokens, while the subagent-orchestration skill and its brief template tell subagents to checkpoint at about `300K`. The hook now reminds at `300,000`, the number the skill states, so the two no longer disagree.
+
+### How to use
+Nothing to do. The next install picks it up. A caller that ran `aw-memory swarm run` and ignored the exit code now sees `1` on a failed run; check `--json` for which task failed.
+
 ## 2026-12-18: Swarm worker capabilities are configurable per profile, so opencode can review
 
 `opencode` was refused for every read-only swarm job because the allowed harnesses were hard-coded. A worker profile can now declare what it may do, with the launch enforcing it where that is possible.
