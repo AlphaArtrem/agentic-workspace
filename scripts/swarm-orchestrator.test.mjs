@@ -1223,6 +1223,8 @@ test('check-merge: a diff of exactly the cap is allowed and GIT_CONFIG_* in the 
 
 test('check-merge: a diff just over the cap is refused even when GIT_CONFIG_* (diff.noprefix) would shrink it under the cap', () => {
   const { repo, wt, baseSha, verdict } = reviewedBranch();
+  // A developer's global diff.noprefix must not shift the plain length: the repo-local setting overrides it.
+  mustGit(repo, 'config', 'diff.noprefix', 'false');
   // Many one-line files: diff.noprefix drops "a/" and "b/" (6 chars per file), so ~450 files move the length by ~2.7K.
   const FILES = 450;
   for (let i = 0; i < FILES; i++) writeFileSync(join(wt.path, `f${String(i).padStart(3, '0')}.txt`), 'x\n');
