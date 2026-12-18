@@ -1912,7 +1912,8 @@ touch "$STATE"
 case "$cmd" in
   print)
     label="\${1##*/}"
-    grep -Fxq "$label" "$STATE"
+    grep -Fxq "$label" "$STATE" || exit 1
+    printf 'path = %s\\n' "$AW_HOME/Library/LaunchAgents/$label.plist"
     ;;
   bootout)
     label="\${1##*/}"
