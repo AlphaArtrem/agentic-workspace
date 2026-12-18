@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { createClaudeAdapter, toolResultText } from './lib/transcript/claude.mjs';
 import { createEventLog, readEventsFrom } from './lib/transcript/event-log.mjs';
 import { redactSecrets } from './lib/swarm-transcript.mjs';
-import { CAPS, diffFromHunks, diffFromPair, oneLine, sanitizeEvent } from './lib/transcript/events.mjs';
+import { startTool, CAPS, diffFromHunks, diffFromPair, oneLine, sanitizeEvent } from './lib/transcript/events.mjs';
 
 const FIXTURE = fileURLToPath(new URL('./test-fixtures/transcripts/claude/headless-stream.jsonl', import.meta.url));
 const run = (lines) => {
@@ -181,11 +181,22 @@ test('a label with up to 128 characters before the key word still masks the valu
 });
 
 test('redaction stays linear on 5 MB of repeated label words', () => {
+  const timed = (fn) => { const started = performance.now(); fn(); return performance.now() - started; };
   for (const unit of ['key', 'token_', 'a.auth-', 'secret:']) {
     const text = unit.repeat(Math.ceil(5_000_000 / unit.length));
-    const started = Date.now();
-    redactSecrets(text);
-    sanitizeEvent({ kind: 'assistant', text });
-    assert.ok(Date.now() - started < 3000, `${unit} took ${Date.now() - started}ms`);
+    // Measured at 0.2-0.8 s locally; 2 s leaves margin for a slow CI runner while still catching quadratic time.
+    assert.ok(timed(() => redactSecrets(text)) < 2000, `redactSecrets ${unit}`);
+    assert.ok(timed(() => sanitizeEvent({ kind: 'assistant', text })) < 2000, `sanitizeEvent ${unit}`);
   }
+});
+
+test('an unknown tool name straddling the title cut keeps no prefix of an env secret', () => {
+  const secret = 'envSECRET99999999999999';
+  const dir = mkdtempSync(join(tmpdir(), 'aw-title-'));
+  const file = join(dir, 'e.events.log');
+  const log = createEventLog({ file, secrets: [secret] });
+  try { log.emit(startTool({ id: 't', name: `${'x'.repeat(110)} ${secret}`, input: {} })); } finally { log.end(); }
+  const text = JSON.stringify(readEventsFrom(file).events);
+  rmSync(dir, { recursive: true, force: true });
+  assert.doesNotMatch(text, /envSEC|SECRET9/);
 });

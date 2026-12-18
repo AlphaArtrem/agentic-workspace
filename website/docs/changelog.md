@@ -11,7 +11,7 @@ Notable changes, newest first. Each milestone names the pull request or commits 
 ## 2026-12-18: Swarm transcript redaction closes two remaining gaps
 
 ### Fixed
-- The short summaries the adapters cut themselves (a tool's one-line command, notes and error text) did not know the worker's environment secrets, so a credential value straddling the cut left a readable prefix (a Bash command with an env secret near character 170 showed most of it). The cut now consults the credential values of every open event log and masks them whole first.
+- The short summaries the adapters cut themselves (a tool's one-line command, notes and error text) did not know the worker's environment secrets, so a credential value straddling the cut left a readable prefix (a Bash command with an env secret near character 170 showed most of it). The cut now consults the credential values of every open event log and masks them whole first. The same holds for an unknown tool's name used as the card title, and a finished worker's event log is now closed, which releases those credential values and the open file.
 - The labelled-secret pattern (`key=…`, `token: …`) looked only 64 characters past the label word, so a value after a very long label (for example `prefixtoken` plus 80 characters before `=`) stayed visible. It now looks 128 characters; 5 MB of repeated label words still masks in under a second.
 
 ### How to use

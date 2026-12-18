@@ -40,6 +40,7 @@ export function registerSecrets(secrets = []) {
   ambientSecrets.set(token, secrets.filter(Boolean));
   return () => { ambientSecrets.delete(token); };
 }
+export const openSecretCount = () => ambientSecrets.size;
 const allSecrets = (secrets) => [...secrets, ...[...ambientSecrets.values()].flat()];
 
 // Mask secrets and static secret shapes, then cut: the one-line summaries and notes that adapters cut themselves
@@ -165,7 +166,7 @@ export function startTool({ id, name, input, detail, ts, parent, mcp }) {
   const family = mcpName ? 'mcp' : toolFamily(name);
   return {
     kind: 'tool', id: String(id), name: String(name ?? ''), family, ts: ts ?? null,
-    title: mcpName ? `${mcpName.server} · ${mcpName.tool}` : family === 'other' && name ? String(name).slice(0, CAPS.title) : familyTitle(family),
+    title: mcpName ? `${mcpName.server} · ${mcpName.tool}` : family === 'other' && name ? oneLine(name, CAPS.title) : familyTitle(family),
     input: inputSummary(family, input), ...(detail ? { detail } : {}),
     status: 'running', ...(mcpName ? { mcp: mcpName } : {}), ...(parent ? { parent } : {}),
   };
