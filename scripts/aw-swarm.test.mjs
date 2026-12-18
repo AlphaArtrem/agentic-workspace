@@ -271,3 +271,30 @@ test('validatePlan: a task gives a tier or a profileId; profileId wins; bad tier
   assert.throws(() => validatePlan({ threadId: 't1', wave1: [{ id: 'a', prompt: 'p', tier: 'huge' }] }), /tier must be one of/);
   assert.throws(() => validatePlan({ threadId: 't1', wave1: [{ id: 'a', prompt: 'p' }] }), /profileId/);
 });
+
+test('profiles shows tier, family and capabilities, with where each capability comes from', async (t) => {
+  const dir = tempDir(t);
+  const file = join(dir, 'profiles.json');
+  writeFileSync(file, JSON.stringify({
+    version: 1,
+    profiles: [
+      { id: 'oc-ro', harness: 'opencode', model: 'nano-gpt/deepseek/deepseek-v4.1-flash-1214:thinking', family: 'local', tier: 'fast', readOnly: true, sandboxedReader: true, critic: true },
+      { id: 'oc-w', harness: 'opencode', sandboxedWriter: true, attest: { sandboxedWriter: true } },
+    ],
+  }));
+  const env = { AW_WORKER_PROFILES: file, AW_WORKER_HEALTH_FILE: join(dir, 'health.json') };
+  const { code, out } = await run(['profiles', '--json'], { env, cwd: dir });
+  assert.equal(code, 0);
+  const { profiles, errors } = JSON.parse(out);
+  assert.deepEqual(errors, []);
+  const byId = Object.fromEntries(profiles.map((p) => [p.id, p]));
+  assert.equal(byId['oc-ro'].tier, 'fast');
+  assert.deepEqual(byId['oc-ro'].capabilities, { readOnly: 'enforced', sandboxedReader: 'enforced', sandboxedWriter: false, critic: true });
+  assert.equal(byId['oc-w'].capabilities.sandboxedWriter, 'attested');
+  assert.deepEqual(byId.claude.capabilities, { readOnly: 'default', sandboxedReader: 'default', sandboxedWriter: 'default' });
+  assert.deepEqual(byId.opencode.capabilities, { readOnly: false, sandboxedReader: false, sandboxedWriter: false });
+  assert.equal(byId.claude.tier, null);
+  const human = await run(['profiles'], { env, cwd: dir });
+  assert.match(human.out, /oc-ro \[opencode\/local\/fast\] readOnly\(enforced\),sandboxedReader\(enforced\),critic /);
+  assert.match(human.out, /opencode \[opencode\/unknown\/no tier\] no capabilities /);
+});

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { cleanupActiveProcessGroups } from './lib/process-supervisor.mjs';
 import * as realRegistry from './lib/worker-registry.mjs';
+import { changedPaths, repoFingerprint } from './lib/swarm-repo-guard.mjs';
 import {
   MAX_CRITIC_DIFF_CHARS, addsGitlink, assertWorkerGuards, defaultRtkWired, boundedPool, capDiff, checkMergeAllowed, computeConcurrency, defaultGit, lastResultLine, parseCriticVerdict,
   parseMemAvailable, parseVmStat, prepareWorktree, pruneSwarm, readHardware, readSwarmState, recordCriticVerdict,
@@ -1237,4 +1238,52 @@ test('a critic whose output was cut at the capture cap never approves, even if a
   const [verdict] = result.verdicts;
   assert.equal(verdict.verdict, 'none');
   assert.equal(verdict.error, 'critic_output_truncated');
+});
+
+// ---------------------------------------------------------------- read-only workers must leave the checkout unchanged
+
+test('repo guard: fingerprint sees new, edited-again and removed files, and ignores .aw', () => {
+  const { repo } = makeRepo();
+  writeFileSync(join(repo, 'a.txt'), 'two\n'); // already modified before the wave
+  const before = repoFingerprint(git, repo);
+  assert.equal(before.ok, true);
+  assert.deepEqual(changedPaths(before, repoFingerprint(git, repo)), []);
+  mkdirSync(join(repo, '.aw'), { recursive: true });
+  writeFileSync(join(repo, '.aw', 'state.json'), '{}');
+  assert.deepEqual(changedPaths(before, repoFingerprint(git, repo)), []);
+  writeFileSync(join(repo, 'a.txt'), 'three\n'); // edited again: same status code, new content hash
+  writeFileSync(join(repo, 'new.txt'), 'n');
+  assert.deepEqual(changedPaths(before, repoFingerprint(git, repo)), ['a.txt', 'new.txt']);
+  mustGit(repo, 'commit', '-qam', 'moved');
+  assert.ok(changedPaths(before, repoFingerprint(git, repo)).includes('HEAD'));
+  assert.equal(repoFingerprint(git, tmp('aw-not-a-repo-')).ok, false);
+});
+
+async function runReadOnlyWave(repo, code) {
+  const profiles = new Map([['worker', mkProfile('worker', 'claude')]]);
+  const registry = { ...fakeRegistry(), buildWorkerLaunch: (profile, { cwd }) => ({ bin: node, args: ['-e', code], stdin: null, cwd }) };
+  return runSwarm({
+    repo, threadId: 't', registry, profiles, git, env: { ...process.env, AW_SWARM_HOME: tmp('aw-swarm-home-') },
+    hardware: { perfCores: 10, availableRamBytes: 24 * GiB, freeDiskBytes: 100 * GiB },
+    wave1: [{ id: 'reader', profileId: 'worker', prompt: 'look' }],
+    guardOptions: { status: () => ({ claude: { installed: true, path: '/x' } }), rtk: { find: () => null } },
+    freeDisk: () => 100 * GiB, timeoutMs: 20_000,
+  });
+}
+
+test('runSwarm: a read-only worker that leaves the checkout unchanged stays done', async () => {
+  const { repo } = makeRepo();
+  const result = await runReadOnlyWave(repo, 'process.stdout.write(require("node:fs").readFileSync("a.txt","utf8"))');
+  assert.equal(result.wave1[0].status, 'done');
+});
+
+test('runSwarm: a read-only worker that creates a file fails with read_only_violation', async () => {
+  const { repo } = makeRepo();
+  const result = await runReadOnlyWave(repo, 'require("node:fs").writeFileSync("created.txt","x")');
+  const [outcome] = result.wave1;
+  assert.equal(outcome.status, 'failed');
+  assert.equal(outcome.error, 'read_only_violation');
+  assert.deepEqual(outcome.changedPaths, ['created.txt']);
+  assert.match(outcome.detail, /created\.txt/);
+  assert.equal(readSwarmState(repo, 't').workers.reader.status, 'failed');
 });

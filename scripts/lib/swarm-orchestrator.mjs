@@ -33,6 +33,7 @@ import {
   installSignalCleanup, isGroupAlive, killProcessGroup, signalKillSync, spawnInProcessGroup, startDeadlineWatchdog,
 } from './process-supervisor.mjs';
 import { protectedPathReason } from './vm-guard.mjs';
+import { changedPaths, describeViolation, repoFingerprint } from './swarm-repo-guard.mjs';
 import { VM_GUARD_APPS, vmGuardStatus } from './vm-guard-install.mjs';
 import { machineHasTorVm } from './vm-guard-host.mjs';
 import { findRtkOnPath, hasExternalRtkHook, rtkHookInstalled } from './rtk-wiring.mjs';
@@ -594,7 +595,7 @@ async function runTask(task, ctx) {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const now = ctx.now();
     const selection = ctx.registry.selectProfile(ctx.profiles, task.profileId, {
-      tier: task.profileId ? undefined : task.tier, health: healthNow(), now, requireReadOnlyHarness: Boolean(task.readOnly), requireSandboxedWriter: !task.readOnly,
+      tier: task.profileId ? undefined : task.tier, health: healthNow(), now, verifyReadOnly: ctx.verifyReadOnly ? (candidate) => ctx.verifyReadOnly(candidate, task) : undefined, requireReadOnlyHarness: Boolean(task.readOnly), requireSandboxedWriter: !task.readOnly,
       requireSandboxedReader: Boolean(task.readOnly) && !task.isolated, excludeFamily: task.excludeFamily,
     });
     skipped.push(...(selection.skipped ?? []));
@@ -628,10 +629,10 @@ async function runTask(task, ctx) {
 // tasks: [{ id, prompt, profileId, readOnly, cwd? }]; execute(task, profile, attempt) -> run outcome.
 export function runWave({
   tasks, maxWorkers, registry, profiles, execute, healthFile = null, health = () => ({ version: 1, providers: {} }),
-  now = () => new Date(), beforeRetry = null,
+  now = () => new Date(), beforeRetry = null, verifyReadOnly = null,
 }) {
   tasks.forEach((t) => validateId(t.id));
-  const ctx = { registry, profiles, execute, healthFile, health, now, beforeRetry };
+  const ctx = { registry, profiles, execute, healthFile, health, now, beforeRetry, verifyReadOnly };
   return boundedPool(tasks, maxWorkers, (task) => runTask(task, ctx));
 }
 
@@ -690,7 +691,7 @@ function makeExecutor({ repo, threadId, wave, registry, profiles, guardOptions, 
       }
       const launch = registry.buildWorkerLaunch(profile, { prompt: task.prompt, cwd, readOnly: Boolean(task.readOnly), isolated: task.isolated === true, outputFile: null, live: Boolean(session), sessionId: copilotSessionId });
       result = await runner({
-        launch, env: workerEnv, timeoutMs, idleTtlMs,
+        launch, env: { ...workerEnv, ...launch.env }, timeoutMs, idleTtlMs,
         onEvent: (e) => {
           if (e.type === 'start') updateWorkerState(repo, threadId, task.id, { pid: e.pid, pgid: e.pgid });
           else if (e.type === 'output') {
@@ -906,6 +907,20 @@ async function reviewWorker({ item, profiles, registry, health, now, git, baseSh
   };
 }
 
+// Fails the finished wave-1 tasks when the checkout changed while they ran (see swarm-repo-guard.mjs).
+function failReadOnlyViolations(results, before, { git, root, threadId }) {
+  const after = repoFingerprint(git, root);
+  // Fail closed: a checkout that cannot be read afterwards cannot be shown unchanged.
+  const paths = after.ok ? changedPaths(before, after) : ['(checkout unreadable after the wave)'];
+  if (paths.length === 0) return results;
+  const detail = describeViolation(paths);
+  return results.map((outcome) => {
+    if (outcome.status !== 'done') return outcome;
+    updateWorkerState(root, threadId, outcome.id, { status: 'failed', error: 'read_only_violation' });
+    return { ...outcome, status: 'failed', error: 'read_only_violation', detail, changedPaths: paths.slice(0, 20) };
+  });
+}
+
 export async function runSwarm({
   repo, threadId, wave1 = [], wave2 = [], registry, profiles, hardware, critic = true, git = defaultGit,
   guardOptions = {}, timeoutMs = 10 * 60_000, idleTtlMs = DEFAULT_IDLE_TTL_MS, env = process.env,
@@ -926,7 +941,15 @@ export async function runSwarm({
   writeSwarmState(root, { ...readSwarmState(root, threadId, baseSha), baseSha });
   registerRepoForBoard(root, env);
 
-  const waveOptions = { registry: adapter, profiles: registryProfiles, healthFile, health, now };
+  // A harness whose read-only mode is enforced by its launch (opencode) is checked in the task's cwd with the
+  // worker's own environment before it may take a read-only task. Missing adapter support means refused.
+  const verifyReadOnly = (profile, task) => {
+    if (!adapter.verifyReadOnly) return { ok: false, reason: 'registry cannot verify read-only enforcement' };
+    const launchEnv = adapter.resolveLaunchEnv(profile, env);
+    if (!launchEnv.ok) return { ok: false, reason: launchEnv.error };
+    return adapter.verifyReadOnly(profile, { cwd: task.cwd ?? root, env: scopedKeyEnv(launchEnv.env, profile, registryProfiles) });
+  };
+  const waveOptions = { registry: adapter, profiles: registryProfiles, healthFile, health, now, verifyReadOnly };
   const exec = (wave) => makeExecutor({
     repo: root, threadId, wave, registry: adapter, profiles: registryProfiles, guardOptions, timeoutMs, idleTtlMs, env, runner, git, baseSha, limitProbe,
   });
@@ -940,7 +963,11 @@ export async function runSwarm({
 
   mark(wave1, 1);
   // Only the critic is isolated (it alone runs in an empty scratch dir): a caller's task can never claim it.
-  const results1 = await runWave({ ...waveOptions, tasks: wave1.map((t) => ({ ...t, readOnly: true, isolated: false })), maxWorkers: conc.maxWorkers, execute: exec(1) });
+  // Wave 1 is read-only in the main checkout: it must come out exactly as it went in.
+  const before = wave1.length ? repoFingerprint(git, root) : null;
+  if (before && !before.ok) process.emitWarning(`read-only check skipped, cannot fingerprint the checkout: ${before.error}`);
+  const raw1 = await runWave({ ...waveOptions, tasks: wave1.map((t) => ({ ...t, readOnly: true, isolated: false })), maxWorkers: conc.maxWorkers, execute: exec(1) });
+  const results1 = before?.ok ? failReadOnlyViolations(raw1, before, { git, root, threadId }) : raw1;
   if (!wave2.length) return { baseSha, concurrency: conc, wave1: results1, wave2: [], verdicts: [] };
   if (conc.ramCap === 0 || !conc.diskOk) {
     return { baseSha, concurrency: conc, wave1: results1, wave2: [], verdicts: [], wave2Refused: conc.reasons };
