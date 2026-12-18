@@ -21,11 +21,10 @@ const LAUNCH_PREFIX = '(?:(?:\\w+=\\S*|env|nohup|do|xargs(?:\\s+-\\S+(?:\\s+\\d+
 const HEADLESS_LAUNCH = new RegExp(`^${LAUNCH_PREFIX}(?:(?:claude|copilot|cursor-agent|agy)\\s(?:(?!--\\s).)*?(?:-p|--print|--prompt)\\b|codex\\s(?:-\\S+\\s+\\S+\\s+)*exec\\b|opencode\\s+run\\b)`);
 const HEADLESS_LAUNCHES_FOR_SWARM = 2;
 export function countHeadlessLaunches(command) {
-  // `&&` and `||` join steps of one command line and `|` pipes them; only `;`, a lone `&` (background, not `2>&1` or `&>`) and a newline
-  // start another command. Splitting on every operator char counted `a && b` as two workers.
-  return stripRtk(command).split(/;|\n|(?<![&|>])&(?![&>])/).reduce((count, command) => (
-    count + (command.split(/&&|\|\|?/).some((segment) => HEADLESS_LAUNCH.test(segment.trim())) ? 1 : 0)
-  ), 0);
+  // Count each fragment that is itself a headless launch. Fragments split on `;`, `&&`, `||`, `|`, a background `&`
+  // and a newline; `2>&1` and `&>` are redirects, not separators. `cd x && claude -p y` is one launch, `a && b` of two is two.
+  // Known limit (also on main): operators inside quotes or heredocs still split.
+  return stripRtk(command).split(/;|\n|&&|\|\|?|(?<![&|>])&(?![&>])/).filter((fragment) => HEADLESS_LAUNCH.test(fragment.trim())).length;
 }
 const EDIT_TOOLS = new Set(['Edit', 'MultiEdit', 'Write', 'NotebookEdit']);
 const SEARCH_TOOLS = new Set(['Grep', 'Glob']);

@@ -14,7 +14,7 @@ A review of PRs 79-94 found three defects that no pull request covered.
 
 ### Fixed
 - `aw-memory swarm run` exited `0` even when every task failed, so scripts and CI read a dead run as success. It now exits `1` unless every task ended `done`, which includes a partial failure and a wave 2 refused by the concurrency check. `--json` output is unchanged.
-- The routing nudge counted `claude -p "x" && claude -p "y"` (and `||` and pipe chains) as two headless launches and told the agent to use a swarm. A command line now counts a launch once; `;`, a background `&` and a new line still start another, so `a & b & wait` still counts two.
+- The routing nudge split a command line on every operator character, so `2>&1` was read as a background `&` and could count one launch twice. Redirects are no longer separators; each fragment that is itself a headless launch still counts once (`cd x && claude -p y` is one, `claude -p a && claude -p b` is two). Operators inside quotes or heredocs still split, as before.
 - The subagent wrap-up reminder fired at `80,000` tokens, while the subagent-orchestration skill and its brief template tell subagents to checkpoint at about `300K`. The hook now reminds at `300,000`, the number the skill states, so the two no longer disagree.
 
 ### How to use

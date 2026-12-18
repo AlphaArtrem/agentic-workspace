@@ -906,22 +906,22 @@ test('common launch forms count: env prefix, loops, xargs, absolute path, long f
   }
 });
 
-test('a headless launch counts once per command, not once per && / || / pipe fragment', () => {
+test('each fragment that is itself a headless launch counts once; non-launch fragments do not', () => {
   const launch = 'claude -p "x"';
   assert.equal(countHeadlessLaunches(launch), 1);
-  assert.equal(countHeadlessLaunches(`${launch} && ${launch}`), 1);
-  assert.equal(countHeadlessLaunches(`${launch} || ${launch}`), 1);
+  assert.equal(countHeadlessLaunches(`cd repo && ${launch}`), 1);
   assert.equal(countHeadlessLaunches(`cd repo && ${launch} && echo done`), 1);
-  assert.equal(countHeadlessLaunches(`${launch} | tee out.txt`), 1);
-  assert.equal(countHeadlessLaunches(`${launch} 2>&1 | ${launch}`), 1);
-  // Real separate launches: `;`, a background `&` and a newline each start another command.
+  assert.equal(countHeadlessLaunches(`${launch} 2>&1 | tee out.txt`), 1);
+  assert.equal(countHeadlessLaunches(`${launch} &> out.txt`), 1);
+  assert.equal(countHeadlessLaunches(`${launch} && ${launch}`), 2);
+  assert.equal(countHeadlessLaunches(`${launch} || ${launch}`), 2);
+  assert.equal(countHeadlessLaunches(`${launch} | ${launch}`), 2);
   assert.equal(countHeadlessLaunches(`${launch}; codex exec "y"`), 2);
   assert.equal(countHeadlessLaunches(`${launch} & claude -p "y" & wait`), 2);
   assert.equal(countHeadlessLaunches(`${launch}\ncodex exec "y"`), 2);
-  assert.equal(countHeadlessLaunches(`${launch} && echo a; ${launch} && echo b`), 2);
-  const oneChain = updateTask(emptyTask(), [bash(`${launch} && ${launch}`)]);
-  assert.equal(oneChain.headlessLaunches, 1);
-  assert.equal(nudgeFor(oneChain), null);
+  const oneLaunch = updateTask(emptyTask(), [bash(`cd repo && ${launch} 2>&1 | tee out`)]);
+  assert.equal(oneLaunch.headlessLaunches, 1);
+  assert.equal(nudgeFor(oneLaunch), null);
 });
 
 test('commands that only mention headless CLIs do not count as launches', () => {
