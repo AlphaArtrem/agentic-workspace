@@ -154,6 +154,7 @@ export function describeProfiles({ env, now = new Date() } = {}) {
     return {
       id: profile.id, kind: profile.kind, harness: profile.harness, model: profile.model ?? null, family: profile.family,
       tier: profile.tier ?? null, capabilities: describeCapabilities(profile),
+      ...(profile.harness === 'opencode' && profile.sandboxedWriter ? { warning: 'attested opencode writer runs with --auto: it can write outside its worktree, including the verdict store' } : {}),
       ...(profile.baseUrl ? { base_url_id: profile.healthKey.split(':').slice(1).join(':') } : {}),
       ...(profile.apiKeyEnv ? { apiKeyEnv: profile.apiKeyEnv } : {}),
       fallbackProfileIds: profile.fallbackProfileIds,
@@ -213,7 +214,7 @@ function capabilityText(capabilities) {
 
 function summaryLine(command, result) {
   if (command === 'hardware') return `workers ${result.maxWorkers} (cpu ${result.cpuCap}, ram ${result.ramCap}), disk ${result.diskOk ? 'ok' : 'below 5 GiB'}`;
-  if (command === 'profiles') return result.profiles.map((p) => `${p.id} [${p.harness}/${p.family}/${p.tier ?? 'no tier'}] ${capabilityText(p.capabilities)} ${p.available ? 'available' : `cooling down until ${p.until} (${p.class})`}`).join('\n');
+  if (command === 'profiles') return result.profiles.map((p) => `${p.id} [${p.harness}/${p.family}/${p.tier ?? 'no tier'}] ${capabilityText(p.capabilities)}${p.warning ? ` WARNING: ${p.warning}` : ''} ${p.available ? 'available' : `cooling down until ${p.until} (${p.class})`}`).join('\n');
   if (command === 'check-merge') return result.ok ? 'merge allowed' : `merge refused: ${result.reason}`;
   return JSON.stringify(result, null, 2);
 }

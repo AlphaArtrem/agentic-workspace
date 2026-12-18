@@ -16,7 +16,8 @@ Notable changes, newest first. Each milestone names the pull request or commits 
 - Profile fields `readOnly`, `sandboxedReader` and `sandboxedWriter` (booleans), `attest` for a capability only you can vouch for, and `critic` to allow a profile as the critic. Defaults come from the harness and are unchanged: with no configuration `opencode` is still refused and `claude` and `codex` keep what they had.
 - opencode read-only profiles run through a deny-by-default agent (read, glob, grep and list only, `.env` files unreadable), never `--auto`. Before use the swarm checks opencode's effective permissions for that agent in the task's folder; if it cannot prove them the profile is skipped with `read_only_not_enforced`.
 - After the Wave 1 read-only jobs the swarm compares the checkout with how it was and fails the finished tasks with `read_only_violation` and the changed paths if anything changed.
-- `aw-memory swarm profiles` shows each profile's family, tier and capabilities, marked `default`, `enforced` or `attested`.
+- `aw-memory swarm profiles` shows each profile's family, tier and capabilities, marked `default`, `enforced` or `attested`, and warns for an attested opencode writer, which runs with `--auto` and can write outside its worktree.
+- The read-only wave check also covers git-ignored files, symlink targets and the repository's hooks and config, and fails the tasks when the checkout cannot be read before the wave.
 
 ### Fixed
 - opencode's `plan` agent, previously used for read-only runs, allows shell commands, so it was not read-only. It is no longer used.

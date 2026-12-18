@@ -909,11 +909,11 @@ async function reviewWorker({ item, profiles, registry, health, now, git, baseSh
 
 // Fails the finished wave-1 tasks when the checkout changed while they ran (see swarm-repo-guard.mjs).
 function failReadOnlyViolations(results, before, { git, root, threadId }) {
-  const after = repoFingerprint(git, root);
-  // Fail closed: a checkout that cannot be read afterwards cannot be shown unchanged.
-  const paths = after.ok ? changedPaths(before, after) : ['(checkout unreadable after the wave)'];
+  // Fail closed both ways: a checkout that cannot be read before or after cannot be shown unchanged.
+  const after = before.ok ? repoFingerprint(git, root) : null;
+  const paths = !before.ok ? ['(checkout unreadable before the wave)'] : (after.ok ? changedPaths(before, after) : ['(checkout unreadable after the wave)']);
   if (paths.length === 0) return results;
-  const detail = describeViolation(paths);
+  const detail = !before.ok ? 'checkout unreadable before the wave' : describeViolation(paths);
   return results.map((outcome) => {
     if (outcome.status !== 'done') return outcome;
     updateWorkerState(root, threadId, outcome.id, { status: 'failed', error: 'read_only_violation' });
@@ -965,9 +965,8 @@ export async function runSwarm({
   // Only the critic is isolated (it alone runs in an empty scratch dir): a caller's task can never claim it.
   // Wave 1 is read-only in the main checkout: it must come out exactly as it went in.
   const before = wave1.length ? repoFingerprint(git, root) : null;
-  if (before && !before.ok) process.emitWarning(`read-only check skipped, cannot fingerprint the checkout: ${before.error}`);
   const raw1 = await runWave({ ...waveOptions, tasks: wave1.map((t) => ({ ...t, readOnly: true, isolated: false })), maxWorkers: conc.maxWorkers, execute: exec(1) });
-  const results1 = before?.ok ? failReadOnlyViolations(raw1, before, { git, root, threadId }) : raw1;
+  const results1 = before ? failReadOnlyViolations(raw1, before, { git, root, threadId }) : raw1;
   if (!wave2.length) return { baseSha, concurrency: conc, wave1: results1, wave2: [], verdicts: [] };
   if (conc.ramCap === 0 || !conc.diskOk) {
     return { baseSha, concurrency: conc, wave1: results1, wave2: [], verdicts: [], wave2Refused: conc.reasons };

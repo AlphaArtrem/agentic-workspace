@@ -291,10 +291,13 @@ test('profiles shows tier, family and capabilities, with where each capability c
   assert.equal(byId['oc-ro'].tier, 'fast');
   assert.deepEqual(byId['oc-ro'].capabilities, { readOnly: 'enforced', sandboxedReader: 'enforced', sandboxedWriter: false, critic: true });
   assert.equal(byId['oc-w'].capabilities.sandboxedWriter, 'attested');
+  assert.match(byId['oc-w'].warning, /outside its worktree/);
+  assert.equal(byId['oc-ro'].warning, undefined);
   assert.deepEqual(byId.claude.capabilities, { readOnly: 'default', sandboxedReader: 'default', sandboxedWriter: 'default' });
   assert.deepEqual(byId.opencode.capabilities, { readOnly: false, sandboxedReader: false, sandboxedWriter: false });
   assert.equal(byId.claude.tier, null);
   const human = await run(['profiles'], { env, cwd: dir });
   assert.match(human.out, /oc-ro \[opencode\/local\/fast\] readOnly\(enforced\),sandboxedReader\(enforced\),critic /);
+  assert.match(human.out, /oc-w \[.*WARNING: attested opencode writer/);
   assert.match(human.out, /opencode \[opencode\/unknown\/no tier\] no capabilities /);
 });

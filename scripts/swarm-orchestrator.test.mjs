@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, symlinkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -1259,11 +1259,11 @@ test('repo guard: fingerprint sees new, edited-again and removed files, and igno
   assert.equal(repoFingerprint(git, tmp('aw-not-a-repo-')).ok, false);
 });
 
-async function runReadOnlyWave(repo, code) {
+async function runReadOnlyWave(repo, code, gitImpl = git) {
   const profiles = new Map([['worker', mkProfile('worker', 'claude')]]);
   const registry = { ...fakeRegistry(), buildWorkerLaunch: (profile, { cwd }) => ({ bin: node, args: ['-e', code], stdin: null, cwd }) };
   return runSwarm({
-    repo, threadId: 't', registry, profiles, git, env: { ...process.env, AW_SWARM_HOME: tmp('aw-swarm-home-') },
+    repo, threadId: 't', registry, profiles, git: gitImpl, env: { ...process.env, AW_SWARM_HOME: tmp('aw-swarm-home-') },
     hardware: { perfCores: 10, availableRamBytes: 24 * GiB, freeDiskBytes: 100 * GiB },
     wave1: [{ id: 'reader', profileId: 'worker', prompt: 'look' }],
     guardOptions: { status: () => ({ claude: { installed: true, path: '/x' } }), rtk: { find: () => null } },
@@ -1286,4 +1286,35 @@ test('runSwarm: a read-only worker that creates a file fails with read_only_viol
   assert.deepEqual(outcome.changedPaths, ['created.txt']);
   assert.match(outcome.detail, /created\.txt/);
   assert.equal(readSwarmState(repo, 't').workers.reader.status, 'failed');
+});
+
+test('runSwarm: a checkout that cannot be fingerprinted before the wave fails the read-only tasks', async () => {
+  const { repo } = makeRepo();
+  const failingStatus = (args, opts) => (args.includes('status') ? { status: 128, stdout: '', stderr: 'boom' } : git(args, opts));
+  const result = await runReadOnlyWave(repo, 'process.stdout.write("ok")', failingStatus);
+  const [outcome] = result.wave1;
+  assert.equal(outcome.status, 'failed');
+  assert.equal(outcome.error, 'read_only_violation');
+  assert.match(outcome.detail, /unreadable before the wave/);
+});
+
+test('repo guard: ignored files, git hooks and config, symlink targets and the swarm dir', () => {
+  const { repo } = makeRepo();
+  writeFileSync(join(repo, '.gitignore'), '*.log\n');
+  mustGit(repo, 'add', '.');
+  mustGit(repo, 'commit', '-q', '-m', 'ignore');
+  symlinkSync('a.txt', join(repo, 'link'));
+  const before = repoFingerprint(git, repo);
+  assert.deepEqual(changedPaths(before, repoFingerprint(git, repo)), []);
+  writeFileSync(join(repo, 'x.log'), 'ignored');
+  assert.ok(changedPaths(before, repoFingerprint(git, repo)).includes('x.log'), 'ignored file');
+  const hook = join(repo, '.git', 'hooks', 'post-checkout');
+  writeFileSync(hook, '#!/bin/sh\n');
+  assert.ok(changedPaths(before, repoFingerprint(git, repo)).some((p) => p.endsWith('hooks/post-checkout')), 'hook');
+  rmSync(join(repo, 'link'));
+  symlinkSync('/etc/hosts', join(repo, 'link'));
+  assert.ok(changedPaths(before, repoFingerprint(git, repo)).includes('link'), 'repointed symlink');
+  const mid = repoFingerprint(git, repo);
+  writeFileSync(join(repo, '.git', 'config'), `${readFileSync(join(repo, '.git', 'config'), 'utf8')}[alias]\n\tx = !true\n`);
+  assert.ok(changedPaths(mid, repoFingerprint(git, repo)).some((p) => p.endsWith('/config')), 'git config');
 });

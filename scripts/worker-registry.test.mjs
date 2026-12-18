@@ -608,9 +608,6 @@ test('capabilities: a declared opencode read-only profile is accepted without at
   // "nano-gpt" matches the openai name pattern, so a profile like this should declare its family.
   assert.equal(result.profile.family, 'openai');
   assert.equal(validateProfile(ocRaw({ family: 'local' })).profile.family, 'local');
-  // "nano-gpt" matches the openai name pattern, so a profile like this should declare its family.
-  assert.equal(result.profile.family, 'openai');
-  assert.equal(validateProfile(ocRaw({ family: 'local' })).profile.family, 'local');
 });
 
 test('capabilities: raising one that cannot be enforced needs attest, and attest must match', () => {
