@@ -24,6 +24,12 @@ test('scripts/aw-memory.mjs shim preserves .aw/memory layout and delegates to pa
   env.USERPROFILE = dir;
   env.AW_MEMORY_DISCOVERY = 'off';
 
+  for (const args of [['--help'], ['--help', '--all'], ['setup', '--help']]) {
+    const { stdout } = await execFile(process.execPath, [cli, ...args], { env });
+    assert.match(stdout, /aw-memory /);
+    assert.doesNotMatch(stdout, /\bMnema —|^ {2}mnema |~\/\.mnema\//m);
+  }
+
   const init = await execFile(process.execPath, [cli, 'init', '--root', dir], { env });
   assert.match(init.stdout, /\.aw\/memory/);
   await readFile(join(dir, '.aw', 'memory', 'events.jsonl'), 'utf8');
@@ -63,6 +69,35 @@ test('the global Project Context rule reaches every generated instruction file',
     assert.match(contents, /\*\*Memory is SSOT\.\*\* Save verified learnings with `aw-memory close-session`; update built product\/API docs, not internal docs unless asked\./, path);
     assert.match(contents, /record `aw-memory stage` when the stage changes and `aw-memory handoff` before ending unfinished work; the first write starts project memory/, path);
   }
+});
+
+test('Codex prompt hooks retrieve new AW records and avoid repeating unchanged context', async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'aw-codex-task-memory-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cli = fromRepoRoot('scripts', 'aw-memory.mjs');
+  const env = { ...process.env, AW_HOME: root, AW_MEMORY_DISCOVERY: 'off' };
+  const run = (args, input) => {
+    const result = spawnSync(process.execPath, [cli, ...args], { input, cwd: root, env, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, '');
+    return result.stdout;
+  };
+  await execFile('git', ['init', '-q'], { cwd: root });
+  run(['init', '--yes']);
+  await writeFile(join(root, 'canary.txt'), 'fixture evidence\n');
+  const send = (turn_id, prompt) => run(['hook', 'user-prompt-submit', '--codex-user'], JSON.stringify({
+    hook_event_name: 'UserPromptSubmit', session_id: 'fixture-codex-01', turn_id, cwd: root, prompt,
+  }));
+  const question = 'What is the exact marker for the cormorant packaging checklist?';
+  assert.doesNotMatch(send('0', question), /HERON-68751/);
+  run(['record', 'decision', '--subject', 'cormorant packaging checklist',
+    '--statement', 'The marker is HERON-68751.', '--evidence', 'file:canary.txt']);
+  const { additionalContext } = JSON.parse(send('1', question)).hookSpecificOutput;
+  assert.match(additionalContext, /cited project data/);
+  assert.match(additionalContext, /mem_record_\w+.*HERON-68751/);
+  assert.doesNotMatch(send('2', question), /HERON-68751/);
+  assert.doesNotMatch(send('3', 'zoology echidna habitat'), /HERON-68751/);
+  assert.match(send('4', question), /HERON-68751/);
 });
 
 test('the user-level global files carry the Project Context rule', async () => {

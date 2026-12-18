@@ -955,15 +955,15 @@ console.log(`claude auto-memory disabled (${updated.join(', ')})`);
 
 Invoke-ManagedBackupPrune
 
-# Command shims so aw-memory, aw-skills, token-bench, and mnema run without editing the PATH by hand.
+# Command shims so aw-memory, aw-skills, and token-bench run without editing the PATH by hand.
 $binDir = Join-Path $awHome '.agents/bin'
 New-Item -ItemType Directory -Force -Path $binDir | Out-Null
 foreach ($tool in 'aw-memory', 'aw-skills', 'token-bench') {
   $shim = "@echo off`r`nrem aw command shim (agentic-workspace)`r`nnode `"$repoRoot\scripts\$tool.mjs`" %*`r`n"
   Set-Content -Path (Join-Path $binDir "$tool.cmd") -Value $shim -NoNewline -Encoding ASCII
 }
-$mnemaShim = "@echo off`r`nrem aw command shim (agentic-workspace)`r`nnode `"$repoRoot\scripts\aw-memory.mjs`" %*`r`n"
-Set-Content -Path (Join-Path $binDir 'mnema.cmd') -Value $mnemaShim -NoNewline -Encoding ASCII
+& node (Join-Path $scriptDir 'lib/remove-legacy-mnema-shim.mjs') $binDir 'mnema.cmd'
+if ($LASTEXITCODE -ne 0) { throw 'Legacy AW Memory shim cleanup failed' }
 if (($env:PATH -split ';') -notcontains $binDir) {
   Write-Host "Add $binDir to your PATH to use aw-memory, aw-skills, and token-bench."
 }

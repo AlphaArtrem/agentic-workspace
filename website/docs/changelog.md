@@ -8,6 +8,19 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
+## 2026-12-18: AW Memory CLI branding and Codex hook diagnostics
+
+### Fixed
+
+- `aw-memory` displays AW Memory help, setup labels, and command examples. The standalone Mnema CLI retains its own help.
+- Updated installers retire the legacy AW-owned `mnema` command shim. Existing project memory and independent tools are preserved.
+- Codex reports missing memory runtimes. AW Memory captures session closure and gives a subagent a single reminder when its transcript shows unrecorded work. Stop and session closure share the same transcript checkpoint.
+- Codex looks up relevant AW Memory records on each user prompt and reuses context when the same records still match.
+
+### How to use
+
+The installer updates these hooks. Codex prompts for review in `/hooks` when a definition changes. The Codex doctor shows native trust and recent invocation evidence for the current project.
+
 ## 2026-12-18: Swarm transcript redaction closes two remaining gaps
 
 ### Fixed

@@ -38,6 +38,8 @@ The links in your home directory point at those generated paths inside the clone
 
 3. Start a new agent session. Agents read instructions and the skill list when a session starts, so an open session keeps what it loaded before.
 
+The installer retires the legacy AW-created `mnema` command shim on macOS, Linux, and Windows. Continue using `aw-memory`. Independent Mnema executables and existing project stores are preserved.
+
 ## Verify
 
 ```bash

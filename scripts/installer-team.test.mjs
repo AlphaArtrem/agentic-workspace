@@ -432,6 +432,7 @@ async function installSandbox(t) {
   await mkdir(join(repo, 'scripts', 'lib'), { recursive: true });
   await mkdir(home);
   await copyFile(join(repoRoot, 'scripts', 'install-aw-unix.sh'), join(repo, 'scripts', 'install-aw-unix.sh'));
+  await copyFile(join(repoRoot, 'scripts', 'lib', 'remove-legacy-mnema-shim.mjs'), join(repo, 'scripts', 'lib', 'remove-legacy-mnema-shim.mjs'));
   for (const script of ['sync-rules.mjs', 'sync-instructions.mjs', 'sync-skills.mjs', 'aw-skills.mjs', 'aw-memory.mjs', 'aw-model-split.mjs']) {
     await writeFile(join(repo, 'scripts', script), '// stub\n');
   }
