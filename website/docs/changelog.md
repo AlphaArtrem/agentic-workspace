@@ -17,6 +17,46 @@ Notable changes, newest first. Each milestone names the pull request or commits 
 ### How to use
 Nothing to do. The next install picks it up; event logs already on disk are not rewritten.
 
+## 2026-12-18: The VM guard treats PowerShell and run_in_terminal as shell tools and denies a shell call with no command
+
+A review of the guard hook found that it kept its own list of shell tools, separate from the guard library, and that a shell-like tool it did not know was not checked as a shell at all.
+
+### Fixed
+- `scripts/aw-vm-guard-hook.mjs` and `scripts/lib/vm-guard.mjs` now share one list of shell-like tool names and command keys. `powershell` and `run_in_terminal` (Copilot) are on it, so their commands are inspected like `Bash`. Tool names match without regard to case, `_` or `-`, so Copilot's camelCase `runInTerminal` is the same tool as `run_in_terminal`.
+- A shell-like tool call that carries no recognisable command (empty, missing, or under an unexpected key) is denied instead of allowed. Commands nested as Codex `local_shell` sends them, and argv arrays, still count as commands. New tests cover payloads from all six supported apps to confirm none is wrongly denied.
+
+### How to use
+Nothing to do. The next install picks it up.
+
+## 2026-12-18: A failed swarm run now exits non-zero, and two hook counters match their guidance
+
+A review of PRs 79-94 found three defects that no pull request covered.
+
+### Fixed
+- `aw-memory swarm run` exited `0` even when every task failed, so scripts and CI read a dead run as success. It now exits `1` unless every task ended `done`, which includes a partial failure and a wave 2 refused by the concurrency check. `--json` output is unchanged.
+- The routing nudge split a command line on every operator character, so `2>&1` was read as a background `&` and could count one launch twice. Redirects are no longer separators; each fragment that is itself a headless launch still counts once (`cd x && claude -p y` is one, `claude -p a && claude -p b` is two). Operators inside quotes or heredocs still split, as before.
+- The subagent wrap-up reminder fired at `80,000` tokens, while the subagent-orchestration skill and its brief template tell subagents to checkpoint at about `300K`. The hook now reminds at `300,000`, the number the skill states, so the two no longer disagree.
+
+### How to use
+Nothing to do. The next install picks it up. A caller that ran `aw-memory swarm run` and ignored the exit code now sees `1` on a failed run; check `--json` for which task failed.
+
+## 2026-12-18: Swarm worker capabilities are configurable per profile, so opencode can review
+
+`opencode` was refused for every read-only swarm job because the allowed harnesses were hard-coded. A worker profile can now declare what it may do, with the launch enforcing it where that is possible.
+
+### Added
+- Profile fields `readOnly`, `sandboxedReader` and `sandboxedWriter` (booleans), `attest` for a capability only you can vouch for, and `critic` to allow a profile as the critic. Defaults come from the harness and are unchanged: with no configuration `opencode` is still refused and `claude` and `codex` keep what they had.
+- opencode read-only profiles run through a deny-by-default agent (read, glob, grep and list only, `.env` files unreadable), never `--auto`. Before use the swarm checks opencode's effective permissions for that agent in the task's folder; if it cannot prove them the profile is skipped with `read_only_not_enforced`.
+- After the Wave 1 read-only jobs the swarm compares the checkout with how it was and fails the finished tasks with `read_only_violation` and the changed paths if anything changed.
+- `aw-memory swarm profiles` shows each profile's family, tier and capabilities, marked `default`, `enforced` or `attested`, and warns for an attested opencode writer, which runs with `--auto` and can write outside its worktree.
+- The read-only wave check also covers git-ignored files, symlink targets and the repository's hooks and config, and fails the tasks when the checkout cannot be read before the wave.
+
+### Fixed
+- opencode's `plan` agent, previously used for read-only runs, allows shell commands, so it was not read-only. It is no longer used.
+
+### How to use
+Nothing to do for existing setups. To use opencode as a reviewer, add a profile with `"harness": "opencode"` and `"readOnly": true`; the reference page has a worked example. `sandboxedWriter` on opencode needs `attest` because its edit permission cannot be limited to a worktree.
+
 ## 2026-12-17: Swarm transcripts no longer leak PEM keys or secrets cut by the size cap
 
 A review found two ways a secret could reach the structured event log that the swarm board's live view reads. The plain-text transcript was not affected by the first.

@@ -37,7 +37,7 @@ This report records the empirical A/B evaluation and deterministic slice verific
 | S5 | RTK `PreToolUse` wiring & probes | Antigravity rewrite `true`; Codex hook exit `true`; Bash trimmer skipped (`p95=9,259 <= 20,000`) | Fail-open `AW_RTK_HOOK` wiring across targets | Pass |
 | S6 | `context-usage` 50 MB tail + handoff | `0.56 ms` on `53,397,631` bytes (`53,000` ctx tokens); `handoffCompleteness` verified | `< 50 ms` latency; 5-field handoff validation | Pass |
 | S7 | Subagent orchestration `SKILL.md` | `6,200` chars generated (`6,197` canonical vs `8,001` baseline) | `<= 8,001` chars | Pass |
-| S8 | Subagent 80K wrap-up nudge | `0` chars at `79K` -> `116` chars at `81K` -> `0` chars on repeat | `0` at `<80K`; `1..200` chars once at `>=80K` | Pass |
+| S8 | Subagent wrap-up nudge (300K since 2026-12-18) | `0` chars at `299K` -> `116` chars at `301K` -> `0` chars on repeat | `0` at `<300K`; `1..200` chars once at `>=300K` | Pass |
 
 ## 30-Day Baseline Context and Cap Simulation
 

@@ -6,7 +6,8 @@ import { test } from 'node:test';
 import {
   HARNESSES, MODEL_FAMILIES, NATIVE_PROFILES, WORKER_PROFILE_SCHEMA, buildWorkerLaunch, loadRegistry, modelFamily,
   pickCriticProfile, probeOpenAiServer, readWorkerHealth, recordProfileFailure, recordProfileSuccess,
-  resolveLaunchEnv, selectProfile, validateProfile,
+  resolveLaunchEnv, selectProfile, validateProfile, CAPABILITIES, checkOpencodeReadOnlyAgents, opencodeReadOnly,
+  verifyOpencodeReadOnly, verifyReadOnly,
 } from './lib/worker-registry.mjs';
 
 const FORBIDDEN_FLAGS = ['--bare', '--setting-sources', '--restricted', '--ignore-user-config', '--ignore-rules'];
@@ -234,7 +235,10 @@ test('buildWorkerLaunch: agy, cursor, copilot, opencode put the prompt in argv',
   assert.ok(buildWorkerLaunch(NATIVE_PROFILES.copilot, { prompt: 'q', cwd: '/w', readOnly: false }).args.includes('--allow-all-tools'));
 
   const ocRo = buildWorkerLaunch(NATIVE_PROFILES.opencode, { prompt: '-dash', cwd: '/w', readOnly: true });
-  assert.deepEqual(ocRo.args, ['run', '--format', 'json', '--agent', 'plan', '--', '-dash']);
+  const agent = opencodeReadOnly().agent;
+  assert.deepEqual(ocRo.args, ['run', '--standalone', '--format', 'json', '--agent', agent, '--', '-dash']);
+  assert.equal(ocRo.env.OPENCODE_CONFIG_CONTENT, opencodeReadOnly().content);
+  assert.ok(!ocRo.args.includes('--auto') && !ocRo.args.includes('plan'));
   assert.ok(buildWorkerLaunch(NATIVE_PROFILES.opencode, { prompt: 'q', cwd: '/w', readOnly: false }).args.includes('--auto'));
 });
 
@@ -575,4 +579,150 @@ test('pickCriticProfile prefers a cross-family deep profile, else any healthy cr
   assert.equal(pickCriticProfile(own, 'claude', { now: NOW }).id, 'codex');
   // no deep profile at all: unchanged
   assert.equal(pickCriticProfile(registryWith(base, { id: 'codex', kind: 'native', harness: 'codex' }), 'claude', { now: NOW }).id, 'codex');
+});
+
+// ---- configurable capabilities
+
+const ocRaw = (extra = {}) => ({ id: 'oc-ro', harness: 'opencode', model: 'nano-gpt/deepseek/deepseek-v4.1-flash-1214:thinking', readOnly: true, ...extra });
+const caps = (profile) => Object.fromEntries(CAPABILITIES.map((key) => [key, profile[key]]));
+
+test('capabilities: built-in defaults are unchanged and opencode stays refused', () => {
+  assert.deepEqual(CAPABILITIES, ['readOnly', 'sandboxedReader', 'sandboxedWriter']);
+  assert.deepEqual(caps(NATIVE_PROFILES.claude), { readOnly: true, sandboxedReader: true, sandboxedWriter: true });
+  assert.deepEqual(caps(NATIVE_PROFILES.codex), { readOnly: true, sandboxedReader: true, sandboxedWriter: true });
+  for (const id of ['agy', 'cursor', 'copilot']) assert.deepEqual(caps(NATIVE_PROFILES[id]), { readOnly: true, sandboxedReader: false, sandboxedWriter: false }, id);
+  assert.deepEqual(caps(NATIVE_PROFILES.opencode), { readOnly: false, sandboxedReader: false, sandboxedWriter: false });
+  const verifyReadOnly = () => ({ ok: true });
+  const sel = selectProfile(registryWith(), 'opencode', { requireReadOnlyHarness: true, verifyReadOnly });
+  assert.equal(sel.profile.id, 'claude');
+  assert.equal(sel.skipped[0].reason, 'no_read_only');
+  const user = validateProfile({ id: 'oc-plain', harness: 'opencode' });
+  assert.deepEqual(caps(user.profile), { readOnly: false, sandboxedReader: false, sandboxedWriter: false });
+});
+
+test('capabilities: a declared opencode read-only profile is accepted without attestation', () => {
+  const result = validateProfile(ocRaw({ sandboxedReader: true, tier: 'fast' }));
+  assert.equal(result.ok, true, result.errors.join('; '));
+  assert.deepEqual(caps(result.profile), { readOnly: true, sandboxedReader: true, sandboxedWriter: false });
+  assert.equal(result.profile.attest, undefined);
+  // "nano-gpt" matches the openai name pattern, so a profile like this should declare its family.
+  assert.equal(result.profile.family, 'openai');
+  assert.equal(validateProfile(ocRaw({ family: 'local' })).profile.family, 'local');
+});
+
+test('capabilities: raising one that cannot be enforced needs attest, and attest must match', () => {
+  const refused = validateProfile({ id: 'oc-w', harness: 'opencode', sandboxedWriter: true });
+  assert.equal(refused.ok, false);
+  assert.match(refused.errors.join(';'), /sandboxedWriter on harness opencode cannot be enforced.*attest\.sandboxedWriter/);
+  const attested = validateProfile({ id: 'oc-w', harness: 'opencode', sandboxedWriter: true, attest: { sandboxedWriter: true } });
+  assert.equal(attested.ok, true);
+  assert.deepEqual(attested.profile.attest, { sandboxedWriter: true });
+  const cursor = validateProfile({ id: 'cur', harness: 'cursor', sandboxedReader: true });
+  assert.equal(cursor.ok, false);
+  assert.equal(validateProfile({ id: 'cur', harness: 'cursor', sandboxedReader: true, attest: { sandboxedReader: true } }).ok, true);
+  // attesting something that is not raised is an error; lowering needs nothing
+  assert.equal(validateProfile({ id: 'cl', harness: 'claude', attest: { readOnly: true } }).ok, false);
+  assert.equal(validateProfile({ id: 'cl', harness: 'claude', sandboxedWriter: false }).profile.sandboxedWriter, false);
+});
+
+test('capabilities: invalid values are rejected', () => {
+  for (const [extra, pattern] of [
+    [{ readOnly: 'yes' }, /readOnly must be true or false/],
+    [{ sandboxedReader: 1 }, /sandboxedReader must be true or false/],
+    [{ attest: [] }, /attest must be an object/],
+    [{ attest: { bogus: true } }, /attest.bogus is not a capability/],
+    [{ sandboxedWriter: true, attest: { sandboxedWriter: 'true' } }, /attest.sandboxedWriter must be true or false/],
+    [{ readOnly: false, sandboxedReader: true }, /sandboxedReader requires readOnly/],
+    [{ critic: 'yes' }, /critic must be true or false/],
+    [{ readOnly: false, critic: true }, /critic requires readOnly/],
+  ]) {
+    const result = validateProfile(ocRaw(extra));
+    assert.equal(result.ok, false, JSON.stringify(extra));
+    assert.match(result.errors.join(';'), pattern, JSON.stringify(extra));
+  }
+});
+
+test('opencode read-only launch: enforced agent and env, never --auto; writers keep --auto', () => {
+  const profile = validateProfile(ocRaw()).profile;
+  const launch = buildWorkerLaunch(profile, { prompt: 'look', cwd: '/w', readOnly: true });
+  const { agent, content } = opencodeReadOnly();
+  assert.ok(launch.args.includes('--standalone'));
+  assert.equal(launch.args[launch.args.indexOf('--agent') + 1], agent);
+  assert.ok(!launch.args.includes('--auto'));
+  assert.deepEqual(launch.args.slice(launch.args.indexOf('-m')), ['-m', profile.model, '--agent', agent, '--', 'look']);
+  const config = JSON.parse(launch.env.OPENCODE_CONFIG_CONTENT);
+  assert.equal(content, launch.env.OPENCODE_CONFIG_CONTENT);
+  assert.equal(config.agent[agent].permission['*'], 'deny');
+  assert.equal(config.agent[agent].permission.edit, undefined);
+  const writer = buildWorkerLaunch(profile, { prompt: 'go', cwd: '/w', readOnly: false });
+  assert.ok(writer.args.includes('--auto'));
+  assert.equal(writer.env, undefined);
+});
+
+const goodAgent = (id) => ({ id, permissions: [
+  { action: '*', resource: '*', effect: 'allow' }, { action: 'read', resource: '*.env', effect: 'ask' },
+  { action: '*', resource: '*', effect: 'deny' }, { action: 'read', resource: '*', effect: 'allow' },
+  { action: 'read', resource: '*.env', effect: 'deny' }, { action: 'read', resource: '*.env.*', effect: 'deny' },
+  { action: 'glob', resource: '*', effect: 'allow' }, { action: 'grep', resource: '*', effect: 'allow' }, { action: 'list', resource: '*', effect: 'allow' },
+] });
+
+test('checkOpencodeReadOnlyAgents: passes the deny-by-default agent, refuses anything looser', () => {
+  const id = 'aw-x';
+  assert.deepEqual(checkOpencodeReadOnlyAgents([goodAgent(id)], id), { ok: true });
+  assert.equal(checkOpencodeReadOnlyAgents([], id).ok, false);
+  assert.equal(checkOpencodeReadOnlyAgents('nope', id).ok, false);
+  const withRule = (rule) => { const agent = goodAgent(id); agent.permissions.push(rule); return [agent]; };
+  assert.match(checkOpencodeReadOnlyAgents(withRule({ action: 'shell', resource: '*', effect: 'allow' }), id).reason, /allow on "shell"/);
+  assert.match(checkOpencodeReadOnlyAgents(withRule({ action: 'edit', resource: '/repo/*', effect: 'ask' }), id).reason, /ask on "edit"/);
+  const noDeny = goodAgent(id);
+  noDeny.permissions = noDeny.permissions.filter((rule) => !(rule.action === '*' && rule.effect === 'deny'));
+  assert.match(checkOpencodeReadOnlyAgents([noDeny], id).reason, /no final deny/);
+  assert.match(checkOpencodeReadOnlyAgents(withRule({ action: 'read', resource: '*', effect: 'allow' }), id).reason, /\.env/);
+  const envOpen = goodAgent(id);
+  envOpen.permissions = envOpen.permissions.filter((rule) => rule.resource !== '*.env.*');
+  assert.match(checkOpencodeReadOnlyAgents([envOpen], id).reason, /\.env/);
+});
+
+test('verifyOpencodeReadOnly: runs opencode in the launch cwd with the config, caches, fails closed', () => {
+  const { agent, content } = opencodeReadOnly();
+  const calls = [];
+  const run = (bin, args, options) => { calls.push({ bin, args, options }); return { status: 0, stdout: JSON.stringify([goodAgent(agent)]) }; };
+  const dir = '/verify-a';
+  assert.deepEqual(verifyOpencodeReadOnly({ cwd: dir, env: { HOME: '/h' }, run }), { ok: true });
+  assert.deepEqual(verifyOpencodeReadOnly({ cwd: dir, env: { HOME: '/h' }, run }), { ok: true });
+  assert.equal(calls.length, 1, 'cached per cwd and environment');
+  assert.deepEqual(calls[0].args, ['debug', 'agents', '--standalone']);
+  assert.equal(calls[0].options.cwd, dir);
+  assert.equal(calls[0].options.env.OPENCODE_CONFIG_CONTENT, content);
+  verifyOpencodeReadOnly({ cwd: '/verify-b', env: { HOME: '/h' }, run });
+  assert.equal(calls.length, 2);
+  const failing = (result) => verifyOpencodeReadOnly({ cwd: `/verify-${Math.random()}`, env: {}, run: () => result });
+  assert.equal(failing({ status: 1, stdout: '' }).ok, false);
+  assert.equal(failing({ error: Object.assign(new Error('x'), { code: 'ENOENT' }), status: null }).ok, false);
+  assert.match(failing({ status: 0, stdout: 'not json' }).reason, /unparsable/);
+  assert.equal(failing({ status: 0, stdout: JSON.stringify([{ id: agent, permissions: [{ action: '*', resource: '*', effect: 'allow' }] }]) }).ok, false);
+  assert.equal(verifyReadOnly(NATIVE_PROFILES.claude, {}).ok, true);
+});
+
+test('selectProfile: a declared opencode read-only profile needs a passing verification', () => {
+  const profile = validateProfile(ocRaw({ sandboxedReader: true })).profile;
+  const registry = registryWith(ocRaw({ sandboxedReader: true }));
+  const rules = { requireReadOnlyHarness: true, requireSandboxedReader: true };
+  const ok = selectProfile(registry, 'oc-ro', { ...rules, verifyReadOnly: () => ({ ok: true }) });
+  assert.equal(ok.profile.id, 'oc-ro');
+  const refused = selectProfile(registry, 'oc-ro', { ...rules, verifyReadOnly: () => ({ ok: false, reason: 'agent permits allow on "shell"' }) });
+  assert.equal(refused.profile.id, 'claude');
+  assert.deepEqual(refused.skipped[0], { id: 'oc-ro', reason: 'read_only_not_enforced', detail: 'agent permits allow on "shell"' });
+  const unverifiable = selectProfile(registry, 'oc-ro', rules);
+  assert.equal(unverifiable.skipped[0].reason, 'read_only_not_enforced');
+  // an attested writer is accepted for Wave 2 without any read-only check
+  const writer = validateProfile({ id: 'oc-w', harness: 'opencode', sandboxedWriter: true, attest: { sandboxedWriter: true } }).profile;
+  assert.equal(selectProfile({ profiles: new Map([['oc-w', writer]]) }, 'oc-w', { requireSandboxedWriter: true }).profile.id, 'oc-w');
+  assert.equal(profile.harness, 'opencode');
+});
+
+test('pickCriticProfile: an opted-in critic is considered after the built-ins; readOnly false removes a built-in', () => {
+  const registry = registryWith(ocRaw({ critic: true, family: 'local', tier: 'deep' }), { id: 'codex', harness: 'codex', readOnly: false });
+  assert.equal(pickCriticProfile(registry, 'claude', { health: coolDown(), now: NOW })?.id, 'oc-ro');
+  assert.equal(pickCriticProfile(registryWith(ocRaw({ family: 'local' })), 'claude', { health: coolDown(), now: NOW })?.id, 'codex');
 });
