@@ -3532,17 +3532,21 @@ test('pwsh removes empty .agents/bin on Windows uninstall and preserves non-empt
   const endIdx = winUninstall.indexOf('# Repo-local generated outputs live inside the clone');
   assert.ok(startIdx !== -1 && endIdx > startIdx);
   const shimBlock = winUninstall.slice(startIdx, endIdx);
+  const scriptDir = join(repoRoot, 'scripts').replaceAll("'", "''");
 
   const runCleanup = async (extraFile) => {
     const awHome = join(root, extraFile ? 'non-empty' : 'empty');
     const binDir = join(awHome, '.agents', 'bin');
     await mkdir(binDir, { recursive: true });
-    for (const tool of ['aw-memory', 'aw-skills', 'token-bench', 'mnema']) {
+    for (const tool of ['aw-memory', 'aw-skills', 'token-bench']) {
       await writeFile(join(binDir, `${tool}.cmd`), '@echo off\r\nrem aw command shim (agentic-workspace)\r\n', 'utf8');
     }
+    const legacyShim = '@echo off\r\nrem aw command shim (agentic-workspace)\r\nnode "C:\\Old AW\\scripts\\aw-memory.mjs" %*\r\n';
+    await writeFile(join(binDir, 'mnema.cmd'), legacyShim, 'utf8');
     if (extraFile) await writeFile(join(binDir, extraFile), 'keep\n', 'utf8');
     const psScript = `
 $awHome = '${awHome.replaceAll("'", "''")}'
+$scriptDir = '${scriptDir}'
 function Remove-PathIfPresent { param([string]$TargetPath) if (Test-Path -LiteralPath $TargetPath) { Remove-Item -LiteralPath $TargetPath -Force -Recurse } }
 ${shimBlock}
 `;
@@ -3556,5 +3560,6 @@ ${shimBlock}
 
   const nonEmptyBin = await runCleanup('custom.cmd');
   assert.equal((await lstat(nonEmptyBin)).isDirectory(), true);
+  await assert.rejects(lstat(join(nonEmptyBin, 'mnema.cmd')), { code: 'ENOENT' });
   assert.equal(await readFile(join(nonEmptyBin, 'custom.cmd'), 'utf8'), 'keep\n');
 });
