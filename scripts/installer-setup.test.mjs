@@ -185,7 +185,7 @@ async function createInstallSandbox(t) {
   await mkdir(join(repo, '.agents', 'skills', 'aw-example'), { recursive: true });
   await mkdir(join(repo, '.agents', 'references'), { recursive: true });
   await mkdir(home);
-  for (const script of ['install-aw-unix.sh', 'uninstall-aw-unix.sh', 'lib/vscode-jsonc.mjs']) {
+  for (const script of ['install-aw-unix.sh', 'uninstall-aw-unix.sh', 'lib/vscode-jsonc.mjs', 'lib/remove-legacy-mnema-shim.mjs']) {
     await copyFile(join(repoRoot, 'scripts', script), join(repo, 'scripts', script));
   }
   for (const script of ['sync-rules.mjs', 'sync-instructions.mjs', 'sync-skills.mjs']) {
@@ -282,6 +282,51 @@ async function listBackups(home) {
 }
 
 const unixOnly = { skip: process.platform === 'win32' ? 'bash installer is Unix-only' : false };
+
+test('Unix installs retire only the legacy AW Memory alias', unixOnly, async (t) => {
+  const { home, run } = await createInstallSandbox(t);
+  const bin = join(home, '.agents', 'bin');
+  const alias = join(bin, 'mnema');
+  const owned = '#!/bin/sh\n# aw command shim (agentic-workspace)\nexec node "/old checkout/scripts/aw-memory.mjs" "$@"\n';
+  run('install-aw-unix.sh');
+  await assert.rejects(lstat(alias), { code: 'ENOENT' });
+  await writeFile(alias, owned);
+  run('install-aw-unix.sh');
+  await assert.rejects(lstat(alias), { code: 'ENOENT' });
+  assert.ok((await stat(join(bin, 'aw-memory'))).isFile());
+
+  const independent = owned + 'echo "user customization"\n';
+  await writeFile(alias, independent);
+  run('install-aw-unix.sh');
+  run('uninstall-aw-unix.sh');
+  assert.equal(await readFile(alias, 'utf8'), independent);
+
+  run('install-aw-unix.sh');
+  await writeFile(alias, owned);
+  run('uninstall-aw-unix.sh');
+  await assert.rejects(lstat(alias), { code: 'ENOENT' });
+});
+
+test('legacy AW Memory cleanup recognizes the Windows cmd format and preserves links and independent launchers', unixOnly, async (t) => {
+  const { home } = await createInstallSandbox(t);
+  const shim = join(home, 'mnema.cmd');
+  const target = join(home, 'target.cmd');
+  const remove = () => execFileSync(process.execPath, [join(repoRoot, 'scripts/lib/remove-legacy-mnema-shim.mjs'), home, 'mnema.cmd']);
+  const owned = '@echo off\r\nrem aw command shim (agentic-workspace)\r\nnode "C:\\Old Checkout\\scripts\\aw-memory.mjs" %*\r\n';
+  await writeFile(target, owned);
+  await symlink(target, shim);
+  remove();
+  assert.equal(await readlink(shim), target);
+  assert.equal(await readFile(target, 'utf8'), owned);
+  await rm(shim);
+  const independent = owned.replace('aw-memory.mjs', 'mnema.mjs');
+  await writeFile(shim, independent);
+  remove();
+  assert.equal(await readFile(shim, 'utf8'), independent);
+  await writeFile(shim, owned);
+  remove();
+  await assert.rejects(lstat(shim), { code: 'ENOENT' });
+});
 
 test('unix installer backs up existing user paths instead of deleting them', unixOnly, async (t) => {
   const { repo, home, run } = await createInstallSandbox(t);
@@ -745,14 +790,9 @@ test('unix installer runs the user-level hook install and writes ~/.agents/bin s
     );
     assert.ok(((await stat(shim)).mode & 0o111) !== 0, `${tool} shim is executable`);
   }
-  const mnemaShim = join(home, '.agents', 'bin', 'mnema');
-  assert.equal(
-    await readFile(mnemaShim, 'utf8'),
-    `#!/bin/sh\n# aw command shim (agentic-workspace)\nexec node "${repo}/scripts/aw-memory.mjs" "$@"\n`,
-  );
-  assert.ok(((await stat(mnemaShim)).mode & 0o111) !== 0, 'mnema shim is executable');
-  const mnemaRun = spawnSync(mnemaShim, ['boot', '--lite'], { encoding: 'utf8' });
-  assert.equal(mnemaRun.status, 0, mnemaRun.stderr);
+  await assert.rejects(lstat(join(home, '.agents', 'bin', 'mnema')), { code: 'ENOENT' });
+  const memoryRun = spawnSync(join(home, '.agents', 'bin', 'aw-memory'), ['boot', '--lite'], { encoding: 'utf8' });
+  assert.equal(memoryRun.status, 0, memoryRun.stderr);
 
   run('uninstall-aw-unix.sh');
   assert.equal(
@@ -815,8 +855,8 @@ test('windows installers wire the user-level hooks and .cmd shims', async () => 
   assert.match(install, /vscode-jsonc\.mjs'\s+'install'/);
   assert.match(install, /\.cmd/);
   assert.match(install, /'token-bench'/);
-  assert.match(install, /'mnema\.cmd'/);
-  assert.match(install, /aw-memory\.mjs.*%\*/);
+  assert.match(install, /remove-legacy-mnema-shim\.mjs.*'mnema\.cmd'/);
+  assert.doesNotMatch(install, /Set-Content[^\n]*'mnema\.cmd'/);
   assert.match(uninstall, /aw-memory\.mjs'\)\s+'hooks'\s+'uninstall'\s+'--user'/);
   assert.match(uninstall, /'uninstall' '--user' '--targets' 'codex' '--settings' \(Join-Path \$awCodexHome 'hooks\.json'\)/);
   assert.match(uninstall, /'uninstall' '--user' '--targets' 'antigravity' '--settings' \(Join-Path \$awGeminiConfigDir 'hooks\.json'\)/);
@@ -826,7 +866,7 @@ test('windows installers wire the user-level hooks and .cmd shims', async () => 
   assert.match(uninstall, /vscode-jsonc\.mjs'\)\s+'uninstall'/);
   assert.match(uninstall, /\.cmd/);
   assert.match(uninstall, /'token-bench'/);
-  assert.match(uninstall, /'mnema'/);
+  assert.match(uninstall, /remove-legacy-mnema-shim\.mjs.*'mnema\.cmd'/);
 });
 
 test('unix installer links Copilot, Cursor, OpenCode agents and Copilot instructions, migrating old links', unixOnly, async (t) => {
@@ -1872,7 +1912,8 @@ touch "$STATE"
 case "$cmd" in
   print)
     label="\${1##*/}"
-    grep -Fxq "$label" "$STATE"
+    grep -Fxq "$label" "$STATE" || exit 1
+    printf 'path = %s\\n' "$AW_HOME/Library/LaunchAgents/$label.plist"
     ;;
   bootout)
     label="\${1##*/}"
@@ -3264,7 +3305,8 @@ test('install-aw-unix.sh and uninstall-aw-unix.sh full 6-app E2E under AW_HOME !
   // Shared links & .agents/bin shims.
   assert.equal(await readlink(join(awHome, '.agents', 'skills')), join(repoCopy, '.agents', 'skills'));
   assert.equal(await readlink(join(awHome, '.agents', 'references')), join(repoCopy, '.agents', 'references'));
-  for (const tool of ['aw-memory', 'aw-skills', 'token-bench', 'mnema']) {
+  await assert.rejects(lstat(join(awHome, '.agents', 'bin', 'mnema')), { code: 'ENOENT' });
+  for (const tool of ['aw-memory', 'aw-skills', 'token-bench']) {
     const shimPath = join(awHome, '.agents', 'bin', tool);
     assert.match(await readFile(shimPath, 'utf8'), /aw command shim \(agentic-workspace\)/);
   }
@@ -3490,17 +3532,21 @@ test('pwsh removes empty .agents/bin on Windows uninstall and preserves non-empt
   const endIdx = winUninstall.indexOf('# Repo-local generated outputs live inside the clone');
   assert.ok(startIdx !== -1 && endIdx > startIdx);
   const shimBlock = winUninstall.slice(startIdx, endIdx);
+  const scriptDir = join(repoRoot, 'scripts').replaceAll("'", "''");
 
   const runCleanup = async (extraFile) => {
     const awHome = join(root, extraFile ? 'non-empty' : 'empty');
     const binDir = join(awHome, '.agents', 'bin');
     await mkdir(binDir, { recursive: true });
-    for (const tool of ['aw-memory', 'aw-skills', 'token-bench', 'mnema']) {
+    for (const tool of ['aw-memory', 'aw-skills', 'token-bench']) {
       await writeFile(join(binDir, `${tool}.cmd`), '@echo off\r\nrem aw command shim (agentic-workspace)\r\n', 'utf8');
     }
+    const legacyShim = '@echo off\r\nrem aw command shim (agentic-workspace)\r\nnode "C:\\Old AW\\scripts\\aw-memory.mjs" %*\r\n';
+    await writeFile(join(binDir, 'mnema.cmd'), legacyShim, 'utf8');
     if (extraFile) await writeFile(join(binDir, extraFile), 'keep\n', 'utf8');
     const psScript = `
 $awHome = '${awHome.replaceAll("'", "''")}'
+$scriptDir = '${scriptDir}'
 function Remove-PathIfPresent { param([string]$TargetPath) if (Test-Path -LiteralPath $TargetPath) { Remove-Item -LiteralPath $TargetPath -Force -Recurse } }
 ${shimBlock}
 `;
@@ -3514,5 +3560,6 @@ ${shimBlock}
 
   const nonEmptyBin = await runCleanup('custom.cmd');
   assert.equal((await lstat(nonEmptyBin)).isDirectory(), true);
+  await assert.rejects(lstat(join(nonEmptyBin, 'mnema.cmd')), { code: 'ENOENT' });
   assert.equal(await readFile(join(nonEmptyBin, 'custom.cmd'), 'utf8'), 'keep\n');
 });

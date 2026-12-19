@@ -408,12 +408,17 @@ else
 fi
 
 # Remove the command shims the installer wrote (only files carrying its marker).
-for tool in aw-memory aw-skills token-bench mnema; do
+for tool in aw-memory aw-skills token-bench; do
   shim="${AW_HOME}/.agents/bin/${tool}"
   if [ -f "${shim}" ] && grep -q "aw command shim" "${shim}"; then
     remove_path_if_present "${shim}"
   fi
 done
+if command -v node >/dev/null 2>&1; then
+  node "${SCRIPT_DIR}/lib/remove-legacy-mnema-shim.mjs" "${AW_HOME}/.agents/bin" mnema
+elif [ ! -L "${AW_HOME}/.agents/bin/mnema" ] && [ -f "${AW_HOME}/.agents/bin/mnema" ]; then
+  echo "Skipped legacy AW Memory shim check: node not found" >&2
+fi
 rmdir "${AW_HOME}/.agents/bin" 2>/dev/null || true
 
 # Repo-local generated outputs live inside the clone, so they are always removed.

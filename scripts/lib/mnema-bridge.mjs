@@ -203,7 +203,7 @@ export function prepareMnema(entry, { argv = process.argv.slice(2) } = {}) {
   mapEnvironment(process.env, { argv });
   if (!existsSync(MNEMA_CLI) || !existsSync(join(MNEMA_DIR, 'bin', entry)) || !existsSync(join(MNEMA_DIR, 'lib', 'memory'))) {
     const fix = submoduleFixCommand();
-    const notice = `AW memory is off: the Mnema submodule (packages/mnema) is missing. Run: ${fix}`;
+    const notice = `AW Memory is unavailable because its engine is missing from the workspace. Run: ${fix}`;
     process.stderr.write(`aw-memory: packages/mnema is missing; run: ${fix}\n`);
     process.stdout.write(hookSafeStdout(argv, notice));
     // Hooks must never fail the harness; a direct call reports the failure.

@@ -487,6 +487,8 @@ If generated projections are not committed, drop `--check` in CI or run `aw-memo
 
 Once a project is scaffolded, memory keeps itself current with one unattended nightly job. A human only reads the digest when the session-start note says something needs them.
 
+On macOS, installation, removal, and status checks verify which property list owns the loaded AW Memory job. An alternate `AW_HOME` cannot unload the job registered from the regular home directory.
+
 ```bash
 aw-memory upkeep                      # the full job; exit 0 for any finding, 1 only for invalid memory
 aw-memory upkeep --all                # repair and run background upkeep across all projects in ~/.aw-memory/projects.json

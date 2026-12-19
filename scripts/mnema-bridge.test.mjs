@@ -1265,8 +1265,8 @@ echo "$*" >> "${launchctlLog}"
 case "$1" in
   print)
     label="\${2##*/}"
-    [ -f "${loadedDir}/\${label}" ] && exit 0
-    exit 1
+    [ -f "${loadedDir}/\${label}" ] || exit 1
+    printf 'path = %s\\n' "$(cat "${loadedDir}/\${label}")"
     ;;
   bootout)
     label="\${2##*/}"
@@ -1275,7 +1275,7 @@ case "$1" in
     ;;
   bootstrap)
     name=$(basename "$3" .plist)
-    touch "${loadedDir}/\${name}"
+    printf '%s\\n' "$3" > "${loadedDir}/\${name}"
     exit 0
     ;;
 esac
@@ -1580,8 +1580,8 @@ async function createFakeSchedulerBin(base) {
 case "$1" in
   print)
     label="\${2##*/}"
-    [ -f "${loadedDir}/\${label}" ] && exit 0
-    exit 1
+    [ -f "${loadedDir}/\${label}" ] || exit 1
+    printf 'path = %s\\n' "$(cat "${loadedDir}/\${label}")"
     ;;
   bootout)
     label="\${2##*/}"
@@ -1590,7 +1590,7 @@ case "$1" in
     ;;
   bootstrap)
     name=$(basename "$3" .plist)
-    touch "${loadedDir}/\${name}"
+    printf '%s\\n' "$3" > "${loadedDir}/\${name}"
     exit 0
     ;;
 esac

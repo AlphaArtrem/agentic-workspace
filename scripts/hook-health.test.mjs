@@ -1826,6 +1826,8 @@ test('runHookHealth passes across all 6 apps installed under AW_HOME !== HOME', 
     assert.equal(r.status, 0, `aw-skills ${args.join(' ')} failed: ${r.stderr || r.stdout}`);
   }
 
+  const codexConfig = JSON.parse(await readFile(codexHooks, 'utf8'));
+  assert.ok(codexConfig.hooks.SubagentStop?.length > 0, 'the Codex installation includes its subagent stop event');
   const report = await runHookHealth({ projectDir: project, env, psRunner: () => '' });
   assert.equal(report.healthy, true, `expected healthy 6-app report, got issues: ${JSON.stringify(report.issues)}`);
   for (const app of ['claude', 'codex', 'antigravity', 'cursor', 'copilot', 'opencode']) {

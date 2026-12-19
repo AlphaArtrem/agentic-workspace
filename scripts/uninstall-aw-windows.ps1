@@ -489,13 +489,19 @@ console.log(settingsChanged ? 'claude auto-memory: restored' : 'claude auto-memo
 }
 
 # Remove the command shims the installer wrote (only files carrying its marker).
-foreach ($tool in 'aw-memory', 'aw-skills', 'token-bench', 'mnema') {
+foreach ($tool in 'aw-memory', 'aw-skills', 'token-bench') {
   $shim = Join-Path $awHome ".agents/bin/$tool.cmd"
   if ((Test-Path $shim) -and (Select-String -Path $shim -Pattern 'aw command shim' -Quiet)) {
     Remove-PathIfPresent $shim
   }
 }
 $binDir = Join-Path $awHome '.agents/bin'
+if (Get-Command node -ErrorAction SilentlyContinue) {
+  & node (Join-Path $scriptDir 'lib/remove-legacy-mnema-shim.mjs') $binDir 'mnema.cmd'
+  if ($LASTEXITCODE -ne 0) { throw 'Legacy AW Memory shim cleanup failed' }
+} elseif (Test-Path -LiteralPath (Join-Path $binDir 'mnema.cmd') -PathType Leaf) {
+  Write-Warning 'Skipped legacy AW Memory shim check: Node not found'
+}
 if ((Test-Path -LiteralPath $binDir -PathType Container) -and -not (Get-ChildItem -LiteralPath $binDir -Force | Select-Object -First 1)) {
   Remove-Item -LiteralPath $binDir -Force
   Write-Host "Removed $binDir"
