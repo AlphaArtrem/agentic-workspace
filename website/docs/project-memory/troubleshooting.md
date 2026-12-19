@@ -48,6 +48,7 @@ The command ran outside a project with memory. Run it from the project root, pas
 4. `AW_MEMORY_HOOKS_DISABLED=1` in the harness environment turns every hook off.
 5. `SessionStart` initializes `.aw/memory/` in eligible Git repositories and emits a one-time bootstrap directive in eligible folders without Git. Excluded and declined paths are skipped. Project hooks resolve the project from `--root`, then `CLAUDE_PROJECT_DIR`, then the working directory’s nearest memory project.
 6. Run `aw-memory doctor --harness codex --json` in the affected project. The `checks.hooks.invocations` section combines native hook enablement and trust from the local Codex app server with this project's bounded cache observations. An observation records the outcome and output shape. Verify context delivery separately with a fresh conversation and a fixture marker.
+   The all-app hook health check also recognizes Codex `SubagentStop` entries.
 7. Look at `.aw/memory/cache/hook.log`. A memory handler can continue after malformed input, for example:
 
 ```text

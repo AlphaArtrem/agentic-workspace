@@ -43,7 +43,7 @@ export const VALID_EVENTS = Object.freeze({
   ]),
   codex: new Set([
     'SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse',
-    'Stop', 'PreCompact', 'SubagentStart', 'SessionEnd', 'Notification',
+    'Stop', 'PreCompact', 'SubagentStart', 'SubagentStop', 'SessionEnd', 'Notification',
   ]),
   antigravity: new Set([
     'SessionStart', 'PreInvocation', 'PostInvocation', 'PreToolUse', 'PostToolUse', 'Stop',

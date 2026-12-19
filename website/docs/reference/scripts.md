@@ -359,6 +359,8 @@ Run in CI (`validate.yml`). `limit-eta.test.mjs` checks the pace estimate: windo
 - **Checks**: static validation across Claude, Codex, Cursor, Antigravity, Copilot, and OpenCode hook configs (shell wrappers are read for the runtime and script they run, skipping helper functions such as the VM guard's `blk()`; `missing_script`, `missing_interpreter`, `interpreter_too_old` for Python PEP 604 and Node `>= 22.5`, `invalid_event`, `invalid_json`), bounded Claude transcript `hook_non_blocking_error` aggregation, advisory `unguarded_external_rtk_hook` notices for unguarded external `rtk` hooks without affecting `healthy` or `applySafeFixes`, read-only `idle_worker_processes` detection (`ps` `etime` parsing, >2h elapsed and >150 MB RSS thresholds, matching the program name in `ps args` (argv0) for `claude`, `codex`, `cursor-agent`, `copilot`, `opencode`/`opencode-cli` and `agy`/`antigravity`, skipping desktop service copies run as `codex app-server` or `opencode-cli serve`, graceful Windows/unavailable-`ps` skip, and non-destructive `healthy`/`applySafeFixes` behavior), `--fix-safe` touching only AW-owned entries while leaving user hooks (`rtk`, `statusline.py`, custom scripts) untouched, `aw-health-hook.mjs` zero-token user-only notices once per 24 hours, corrupt/unwritable cache fail-open handling, and `aw-skills hooks --health` tracking in `aw-added-settings.json`.
 - **When**: after changing `aw-health-hook.mjs`, `scripts/lib/hook-health.mjs`, `scripts/lib/health-hook-install.mjs`, or `doctor hooks` / `hooks --health` in `aw-skills.mjs`. CI runs it.
 
+The Codex installation fixture also checks that hook health accepts the installed `SubagentStop` event.
+
 ### `rtk-wiring.test.mjs`
 
 `node --test scripts/rtk-wiring.test.mjs`

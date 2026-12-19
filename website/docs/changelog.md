@@ -8,13 +8,16 @@ keywords: [changelog, history, release notes, milestones]
 
 Notable changes, newest first. Each milestone names the pull request or commits that made it (`git show <hash>` has the details). The repository has no version tags; dates are commit dates. The full history is in `git log`.
 
-## 2026-12-18: AW Memory CLI branding and Codex hook diagnostics
+## 2026-12-19: AW Memory CLI branding and Codex hook diagnostics
+
+Codex can retrieve the current project's memory at startup and on relevant prompts. Hook diagnostics show which definitions still need review and which have run.
 
 ### Fixed
 
 - `aw-memory` displays AW Memory help, setup labels, and command examples. The standalone Mnema CLI retains its own help.
 - Updated installers retire the legacy AW-owned `mnema` command shim. Existing project memory and independent tools are preserved.
 - Codex reports missing memory runtimes. AW Memory captures session closure and gives a subagent a single reminder when its transcript shows unrecorded work. Stop and session closure share the same transcript checkpoint.
+- The hook health check accepts Codex's new subagent stop hook.
 - Codex looks up relevant AW Memory records on each user prompt and reuses context when the same records still match.
 - macOS upkeep checks the loaded LaunchAgent's property-list path before replacing it, unloading it, or reporting it as active.
 
