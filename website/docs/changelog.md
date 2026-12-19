@@ -10,7 +10,7 @@ Notable changes, newest first. Each milestone names the pull request or commits 
 
 ## 2026-12-19: AW Memory CLI branding and Codex hook diagnostics
 
-Codex can retrieve the current project's memory at startup and on relevant prompts. Hook diagnostics show which definitions still need review and which have run.
+Codex can retrieve the current project's memory at startup and on relevant prompts. Hook diagnostics show which definitions still need review and which have run. [AW PR #104](https://github.com/AlphaArtrem/agentic-workspace/pull/104)
 
 ### Fixed
 
